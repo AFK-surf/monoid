@@ -43,7 +43,7 @@ fn pph_turns(core : ClientCore, s : sqlite_shell::SqliteShell, rt : effect::Runt
   let from = s.ran.length()
   pcs_turns(rt)
   let to = s.ran.length()
-  PphCount::{ raw: pcs_raw_reads(s, from, to), accounts: pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_account "), parsed: core.pc.parses - parses }
+  PphCount::{ raw: pcs_raw_reads(s, from, to), accounts: pcs_asked(s, from, to, "INSERT INTO pc_account "), parsed: core.pc.parses - parses }
 }
 
 fn pph_said(c : PphCount) -> String {

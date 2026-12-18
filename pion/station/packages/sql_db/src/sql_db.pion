@@ -289,6 +289,19 @@ pub struct Db {
   mut read_snap_usage_gen : Option[Int]
   /// The statement running is a call added or grown (`run_usage_monotonic`): it moves no past usage groups' generation.
   mut usage_monotonic : Bool
+  /// What this connection wrote that may change usage's quarters and is not told yet (table_gen.pion `USAGE_RANGE_*`,
+  /// 0 none), in [`pending_usage_lo`, `pending_usage_hi`].
+  mut pending_usage_range : Int
+  mut pending_usage_lo : Int64
+  mut pending_usage_hi : Int64
+  /// A commit that may change usage's quarters is under way on this connection (`usage_range_committing`).
+  mut committing_usage_range : Bool
+  /// The quarters the statement running may change, as its writer named them (`run_usage_monotonic_at`,
+  /// `run_usage_cache_range`): none, all.
+  mut usage_range_at : Option[(Int64, Int64)]
+  /// The sessions this connection made (`run_usage_session`) and has not told, and the one the statement running makes.
+  pending_usage_sessions : Array[String]
+  mut usage_range_session : Option[String]
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
 }
@@ -741,6 +754,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     committing_usage_15m: false,
     read_snap_usage_gen: None,
     usage_monotonic: false,
+    pending_usage_range: 0,
+    pending_usage_lo: 0L,
+    pending_usage_hi: 0L,
+    committing_usage_range: false,
+    usage_range_at: None,
+    pending_usage_sessions: [],
+    usage_range_session: None,
     table_gens: Map::new(),
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
@@ -816,6 +836,13 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     committing_usage_15m: false,
     read_snap_usage_gen: None,
     usage_monotonic: false,
+    pending_usage_range: 0,
+    pending_usage_lo: 0L,
+    pending_usage_hi: 0L,
+    committing_usage_range: false,
+    usage_range_at: None,
+    pending_usage_sessions: [],
+    usage_range_session: None,
     table_gens: Map::new(),
   }
 }
@@ -849,6 +876,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_opened_view_commit()
   self.read_snap_opened_gen = None
   self.end_usage_15m_commit()
+  self.end_usage_range_commit()
   self.read_snap_usage_gen = None
 }
 
@@ -1068,9 +1096,15 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if hist { self.begin_usage_15m_commit() }
+    let ranged = match sql_write_target_table(sql) {
+      Some(tbl) => usage_range_kinds(tbl, sql) != 0
+      None => true
+    }
+    if ranged { self.begin_usage_range_commit() }
   } else if !was_auto && is_commit_word(sql) {
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
+    if self.has_pending_usage_range() { self.begin_usage_range_commit() }
   }
   // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
   let ms0 = self.meter_start()
@@ -1416,6 +1450,47 @@ pub fn Db::run_usage_monotonic(self : Db, sql : String, params : Array[base_code
   self.usage_monotonic = true
   let out = self.run(sql, params)
   self.usage_monotonic = false
+  out
+}
+
+/// `Db::run_usage_monotonic` of a call whose row's own `at` is in quarter `at_quarter`: what it changes of usage's
+/// quarters is that quarter's alone (`usage_range_touched`), so what is kept of the others stands.
+pub fn Db::run_usage_monotonic_at(self : Db, sql : String, params : Array[base_codec::Json], at_quarter : Int64) -> Result[Int, SqlError] {
+  if !is_usage_monotonic_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.usage_range_at = Some((at_quarter, at_quarter))
+  let out = self.run_usage_monotonic(sql, params)
+  self.usage_range_at = None
+  out
+}
+
+/// `Db::run` of one plain `INSERT INTO sessions` making the session `session_key`: what it may change of usage's
+/// quarters is what is kept of that key alone (`usage_range_sessions`), which the insert's triggers take to its
+/// workspace. Any other statement runs as `Db::run` runs it, every session taken as moved.
+pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  if w0 != "insert" || w1 != "into" || sql_write_target_table(sql) != Some("sessions") || session_key.contains("\u{0}") {
+    return self.run(sql, params)
+  }
+  self.usage_range_session = Some(session_key)
+  let out = self.run(sql, params)
+  self.usage_range_session = None
+  out
+}
+
+/// `Db::run` of a write to `usage_cache_15m` or `usage_cache_dirty` alone that changes what a read of the cache
+/// statistic gives of the quarters [`lo`, `hi`] alone (`usage_range_touched`). Any other statement runs as `Db::run`
+/// runs it, all quarters taken as changed.
+pub fn Db::run_usage_cache_range(self : Db, sql : String, params : Array[base_codec::Json], lo : Int64, hi : Int64) -> Result[Int, SqlError] {
+  match sql_write_target_table(sql) {
+    Some("usage_cache_15m") | Some("usage_cache_dirty") => ()
+    _ => return self.run(sql, params)
+  }
+  self.usage_range_at = Some((lo, hi))
+  let out = self.run(sql, params)
+  self.usage_range_at = None
   out
 }
 

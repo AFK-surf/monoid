@@ -423,17 +423,14 @@ fn perf_int_of(db : sql::Sql, q : String, p : String) -> Int {
   }
 }
 
-/// The most SQLite cache misses each read of `perf_cold_read_gate` may take, cold, of a database holding 40 chats of
-/// 24 KB, 40 profiles of 16 KB and a 120 KB overview: each read holds to its keys and the columns it shows, never the
-/// overflow chains of what it does not show (a scan of them all takes hundreds).
-/// What each cold read of `perf_cold_read_gate` may ask of the database file: its reads (`readOps`), the bytes of them
-/// at most a page each (`readBytes`), with room for another SQLite's b-trees split elsewhere (3.45 to 3.51). Measured:
-/// chats 15 reads (61,440 B), the station's brief none, against 247 reads (1,003,382 B) for the chats' records read
-/// whole. `profiles` (225 reads, 904,305 B) and `workspaceMarks` (31 reads, 126,784 B) are known to read what they do
-/// not show (a profile's `raw` stands before its `sum` in `pc_profile`, a row of no rowid, so reading `sum` walks
-/// `raw`'s overflow chain; the alerts are read of the 120 KB overview whole): their ceilings are where they stand, and
-/// may only fall.
-let PHYS_COLD_CEILING : Array[(String, Int)] = [("chats", 24), ("profiles", 245), ("stationBrief", 4), ("workspaceMarks", 36)]
+/// What each cold read of `perf_cold_read_gate` may ask of the database file, cold, of a database holding 40 chats of
+/// 24 KB, 40 profiles of 16 KB and a 120 KB overview: its reads (`readOps`), the bytes of them at most a page each
+/// (`readBytes`), with room for another SQLite's b-trees split elsewhere (3.45 to 3.51). Each read holds to its keys and
+/// the columns it shows, never the overflow chains of what it does not show. Measured: chats 15 reads (61,440 B)
+/// against 247 (1,003,382 B) for the chats' records read whole; profiles 1 read (4,096 B) against 167 (668,310 B) for
+/// their `raw` read whole (`profileRawScan`); the station's brief and the workspace's alerts none. The ceilings may only
+/// fall.
+let PHYS_COLD_CEILING : Array[(String, Int)] = [("chats", 24), ("profiles", 8), ("stationBrief", 4), ("workspaceMarks", 4)]
 
 /// The most reads of the database file opening the account cold may take before any of them (`openReadOps`, its
 /// schema and what the open reads of its own; measured 23 reads, 93,734 B), with room for another SQLite's pages, its

@@ -267,6 +267,7 @@ test "chatmarks: pending cards, reads, muting, sessions and pins seek by key wit
   for t in [21, 5, 13] { cmk_thread(db, t) }
   for t in [21, 5] { cmk_ok(db, "INSERT INTO pending_cards(thread,n) VALUES(?1,3)", [base_codec::json_int(t)]) }
   for t in [21, 13, 5] { cmk_viewer_row(db, "muted_chats", t) }
+  for t in [21, 13, 5] { cmk_ok(db, "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES(?1,?2,4,1000)", [base_codec::json_str(CMK_VIEWER), base_codec::json_int(t)]) }
   let none = cmk_ran(db, fn() -> Unit {
     match readops_views::pending_cards(db, [], 0.0, Map::new()) {
       Ok((at, before)) => debug_assert(at.length() == 0 && before.length() == 0, "no chats, no cards")
@@ -288,14 +289,24 @@ test "chatmarks: pending cards, reads, muting, sessions and pins seek by key wit
   for i in 0..<200 { many.push(1000 + i) }
   let many_j = readops_core::ids_json(readops_core::id_set(cmk_ints(many)))
   let nobody = [base_codec::json_str("nobody@example.com"), many_j]
-  for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL, readops_views::HIDDEN_CHATS_OF_SQL, readops_views::SHOWN_CHATS_OF_SQL] {
+  for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL, readops_views::MENTIONED_OF_SQL, readops_views::HIDDEN_CHATS_OF_SQL, readops_views::SHOWN_CHATS_OF_SQL] {
     let n = cmk_steps(db, sql, nobody)
     debug_assert(n < 60, "a viewer with none reads nothing a chat: " + n.to_string() + " steps: " + sql)
   }
   let mine = cmk_steps(db, readops_views::MUTED_OF_SQL, [base_codec::json_str(CMK_VIEWER), many_j])
   debug_assert(mine > 200, "a viewer with some seeks each chat: " + mine.to_string())
   let viewer_ids = [base_codec::json_str(CMK_VIEWER), ids_j]
-  for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL] { cmk_seeks(db, sql, viewer_ids) }
+  for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL, readops_views::MENTIONED_OF_SQL] { cmk_seeks(db, sql, viewer_ids) }
+  // B3: 1,001 thread_mentions rows for one viewer; querying only the 1,001st tail thread still finds it (no premature LIMIT).
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 100..<1101 {
+      let _ = t.run("INSERT OR REPLACE INTO thread_mentions(viewer,thread,n,at) VALUES(?1,?2,1,1000)", [base_codec::json_str(CMK_VIEWER), base_codec::json_int(i)])?
+    }
+    Ok(())
+  })
+  let tail_j = readops_core::ids_json(readops_core::id_set(cmk_ints([1100])))
+  let tail_got = cmk_col(cmk_all(db, readops_views::MENTIONED_OF_SQL, [base_codec::json_str(CMK_VIEWER), tail_j]), "thread")
+  debug_assert(tail_got == "1100", "MENTIONED_OF_SQL must find 1001st tail thread without LIMIT truncation, got: " + tail_got)
   cmk_seeks(db, readops_views::PENDING_CARDS_OF_SQL, [ids_j], probe="pending_cards")
   let keys = readops_core::key_set_json(["s-b", "s-a"])
   cmk_seeks(db, readops_views::SESSION_KEYS_OF_SQL, [keys])

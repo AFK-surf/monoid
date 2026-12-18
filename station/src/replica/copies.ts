@@ -323,6 +323,9 @@ export function tell(t: Told, change: StoreChange): boolean {
     case "muted":
       t.marks.push({ table: "muted_chats", key: { viewer: change.viewer, thread: change.thread } });
       return true;
+    case "mentioned":
+      t.marks.push({ table: "thread_mentions", key: { viewer: change.viewer, thread: change.thread } });
+      return true;
     case "pins":
       if (change.session !== undefined) t.marks.push({ table: "pins", key: { viewer: change.viewer, session: change.session } });
       return true;

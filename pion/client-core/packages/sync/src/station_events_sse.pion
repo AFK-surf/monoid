@@ -518,6 +518,32 @@ fn StationEvents::apply_one_sse_event_untimed(
           }
           None => ()
         }
+        // If this thread has a mention watermark, keep `readSeq` on its `chat` rows monotonically up to date
+        // so `mentionedSeq <= readSeq` clears `@` even on partial reads (where `chat.unread` stays 1) or
+        // cross-device reads, without adding extra `chat` writes to unmentioned threads.
+        if let Some(ms) = read_shared_mark_in_burst(b, self.station, "mentioned", th.to_string()) {
+          if base_codec::parse_int64_str(ms).unwrap_or(0L) > 0L {
+            match self.patch_chats_for_thread_mention_in_burst(b, th, 0L, n.to_int64(), false) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(ids) => {
+                for ci in 0..<ids.length() { changed_chats.push(ids[ci]) }
+              }
+            }
+          }
+        }
+        return sql::SqlResult::Ok(1)
+      }
+    }
+  }
+  if ev_name == "mentioned" {
+    let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
+    let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int64(); None => return sql::SqlResult::Ok(0) }
+    if n <= 0L { return sql::SqlResult::Ok(1) }
+    let read_mark = base_codec::parse_int64_str(read_shared_mark_in_burst(b, self.station, "read", th.to_string()).unwrap_or("")).unwrap_or(0L)
+    match self.patch_chats_for_thread_mention_in_burst(b, th, n, read_mark, true) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ids) => {
+        for ci in 0..<ids.length() { changed_chats.push(ids[ci]) }
         return sql::SqlResult::Ok(1)
       }
     }

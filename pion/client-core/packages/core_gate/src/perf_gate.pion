@@ -1162,8 +1162,8 @@ fn t_physical(g : PerfGate, world : World) -> Result[Unit, String] {
   // opened again) ask the file only for their keys and the columns they show, never the overflow chains of 24 KB
   // chats, 16 KB profiles or a 120 KB overview; each answers its rows, so an empty read cannot pass. What the file is
   // asked is counted by `phys_meter_vfs` (`readOps`, `readBytes`), as `cacheMisses` cannot see overflow pages read past
-  // the cache. Measured: chats 15 reads (61,440 B) against 247 (1,003,382 B) for their records read whole; the brief 0;
-  // profiles 225 (904,305 B) and the workspace's alerts 31 (126,784 B), known to read what they do not show
+  // the cache. Measured: chats 15 reads (61,440 B) against 247 (1,003,382 B) for their records read whole; profiles 1
+  // (4,096 B) against 167 (668,310 B) for their `raw` read whole; the brief and the workspace's alerts 0
   // (`PHYS_COLD_CEILING`).
   let cold = perf_cold_read_gate(g.dir + "/physical-cold-read-gate.db", WS, WS + "/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])?
   print_line(world, g, jobj([("coldDiskReads", cold)]))

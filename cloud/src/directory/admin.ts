@@ -1,4 +1,5 @@
 import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
+import { GARDEN_SUMMARY_COLUMNS, workspaceGarden } from "./garden";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
@@ -473,6 +474,7 @@ export class DirectoryAdmin {
       COALESCE(NULLIF(u.name, ''), u.email, '') AS inviter FROM invitations i LEFT JOIN users u ON u.sub = i.created_by WHERE i.expires_at > ?${i.sql} ORDER BY i.expires_at`, now, ...i.args));
     const added = group<AddedView>(this.#db.rows(`SELECT workspace, email, role, added_by, added_at FROM added${a.sql} ORDER BY added_at`, ...a.args));
     const l4es = new Map(this.#db.rows(`SELECT workspace, ${L4ES_SUMMARY_COLUMNS} FROM workspace_l4es${l.sql}`, ...l.args).map((row) => [row.workspace, workspaceL4es(row)!]));
+    const garden = new Map(this.#db.rows(`SELECT workspace, ${GARDEN_SUMMARY_COLUMNS} FROM workspace_garden${l.sql}`, ...l.args).map((row) => [row.workspace, workspaceGarden(row)!]));
     // As workspaceCaps has it, in the same reads.
     const steps = allReferralSteps(this.#db, ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string));
     const caps = (w: Row) => {
@@ -501,6 +503,7 @@ export class DirectoryAdmin {
       // (an org's workspace shows its members their own chats alone with nothing kept: its switch said as it stands)
       ...((policy) => (policy ? { ui_config: policy } : {}))(((kept) => (w.org ? { ...kept, chats_mine_only: kept?.chats_mine_only ?? true } : kept))(parseUiConfig(w.ui_config))),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
+      ...(garden.has(w.id) ? { garden: garden.get(w.id) } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));

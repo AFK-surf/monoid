@@ -63,7 +63,8 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
       Option::None => ["waiting"]
       w => {
         let l = lock()
-        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager())
+        let garden_slug = settings::text(settings::field(w, "garden"), "tenant_slug")
+        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager(), garden=!manager() && garden_slug != "")
       }
     }
   }, fn(b, key) {
@@ -215,6 +216,25 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           if n == 0 { sf::t("web-pages.settings.provisionKeys.none") } else { sf::t("android-settings.count", args=[("n", n.to_string())]) }
         }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.garden.title") }, fn() {
+          ws_garden_panel(core, signals::untracked(here), .Node(row))
+        }, value_wraps=true, value=fn() {
+          let slug = settings::text(settings::field(view(), "garden"), "tenant_slug")
+          if slug == "" { sf::t("web-pages.settings.garden.unbound") } else { slug }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
+    "garden" =>
+    sf::group_node(b, fn(g) {
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.garden.title") }, fn() {
+          ws_garden_panel(core, signals::untracked(here), .Node(row))
+        }, value_wraps=true, value=fn() {
+          let slug = settings::text(settings::field(view(), "garden"), "tenant_slug")
+          if slug == "" { sf::t("web-pages.settings.garden.unbound") } else { slug }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
@@ -247,7 +267,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
 ///|
 /// The workspace's blocks (`people`: its people each by who they are, ws_people's; `ways`: its 中继 row shown): its
 /// name, its people's heading and each of them ("p/<who>"), its 中继, switching to monoid where legacy, leaving it.
-fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false) -> Array[String] {
+fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false, garden : Bool = false) -> Array[String] {
   let auto_chats = match auto_chats { Some(v) => v, None => false }
   let switch_monoid = match switch_monoid { Some(v) => v, None => false }
   let git_identity = match git_identity { Some(v) => v, None => true }
@@ -260,6 +280,7 @@ fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats?
     out.push("gitIdentity")
   }
   if l4es { out.push("l4es") }
+  if garden { out.push("garden") }
   out.push("people")
   for p in people {
     out.push("p/" + p.0)

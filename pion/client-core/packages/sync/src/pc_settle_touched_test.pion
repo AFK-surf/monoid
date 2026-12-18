@@ -193,9 +193,9 @@ test "an overview written with nothing of its accounts moved places no account a
     // (nothing kept changed: its view not written again, no making counted, so the list whole made of it stands)
     pcs_must(core.pc.made.get(OPS_WS) == made && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, n.to_string() + " stations: no making counted, its view as it was")
     for head in [
-      "INSERT OR REPLACE INTO pc_view_gen",
-      "INSERT OR REPLACE INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT OR REPLACE INTO pc_account ", "DELETE FROM pc_account ",
-      "INSERT OR REPLACE INTO pc_profile", "INSERT OR REPLACE INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member", "SELECT key, ord, owns, twin FROM pc_account_member",
+      "INSERT INTO pc_view_gen",
+      "INSERT INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT INTO pc_account ", "DELETE FROM pc_account ",
+      "INSERT INTO pc_profile", "INSERT INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member", "SELECT key, ord, owns, twin FROM pc_account_member",
       "SELECT address, pid, ord, owns, twin", "SELECT m.address, m.pid, m.key", "SELECT m.key, m.address", "SELECT members, owners, rep_address",
     ] {
       pcs_must(pcs_asked(s, from, to, head) == 0, n.to_string() + " stations: asked " + pcs_asked(s, from, to, head).to_string() + " of " + head)
@@ -218,7 +218,7 @@ test "a profile written places its own account again alone, and what is kept is 
   let n = 6
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, n)
-  let member_put = "INSERT OR REPLACE INTO pc_account_member"
+  let member_put = "INSERT INTO pc_account_member"
   let member_drop = "DELETE FROM pc_account_member"
   // (a station's own subscription named anew: its account of one member counted again, no member written)
   pcs_write(core, 2, pcs_overview([pcs_sub("p-2", "Renamed", "2@example.com", true), pcs_sub("team", "Team", "team@example.com", true)], 0))
@@ -228,7 +228,7 @@ test "a profile written places its own account again alone, and what is kept is 
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "named anew: no member written")
   // (its one member parsed as its profile was placed again, and counted again of that: its JSON read no more)
   pcs_must(pcs_raw_reads(s, from, to) == 0, "named anew: its own account's one member read again, asked " + pcs_raw_reads(s, from, to).to_string())
-  pcs_must(pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_view_gen") == 1, "named anew: a making counted, its view written")
+  pcs_must(pcs_asked(s, from, to, "INSERT INTO pc_view_gen") == 1, "named anew: a making counted, its view written")
   pcs_same_as_whole(core, rt, "named anew")
   // (the account every station has, turned off on one: that account counted again, the member turned off held as
   // written, none parsed, none written)
@@ -301,7 +301,7 @@ test "a share's host and copies, a station read no more and two of an account on
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, 4)
   let lent = "SELECT count(*) FROM pc_account_member WHERE key = 'sub:claude:lend@example.com'"
-  let member_put = "INSERT OR REPLACE INTO pc_account_member"
+  let member_put = "INSERT INTO pc_account_member"
   let member_drop = "DELETE FROM pc_account_member"
   // (station 1 lends a subscription, stations 2 and 3 hold copies of it; station 4 has two profiles of one account)
   pcs_write(core, 1, pcs_overview([pcs_own(1), pcs_lent("host")], 0))

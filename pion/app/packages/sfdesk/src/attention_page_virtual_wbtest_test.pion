@@ -435,10 +435,15 @@ test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened
   wide.attention_tab.set("history")
   t.run_for(ui::move_most_ms)
   if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("记录 lists the inbox or not its notices") }
-  t.tap_text("记录里的一条")
+  s.notices.set(apv_obj([("items", codec::Json::Array([
+    apv_obj([("id", apv_s("n1")), ("kind", apv_s("wait")), ("title", apv_s("更新的一条")), ("body", apv_s("新的内容")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n2")), ("seq", apv_n(4.0)), ("at", apv_n(-90000.0))]),
+  ]))]))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "记录里的一条") is Some(_) { panic("stale notice") }
+  t.tap_text("更新的一条")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    .Chat(r) => if r.session != "s-n1" { panic("a notice pressed opened " + r.session) }
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
     _ => panic("a notice pressed opened no chat")
   }
   sfbase::app.nav.pop()
@@ -824,6 +829,43 @@ test "待处理's sidebar: a row's right click menu open as its row goes down ou
   if !apv_drawn(t, one_h) { panic("the row gone down: its menu not opened again") }
   let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
   if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  apv_done()
+}
+
+///|
+test "待处理's sidebar: 最近通知记录 shows its notices the frame it opens, and a notice changed in place says and opens its new chat" {
+  let s = apv_source(apv_items(3))
+  let note = fn(title : String, body : String, session : String, seq : Double) {
+    apv_obj([("items", codec::Json::Array([apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s(title)), ("body", apv_s(body)), ("station", apv_s("ws1/st1")), ("session", apv_s(session)), ("seq", apv_n(seq)), ("at", apv_n(-60000.0))])]))])
+  }
+  s.notices.set(note("记录里的一条", "说了什么", "s-n1", 3.0))
+  let t = apv_side_open(s)
+  let empty = sf::t("web-main.attention.emptyHistory")
+  // (the frame it is chosen in: its notices, never the empty history said a frame first)
+  wide.attention_tab.set("history")
+  t.frame()
+  if apv_drawn(t, empty) { panic("最近通知记录 said empty the frame it opened") }
+  for f in 0..<8 {
+    t.frame()
+    if apv_drawn(t, empty) { panic("frame \{f}: 最近通知记录 said empty with a notice in it") }
+  }
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "说了什么") is Option::None { panic("记录 lists not its notice") }
+  s.notices.set(note("更新的一条", "新的内容", "s-n2", 4.0))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "新的内容") is Option::None || apv_drawn(t, "记录里的一条") || apv_drawn(t, "说了什么") { panic("stale notice in the sidebar") }
+  if apv_drawn(t, empty) { panic("said empty as its notice changed") }
+  t.tap_text("更新的一条")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
+    _ => panic("a notice pressed opened no chat")
+  }
+  // (and with none, the empty history is what it says)
+  sfbase::app.nav.pop()
+  s.notices.set(apv_obj([("items", codec::Json::Array([]))]))
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, empty) { panic("an empty 最近通知记录 not said so") }
   apv_done()
 }
 

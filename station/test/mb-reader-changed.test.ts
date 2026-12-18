@@ -127,7 +127,7 @@ test("the reader reads what of a list changed as the worker does", { skip: reade
   }
 });
 
-test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
+test("chatMarks own=1 returns only the 8 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-marks-perm-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, ws: string | null, at: number) =>
@@ -156,6 +156,8 @@ test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filte
   store.db.prepare("INSERT OR REPLACE INTO hidden_chats (viewer, thread) VALUES (?, ?)").run("p@x", tb);
   store.db.prepare("INSERT OR REPLACE INTO muted_chats (viewer, thread) VALUES (?, ?)").run("p@x", ta);
   store.db.prepare("INSERT OR REPLACE INTO muted_chats (viewer, thread) VALUES (?, ?)").run("p@x", tb);
+  store.db.prepare("INSERT OR REPLACE INTO thread_mentions (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", ta, 1, 10);
+  store.db.prepare("INSERT OR REPLACE INTO thread_mentions (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", tb, 1, 20);
   store.db.prepare("INSERT OR REPLACE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", ta, 1, 10);
   store.db.prepare("INSERT OR REPLACE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", tb, 1, 20);
 
@@ -173,9 +175,10 @@ test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filte
       assert.deepEqual(pWhole.kept, [ta]);
       assert.deepEqual(pWhole.hidden, [ta]);
       assert.deepEqual(pWhole.muted, [ta]);
+      assert.deepEqual(Object.keys(pWhole.mentioned), [String(ta)], `whole mentioned filtered by viewer ws (own=${own})`);
       assert.deepEqual(pWhole.dismissed, [`${ta}:1`]);
       if (own) {
-        assert.deepEqual(Object.keys(pWhole).sort(), ["dismissed", "hidden", "kept", "muted", "pins", "reads", "selves"]);
+        assert.deepEqual(Object.keys(pWhole).sort(), ["dismissed", "hidden", "kept", "mentioned", "muted", "pins", "reads", "selves"]);
       } else {
         assert.ok("card" in pWhole && "need" in pWhole && "openers" in pWhole);
       }
@@ -190,9 +193,10 @@ test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filte
       assert.deepEqual(pScoped.kept, []);
       assert.deepEqual(pScoped.hidden, []);
       assert.deepEqual(pScoped.muted, []);
+      assert.deepEqual(pScoped.mentioned, {});
       assert.deepEqual(pScoped.dismissed, []);
       if (own) {
-        assert.deepEqual(Object.keys(pScoped).sort(), ["dismissed", "hidden", "kept", "muted", "pins", "reads", "selves"]);
+        assert.deepEqual(Object.keys(pScoped).sort(), ["dismissed", "hidden", "kept", "mentioned", "muted", "pins", "reads", "selves"]);
       }
     }
   } finally {

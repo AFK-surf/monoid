@@ -141,6 +141,7 @@ fn marks_json_of(
   lossless : Array[Bool],
 ) -> base_codec::Json {
   let reads : Array[(String, base_codec::Json)] = []
+  let mentioned : Array[(String, base_codec::Json)] = []
   let folders : Array[(String,base_codec::Json)] = []
   let pins : Array[(String, base_codec::Json)] = []
   let kept : Array[base_codec::Json] = []
@@ -150,11 +151,11 @@ fn marks_json_of(
   let lose = fn() -> Unit { if lossless.length() > 0 { lossless[0] = false } }
   for mark in marks {
     let (kind, k, v) = mark
-    if kind == "read" || kind == "pin" {
+    if kind == "read" || kind == "pin" || kind == "mentioned" {
       match base_codec::parse_int64_str(v) {
         Some(n) => {
           if n.to_string() != v { lose() }
-          (if kind == "read" { reads } else { pins }).push((k, base_codec::json_int64(n)))
+          (if kind == "read" { reads } else if kind == "mentioned" { mentioned } else { pins }).push((k, base_codec::json_int64(n)))
         }
         None => lose()
       }
@@ -190,6 +191,7 @@ fn marks_json_of(
     ("kept", base_codec::json_arr(kept)),
     ("dismissed", base_codec::json_arr(dismissed)),
   ]
+  if mentioned.length() > 0 { out.push(("mentioned", base_codec::json_obj(mentioned))) }
   if folders.length() > 0 { out.push(("pinFolders",base_codec::json_obj(folders))) }
   if hidden_known { out.push(("hidden", base_codec::json_arr(hidden))) }
   if muted_known { out.push(("muted", base_codec::json_arr(muted))) }
@@ -436,6 +438,7 @@ fn project_shared_marks(
   mark : (String, String) -> Option[String],
   hidden_known : Bool,
   muted_known : Bool,
+  confirmed_read~ : Option[Int64] = None,
 ) -> base_codec::Json {
   let pin = match base_codec::parse_int64_str(mark("pin", j_str(row, "id")).unwrap_or("")) {
     Some(at) => base_codec::json_int64(at)
@@ -471,6 +474,19 @@ fn project_shared_marks(
   let muted = mark("muted", thread) == Some("1")
   if muted_known || muted {
     out = j_set_field(out, "muted", base_codec::json_bool(muted))
+  }
+  let mseq = base_codec::parse_int64_str(mark("mentioned", thread).unwrap_or("")).unwrap_or(0L)
+  let persisted_read = match confirmed_read { Some(cr) => cr; None => read }
+  if mseq > 0L {
+    out = j_set_field(out, "mentionedSeq", base_codec::json_int64(mseq))
+    if persisted_read > 0L {
+      out = j_set_field(out, "readSeq", base_codec::json_int64(persisted_read))
+    } else if j_has(out, "readSeq") {
+      out = j_without_keys(out, ["readSeq"])
+    }
+  } else {
+    if j_has(out, "mentionedSeq") { out = j_without_keys(out, ["mentionedSeq"]) }
+    if j_has(out, "readSeq") { out = j_without_keys(out, ["readSeq"]) }
   }
   for field in ["card", "need", "decision"] {
     match shared_field(out, field) {
@@ -573,13 +589,20 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     }
   }
   let row = project_shared_chat_row(payload, named, quoted_only, local_admin, self.shared_lang, me, selves)
-  let mark = fn(kind : String, key : String) -> Option[String] {
-    self.shown_read_mark(kind, key, match held_marks {
+  let raw_mark = fn(kind : String, key : String) -> Option[String] {
+    match held_marks {
       Some(marks) => marks.get(kind + ":" + key)
       None => read_shared_mark_in_burst(b, self.station, kind, key)
-    })
+    }
   }
-  let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
+  let mark = fn(kind : String, key : String) -> Option[String] {
+    self.shown_read_mark(kind, key, raw_mark(kind, key))
+  }
+  let conf_read = match j_opt_int64(row, "thread") {
+    Some(th) => Some(base_codec::parse_int64_str(raw_mark("read", th.to_string()).unwrap_or("")).unwrap_or(0L))
+    None => None
+  }
+  let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
   upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts))
 }
 
@@ -615,7 +638,7 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
     match j_opt_int64(row, "thread") {
       Some(thread) => {
         let id = thread.to_string()
-        for kind in ["read", "kept", "hidden", "muted"] { add(kind, id) }
+        for kind in ["read", "kept", "hidden", "muted", "mentioned"] { add(kind, id) }
         // (an ask with no `seq` is looked up as `seq` 0, as `project_shared_marks` reads it)
         for field in ["card", "need", "decision"] {
           match shared_field(row, field) {
@@ -873,7 +896,11 @@ fn StationEvents::reproject_shared_marks_in_burst(
   let mark = fn(kind : String, key : String) -> Option[String] { self.shown_read_mark(kind, key, marks.get(kind + ":" + key)) }
   for chat in chats {
     let (held, said, existing) = chat
-    let projected = project_shared_marks(held, said, self.viewer_email, selves, mark, hidden_known, muted_known)
+    let conf_read = match j_opt_int64(held, "thread") {
+      Some(th) => Some(base_codec::parse_int64_str(marks.get("read:" + th.to_string()).unwrap_or("")).unwrap_or(0L))
+      None => None
+    }
+    let projected = project_shared_marks(held, said, self.viewer_email, selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
     match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior_row=Some(existing), place=shared_row_place(projected), need_counts~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {

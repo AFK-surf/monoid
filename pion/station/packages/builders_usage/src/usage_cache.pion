@@ -12,6 +12,10 @@ import "builders_core"
 
 let USAGE_CACHE_QUARTER_MS : Int64 = 900000L
 
+/// The first and last quarters there are (what a write told as changing every quarter from or up to one names).
+let UC_LOWEST_Q : Int64 = -9223372036854775807L - 1L
+let UC_HIGHEST_Q : Int64 = 9223372036854775807L
+
 /// A row of usage_cache_15m: its key and its metrics in `CACHE_METRICS`' order (records, calls, total_in, cache_read,
 /// cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in).
 pub struct UsageCacheRow {
@@ -486,12 +490,20 @@ fn uc_write_diff_in(
   incremental : Bool,
 ) -> Result[Unit, sql_db::SqlError] {
   let s = base_codec::json_str(session)
+  // (each statement told the quarters it may change, from the first it writes on: `sql_db::usage_range_touched`)
+  let mut lo = UC_HIGHEST_Q
   // (by key while some kept quarter stays and few go: each one let go of is a statement of its own; always where the
   // quarters before the made ones stay)
   if incremental || diff.existing_count > 0 && rows.length() > 0 && diff.removed.length() < diff.existing_count &&
   diff.removed.length() <= UC_PUT_CHUNK_MAX {
     for r in diff.removed {
-      let _ = t.run(
+      lo = uc_min(lo, r.quarter)
+    }
+    for r in diff.changed {
+      lo = uc_min(lo, r.quarter)
+    }
+    for r in diff.removed {
+      let _ = t.run_usage_cache_range(
         UC_ROW_DROP,
         [
           base_codec::json_str(r.ws),
@@ -502,27 +514,40 @@ fn uc_write_diff_in(
           base_codec::json_str(r.model),
           base_codec::json_int64(r.fast),
         ],
+        lo,
+        UC_HIGHEST_Q,
       )?
     }
     let mut at = 0
     while at < diff.changed.length() {
       let n = uc_put_chunk(diff.changed.length() - at)
-      let _ = t.run(uc_upsert_sql(n), uc_put_args(diff.changed, at, n))?
+      let _ = t.run_usage_cache_range(uc_upsert_sql(n), uc_put_args(diff.changed, at, n), lo, UC_HIGHEST_Q)?
       at = at + n
     }
   } else {
     // (a session not kept yet, one let go of whole, or one whose kept quarters mostly go: made again whole)
+    for r in rows {
+      lo = uc_min(lo, r.quarter)
+    }
     if diff.existing_count > 0 {
-      let _ = t.run(USAGE_CACHE_SESSION_DROP, [s])?
+      match t.first(UC_EXISTING_MIN_Q, [s])? {
+        Some(r) => match uc_i64_opt(r, "min_q") {
+          Some(q) => lo = uc_min(lo, q)
+          None => ()
+        }
+        None => ()
+      }
+      let _ = t.run_usage_cache_range(USAGE_CACHE_SESSION_DROP, [s], lo, UC_HIGHEST_Q)?
     }
     let mut at = 0
     while at < rows.length() {
       let n = uc_put_chunk(rows.length() - at)
-      let _ = t.run(uc_put_sql(n), uc_put_args(rows, at, n))?
+      let _ = t.run_usage_cache_range(uc_put_sql(n), uc_put_args(rows, at, n), lo, UC_HIGHEST_Q)?
       at = at + n
     }
   }
-  let _ = t.run(USAGE_CACHE_SESSION_DONE, [s])?
+  // (its note let go of: what a read makes of it in memory is what it wrote, so nothing more)
+  let _ = t.run_usage_cache_range(USAGE_CACHE_SESSION_DONE, [s], lo, UC_HIGHEST_Q)?
   Ok(())
 }
 
@@ -605,7 +630,8 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
   let filled = uc_fill_step_in(t, limit)?
   // (the quarters slid out let go of before the sessions are made: a long session the window slid past is then kept
   // from no earlier than the first quarter kept, and made from its note's quarter on, not whole)
-  let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(usage_cache_kept_from(now_ms) - 1L)])?
+  let cutoff = usage_cache_kept_from(now_ms) - 1L
+  let _ = t.run_usage_cache_range(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(cutoff)], UC_LOWEST_Q, cutoff)?
   let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
   let sessions = uc_sessions(t, most)?
   for s in sessions {
@@ -955,7 +981,7 @@ pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> 
   if has_old {
     let _ = db.tx_err(
       fn(t : sql_db::Db) {
-        let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(old_cutoff)])?
+        let _ = t.run_usage_cache_range(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(old_cutoff)], UC_LOWEST_Q, old_cutoff)?
         Ok(())
       },
       fn(e : sql_db::SqlError) { e },
@@ -1084,59 +1110,145 @@ pub fn usage_cache_read(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> 
 
 /// Pace reads two windows with the same set of sessions made in memory.
 pub fn usage_cache_with_dirty(db : sql_db::Db, hours : Bool, from_quarter : Int64, noted : Array[UsageCacheRow], made : Array[String]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-  let skip : Map[String, Bool] = Map::new()
-  for session in made { skip.set(session, true) }
-  let keys : Array[String] = []
-  let heads : Map[String, (Int64, String, String, String, String, Int64)] = Map::new()
-  let sums : Map[String, Array[Int64]] = Map::new()
-  // Adjacent quarters often share a bucket. Avoid rebuilding its sort key on every row.
-  let mut last = (0L, "", "", "", "", 0L)
-  let mut values : Array[Int64] = []
-  let group = fn(q : Int64, ws : String, profile : String, runtime : String, model : String, fast : Int64) -> Array[Int64] {
-    let at = if hours { uc_floor_div(q, 4L) } else { q }
-    if values.length() > 0 && last.0 == at && last.1 == ws && last.2 == profile && last.3 == runtime && last.4 == model && last.5 == fast { return values }
-    last = (at, ws, profile, runtime, model, fast)
-    let k = uc_order_key(at, ws, profile, runtime, model, fast)
-    if !heads.contains(k) {
-      keys.push(k)
-      heads.set(k, last)
-      sums.set(k, [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L])
-    }
-    values = sums[k]
-    values
-  }
-  let _ = db.each_row(USAGE_CACHE_RAW_READ, [base_codec::json_int64(from_quarter)], fn(cur : sql_db::RowCursor) -> Unit {
-    if made.length() > 0 && skip.contains(cur.str(2)) { return }
-    let v = group(cur.raw_i64(0), cur.str(1), cur.str(3), cur.str(4), cur.str(5), cur.raw_i64(6))
-    for i in 0..<UC_SUMMED.length() {
-      v[i] = v[i] + cur.raw_i64(i + 7)
-    }
-  })?
-  for r in noted {
-    if r.quarter < from_quarter || r.profile == "" || r.m[0] <= 0L { continue }
-    let v = group(r.quarter, r.ws, r.profile, r.runtime, r.model, r.fast)
-    for i in 0..<UC_SUMMED.length() {
-      v[i] = v[i] + r.m[i + 1]
-    }
-  }
-  keys.sort()
+  let (by_hour, by_quarter) = uc_buckets(db, if hours { Some(from_quarter) } else { None }, if hours { None } else { Some(from_quarter) }, noted, made)?
   let out : Array[Map[String, base_codec::Json]] = []
-  for k in keys {
-    let (at, scope_ws, profile, runtime, model, fast) = heads[k]
+  for b in (if hours { by_hour } else { by_quarter }) {
     let row : Map[String, base_codec::Json] = Map::new()
-    row.set("at", base_codec::json_int64(at))
-    row.set("scope", base_codec::json_str(scope_ws))
-    row.set("profile", base_codec::json_str(profile))
-    row.set("runtime", base_codec::json_str(runtime))
-    row.set("model", base_codec::json_str(model))
-    row.set("fast", base_codec::json_int64(fast))
-    let v = sums[k]
+    row.set("at", base_codec::json_int64(b.at))
+    row.set("scope", base_codec::json_str(b.ws))
+    row.set("profile", base_codec::json_str(b.profile))
+    row.set("runtime", base_codec::json_str(b.runtime))
+    row.set("model", base_codec::json_str(b.model))
+    row.set("fast", base_codec::json_int64(b.fast))
     for i in 0..<UC_SUMMED.length() {
-      row.set(UC_SUMMED[i], base_codec::json_int64(v[i]))
+      row.set(UC_SUMMED[i], base_codec::json_int64(b.sums[i]))
     }
     out.push(row)
   }
   Ok(out)
+}
+
+/// A bucket of the cache statistic as `usage_cache_read` gives it: its key (`at` an hour or a quarter, `ws` its
+/// `scope`) and its sums in `UC_SUMMED`'s order.
+pub struct UsageCacheBucket {
+  pub at : Int64
+  pub ws : String
+  pub profile : String
+  pub runtime : String
+  pub model : String
+  pub fast : Int64
+  pub sums : Array[Int64]
+}
+
+/// `usage_cache_read`'s rows as buckets.
+pub fn usage_cache_read_buckets(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[Array[UsageCacheBucket], sql_db::SqlError] {
+  if !has_usage_cache(db)? {
+    return Ok([])
+  }
+  let (noted, made) = usage_cache_dirty(db, from_quarter)?
+  let (by_hour, by_quarter) = uc_buckets(db, if hours { Some(from_quarter) } else { None }, if hours { None } else { Some(from_quarter) }, noted, made)?
+  Ok(if hours { by_hour } else { by_quarter })
+}
+
+/// `usage_cache_read` of the hours from the quarter `hours_from_quarter` on and of the quarters from
+/// `quarters_from_quarter` on together: the noted sessions made in memory once and what is kept read once, from the
+/// earlier of the two (none where the statistic is not there yet).
+pub fn usage_cache_read_buckets_both(db : sql_db::Db, hours_from_quarter : Int64, quarters_from_quarter : Int64) -> Result[(Array[UsageCacheBucket], Array[UsageCacheBucket]), sql_db::SqlError] {
+  if !has_usage_cache(db)? {
+    return Ok(([], []))
+  }
+  let (noted, made) = usage_cache_dirty(db, uc_min(hours_from_quarter, quarters_from_quarter))?
+  uc_buckets(db, Some(hours_from_quarter), Some(quarters_from_quarter), noted, made)
+}
+
+/// The buckets one read of what is kept makes in each window asked (by hour from a quarter on, by quarter from one on),
+/// the noted sessions (`noted`, made in memory, those kept of the sessions `made` left out) added in, each window in the
+/// order `CACHE_HOURS_READ` / `CACHE_QUARTERS_READ` would read it.
+struct UcGroups {
+  hours : Bool
+  from : Int64
+  keys : Array[String]
+  heads : Map[String, UsageCacheBucket]
+  // (adjacent quarters often share a bucket: its sort key not made again for each row)
+  mut last : Option[UsageCacheBucket]
+}
+
+fn uc_groups(hours : Bool, from : Int64) -> UcGroups {
+  UcGroups::{ hours, from, keys: [], heads: Map::new(), last: None }
+}
+
+fn UcGroups::sums(self : UcGroups, q : Int64, ws : String, profile : String, runtime : String, model : String, fast : Int64) -> Array[Int64] {
+  let at = if self.hours { uc_floor_div(q, 4L) } else { q }
+  match self.last {
+    Some(b) if b.at == at && b.ws == ws && b.profile == profile && b.runtime == runtime && b.model == model && b.fast == fast => return b.sums
+    _ => ()
+  }
+  let k = uc_order_key(at, ws, profile, runtime, model, fast)
+  let b = match self.heads.get(k) {
+    Some(b) => b
+    None => {
+      let b = UsageCacheBucket::{ at, ws, profile, runtime, model, fast, sums: [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L] }
+      self.keys.push(k)
+      self.heads.set(k, b)
+      b
+    }
+  }
+  self.last = Some(b)
+  b.sums
+}
+
+fn UcGroups::ordered(self : UcGroups) -> Array[UsageCacheBucket] {
+  self.keys.sort()
+  let out : Array[UsageCacheBucket] = []
+  for k in self.keys {
+    out.push(self.heads[k])
+  }
+  out
+}
+
+fn uc_buckets(db : sql_db::Db, hours_from : Option[Int64], quarters_from : Option[Int64], noted : Array[UsageCacheRow], made : Array[String]) -> Result[(Array[UsageCacheBucket], Array[UsageCacheBucket]), sql_db::SqlError] {
+  let skip : Map[String, Bool] = Map::new()
+  for session in made { skip.set(session, true) }
+  let windows : Array[UcGroups] = []
+  match hours_from { Some(f) => windows.push(uc_groups(true, f)); None => () }
+  match quarters_from { Some(f) => windows.push(uc_groups(false, f)); None => () }
+  if windows.length() == 0 {
+    return Ok(([], []))
+  }
+  let mut from = windows[0].from
+  for g in windows { from = uc_min(from, g.from) }
+  let _ = db.each_row(USAGE_CACHE_RAW_READ, [base_codec::json_int64(from)], fn(cur : sql_db::RowCursor) -> Unit {
+    if made.length() > 0 && skip.contains(cur.str(2)) { return }
+    let q = cur.raw_i64(0)
+    let ws = cur.str(1)
+    let profile = cur.str(3)
+    let runtime = cur.str(4)
+    let model = cur.str(5)
+    let fast = cur.raw_i64(6)
+    for g in windows {
+      if q < g.from { continue }
+      let v = g.sums(q, ws, profile, runtime, model, fast)
+      for i in 0..<UC_SUMMED.length() {
+        v[i] = v[i] + cur.raw_i64(i + 7)
+      }
+    }
+  })?
+  for r in noted {
+    if r.profile == "" || r.m[0] <= 0L { continue }
+    for g in windows {
+      if r.quarter < g.from { continue }
+      let v = g.sums(r.quarter, r.ws, r.profile, r.runtime, r.model, r.fast)
+      for i in 0..<UC_SUMMED.length() {
+        v[i] = v[i] + r.m[i + 1]
+      }
+    }
+  }
+  let mut by_hour : Array[UsageCacheBucket] = []
+  let mut by_quarter : Array[UsageCacheBucket] = []
+  for g in windows {
+    if g.hours { by_hour = g.ordered() } else { by_quarter = g.ordered() }
+  }
+  Ok((by_hour, by_quarter))
 }
 
 /// `--builder usage-cache`: a step a request (`{"now": <ms>}`), answered `{done}` as `builder_loop` answers.

@@ -414,6 +414,7 @@ export type NewMessage = {
   quotes?: Quote[]; declared?: string | null; client?: string | null; profile?: string | null; runtime?: string | null; card?: Json | null;
   options?: Json | null; at?: number | null; letter?: Letter;
   agentIdentity?: Json; change?: RunChange; notice?: NoticeCode; proposal?: ProjectProposal; fromBot?: boolean;
+  recordMentions?: boolean;
 };
 
 export const newMessage = (thread: number, ts: string, authorKind: AuthorKind, author: string, text: string): NewMessage => ({
@@ -486,6 +487,7 @@ export type StoreChange =
   | { type: "hidden"; viewer: string; thread: number; hidden: boolean }
   /// A viewer changed whether a chat sends them notifications.
   | { type: "muted"; viewer: string; thread: number; muted: boolean }
+  | { type: "mentioned"; viewer: string; thread: number; n: number }
   /// The Slack users a viewer said are them changed.
   | { type: "identities"; viewer: string }
   /// The chats a viewer pinned changed.

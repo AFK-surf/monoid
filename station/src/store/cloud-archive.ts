@@ -370,7 +370,7 @@ export function cloudObjectPut(db: DatabaseSync, target: string, key: string, sh
 }
 
 /// The tables a thread's marks and outcomes are kept in, copied into the archive with it (none written back: they stay).
-const THREAD_SIDE_TABLES = ["thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed", "closed_cards", "proposal_outcomes", "deferred_files"];
+const THREAD_SIDE_TABLES = ["thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed", "closed_cards", "proposal_outcomes", "deferred_files"];
 
 const tableExists = (db: DatabaseSync, table: string): boolean =>
   one(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table) !== undefined;

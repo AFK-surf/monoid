@@ -287,7 +287,7 @@ fn op_station_events_bench(gs : GateSql, workspace : String, station : String, s
     reads.push(((200 + i).to_string(), ji(3)))
   }
   let marks = jobj([
-    ("selves", jarr([])), ("pins", jobj(pins)), ("reads", jobj(reads)), ("hidden", jarr([])), ("muted", jarr([])),
+    ("selves", jarr([])), ("pins", jobj(pins)), ("reads", jobj(reads)), ("hidden", jarr([])), ("muted", jarr([])), ("mentioned", jobj([])),
   ])
   match ev.apply_marks_to_db(marks, true, shared_fence="bench") {
     sql::SqlResult::Err(e) => return Err("apply_marks_to_db: " + sql_err(e))

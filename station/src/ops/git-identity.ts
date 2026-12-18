@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { gardenGitconfigPath } from "../garden/index.ts";
 import { wall } from "./fibers.ts";
 import { log } from "./log.ts";
 import { CodedRefusal, code } from "./notice-code.ts";
@@ -29,10 +30,12 @@ export type MemberGitIdentity = {
 };
 
 export type SessionGitIdentity = {
-  /// Normalized member email.
-  member: string;
+  /// Normalized member email (absent when only workspace-level config such as Garden include.path is injected).
+  member?: string;
   gitName?: string;
   gitEmail?: string;
+  /// Per-workspace Monoid Garden gitconfig include path (`<data>/garden/<hash>.gitconfig`), injected unconditionally for any workspace.
+  gardenConfigPath?: string;
   /// Stable digest of the effective commit identity; changes trigger session env refresh.
   fingerprint: string;
 };
@@ -292,6 +295,25 @@ export async function resolveSessionGitIdentity(
   };
 }
 
+/// Resolves the full per-session Git config environment: member commit identity (when configured)
+/// plus unconditional workspace-scoped Monoid Garden `include.path` whenever `workspace` is non-empty.
+export async function resolveSessionGitEnv(
+  dataDir: string,
+  workspace: string | null | undefined,
+  memberEmail: string | null | undefined,
+): Promise<SessionGitIdentity | null> {
+  const ws = normalizeWorkspace(workspace);
+  if (ws === null) return null;
+  const gardenConfigPath = gardenGitconfigPath(dataDir, ws);
+  const identity = await resolveSessionGitIdentity(dataDir, ws, memberEmail);
+  if (identity !== null) return { ...identity, gardenConfigPath };
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([ws, "garden", gardenConfigPath]))
+    .digest("hex")
+    .slice(0, 16);
+  return { gardenConfigPath, fingerprint };
+}
+
 /// Appends `[key, value]` entries to `env` via `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*`,
 /// preserving any existing `GIT_CONFIG_*` entries already present.
 export function appendGitConfig(env: Record<string, string>, entries: ReadonlyArray<readonly [string, string]>): void {
@@ -306,25 +328,28 @@ export function appendGitConfig(env: Record<string, string>, entries: ReadonlyAr
   env.GIT_CONFIG_COUNT = String(n);
 }
 
-/// Builds the Git config pairs to inject for a resolved member commit identity.
+/// Builds the Git config pairs to inject for a resolved member commit identity and/or workspace Garden include.
 function gitConfigEntries(identity: SessionGitIdentity): [string, string][] {
   const entries: [string, string][] = [];
   if (identity.gitName) entries.push(["user.name", identity.gitName]);
   if (identity.gitEmail) entries.push(["user.email", identity.gitEmail]);
+  if (identity.gardenConfigPath) entries.push(["include.path", identity.gardenConfigPath]);
   return entries;
 }
 
 const AUTHOR_ENV_VARS = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"] as const;
 
-/// Applies a resolved member Git commit identity onto a child process environment map in place (and returns it).
-/// Does not touch `~/.gitconfig`.
+/// Applies a resolved member Git commit identity (and/or workspace Garden `include.path`) onto a child process
+/// environment map in place (and returns it). Does not touch `~/.gitconfig`.
 export function applyGitIdentityEnv<T extends Record<string, string | undefined>>(env: T, identity: SessionGitIdentity | null | undefined): T {
   if (!identity) return env;
   const entries = gitConfigEntries(identity);
   if (entries.length === 0) return env;
   const target = env as Record<string, string | undefined>;
-  target.STILLFAIL_GIT_MEMBER = identity.member;
-  for (const k of AUTHOR_ENV_VARS) delete target[k];
+  if (identity.member && (identity.gitName || identity.gitEmail)) {
+    target.STILLFAIL_GIT_MEMBER = identity.member;
+    for (const k of AUTHOR_ENV_VARS) delete target[k];
+  }
   const raw = Number.parseInt(target.GIT_CONFIG_COUNT ?? "", 10);
   let n = Number.isFinite(raw) && raw > 0 ? raw : 0;
   for (const [key, value] of entries) {
@@ -337,7 +362,7 @@ export function applyGitIdentityEnv<T extends Record<string, string | undefined>
 }
 
 /// Computes Codex `thread/start` & `thread/resume` `shell_environment_policy.set.*` config entries for a
-/// shared `codex app-server`, isolating each thread's member Git commit identity.
+/// shared `codex app-server`, isolating each thread's member Git commit identity and workspace Garden `include.path`.
 export function codexGitIdentityConfig(
   identity: SessionGitIdentity | null | undefined,
   baseEnv: Record<string, string | undefined> = {},
@@ -345,9 +370,10 @@ export function codexGitIdentityConfig(
   if (!identity) return {};
   const entries = gitConfigEntries(identity);
   if (entries.length === 0) return {};
-  const set: Record<string, string> = {
-    STILLFAIL_GIT_MEMBER: identity.member,
-  };
+  const set: Record<string, string> = {};
+  if (identity.member && (identity.gitName || identity.gitEmail)) {
+    set.STILLFAIL_GIT_MEMBER = identity.member;
+  }
   // If the shared app-server inherited global author/committer vars, override them directly for this thread
   // (never set them to empty string, which makes git abort).
   if (identity.gitName) {

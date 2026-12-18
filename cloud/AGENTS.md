@@ -60,23 +60,8 @@
   RelayLoad also keeps eight days of client performance and network aggregates from accepted client trace batches.
   The network dimension uses only the Worker's country and carrier. Aggregate rows carry no trace or account IDs.
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
-  A workspace's connected compute provider (L4ES, `src/l4es.ts`, `src/directory/l4es.ts`) is granted by a manager over
-  standard OAuth 2.0 (authorization code with PKCE S256, RFC 8414 discovery, RFC 7009 revocation on disconnect, through
-  `oauth4webapi`), never by a pasted token: still.fail is a confidential client of L4ES (`client_secret_basic`, the id and
-  secret a deploy's secrets), never its identity provider. The callback
-  exchanges nothing: the browser's own core finishes the code as the account that began (`/l4es/finish`, RFC 9700
-  §4.7), and the token is kept sealed (`src/sealed.ts`). A serverless
-  station is one record (station, provider, the provider's sandbox id) that creating, deleting and waking all read;
-  a Linux one runs Monoid's image (`station/l4es`), added to the L4ES workspace as a custom image, never one L4ES
-  builds for Monoid; a macOS one L4ES's macOS image and a boot command;
-  a wake goes by that record, never by what a station advertises. Every way a binding goes (replaced, disconnected,
-  its workspace deleted by anyone) retires its token by a trigger into `l4es_retired`, which the API Worker revokes at
-  L4ES as the binding goes and by the cron's minute: L4ES never revokes a client's earlier tokens itself. Only the API
-  Worker calls L4ES; the Directory keeps the token and never returns it to a client. A create whose outcome is not
-  known keeps its record `failed`, deleted by name at L4ES only as its managers delete it. Removing what Monoid keeps
-  never depends on L4ES: a station L4ES cannot be reached for (`l4es_unreachable`) is removed from Monoid alone with
-  an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
-  left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
+  A workspace's L4ES binding (`src/l4es.ts`, `src/directory/l4es.ts`) uses OAuth 2.0 (PKCE S256, RFC 8414, RFC 7009 via `oauth4webapi`) as a confidential client (`client_secret_basic`), never its identity provider and never pasted tokens. `/v1/l4es/callback` exchanges nothing; core finishes via `/l4es/finish` (RFC 9700 §4.7) and seals tokens (`src/sealed.ts`). Serverless stations record `(station, provider, sandbox_id)` (Linux `station/l4es` custom image, macOS boot command); a wake goes by that record, never by what a station advertises. Replaced, disconnected, or workspace-deleted bindings retire tokens via triggers into `l4es_retired` for immediate and cron revocation: L4ES never revokes earlier tokens itself. Only the API Worker calls L4ES; Directory never returns tokens to clients. Unknown-outcome creates stay `failed` for manager retry. Removing what Monoid keeps never depends on L4ES: `force` deletes unreachable stations from Monoid alone, while disconnect/workspace/account deletes refuse while managed stations remain (`managedGuard`).
+  A workspace's Monoid Garden binding (`src/garden.ts`, `src/directory/garden.ts`, `workspace_garden`, `garden_grants`) uses device flow (`POST /garden/connect`, `POST /garden/finish`, `DELETE /garden`), seals `token` (`garden-token`) and `device_code` (`garden-grant`), shows read-only `{ origin, tenant_slug, handle, updated_at }` to all members, keeps a hydrated mirror for full-station `state` frames (never rigs, `oneway`, or lock-excluded stations), and best-effort revokes on disconnect or reconnect.
   Organization workspaces trust cloud membership. Refuse locks and adoption of locked workspaces.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)

@@ -157,6 +157,7 @@ fn rv_run_all_checks(
   "CREATE TABLE hidden_chats(viewer TEXT, thread INTEGER);" +
   "CREATE TABLE shown_chats(viewer TEXT, thread INTEGER);" +
   "CREATE TABLE muted_chats(viewer TEXT, thread INTEGER);" +
+  "CREATE TABLE thread_mentions(viewer TEXT, thread INTEGER, n INTEGER, at INTEGER, PRIMARY KEY(viewer, thread));" +
   "CREATE TABLE pins(viewer TEXT, session TEXT, at INTEGER);" +
   "CREATE TABLE identities(viewer TEXT, slack_user TEXT, at INTEGER);" +
   "CREATE TABLE jobs(id TEXT PRIMARY KEY, session_key TEXT, name TEXT, command TEXT, cwd TEXT, port INTEGER, state TEXT, pgid INTEGER, exit_code INTEGER, started_at INTEGER, ended_at INTEGER, restarts INTEGER DEFAULT 0, log TEXT, watch INTEGER DEFAULT 0, queued INTEGER DEFAULT 0);" +

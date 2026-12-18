@@ -262,18 +262,17 @@ test "pace-cache: a minute on reads the usage of the last two hours alone, the h
   let (s, _, body, ran) = ppcc_job(dir, db, "", now + 60000L, None)
   ppcc_must(s == 200, "answered")
   let tail_q = (PPCC_HOUR - 1L) * 4L
-  let speed_q = (PPCC_HOUR - PACE_SPEED_QUARTER_HOURS) * 4L
-  let spend = ppcc_reads(ran, "CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.calls > 0")
-  ppcc_must(spend == [tail_q], "spend read from the last two hours alone")
+  let spend = ppcc_reads(ran, "CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1")
+  ppcc_must(spend == [tail_q], "spend and speed read of usage_15m once, from the last two hours alone")
   for r in ran {
     // (a range read's first parameter is where it reads from; a session's own lookups name it)
     if r.0.contains("usage_15m") && r.1.length() > 0 && r.1[0] is base_codec::Json::Num(_, _) {
       let p = pace_json_i64(r.1[0])
-      ppcc_must(p >= speed_q, "no usage_15m read before the speed window: " + p.to_string() + " " + r.0)
+      ppcc_must(p >= tail_q, "no usage_15m read before the last two hours, the speed window's 8 neither: " + p.to_string() + " " + r.0)
     }
   }
   let cache = ppcc_reads(ran, "FROM usage_cache_15m c INDEXED BY")
-  ppcc_must(cache.length() == 2 && cache.contains(tail_q) && cache.contains(speed_q), "cache hours from the last two hours, quarters from the speed window")
+  ppcc_must(cache == [tail_q], "the cache statistic read once, hours and quarters from the last two hours alone")
   ppcc_must(ppcc_reads(ran, "profile_quota_hours").length() == 0, "no quota read: no other connection wrote")
   let j = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
   let mut old = false

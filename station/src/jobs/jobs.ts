@@ -17,7 +17,7 @@ import { access, appendFile, lstat, mkdir, open, readdir, readFile, rename, rm, 
 import { dirname, join, sep } from "node:path";
 import { Clock, Effect, Exit, Fiber, FiberSet, Schedule, Scope } from "effect";
 import { startEnv } from "../ops/agent-env.ts";
-import { applyGitIdentityEnv, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
+import { applyGitIdentityEnv, resolveMemberEmail, resolveSessionGitEnv } from "../ops/git-identity.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { JOB_LOG_CAP, rotateInPlace } from "../ops/storage.ts";
@@ -220,7 +220,7 @@ export async function applyJobGitIdentity(
   const row = store.getSession(sessionKey);
   const member = resolveMemberEmail(row?.createdBy);
   const workspace = row?.ws ?? fallbackWorkspace ?? null;
-  if (member !== null && workspace !== null) applyGitIdentityEnv(env, await resolveSessionGitIdentity(data, workspace, member));
+  if (workspace !== null) applyGitIdentityEnv(env, await resolveSessionGitEnv(data, workspace, member));
 }
 
 export class Jobs {

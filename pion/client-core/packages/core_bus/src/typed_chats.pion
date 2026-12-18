@@ -16,7 +16,7 @@ import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
 /// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
-/// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), a chat's letters or things, or
+/// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
 /// the archive by day.
 pub enum TypedView {
   Chats(TypedChatsView)
@@ -27,6 +27,8 @@ pub enum TypedView {
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
   WsRecords(TypedWsRecordsView)
+  Notices(TypedNoticesView)
+  StationMove(TypedStationMoveView)
   ChatThings(TypedChatThingsView)
   ChatLetters(TypedChatLettersView)
   Archive(TypedArchiveView)
@@ -135,6 +137,7 @@ pub struct TypedChatItem {
   pub kept : Bool
   pub hidden : Option[Bool]
   pub muted : Option[Bool]
+  pub mentioned_seq : Option[Int64]
   pub client_key : String
   pub opener : Option[TypedOpener]
   pub may_share : Bool
@@ -408,7 +411,7 @@ fn tags_of(items : Array[base_codec::Json]) -> ImmArray[String] {
 }
 
 /// The fields of a row read (`row_key_name`): the row's own fields, each by its place among them.
-let ROW_KEYS : Int = 63
+let ROW_KEYS : Int = 64
 
 /// The name of field `k` of a row (`ROW_KEYS` of them).
 fn row_key_name(k : Int) -> String {
@@ -476,6 +479,7 @@ fn row_key_name(k : Int) -> String {
     60 => "tags"
     61 => "untitled"
     62 => "pinFolder"
+    63 => "mentionedSeq"
     _ => ""
   }
 }
@@ -578,6 +582,16 @@ fn jopt_bool(j : Option[base_codec::Json]) -> Option[Bool] {
   }
 }
 
+fn jopt_i64(j : Option[base_codec::Json]) -> Option[Int64] {
+  match j {
+    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
+      Some(v) => Some(v)
+      None => Some(n.to_int64())
+    }
+    _ => None
+  }
+}
+
 fn jitems(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
   match j {
     Some(base_codec::Json::Arr(a)) => a
@@ -648,6 +662,7 @@ fn typed_chat_item_in(r : RowFields) -> TypedChatItem {
     kept: jflag(rf(r, 38)),
     hidden: jopt_bool(rf(r, 39)),
     muted: jopt_bool(rf(r, 40)),
+    mentioned_seq: jopt_i64(rf(r, 63)),
     client_key: jtext(rf(r, 41)),
     opener: typed_opener(opener),
     may_share: jflag(rf(r, 43)),

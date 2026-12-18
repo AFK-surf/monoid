@@ -24,6 +24,7 @@ pub struct NoticeSeen {
   decision : Option[Int64]
   mut pending : Bool
   mut told : Option[Double]
+  mut mentioned_seq : Int64
 }
 
 /// A row that changed (`Changed`): as it was and as it is (none: not there).
@@ -236,7 +237,21 @@ pub fn NoticesHeard::clear(self : NoticesHeard) -> Unit {
 /// Rows of a station that changed (`changed`; `first`: its rows read for the first time, where it starts from): what is
 /// worth telling is noticed, in its workspace, and answered.
 pub fn NoticesHeard::changed(self : NoticesHeard, station : String, rows : Array[NoticeRow], first : Bool, env : NoticesLook) -> Array[views::NoticeItemInput] {
-  let added : Array[views::NoticeItemInput] = []
+  let (normal, mention_only) = self.changed_split(station, rows, first, env)
+  if mention_only.length() == 0 {
+    return normal
+  }
+  let all : Array[views::NoticeItemInput] = []
+  for n in normal { all.push(n) }
+  for n in mention_only { all.push(n) }
+  all
+}
+
+/// Like `changed`, but splits normal notices (which also enter 待处理 inbox) from mention-only notices
+/// (which fire on `mentioned` false→true for muted or non-participating chats without entering 待处理).
+pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows : Array[NoticeRow], first : Bool, env : NoticesLook) -> (Array[views::NoticeItemInput], Array[views::NoticeItemInput]) {
+  let normal : Array[views::NoticeItemInput] = []
+  let mention_only : Array[views::NoticeItemInput] = []
   let its = nh_of_address(station)
   let heard = nh_heard(self, its)
   let seen_here = match self.seen.get(station) {
@@ -275,35 +290,93 @@ pub fn NoticesHeard::changed(self : NoticesHeard, station : String, rows : Array
       }
     }
     match old {
-      Some(o) => next.told = o.told
-      None => ()
+      Some(o) => {
+        next.told = o.told
+        next.mentioned_seq = o.mentioned_seq
+      }
+      None => next.mentioned_seq = 0L
     }
-    seen_here.set(change.id, next)
+    let mseq = nh_opt_seq(base_codec::json_get(row, "mentionedSeq"))
+    let rseq = nh_opt_seq(base_codec::json_get(row, "readSeq"))
     if first {
+      if mseq > next.mentioned_seq {
+        next.mentioned_seq = mseq
+      }
+      seen_here.set(change.id, next)
       continue
     }
+    seen_here.set(change.id, next)
+    let muted = match base_codec::json_get(row, "muted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    let mine_row = match base_codec::json_get(row, "mine") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    let mut fired_normal = false
     match noticed(row, old, me, env.slack_users, env.members, env.lang) {
       Some((kind, body)) => {
         if kind == "block" {
           next.told = nh_need_seq(row)
         }
-        let muted = match base_codec::json_get(row, "muted") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
         if !muted {
+          fired_normal = true
+          if mseq > next.mentioned_seq {
+            next.mentioned_seq = mseq
+          }
+          if next.seq > next.mentioned_seq {
+            next.mentioned_seq = next.seq
+          }
           let seq = if kind == "wait" {
             match next.decision { Some(d) => Some(d); None => None }
           } else {
             Some(next.seq)
           }
-          added.push(nh_add(heard, station, row, kind, body, seq, env))
+          normal.push(nh_add(heard, station, row, kind, body, seq, env))
         }
       }
       None => ()
     }
+    // Mention-only alerts: only for muted or non-participating chats when the monotonic mention watermark
+    // strictly advances past both the viewer's read watermark and the last notified mention seq.
+    // Participating unmuted chats stay solely on the normal path (preserving `run` deferral and preventing duplicates).
+    if mseq > next.mentioned_seq {
+      let already_read = mseq <= rseq
+      if already_read {
+        next.mentioned_seq = mseq
+      } else if !fired_normal && (muted || !mine_row) && !views::is_led_subchat(row) {
+        next.mentioned_seq = mseq
+        if next.seq == mseq {
+          let by = nh_last_by(row, me, env.slack_users, env.members, env.lang)
+          let (by_name, mine) = match by {
+            Some((_, n, m)) => (n, m)
+            None => ("", false)
+          }
+          if !mine {
+            let last = base_codec::json_get(row, "last")
+            let has_last = nh_is_obj(last)
+            let last_text = match last {
+              Some(l) => match nh_str(base_codec::json_get(l, "text")) { Some(t) => t; None => "" }
+              None => ""
+            }
+            let mut text = if has_last { views::plain_text_preview(last_text, lang=env.lang) } else { "" }
+            if text.length() == 0 && has_last {
+              text = i18n::tr(env.lang, "core-misc.notice.file")
+            }
+            let body = notice_body("message", by_name, text, env.lang)
+            mention_only.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
+          }
+        } else {
+          // `last` is not the mentioning message; do not impersonate another message's preview or author.
+          let text = i18n::tr(env.lang, "core-misc.notice.mentioned")
+          let body = notice_body("message", "", text, env.lang)
+          mention_only.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
+        }
+      }
+    }
   }
-  added
+  (normal, mention_only)
 }
 
 /// `#add`. `seq`: the message it is about (the card for `wait`, else the chat's last), which a notification opens the
@@ -371,7 +444,17 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
     }
     None => None
   }
-  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row) }
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")) }
+}
+
+fn nh_opt_seq(v : Option[base_codec::Json]) -> Int64 {
+  match v {
+    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
+      Some(x) if x > 0L => x
+      _ => if n > 0.0 && n == n.floor() { n.to_int64() } else { 0L }
+    }
+    _ => 0L
+  }
 }
 
 /// `needSeq`: the message its agent's need without a card asks with, while it waits for its people (the row's `need`,
@@ -594,7 +677,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   let now = notice_seen_of(row)
   let then = match then_seen {
     Some(s) => s
-    None => NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None }
+    None => NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, mentioned_seq: 0L }
   }
   let by = nh_last_by(row, me, slack_users, members, lang)
   let (by_kind, by_name, mine) = match by {

@@ -13,6 +13,7 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "sqlite_ffi"
+import "station_store"
 import "station_sys"
 import "host_shim"
 
@@ -127,6 +128,7 @@ fn rw10_full_chat(db : sql_db::Db, data : String, key : String, ws : Option[Stri
   for m in ["hidden_chats", "muted_chats", "kept_chats", "shown_chats"] {
     rw10_run(db, "INSERT INTO " + m + "(viewer,thread) VALUES('lin@example.com',?1)", [t])
   }
+  rw10_run(db, "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES('lin@example.com',?1,1,12)", [t])
   rw10_run(db, "INSERT INTO dismissed(viewer,thread,n,at) VALUES('lin@example.com',?1,1,6)", [t])
   rw10_run(db, "INSERT INTO pins(viewer,session,at) VALUES('lin@example.com',?1,11)", [k])
   tid
@@ -157,6 +159,7 @@ fn rw10_same_home(db : sql_db::Db, restored : sql_db::Db, label : String) -> Uni
     ("SELECT viewer, thread, n FROM reads", "SELECT viewer, thread, n FROM reads WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM hidden_chats", "SELECT viewer, thread FROM hidden_chats WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM muted_chats", "SELECT viewer, thread FROM muted_chats WHERE thread IN " + home_threads),
+    ("SELECT viewer, thread, n FROM thread_mentions", "SELECT viewer, thread, n FROM thread_mentions WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM kept_chats", "SELECT viewer, thread FROM kept_chats WHERE thread IN " + home_threads),
     ("SELECT viewer, thread FROM shown_chats", "SELECT viewer, thread FROM shown_chats WHERE thread IN " + home_threads),
     ("SELECT viewer, thread, n FROM dismissed", "SELECT viewer, thread, n FROM dismissed WHERE thread IN " + home_threads),
@@ -395,5 +398,64 @@ test "w10 builders-replica: transcript rows written, rewritten and deleted name 
   debug_assert(last.length() == 1 && !last.contains(shared[0]), "the shared chunk dropped with its last row: " + last.length().to_string())
   debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files") == 1, "a's row alone")
   exp.close()
+  host_native::release_shell()
+}
+
+test "w10 builders-replica: incremental thread_mentions watermark send, read-only catchup, and restore (B6)" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w10-inc-mentions")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let tid = rw10_full_chat(db, data, "chat:inc0", None, 1)
+  rw10_run(db, "DELETE FROM thread_mentions WHERE thread = ?1", [sql_db::int64_to_json(tid)])
+  rw10_run(db, "DELETE FROM reads WHERE thread = ?1", [sql_db::int64_to_json(tid)])
+
+  let client = builders_core::ShellClient::new()
+  let replica = data + "/replica"
+  let exp = rw10_exporter(client, db_path, replica, data, [1000.0])
+  let p0 = rw3_drain(exp, rw3_nothing_told())
+  let r0 = rw10_restore(exp, p0, replica, RW3_HOME, data + "/restored-0")
+  debug_assert(rex_dump_table(r0, "SELECT viewer, thread, n FROM thread_mentions").length() == 0, "baseline has no thread_mentions")
+  r0.close()
+
+  // Incremental 1: real message send via station_store::insert_message_in_tx (mentioned_out=Some)
+  let mentioned_v : Array[String] = []
+  let sent_n = match db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    let msg = station_store::NewMessage::{ thread: tid, ts: Some("2.1"), author_kind: "person", author: "bob@example.com", agent_identity: None, text: Some("ping [@Alice](mailto:ALICE@Example.com)"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 2000L }
+    station_store::insert_message_in_tx(t, msg, mentioned_out=Some(mentioned_v))
+  }) {
+    Ok((n, true)) => n
+    _ => panic("insert_message_in_tx failed")
+  }
+  debug_assert(mentioned_v == ["alice@example.com"], "mentioned_v recorded")
+  let told_add = match js_json::parse("{\"marks\":[{\"table\":\"thread_mentions\",\"key\":{\"viewer\":\"alice@example.com\",\"thread\":" + tid.to_string() + "}}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse told_add: " + e)
+  }
+  let p1 = rw3_drain(exp, told_add)
+  let r1 = rw10_restore(exp, p1, replica, RW3_HOME, data + "/restored-1")
+  let got1 = rex_dump_table(r1, "SELECT viewer, thread, n FROM thread_mentions WHERE viewer='alice@example.com'")
+  debug_assert(got1.length() == 1 && got1[0].contains(sent_n.to_string()), "incremental restore must contain thread_mentions n=" + sent_n.to_string())
+  debug_assert(rex_dump_table(r1, "SELECT viewer, thread, n FROM reads WHERE viewer='alice@example.com'").length() == 0, "no read yet so @ shows")
+  r1.close()
+
+  // Incremental 2: real read watermark (no new message, NO delete of thread_mentions) ->
+  // restored copy retains thread_mentions.n AND catches up reads.n so mention.n <= read.n (@ hidden).
+  rw10_run(db, "INSERT INTO reads(viewer,thread,n,at) VALUES('alice@example.com',?1,?2,3000) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", [sql_db::int64_to_json(tid), sql_db::int64_to_json(sent_n)])
+  let told_read = match js_json::parse("{\"marks\":[{\"table\":\"reads\",\"key\":{\"viewer\":\"alice@example.com\",\"thread\":" + tid.to_string() + "}}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse told_read: " + e)
+  }
+  let p2 = rw3_drain(exp, told_read)
+  let r2 = rw10_restore(exp, p2, replica, RW3_HOME, data + "/restored-2")
+  let got2 = rex_dump_table(r2, "SELECT viewer, thread, n FROM thread_mentions WHERE viewer='alice@example.com'")
+  debug_assert(got2.length() == 1 && got2[0].contains(sent_n.to_string()), "watermark model: thread_mentions.n must be retained after read")
+  let r2_read = rex_dump_table(r2, "SELECT n FROM reads WHERE viewer='alice@example.com' AND thread=" + tid.to_string())
+  debug_assert(r2_read.length() == 1 && r2_read[0].contains(sent_n.to_string()), "reads.n must catch up to " + sent_n.to_string() + " so @ is hidden")
+  r2.close()
+
+  exp.close()
+  db.close()
   host_native::release_shell()
 }

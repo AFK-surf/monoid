@@ -69,18 +69,18 @@ function cloudWrites() {
   }
 }
 
-// Every app of these rounds says a release before MOVED_FROM_BUILD (station/src/api/moved-from.ts), as a person's app not
-// updated does: an owner's device on such a release moves nothing itself (client/core-ts src/views/lock.ts `heldBack`,
-// its own build), so the workspace's chain is not handed over and these rounds run the chain of before a move, which workspaces
-// held back so still use. What a moved workspace does is e2e/locks-moved.ts's. (Saying build 0.1.0, a build from the
-// sources taken as able, the workspace moved at A's first ask from #6102 on, and every round here ran moved: the side
-// run of 2026-11-14 on a3ca1b52.) A web page is not waited for and says none.
-// E2E_LOCKS_MOVED=1 (scripts/side.sh locks-as-moved): the same rounds with every app saying no release (0.1.0, taken as
-// able), so the workspace moves at A's first ask and every round runs moved, as a person's on an updated app does; what
+// Every app of these rounds holds the chain (device.ts `holds`), as every app's host does (HAND_OVER_FROM is none): no
+// device hands it over by itself, so these rounds run the chain of before a move, which every real workspace still uses.
+// What a moved workspace does is e2e/locks-moved.ts's. (These apps said a release under MOVED_FROM_BUILD to the same end,
+// 0.1.9000, until the stations told every release under OLDEST_CORE to update; a device of this driver handing a chain
+// over by itself, the workspace moved at A's first ask from #6102 on, and every round here ran moved: the side run of
+// 2026-11-14 on a3ca1b52.) A web page is not waited for and says none.
+// E2E_LOCKS_MOVED=1 (scripts/side.sh locks-as-moved): the same rounds with no app holding it, so the workspace moves at
+// A's first ask and every round runs moved, as a person's on an app that hands it over would; what
 // cannot exist after a move is left out where it is, saying why, and what a moved workspace does on purpose otherwise
 // is what is held there (the lead, 2026-11-14: the hold comes out once a moved workspace went through all of these).
 const moved = process.env.E2E_LOCKS_MOVED === "1";
-const HELD = moved ? {} : { build: "0.1.9000" };
+const HELD = moved ? {} : { holds: true };
 const a = new Device("A", "alice", HELD);
 const b = new Device("B", "alice", HELD);
 const c = new Device("C", "alice", HELD);

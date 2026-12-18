@@ -270,6 +270,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     purge_map_by_station_colon(self.viewer_marks.kept, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.hidden, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.muted, station_set, colon_prefixes)
+    purge_map_by_station_colon(self.viewer_marks.mentioned, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.dismissed, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.quoted_threads, station_set, colon_prefixes)
     let cwks = self.chat_windows.keys()

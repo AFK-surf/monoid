@@ -950,12 +950,15 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           fpi = fpi + 1
         }
-        // Collect plane-listed rig owner and rigs per workspace
+        // Collect plane-listed rig owner, rigs, and garden per workspace
         let listed_by_ws : Map[String, Option[String]] = Map::new()
         let raw_rigs_by_ws : Map[String, Array[Rig]] = Map::new()
+        let raw_garden_by_ws : Map[String, Option[CloudGarden]] = Map::new()
         if !wrong_home && st.workspace != "" {
           listed_by_ws.set(st.workspace, listed_rig_of(base_codec::json_get(body, "rig")))
           raw_rigs_by_ws.set(st.workspace, parse_rigs(base_codec::json_get(body, "rigs")))
+          let home_acc = json_str_or(base_codec::json_get(body, "access"), "full")
+          raw_garden_by_ws.set(st.workspace, if home_acc == "oneway" { None } else { parse_cloud_garden(base_codec::json_get(body, "garden")) })
         }
         match base_codec::json_get(body, "workspaces") {
           Some(base_codec::Json::Arr(wss)) => {
@@ -966,6 +969,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   if jws != "" && (!wrong_home || jws != st.workspace) {
                     listed_by_ws.set(jws, listed_rig_of(base_codec::json_get(wss[lwi], "rig")))
                     raw_rigs_by_ws.set(jws, parse_rigs(base_codec::json_get(wss[lwi], "rigs")))
+                    let j_acc = json_str_or(base_codec::json_get(wss[lwi], "access"), "full")
+                    raw_garden_by_ws.set(jws, if j_acc == "oneway" { None } else { parse_cloud_garden(base_codec::json_get(wss[lwi], "garden")) })
                   }
                 }
                 _ => ()
@@ -1006,6 +1011,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   rigs: None,
                   ways: j.ways,
                   rig: Some(r),
+                  garden: None,
                 })
               }
               None => {
@@ -1028,6 +1034,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         rigs: j.rigs,
                         ways: j.ways,
                         rig: None,
+                        garden: j.garden,
                       })
                     } else {
                       skipped_rig_ws.push(j.workspace)
@@ -1046,6 +1053,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       rigs: j.rigs,
                       ways: j.ways,
                       rig: None,
+                      garden: j.garden,
                     })
                   }
                 }
@@ -1151,6 +1159,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         rigs: j.rigs,
                         ways: j.ways,
                         rig: None,
+                        garden: j.garden,
                       }
                       st.full_pending.remove(j.workspace)
                       cleared_rig_ws.push(j.workspace)
@@ -1163,7 +1172,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           cji = cji + 1
         }
-        // Assign `rigs` per workspace AFTER mode transitions so `rig -> full` keeps this frame's `rigs`
+        // Assign `rigs` and `garden` per workspace AFTER mode transitions so `rig -> full` keeps them and rigs never keep `garden`.
         if !wrong_home {
           let home_rigs = match raw_rigs_by_ws.get(st.workspace) {
             Some(rs) => rs
@@ -1172,6 +1181,14 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           st.rigs = match st.rig {
             None => home_rigs
             Some(_) => []
+          }
+          st.garden = if st.rig.is_none() && st.access != "oneway" {
+            match raw_garden_by_ws.get(st.workspace) {
+              Some(g) => g
+              None => None
+            }
+          } else {
+            None
           }
         }
         let mut rji = 0
@@ -1185,6 +1202,14 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             None => if jr.length() > 0 { Some(jr) } else { None }
             Some(_) => None
           }
+          let next_garden : Option[CloudGarden] = if j.rig.is_none() && j.access != "oneway" {
+            match raw_garden_by_ws.get(j.workspace) {
+              Some(g) => g
+              None => None
+            }
+          } else {
+            None
+          }
           st.joined[rji] = Joined::{
             access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
             workspace_name: j.workspace_name,
@@ -1197,6 +1222,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             rigs: next_rigs,
             ways: j.ways,
             rig: j.rig,
+            garden: next_garden,
           }
           rji = rji + 1
         }
@@ -1303,6 +1329,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         rigs: j.rigs,
                         ways: j.ways,
                         rig: j.rig,
+                        garden: j.garden,
                       }
                       let _ = store.save_state()
                       break

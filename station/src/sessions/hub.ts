@@ -49,7 +49,8 @@ import { endRunner, runnerId } from "../agents/process.ts";
 import type { ModelServers } from "../agents/model-servers.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
 import { log } from "../ops/log.ts";
-import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
+import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitEnv } from "../ops/git-identity.ts";
+import type { GardenPromptInfo } from "../garden/index.ts";
 import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
@@ -280,6 +281,8 @@ export type HubOptions = {
   homeWorkspace?: () => string | null;
   /// Whether this station is a rig-only node in workspace `ws`.
   isRig?: (ws: string | null) => boolean;
+  /// Monoid Garden binding info for workspace `ws` (null when disconnected or rig).
+  gardenFor?: (ws: string | null) => GardenPromptInfo | null;
   /// Fired whenever `PROJECTS.jsonl` changes locally so `/events` pushes `"projects"` to clients.
   onProjectsChanged?: (ws: string | null) => void;
   /// Fired whenever a user's `preset_projects` changes locally (e.g. during project rename/merge).
@@ -4511,7 +4514,8 @@ export class Hub {
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),
       starterEmail: (key) => this.#askStarterEmail(key),
-      gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
+      gitIdentity: (person, key) => resolveSessionGitEnv(this.config().dataDir, this.wsOf(key ?? null), person),
+      gardenFor: (key) => this.options.gardenFor?.(this.wsOf(key)) ?? null,
       untoldTags: async (key) => workspaceTagsDelta(this, key, this.tagsTold),
       autoProject: (key) => this.store.sessionAutoProject(key),
       // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)

@@ -12,7 +12,7 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const numbers = (v: unknown): number[] => (Array.isArray(v) ? v.filter((n): n is number => typeof n === "number") : []);
 
 /// What of the station's `marks=1` answer is the viewer's own (none where it is not a marks object).
-export type Marks = { kept: number[]; hidden?: number[]; muted?: number[]; pins: Record<string, number>; selves: string[]; dismissed: string[]; reads: Record<string, number> };
+export type Marks = { kept: number[]; hidden?: number[]; muted?: number[]; mentioned?: Record<string, number>; pins: Record<string, number>; selves: string[]; dismissed: string[]; reads: Record<string, number> };
 
 export function marksOf(answer: unknown): Marks | null {
   if (!isObject(answer) || (!isObject(answer.pins) && !isObject(answer.reads))) return null;
@@ -20,6 +20,7 @@ export function marksOf(answer: unknown): Marks | null {
     kept: numbers(answer.kept),
     ...(Array.isArray(answer.hidden) ? { hidden: numbers(answer.hidden) } : {}),
     ...(Array.isArray(answer.muted) ? { muted: numbers(answer.muted) } : {}),
+    ...(isObject(answer.mentioned) ? { mentioned: { ...answer.mentioned } } : {}),
     pins: isObject(answer.pins) ? { ...answer.pins } : {},
     selves: Array.isArray(answer.selves) ? answer.selves.filter((s): s is string => typeof s === "string") : [],
     dismissed: Array.isArray(answer.dismissed) ? answer.dismissed.filter((s): s is string => typeof s === "string") : [],
@@ -48,6 +49,7 @@ export function ownOf(marks: Marks, me: string): Own {
     kept: new Set(marks.kept),
     ...(marks.hidden !== undefined ? { hidden: new Set(marks.hidden) } : {}),
     ...(marks.muted !== undefined ? { muted: new Set(marks.muted) } : {}),
+    ...(marks.mentioned !== undefined ? { mentioned: new Map(Object.entries(marks.mentioned).map(([k, n]) => [Number(k), num(n)])) } : {}),
     pins: new Map(Object.entries(marks.pins).map(([k, at]) => [k, num(at)])),
   };
 }

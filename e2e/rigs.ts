@@ -22,12 +22,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { createServer } from "node:net";
 import { Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
-// The safe-mode half held both ways, as the locks' end to end is (locks.ts `HELD`): A saying build 0.1.9000, under the
-// release a chain moves on, so it stays unmoved, as every real workspace is while the hold is in; with E2E_LOCKS_MOVED=1
-// (scripts/side.sh rigs-as-moved) A says no release, taken as able, so the workspace moves as safe mode comes on and the
+// The safe-mode half held both ways, as the locks' end to end is (locks.ts `HELD`): A holding the chain (device.ts
+// `holds`), as every app's host does, so it stays unmoved, as every real workspace is while the hold is in; with
+// E2E_LOCKS_MOVED=1 (scripts/side.sh rigs-as-moved) A holds nothing, so the workspace moves as safe mode comes on and the
 // rigs are taken into a moved workspace (2026-11-14: since #6153 it moved here unasked, the rig never reached).
 const moved = process.env.E2E_LOCKS_MOVED === "1";
-const a = new Device("A", "alice", moved ? {} : { build: "0.1.9000" });
+const a = new Device("A", "alice", moved ? {} : { holds: true });
 // What the rig's tasks write, outside every station's directories: the test reads it to see a task ran.
 const out = `${dir}/ran`;
 const NO_GRANT = /no grant of this station/;

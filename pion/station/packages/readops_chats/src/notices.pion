@@ -254,6 +254,53 @@ pub fn member_mentions_in(text : String, exclude~ : Option[String] = None) -> Ar
   mn_extract(text, exclude).0
 }
 
+/// Records monotonic `@`-mention watermarks for `text` inside an existing write transaction.
+/// Only `person` and `agent` messages containing `[@` are scanned; only `person` excludes the author
+/// (agents mentioning their own owner are preserved, matching `said_notices`). Never deletes or checks `reads`.
+/// Returns lowercased viewer emails whose watermark strictly increased.
+pub fn record_thread_mentions_in_tx(
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  at : Int64,
+  author_kind : String,
+  author : String,
+  text : String,
+) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  if (author_kind != "person" && author_kind != "agent") || !text.contains("[@") {
+    return Ok(out)
+  }
+  let exclude : Option[String] = if author_kind == "person" { Some(author) } else { None }
+  let emails = member_mentions_in(text, exclude=exclude)
+  if emails.length() == 0 {
+    return Ok(out)
+  }
+  let tid_j = sql_db::int64_to_json(thread)
+  match db.first("SELECT surface FROM threads WHERE id = ?1", [tid_j]) {
+    Ok(Some(r)) => match readops_core::field(r, "surface") {
+      base_codec::Json::Str("chat") => ()
+      _ => return Ok(out)
+    }
+    Ok(None) => return Ok(out)
+    Err(e) => return Err(e)
+  }
+  let n_j = sql_db::int64_to_json(n)
+  let at_j = sql_db::int64_to_json(at)
+  for email in emails {
+    let vj = base_codec::json_str(email)
+    match db.first(
+      "INSERT INTO thread_mentions (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = excluded.n, at = excluded.at WHERE excluded.n > thread_mentions.n RETURNING viewer",
+      [vj, tid_j, n_j, at_j],
+    ) {
+      Ok(Some(_)) => out.push(email)
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(out)
+}
+
 /// Returns the inner-loop character scan count of `member_mentions_in(text)` for O(N) complexity tests.
 pub fn member_mentions_scan_count(text : String) -> Int {
   mn_extract(text, None).1

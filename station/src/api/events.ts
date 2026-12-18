@@ -2224,6 +2224,9 @@ export class Events {
       case "muted":
         this.emit("muted", { thread: change.thread, muted: change.muted }, { email: change.viewer, sees: { thread: change.thread } });
         break;
+      case "mentioned":
+        this.emit("mentioned", { thread: change.thread, n: change.n }, { email: change.viewer, sees: { thread: change.thread } });
+        break;
       case "identities":
         // Who the viewer is on Slack: their overview says it, and their rows count it.
         this.overviewChanged("identities");

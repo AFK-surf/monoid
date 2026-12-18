@@ -1356,6 +1356,33 @@ test("served chat leaves delivery to an older Node that answers a claim with onl
   }
 });
 
+test("served direct send records thread_mentions and emits mentioned change with monotonic n (#1)", async (t) => {
+  const binary = resolvePion();
+  if (!binary) return missing(t, "requires the station reader");
+  const { dir, thread, store } = await servedChat(t, binary);
+  const srv = new RawServeHarness(binary, dir, join(dir, "mention.sock"));
+  try {
+    await srv.waitListening();
+    srv.tell({ set: DEFAULT_SET, wall: 1750000000000 });
+    srv.tell({ viewer: { conn: 21, viewer: BASE_VIEWER, moved: false, floor: null } });
+    const response = srv.request(21, {
+      method: "POST", path: `/admin/api/threads/${thread}/messages`, headers: SERVED_HEADERS,
+    }, JSON.stringify({ text: "ping [@Zhou](mailto:ZHOU@example.com)" }));
+    const claim = await srv.nextMessage((m) => typeof m.claim === "number");
+    const changesP = srv.nextMessage((m) => Array.isArray(m.changes) && m.changes.some((c: any) => c.type === "mentioned"));
+    srv.tell({ claimed: claim.claim, ts: "1750000020.000001" });
+    const [reply, changesMsg] = await Promise.all([response, changesP]);
+    assert.equal(reply?.head.status, 200, reply?.text);
+    const body = JSON.parse(reply!.text);
+    const row = store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'zhou@example.com' AND thread = ?").get(thread) as { n: number } | undefined;
+    assert.equal(row?.n, body.n, "direct send must write thread_mentions watermark in same tx");
+    const mentionEv = (changesMsg.changes as Array<any>).find((c) => c.type === "mentioned");
+    assert.deepEqual(mentionEv, { type: "mentioned", viewer: "zhou@example.com", thread, n: body.n }, "direct send must emit mentioned change event");
+  } finally {
+    await srv.close();
+  }
+});
+
 test("Real Served integration: spawns the station's stillfail-pion --serve (verified via MbProcess.live()) and answers requests, over the mesh front too", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {

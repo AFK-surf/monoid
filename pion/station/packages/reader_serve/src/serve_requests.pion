@@ -4,6 +4,7 @@ import "host_shim"
 import "js_json"
 import "jscase"
 import "reader_data"
+import "readops_chats"
 import "readops_core"
 import "sql_db"
 
@@ -887,6 +888,29 @@ fn ServeRunner::finish_say_claim(
       ) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
+      }
+      if pending.said.contains("[@") {
+        let tid_i64 = match pending.thread { base_codec::Json::Num(d, _) => d.to_int64(); _ => 0L }
+        let n_i64 = (last + 1.0).to_int64()
+        let at_i64 = match at_j { base_codec::Json::Num(d, _) => d.to_int64(); _ => 0L }
+        let author_str = match pending.email { base_codec::Json::Str(s) => s; _ => "" }
+        if tid_i64 > 0L {
+          match readops_chats::record_thread_mentions_in_tx(tx, tid_i64, n_i64, at_i64, "person", author_str, pending.said) {
+            Ok(mvs) => {
+              for mv in mvs {
+                changes.push(
+                  base_codec::json_obj([
+                    ("type", base_codec::json_str("mentioned")),
+                    ("viewer", base_codec::json_str(mv)),
+                    ("thread", pending.thread),
+                    ("n", k),
+                  ]),
+                )
+              }
+            }
+            Err(e) => return Err(e.message)
+          }
+        }
       }
       let message : Array[(String, base_codec::Json)] = [
         ("thread", pending.thread),

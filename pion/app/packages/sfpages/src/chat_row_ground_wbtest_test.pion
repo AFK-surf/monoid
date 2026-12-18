@@ -177,3 +177,48 @@ test "a chat row taken for another chat, as its list is laid out, sets no way go
   if !(t.moving().length() == 0) { panic("assertion failed at chat_row_ground_wbtest.mbt:167: \{repr_array(collections::arr_map(t.moving(), fn(x) { utf16::debug_quote(x) }))}") }
   if !(!collections::arr_iter(t.drawn_rects()).any(fn(r) { r.2 > 100.0 && r.3 > 30.0 && r.4 == sf::theme().p.selected })) { panic("assertion failed at chat_row_ground_wbtest.mbt:168: no ground of the chat in view on a row not in view") }
 }
+
+test "chat list row shows @ mark when mentioned_seq is set and hides it when cleared" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let mentioned = signals::signal(true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    let item = fn() {
+      let m = mentioned.get()
+      sfbase::ChatItem::{ ..sample_chat(0), title: "Release checklist", unread: m, mentioned_seq: if m { Some(7L) } else { Option::None } }
+    }
+    chat_row_node(root, sfbase::sample_source, tips, item, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+  })
+  t.draw()
+  if t.find("Release checklist") is Option::None { panic("chat row title must render") }
+  if t.find("@") is Option::None { panic("chat row with mentioned_seq=Some(7) must show @ mark") }
+  mentioned.set(false)
+  t.frame()
+  if t.find("@") is Some(_) { panic("chat row with mentioned_seq=None must hide @ mark") }
+}
+
+test "compact chat list row shows @ mark including narrow width and hides when cleared" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let mentioned = signals::signal(true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=200.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    let item = fn() {
+      let m = mentioned.get()
+      sfbase::ChatItem::{ ..sample_chat(0), title: "A very long release checklist title for narrow compact row", unread: m, mentioned_seq: if m { Some(12L) } else { Option::None } }
+    }
+    chat_row_node(root, sfbase::sample_source, tips, item, "agents", fn() { false }, .Whole, fn() { 0 }, compact=fn() { true }, row_width=fn() { 200.0 }) |> ignore
+  })
+  t.draw()
+  if t.find("@") is Option::None { panic("compact narrow chat row with mentioned_seq=Some(12) must show @ mark") }
+  mentioned.set(false)
+  t.frame()
+  if t.find("@") is Some(_) { panic("compact chat row with mentioned_seq=None must hide @ mark") }
+}

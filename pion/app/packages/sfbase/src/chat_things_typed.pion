@@ -149,10 +149,15 @@ pub fn chat_things_list_of(v : Option[codec::Json], kind : String) -> Array[Chat
   things_kind(things_view(v), v, kind)
 }
 
-/// The media and their days alone, as the media grid shows them.
-pub fn chat_things_media_of(v : Option[codec::Json]) -> (Array[ChatThing], Array[ThingDay]) {
+/// The grid reads only the days. The flat list tells it when to show the empty state.
+pub fn chat_things_media_of(v : Option[codec::Json]) -> (Bool, Array[ThingDay]) {
   let x = things_view(v)
-  (things_kind(x, v, "media"), things_days(x, v))
+  let has_media = match x {
+    Some(t) => t.media.length() > 0
+    Option::None => settings::items(v, "media").length() > 0
+  }
+  if !has_media { return (false, []) }
+  (true, things_days(x, v))
 }
 
 pub fn chat_things_of(v : Option[codec::Json]) -> ChatThingsRows {

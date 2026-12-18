@@ -290,11 +290,15 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       Ok(None) | Ok(Some(Halt)) => break
       Err(_) => ()
       Ok(Some(Sync)) => {
+        let _ = self.sync_garden(w)
         self.reconcile(w, workers)
         self.broadcast_changed(w)
         self.queue_sync_all(w)
       }
       Ok(Some(PeersSync)) => {
+        if self.sync_garden(w) {
+          self.reconcile(w, workers)
+        }
         self.queue_sync_all(w)
         self.broadcast_changed(w)
       }

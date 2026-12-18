@@ -2,6 +2,7 @@
 // 1:1 aligned with `station/src/ops/git-identity.ts` (keyed strictly by `(workspace, email)` under `workspaces`).
 
 import "base_codec"
+import "crypto"
 import "jscase"
 import "station_common"
 import "js_json"
@@ -10,6 +11,7 @@ pub struct SessionGitIdentity {
   pub email : String
   pub git_name : Option[String]
   pub git_email : Option[String]
+  pub garden_config_path : Option[String]
 }
 
 fn str_index_of_byte(s : String, needle : Int) -> Int {
@@ -243,13 +245,36 @@ pub fn resolve_session_git_identity_from_json(
           if gn.is_none() && ge.is_none() {
             return None
           }
-          return Some(SessionGitIdentity::{ email: email, git_name: gn, git_email: ge })
+          return Some(SessionGitIdentity::{ email: email, git_name: gn, git_email: ge, garden_config_path: None })
         }
         None => return None
       }
     }
   }
   None
+}
+
+/// Resolve per-session Git config environment: member commit identity (when configured)
+/// plus unconditional workspace-scoped Monoid Garden `include.path` whenever `workspace` is non-empty.
+pub fn resolve_session_git_env_from_json(
+  data_dir : String,
+  raw_json : String,
+  workspace : Option[String],
+  member_email : Option[String],
+) -> Option[SessionGitIdentity] {
+  let ws = match workspace {
+    Some(w) => match normalize_git_workspace(w) {
+      Some(nw) => nw
+      None => return None
+    }
+    None => return None
+  }
+  let hash = crypto::sha256_hex(ws.to_bytes()).slice(0, 32)
+  let garden_path = data_dir + "/garden/" + hash + ".gitconfig"
+  match resolve_session_git_identity_from_json(raw_json, Some(ws), member_email) {
+    Some(id) => Some(SessionGitIdentity::{ ..id, garden_config_path: Some(garden_path) })
+    None => Some(SessionGitIdentity::{ email: "", git_name: None, git_email: None, garden_config_path: Some(garden_path) })
+  }
 }
 
 /// Build the `GET /git-identities` response payload for `(workspace, viewer_email)`.
@@ -451,7 +476,8 @@ pub fn append_git_config(
   env_set(out, "GIT_CONFIG_COUNT", idx.to_string())
 }
 
-/// Apply per-member Git commit identity (`user.name`/`user.email`) onto a child process environment without touching `~/.gitconfig`.
+/// Apply per-member Git commit identity (`user.name`/`user.email`) and/or workspace Garden `include.path`
+/// onto a child process environment without touching `~/.gitconfig`.
 pub fn apply_git_identity_env(
   env : Array[(String, String)],
   identity : Option[SessionGitIdentity],
@@ -460,23 +486,30 @@ pub fn apply_git_identity_env(
     None => env
     Some(id) => {
       let git_entries : Array[(String, String)] = []
+      let mut has_member_identity = false
       match id.git_name {
-        Some(name) if name.length() > 0 => git_entries.push(("user.name", name))
+        Some(name) if name.length() > 0 => { git_entries.push(("user.name", name)); has_member_identity = true }
         _ => ()
       }
       match id.git_email {
-        Some(em) if em.length() > 0 => git_entries.push(("user.email", em))
+        Some(em) if em.length() > 0 => { git_entries.push(("user.email", em)); has_member_identity = true }
+        _ => ()
+      }
+      match id.garden_config_path {
+        Some(path) if path.length() > 0 => git_entries.push(("include.path", path))
         _ => ()
       }
       if git_entries.length() == 0 {
         return env
       }
       let mut out = env
-      out = env_set(out, "STILLFAIL_GIT_MEMBER", id.email)
-      out = env_delete(out, "GIT_AUTHOR_NAME")
-      out = env_delete(out, "GIT_AUTHOR_EMAIL")
-      out = env_delete(out, "GIT_COMMITTER_NAME")
-      out = env_delete(out, "GIT_COMMITTER_EMAIL")
+      if has_member_identity && id.email.length() > 0 {
+        out = env_set(out, "STILLFAIL_GIT_MEMBER", id.email)
+        out = env_delete(out, "GIT_AUTHOR_NAME")
+        out = env_delete(out, "GIT_AUTHOR_EMAIL")
+        out = env_delete(out, "GIT_COMMITTER_NAME")
+        out = env_delete(out, "GIT_COMMITTER_EMAIL")
+      }
       append_git_config(out, git_entries)
     }
   }
@@ -490,24 +523,30 @@ pub fn codex_git_identity_config_entries(
     None => []
     Some(id) => {
       let git_entries : Array[(String, String)] = []
+      let mut has_member_identity = false
       match id.git_name {
-        Some(name) if name.length() > 0 => git_entries.push(("user.name", name))
+        Some(name) if name.length() > 0 => { git_entries.push(("user.name", name)); has_member_identity = true }
         _ => ()
       }
       match id.git_email {
-        Some(em) if em.length() > 0 => git_entries.push(("user.email", em))
+        Some(em) if em.length() > 0 => { git_entries.push(("user.email", em)); has_member_identity = true }
+        _ => ()
+      }
+      match id.garden_config_path {
+        Some(path) if path.length() > 0 => git_entries.push(("include.path", path))
         _ => ()
       }
       if git_entries.length() == 0 {
         return []
       }
-      let out : Array[(String, base_codec::Json)] = [
-        ("shell_environment_policy.set.STILLFAIL_GIT_MEMBER", base_codec::json_str(id.email)),
-        (
-          "shell_environment_policy.set.GIT_CONFIG_COUNT",
-          base_codec::json_str(git_entries.length().to_string()),
-        ),
-      ]
+      let out : Array[(String, base_codec::Json)] = []
+      if has_member_identity && id.email.length() > 0 {
+        out.push(("shell_environment_policy.set.STILLFAIL_GIT_MEMBER", base_codec::json_str(id.email)))
+      }
+      out.push((
+        "shell_environment_policy.set.GIT_CONFIG_COUNT",
+        base_codec::json_str(git_entries.length().to_string()),
+      ))
       for i in 0..<git_entries.length() {
         let (k, v) = git_entries[i]
         out.push(("shell_environment_policy.set.GIT_CONFIG_KEY_" + i.to_string(), base_codec::json_str(k)))

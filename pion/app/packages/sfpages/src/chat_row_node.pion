@@ -399,6 +399,16 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       // nodes. Each key denotes a fixed drawing, with its label and ink bound live.
       // (a line each: at its end who is in it, as a row of two shows it in its corner, but while 归档 is offered there)
       if compact {
+        h.show(fn() { item().mentioned_seq.unwrap_or(0L) > 0L }, along_row=true, fn(s) {
+          let said = fn() { sf::t("web-main.chatMark.mentioned") }
+          sf::style_node_and(s, fn() { kind_slot }, said, fn(label) {
+            s.says(.Is(Some(view::said(.Image, label=label))), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          sf::words_node(s, fn() { "@" }, fn() { t().chat_list.state_lead }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          if !finger {
+            sf::tip_node(tips, s, said, within=true) |> ignore
+          }
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
         h.show(fn() { !renaming() && (swap || !archive_key()) && row_aside_shows(item(), lead) }, along_row=true, fn(a) {
           a.shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           // Only the last mark yields its place to the archive button. Neither state changes layout.
@@ -406,8 +416,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             let it = item()
             if !arc || it.people.length() < 3 { return false }
             let w = row_width()
-            // Reserve 152pt in total for the title and the columns on either side of it.
-            w > 0.0 && w - row_aside_w_node(row, it, lead) < 152.0
+            let reserve = if it.mentioned_seq.unwrap_or(0L) > 0L { 152.0 + kind_slot_w } else { 152.0 }
+            // Reserve 152pt (plus @ slot when shown) for the title and the columns on either side of it.
+            w > 0.0 && w - row_aside_w_node(row, it, lead) < reserve
           }
           row_aside_node(a, src, tips, item, lead, face_ground, stint, replace?=if swap { Some(archive_key) } else { None }, crowded?=if arc { Some(crowded) } else { None })
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -420,6 +431,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           marks.push("failure")
         }
         let i = item()
+        if i.mentioned_seq.unwrap_or(0L) > 0L {
+          marks.push("mentioned")
+        }
         if away() != "" {
           if i.updating {
             marks.push("updating")
@@ -448,6 +462,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         let said = fn() {
           match which {
             "failure" => failed().unwrap_or("")
+            "mentioned" => sf::t("web-main.chatMark.mentioned")
             "offline" | "updating" => away()
             "muted" => sf::t("web-main.chat.mutedMark")
             "origin" | "comma" => if item().origin_text != "" { item().origin_text } else { "Slack" }
@@ -466,6 +481,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         let ink = fn() { t().p.subtle }
         match which {
           "failure" => chat_mark_node(s, fn() { "alert" }, task_icon=true)
+          "mentioned" => sf::words_node(s, fn() { "@" }, fn() { t().chat_list.state_lead }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "updating" => sf::updating_mark_node(s, kind_glyph, ink, loc="src/sfpages/chat_row_node.pion@stillfail")
           "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "muted" => sf::icon_node(s, "bell-off", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore

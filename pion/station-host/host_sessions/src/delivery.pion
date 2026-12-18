@@ -61,13 +61,14 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   }
   let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
+  let mentioned_viewers : Array[String] = []
   let result = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Option[base_codec::Json], String, Array[String]),sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
     if text_column(row,"hidden_by") == "manual" { return Err(reject(ARCHIVED_BY_HAND_WORDS)) }
     let targets = recipients(t,tid,None)?
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:quotes_json,declared:None,client:client,card:None,options:None,proposal:None,at:at}
-    let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets)?
+    let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets,mentioned_out=Some(mentioned_viewers))?
     // (its answer, said once: kept here, kept in the book, given)
     let said = base_codec::json_stringify(station_store::member_message_reply(n))
     match receipt { Some(r) => r.put(t, at, said)?; None => () }
@@ -85,6 +86,10 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       // (kept before anything is told: what the store keeps, the same answer at the same time)
       match receipt { Some(r) => r.kept(at, said); None => () }
       let (entry, answered) = member_message_written(events, thread, n, read_n, author, text, files, quotes_json, at, viewer_ws, said=said, sessions=targets)
+      let copies_opt = match owner { Some(o) => o.copies; None => None }
+      if mentioned_viewers.length() > 0 {
+        tell_mentioned_changes(events, copies_opt, thread, mentioned_viewers, n)
+      }
       match owner {
         Some(o) => cloud_notify_said_entries(Some(w), db, data, o, thread, [entry], at)
         None => ()

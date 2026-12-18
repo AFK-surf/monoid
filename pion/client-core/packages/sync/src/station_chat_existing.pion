@@ -259,7 +259,7 @@ fn ChatExistingRow::prev_fields(self : ChatExistingRow) -> Option[base_codec::Js
 
 /// What a put reads of the record it writes over beside its columns: the marks it inherits (`hidden`, `muted`,
 /// `kept`), its `creator` (`creator_and_time_unchanged`) and its `tags` (`chat_tags_match`).
-let PREV_FIELDS : Array[String] = ["hidden", "muted", "kept", "creator", "createdAt", "tags"]
+let PREV_FIELDS : Array[String] = ["hidden", "muted", "mentionedSeq", "readSeq", "kept", "creator", "createdAt", "tags"]
 
 /// `chat_row_held` of it, of its `chat.json` parsed once.
 fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {

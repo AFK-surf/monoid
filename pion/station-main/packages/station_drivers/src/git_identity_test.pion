@@ -20,6 +20,7 @@ test "git_identity: apply_git_identity_env sets GIT_CONFIG_* without touching GH
     email: "alice@example.com",
     git_name: Some("Alice Dev"),
     git_email: Some("alice@example.com"),
+    garden_config_path: None,
   }
   let base : Array[(String, String)] = [
     ("GH_TOKEN", "station-bot-token"),
@@ -65,6 +66,7 @@ test "git_identity: codex thread config and kiro launch inject commit identity o
     email: "alice@example.com",
     git_name: Some("Alice Dev"),
     git_email: Some("alice@example.com"),
+    garden_config_path: None,
   }
   let profile = Profile::default("p-codex", Some(RuntimeKind::Codex), "/data/homes/p-codex")
   let opts = OpenOptions::{

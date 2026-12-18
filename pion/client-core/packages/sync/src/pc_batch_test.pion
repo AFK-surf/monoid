@@ -131,7 +131,7 @@ test "pc batch: remove before reading a returning member and repair each account
     let previous = pcb_ok(store::pc_accounts_of_keys(db, OPS_WS, [key])).get(key)
     let start = s.ran.length()
     pcb_ok(core.pc_account_again(b, OPS_WS, roster, key, Map::new(), group, previous, Map::new()))
-    let writes = pcs_asked(s, start, s.ran.length(), "INSERT OR REPLACE INTO pc_account ")
+    let writes = pcs_asked(s, start, s.ran.length(), "INSERT INTO pc_account ")
     pcs_must(writes == (if change == "" { 0 } else { 1 }), "writes for " + change)
     pcb_ok(b.commit())
     pcs_must(pcs_kept(core) == kept, "restored " + change)
@@ -153,9 +153,9 @@ test "profile foreground: a failure inside an account insert rolls back its turn
   let start = s.ran.length()
   pcs_turns(rt)
   let end = s.ran.length()
-  let profiles = "INSERT OR REPLACE INTO pc_profile "
-  let members = "INSERT OR REPLACE INTO pc_account_member "
-  let accounts = "INSERT OR REPLACE INTO pc_account "
+  let profiles = "INSERT INTO pc_profile "
+  let members = "INSERT INTO pc_account_member "
+  let accounts = "INSERT INTO pc_account "
   pcs_must(pcs_asked(s, start, end, profiles) == 3 && pcs_asked(s, start, end, members) == 3, "129 profiles and members")
   let mut rollbacks = 0
   for i in start..<end {
