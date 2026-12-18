@@ -18344,6 +18344,12 @@ let subchats_foot_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap
 
 pub let finder_local_batch_ms : Double = 80.0
 
+// How long the late results' pill takes to come in and to go (in before it is taken, out quicker as it is), and how far
+// above its place it comes in from, in points (a short fall, never a fly-in): switcher.pion's finder_late_banner.
+pub let finder_late_come_ms : Double = 140.0
+pub let finder_late_leave_ms : Double = 80.0
+pub let finder_late_fall : Double = 6.0
+
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
   tab_counts: finder_tab_counts(),
