@@ -906,7 +906,7 @@ export class Updates {
     const npmEnv = missing ? await withShellCommand("npm", env) : env;
     const npm = missing ? await npmInstallSoon(npmEnv, await this.ownNodeSoon(), ["install", "-g", "@openai/codex@latest"], kindName("codex")) : null;
     const repairable = missing !== null && found !== null && !(npm instanceof Unable) && (await canSwitchCodexSoon(found, env));
-    const how = missing ? null : found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env, await this.ownNodeSoon());
+    const how = missing ? null : found ? await howToUpdateSoon(kind, found, env, this.data) : await howToInstallSoon(kind, this.env, await this.ownNodeSoon());
     return {
       ...empty(),
       ...removed,
@@ -1425,6 +1425,8 @@ export class Updates {
       failed = e instanceof NotFinished ? { key: "station.updates.timedOut" } : e instanceof Failed ? e.words : { text: (e as Error).message };
     }
     if (failed) log.warn("updates", "the runtime not updated", { runtime: kind, failed: say(failed, "en") });
+    // Refresh station-owned PATH entries so a newly created `<data>/node/global[/bin]` is visible ahead of `node-v*`.
+    if (failed === null) await putOwnNodesSoon(this.env, this.data);
     let read: Item;
     try {
       read = await this.readRuntime(kind);
