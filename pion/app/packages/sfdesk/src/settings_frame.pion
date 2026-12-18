@@ -185,19 +185,24 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         // (on the tape, keep the row clear of the panel's 42pt top-right corner; beside the page, the list's own row)
         let tape = list_at is sf::ListAt::Tape
         sf::style_node(b, fn() {
-          if tape {
+          if comma {
+            // (in Comma's look the chats' band's own room (side_node's), so 返回会话 stands where 新建对话 stood)
+            if tape { band_new_tape(at=band_at()) } else { band_new_pane(at=band_at()) }
+          } else if tape {
             band_new_tape(at=band_at()).then(settings_back_band())
           } else {
             sf::side_list().then(settings_back_band())
           }
         }, loc="src/sfdesk/settings_frame.pion@stillfail")
         if comma {
+          // (返回会话 a band's action and 搜索设置 a key beside it, the band's gap (nav_new's) and its control corner, as
+          // 新建对话 and 搜索 stand in the chats' band: side_node)
           b.row(.Is(true), loc="src/sfdesk/settings_frame.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
           b.box(fn(back) {
             back.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-            settings_back_node(src, back, tape, list_at)
+            settings_back_node(src, back, true, list_at)
           }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-          sfpages::settings_search_button_node(b)
+          sfpages::settings_search_button_node(b, radius=fn() { sf::comma_control_corner })
         } else if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {
@@ -314,7 +319,7 @@ fn settings_back_node(src : sfbase::Source, parent : view::View, band : Bool, at
   }
   let back = settings_return
   let body = fn(r : view::View) {
-    sf::icon_node(r, "arrow-left", settings_nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+    sf::icon_node(r, "arrow-left", settings_nav_icon, .By(band_icon_ink(r, fn() { false })), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     sf::nav_words_node(r, label, loc="src/sfdesk/settings_frame.pion@stillfail")
   }
   if band {

@@ -8957,8 +8957,9 @@ let keys_tray_h : Double = 100.0
 let keys_tray_icon : Double = 16.0
 
 // origin: screen_keys_tray_node.pion
+// (in Comma's look the composer's corner (radius-4xl), on its corner ladder, as the tray stands where the composer stood)
 fn keys_tray_box() -> ui::Style {
-  style_kept("keys_tray_box", fn() { ui::style(w=ui::Len::Full, max_w=.Fixed(720.0), h=.Fixed(keys_tray_h), pt=.S1, pb=.S2, radius=.Xl3) })
+  style_kept("keys_tray_box", fn() { ui::style(w=ui::Len::Full, max_w=.Fixed(720.0), h=.Fixed(keys_tray_h), pt=.S1, pb=.S2, radius=if sf::comma_look_now() { .Xl4 } else { .Xl3 }) })
 }
 
 // origin: screen_keys_tray_node.pion

@@ -1478,7 +1478,7 @@ test "what waits in the composer is concentric with its corner where it stands, 
     for platform in [2, 0] {
       let calls : Array[Made] = []
       let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-      // (Comma's look breaks the app's corner ladder elsewhere on this page, its choices' card and its composer's own 20:
+      // (Comma's look breaks the app's corner ladder elsewhere on this page, its choices' card and its composer's own 24:
       // what waits in the composer is held to its corner by where it is drawn, below)
       let t = fake_core(calls, made=made, platform=platform, over=fn(name, tp) { if comma { comma_prefs(name, tp) } else { tp } }, corners_held=!comma)
       let src = collections::opt_unwrap(made.v)
@@ -1488,7 +1488,7 @@ test "what waits in the composer is concentric with its corner where it stands, 
       t.draw()
       t.run_for(ui::move_most_ms)
       if !(sf::comma_look_now() == comma) { panic("assertion failed: Comma's look \{comma} not on as asked (platform \{platform})") }
-      // (the corner it stands in: Comma's composer's own 20, the app's the corner of its place; 8 in from it)
+      // (the corner it stands in: Comma's composer's own 24, the app's the corner of its place; 8 in from it)
       let want = if comma { paint::concentric(sf::comma_composer_corner, sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
         waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))

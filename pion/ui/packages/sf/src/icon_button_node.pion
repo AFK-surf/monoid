@@ -151,6 +151,8 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
       Some(f) => f
       Option::None => fn() { if !theme().dark && surface_dark() { media_dark_text } else { theme().p.text } }
     }
+    // (a plain key in Comma's look: no ink of its own, on no dark surface said)
+    let neutral_comma = comma && ink is None && dark_surface is None
     // (while it is `on`, the ink's lit tint at rest, as icon_button's: else none where it is `grounded=false`)
     v.ground(.By(fn() {
       if !grounded {
@@ -183,6 +185,17 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
                   alpha(base, (if dark { 0.16 } else { 0.11 }) * tint())
                 }
               }
+            }
+          } else if neutral_comma {
+            // (in Comma's look a plain key on a page's or a sidebar's ground takes the theme's hover and selected
+            // grounds, as the band's rows beside it do (band_row_node): one grey along the band, and in the dark
+            // standing off the ground by the floors (lit_grounds). Pressed, deeper, never past opaque)
+            if on() {
+              theme().p.selected
+            } else {
+              let hover = theme().p.hover
+              let base_a = (hover & 0xFFL).to_double()
+              alpha(hover, if base_a > 0.0 { dmin(255.0 / base_a, tint()) } else { 0.0 })
             }
           } else if on() {
             alpha(lit_ink(), 0.08)

@@ -441,7 +441,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           } else {
             sf::band_row_node(r, fn() { sfbase::app.nav.top() is .NewChat }, fn() { sf::t("web-main.sidebar.newChat") }, new_chat, list_at, fn(b) {
               // (its size the theme's as the row is made: a size is not followed, its ink is)
-              sf::icon_node(b, "compose", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+              sf::icon_node(b, "compose", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(band_icon_ink(b, fn() { sfbase::app.nav.top() is .NewChat })), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
               sf::nav_words_node(b, fn() { sf::t("web-main.sidebar.newChat") }, loc="src/sfdesk/side_node.pion@stillfail")
             }, loc="src/sfdesk/side_node.pion@stillfail")
           }
@@ -528,7 +528,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
             attention_set(false)
             if !(sf::layout(k.window_w()) is sf::Layout::Small) || sf::native_able() { switcher_summoned() } else { sfpages::search_pressed() }
-          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
@@ -591,7 +591,16 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::style_node(f, fn() { filter_box() }, loc="src/sfdesk/side_node.pion@stillfail")
           // (round as its ground is while it shows one, as an old view's is drawn: at rest nothing of it stands in the
           // panel's corner; in the closed bar's, its corner linked, below)
-          f.radius(.By(fn() { sf::menu_corner_for(fn() { if band_at().in_bar || hot() > 0.0 { 1.0e6 } else { 0.0 } }) }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          // In Comma's look the band's control corner beside 新建对话 and 搜索 in an open sidebar or a tape; the menu
+          // row's in the closed bar, concentric with its corner.
+          let comma = signals::untracked(sf::comma_look_now)
+          f.radius(.By(fn() {
+            if comma {
+              if band_at().in_bar { sf::comma_menu_row_corner } else { sf::comma_control_corner }
+            } else {
+              sf::menu_corner_for(fn() { if band_at().in_bar || hot() > 0.0 { 1.0e6 } else { 0.0 } })
+            }
+          }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           // (in the closed bar's corner, its ground's corner linked to that corner, concentric with it: filter_box_bar)
           ui::tree_corners_linked(f, fn() {
             if band_at().in_bar {
@@ -645,7 +654,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             attention_set(!wide.attention_open.untracked())
           }
         }, list_at, fn(r) {
-          sf::icon_node(r, "bell", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          sf::icon_node(r, "bell", sf::theme().chat_list.band_icon, .By(band_icon_ink(r, fn() { !sfbase::inbox_on(src) && wide.attention_open.get() })), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           sf::nav_words_node(r, fn() { sf::t("web-main.attention.entry") }, loc="src/sfdesk/side_node.pion@stillfail")
           r.box(fn(slot) {
             sf::style_node(slot, fn() { todo_slot() }, loc="src/sfdesk/side_node.pion@stillfail")
@@ -861,4 +870,15 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
     side_top_node(band, fn() { at().brand })
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A band row's icon's ink (新建对话's, 待处理's): muted; in Comma's look the words' while the hand is on its row `row` or
+/// it is `on`, as the band's icon keys beside it light theirs (icon_button_node).
+fn band_icon_ink(row : view::View, on : () -> Bool) -> () -> Int64 {
+  if signals::untracked(sf::comma_look_now) {
+    fn() { if sf::lit_in_node(row) || on() { sf::theme().p.text } else { sf::theme().p.muted } }
+  } else {
+    fn() { sf::theme().p.muted }
+  }
 }
