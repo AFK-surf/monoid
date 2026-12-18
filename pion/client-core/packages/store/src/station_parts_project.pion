@@ -735,13 +735,13 @@ pub fn upsert_overview_with_parts(
 /// station's where it is `None`.
 fn station_part_cols_written(db : sql::Sql, station : String, cold : Bool, cols : Array[String], changed : Option[Array[String]], before_gen : Int64) -> Unit {
   let cur_gen = parts_gen(db, cold)
-  match gen_guard_step(db, part_col_gen_cache(cold), before_gen, cur_gen) {
+  match keyed_gen_step(db, part_col_gen_cache(cold), before_gen, cur_gen) {
     Some(map) => { for col in cols { row_cache_bounded_set(map, part_col_gen_key(station, col), (Some(cur_gen), "")) } }
     None => ()
   }
   if !cold { return }
   // (its profiles written whole: the station's part is what this core made of its overview again)
-  match gen_guard_step(db, PART_PROFILES_CLEAN, before_gen, cur_gen) {
+  match keyed_gen_step(db, PART_PROFILES_CLEAN, before_gen, cur_gen) {
     Some(map) => if cols.contains("profiles") { row_cache_bounded_set(map, station, (Some(1L), "")) }
     None =>
     if cols.contains("profiles") && cur_gen == before_gen + 1L && !db.is_read_only() {
@@ -751,7 +751,7 @@ fn station_part_cols_written(db : sql::Sql, station : String, cold : Bool, cols 
       db.row_caches.set(PART_PROFILES_CLEAN, (cur_gen, map))
     }
   }
-  match (gen_guard_step(db, PART_PROFILE_GEN, before_gen, cur_gen), changed) {
+  match (keyed_gen_step(db, PART_PROFILE_GEN, before_gen, cur_gen), changed) {
     (Some(map), Some(ids)) => { for id in ids { row_cache_bounded_set(map, part_profile_gen_prefix(station) + id, (Some(cur_gen), "")) } }
     (Some(map), None) => {
       let prefix = part_profile_gen_prefix(station)
