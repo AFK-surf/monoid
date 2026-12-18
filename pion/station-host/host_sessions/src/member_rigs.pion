@@ -189,6 +189,15 @@ pub fn rig_heard_load(described : base_codec::Json) -> Option[base_codec::Json] 
   }
 }
 
+/// What a rig last said of its own station software (`software` beside `rig.describe`, `rig.hello`, `rig.changed`):
+/// kept even when the rig is currently offline so members can still read its cached version.
+pub fn rig_heard_software(described : base_codec::Json) -> Option[base_codec::Json] {
+  match base_codec::json_get(described, "software") {
+    Some(Obj(fs)) => Some(base_codec::json_obj(fs))
+    _ => None
+  }
+}
+
 pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
   match plane {
     Some(p) => {
@@ -249,9 +258,11 @@ pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : h
             if reached_v is Bool(true) {
               match rig_heard_load(dj_raw) { Some(l) => fs.push(("load", l)); None => () }
             }
+            match rig_heard_software(dj_raw) { Some(sw) => fs.push(("software", sw)); None => () }
             let dj = match base_codec::json_get(dj_raw, "rig") { Some(Obj(rfs)) => base_codec::json_obj(rfs); _ => dj_raw }
             match base_codec::json_get(dj, "open") { Some(Bool(b)) => fs.push(("open", base_codec::json_bool(b))); _ => () }
             match base_codec::json_get(dj, "settings") { Some(sv) => fs.push(("settings", sv)); None => () }
+            match base_codec::json_get(dj, "softwareSeq") { Some(sv) => fs.push(("softwareSeq", sv)); None => () }
             match base_codec::json_get(dj, "person") { Some(pv) => fs.push(("person", pv)); None => () }
             match base_codec::json_get(dj, "grants") {
               Some(gv) => fs.push(("grants", enrich_rig_grants_with_names(roster_j, gv)))
@@ -503,7 +514,7 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
         }
       }
     }
-    ("POST", 3) if parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" => {
+    ("POST", 3) if parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" || parts[2] == "software" => {
       if self.ask.body.to_bytes().length() > RIG_SIGNED_MAX {
         said(413, "too large")
       } else {
@@ -549,7 +560,15 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
                         ]
                         match prop(op, "chain") { Null => (); c => rpc_fields.push(("chain", c)) }
                         match p.ask_rig(Some(ws), rig_id, base_codec::json_obj(rpc_fields)) {
-                          Ok(ans) => reply(200, if ans.result != "" { ans.result } else { "{\"ok\":true}" })
+                          Ok(ans) => {
+                            if action == "software" {
+                              match p.ask_rig(Some(ws), rig_id, base_codec::json_obj([("method", base_codec::json_str("rig.describe")), ("workspace", base_codec::json_str(ws))])) {
+                                Ok(desc_ans) => svc.on_rig_heard(ws, rig_id, desc_ans.result)
+                                Err(_) => ()
+                              }
+                            }
+                            reply(200, if ans.result != "" { ans.result } else { "{\"ok\":true}" })
+                          }
                           Err(e) => rig_said(504, e)
                         }
                       }

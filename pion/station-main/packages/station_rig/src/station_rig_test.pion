@@ -1185,6 +1185,7 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
+      on_software: default_on_software,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -1311,6 +1312,7 @@ test "P2-4, P2-5, P2-6, P2-7: UTF-16 truncation, Unicode whitespace, rig.log sin
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
+      on_software: default_on_software,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -1781,6 +1783,7 @@ test "r3_p1_4_release_write_failure_returns_io_error_and_retries_without_resurre
       on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
       on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("disabled") },
+      on_software: default_on_software,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("disabled") },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },

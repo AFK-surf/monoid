@@ -552,7 +552,7 @@ spawn	host_main/src/rig.pion	run_rig_duplex_dispatcher	handle_peer_rig_duplex_op
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_mesh_actor,Err	resident	1
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_presence,host_native::cloud_files	resident	1
 spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_host_load	resident	1
-spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_rig_remoting,Err	resident	1
+spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_rig_remoting,Some	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_oom_notice,Some	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_pressure,Some	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_stop_job,Some	resident	1
@@ -560,6 +560,7 @@ spawn	host_main/src/rig.pion	serve_rig	rig_status_roster.wait,rig_status_events.
 spawn	host_main/src/rig.pion	serve_rig	run,host_sessions::ask_job_upkeep	resident	1
 spawn	host_main/src/rig.pion	serve_rig	run_rig_cloud_sync_watcher	resident	1
 spawn	host_main/src/rig.pion	serve_rig	run_rig_duplex_dispatcher	resident	1
+spawn	host_main/src/rig.pion	serve_rig	run_rig_software_watcher	resident	1
 spawn	host_main/src/rig.pion	serve_rig	station_status,host_http::Routes::new	resident	1
 spawn	host_main/src/rig.pion	spawn_rig_host_bridge	ch.recv,Some	resident	1
 spawn	host_main/src/rig.pion	spawn_rig_host_bridge	plane.rig_add_recovery_payload,Ok	short	1
@@ -710,6 +711,7 @@ spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	dev_ev.wait,Some	resi
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	fence_probe.resolve,requests.send	startup	1
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	inbox.recv,Some	resident	1
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	roster.wait,changed.store	resident	1
+spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	software_reqs.recv,Some	resident	1
 spawn	host_sessions/src/rig_remoting.pion	spawn_rig_spool_checker_worker	ch.recv,Some	resident	1
 spawn	host_sessions/src/routes.pion	register	conn.serve,serve_local_events_fd	resource	1
 spawn	host_sessions/src/runner.pion	run_child_typed	host_runtime::Reactor::open,Err	resource	1
