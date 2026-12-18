@@ -16,17 +16,27 @@ VOLNAME="${3:-$(basename "$APP_PATH" .app)}"
 [ -d "$APP_PATH" ] || { echo "mac-dmg.sh: app bundle not found: $APP_PATH" >&2; exit 1; }
 APP_BASENAME="$(basename "$APP_PATH")"
 
+# hdiutil tried again over SF_MAC_DMG_RETRY_SLEEPS' waits (seconds, one try after each: 2 4 6 8 10, six tries over 30 s,
+# as long as diskimagesiod on a macos-26 runner was seen to take to let an image go). A convert tried again first
+# detaches rw.dmg, should one EAGAIN have left it attached; the last failure says what hdiutil has attached.
+RETRY_SLEEPS="${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10}"
 retry_hdiutil() {
-  local attempt
-  for attempt in 1 2 3; do
+  local attempt=1 tries wait
+  # shellcheck disable=SC2086 # (one word a wait)
+  tries=$(( $(printf '%s\n' $RETRY_SLEEPS | grep -c .) + 1 ))
+  # shellcheck disable=SC2086
+  for wait in $RETRY_SLEEPS ""; do
     if hdiutil "$@"; then
       return 0
     fi
-    if [ "$attempt" -lt 3 ]; then
-      echo "mac-dmg.sh: hdiutil $1 failed (attempt $attempt/3); retrying in 2s" >&2
-      sleep 2
-    fi
+    [ -n "$wait" ] || break
+    echo "mac-dmg.sh: hdiutil $1 failed (attempt $attempt/$tries); retrying in ${wait}s" >&2
+    [ "$1" != convert ] || detach_image || true
+    sleep "$wait"
+    attempt=$((attempt + 1))
   done
+  echo "mac-dmg.sh: hdiutil $1 failed $tries times; hdiutil info:" >&2
+  hdiutil info >&2 || true
   return 1
 }
 
@@ -43,13 +53,20 @@ HDIUTIL_LOCK="${SF_MAC_DMG_LOCK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sf-mac-dmg-hdiu
 HDIUTIL_LOCK_WAIT_S="${SF_MAC_DMG_LOCK_WAIT_S:-90}"
 LOCKED=""
 lock_hdiutil() {
-  exec 9>>"$HDIUTIL_LOCK"
+  # (read and write: the holder writes itself into the lock file the moment it has it, through fd 9, so one waiting
+  # names it rather than finding the file still empty)
+  exec 9<>"$HDIUTIL_LOCK"
   if python3 -c '
-import fcntl, signal, sys
-wait, path = max(1, int(sys.argv[1])), sys.argv[2]
+import fcntl, os, signal, sys
+wait, path, volname = max(1, int(sys.argv[1])), sys.argv[2], sys.argv[3]
+def mine():
+    os.ftruncate(9, 0)
+    os.lseek(9, 0, os.SEEK_SET)
+    os.write(9, f"{os.getppid()} {volname}\n".encode())
+    sys.exit(0)
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    sys.exit(0)
+    mine()
 except BlockingIOError:
     pass
 try:
@@ -62,9 +79,10 @@ def late(*_):
 signal.signal(signal.SIGALRM, late)
 signal.alarm(wait)
 fcntl.flock(9, fcntl.LOCK_EX)
-' "$HDIUTIL_LOCK_WAIT_S" "$HDIUTIL_LOCK"; then
+signal.alarm(0)
+mine()
+' "$HDIUTIL_LOCK_WAIT_S" "$HDIUTIL_LOCK" "$VOLNAME"; then
     LOCKED=1
-    printf '%s %s\n' "$$" "$VOLNAME" > "$HDIUTIL_LOCK"
   else
     echo "mac-dmg.sh: $HDIUTIL_LOCK still held after ${HDIUTIL_LOCK_WAIT_S} s; going on without it" >&2
     exec 9>&-
@@ -143,6 +161,9 @@ cp "$BG_CACHE" "$STAGE/.background/background.tiff"
 # 2. Stage signed .app bundle, /Applications symlink, and volume icon.
 ditto "$APP_PATH" "$STAGE/$APP_BASENAME"
 ln -s /Applications "$STAGE/Applications"
+# (Spotlight never indexes the volume, read-write or read-only: mds scanning it as it is attached held diskimagesiod
+# past the detach, and convert answered EAGAIN)
+: > "$STAGE/.metadata_never_index"
 if [ -f "$APP_PATH/Contents/Resources/AppIcon.icns" ]; then
   cp "$APP_PATH/Contents/Resources/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
 fi
@@ -178,6 +199,7 @@ MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$1 ~ /^\/dev\/disk/ && 
 }
 
 chflags hidden "$MOUNT_POINT/.background" 2>/dev/null || true
+chflags hidden "$MOUNT_POINT/.metadata_never_index" 2>/dev/null || true
 if [ -f "$MOUNT_POINT/.VolumeIcon.icns" ]; then
   chflags hidden "$MOUNT_POINT/.VolumeIcon.icns" 2>/dev/null || true
   # Set kHasCustomIcon (0x0400) in the volume root's 32-byte FinderInfo xattr (bytes 8..9).

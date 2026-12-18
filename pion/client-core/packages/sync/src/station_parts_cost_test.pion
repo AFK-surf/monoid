@@ -61,7 +61,9 @@ fn parts_cost(native : Bool) -> Array[Int64] {
     let (after, _) = store::station_part_revisions(sql::Burst::new(core.db), OR_ST)
     let changed = store::station_parts_changed(before, after)
     cw_say("parts-cost native=" + native.to_string() + " " + step + " sql=" + calls.to_string() + " vm=" + steps.to_string() + " station=" + upsert.to_string() + " hot=" + hot.to_string() + " cold=" + cold.to_string() + " changed=" + changed.join(","))
-    ch_must(upsert > 0L && before.keys().length() == 12 && after.keys().length() == 12, step + " wrote overview")
+    // (profiles moved in their places over a row the native writer proved: its slots alone, no `station` statement)
+    let skipped = native && step == "profiles"
+    ch_must((if skipped { upsert == 0L } else { upsert > 0L }) && before.keys().length() == 12 && after.keys().length() == 12, step + " wrote overview")
     let expected = match step {
       "name" => "brief"
       "profiles" => "profiles,profiled"

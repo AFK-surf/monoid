@@ -1307,16 +1307,28 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
         }
         let apply_reply = fn(cap_gen : Int64, j : base_codec::Json) -> Unit {
-          if is_delta_reply[0] && !self.events.marks_pending &&
-          delta_changed_box[0].length() + delta_gone_box[0].length() > SHARED_DELTA_SLICE_ROWS {
+          // (a large delta, or a whole list of shared rows alone, told a slice at a time)
+          let sliced = if is_delta_reply[0] {
+            if delta_changed_box[0].length() + delta_gone_box[0].length() > SHARED_DELTA_SLICE_ROWS {
+              Some((delta_changed_box[0], delta_gone_box[0], None))
+            } else {
+              None
+            }
+          } else {
+            match shared_listing_rows(j) {
+              Some(xs) => Some((xs, [], Some(SharedListing::new())))
+              None => None
+            }
+          }
+          if !self.events.marks_pending && sliced is Some((rows, gone, listing)) {
             if let Some(viewer) = self.events.shared_viewer {
               self.start_shared_slice(SharedDeltaSlice::{
-                rows: delta_changed_box[0], gone: delta_gone_box[0], viewer, key, cap_gen,
+                rows, gone, viewer, key, cap_gen,
                 epoch: enqueue_epoch, cred: enqueue_cred_epoch, link: start_link_uid_box[0],
                 admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0],
                 read_gen: read_gen[0], dirty: start_shared_dirty_box[0], tag: shared_tag_box[0],
                 archive: archive_epoch[0], losses: self.events.db.soon_rollback_count(),
-                touched: Map::new(), affected: [], count: 0, events: [], queued: Map::new(), done: on_attempt_done,
+                touched: Map::new(), affected: [], count: 0, events: [], queued: Map::new(), listing, done: on_attempt_done,
               })
               return
             }

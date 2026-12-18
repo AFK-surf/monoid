@@ -753,9 +753,10 @@ fn JobsCtx::start_id_k(
         k(effect::Exit::Failed(fail_asked("a sandbox's task is neither a service nor queued here")))
         return
       }
+      // (its schedules counted, paused ones too: host_sessions `chat_jobs_full`, as a schedule's start counts them)
       self.jstore_k(
-        "runningJobsAtLeast",
-        [sessions_core::jstr(session), sessions_core::jnum(MAX_RUNNING.to_double())],
+        "jobsHeldFull",
+        [sessions_core::jstr(session)],
         fn(ex : effect::Exit[base_codec::Json]) -> Unit {
           match ex {
             effect::Exit::Succeeded(at_least) => {
@@ -2593,8 +2594,10 @@ fn JobsCtx::relaunched_k(
             while idx1 < jobs.length() {
               let job = jobs[idx1]
               idx1 = idx1 + 1
+              // (a job on its own schedule has no process between its runs: the station's timer, not a restart, runs it)
               if !opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "running") ||
-              is_true(sessions_core::jget(job, "queued"))
+              is_true(sessions_core::jget(job, "queued")) ||
+              opt_str_is(sessions_core::str_of(sessions_core::jget(job, "kind")), "schedule")
               {
                 continue
               }

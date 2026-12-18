@@ -334,17 +334,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     Some(("prefs", _)) if call_ok && !reread_tried && !prefs_moves_view_after_drain(req) => Some([])
     _ => None
   }
-  // (`client.focus`: what it set going, a shown station's resources watch, a history's sweep, the Hub's samples, is no
-  // work of the message's own, left to the wake after it as `client.wake`'s is, `drain_wake_call`; its answer, frame
-  // and own refreshes said now)
+  // (`client.focus`: what it set going, a shown station's resources watch, a history's sweep, the Hub's samples, the
+  // stations it dials below and what its frame readies, is no work of the message's own, left to the wake after it as
+  // `client.wake`'s is, `drain_frame_alone`; its answer, frame and own refreshes said now)
   match req {
-    protocol::CoreRequest::Call(_, "client.focus", _, _) => {
-      let steps = sess.telemetry.steps
-      let own = steps.own_mark
-      steps.own_mark = sess.sh.rt.ready_mark()
-      let _ = drain_and_emit(sess, whole=whole)
-      steps.own_mark = own
-    }
+    protocol::CoreRequest::Call(_, "client.focus", _, _) => drain_frame_alone(sess, whole=whole)
     protocol::CoreRequest::Call(_, "inbox.keep", _, _) => {
       // The reply and marks belong to the call. The next wake carries the record to stations.
       let steps = sess.telemetry.steps
@@ -380,13 +374,14 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       }
     } else if call_name == "client.focus" {
       if sess.core.focus_workspaces() != prev_focus_ws && !sess.core.other_workspaces_on() {
-        let _ = reconcile_station_autodial(sess)
+        let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
       }
       flush_unseen_runtime_topics(sess)
-      // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
-      autodial_focus_moved(sess)
+      // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`; what their links set
+      // going, as what the one above dialed, left to the wake after the message)
+      autodial_focus_moved(sess, frame_alone=true)
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
       let shown = sess.core.attend_shown()
       // (hidden, the app may be stopped at any time: what is written commits now, not at its deadline)

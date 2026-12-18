@@ -143,6 +143,8 @@ struct Harness {
   fail_delete : Array[String]
   // (shell fetch call IDs explicitly cancelled via `fetch.cancel`, e.g., losing hedges)
   cancelled_fetches : Map[Int64, Bool]
+  // (run as each `sql.turn` is asked: what a held turn's own telling does)
+  turn_asked : Array[() -> Unit]
 }
 
 /// The `account_doc` rows of the database a statement goes to.
@@ -239,6 +241,9 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.opens.push(name)
     self.db_log.push("open:" + name)
     return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
+  }
+  if op == "sql.turn" {
+    for f in self.turn_asked { f() }
   }
   // (what a held turn asks of the shell, no statement: answered as a shell that ran none)
   if op == "sql.total" {
@@ -685,7 +690,7 @@ fn Harness::new(
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], fail_until_deleted: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), own_workspaces: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [], cancelled_fetches: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], fail_until_deleted: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), own_workspaces: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [], cancelled_fetches: Map::new(), turn_asked: [] }
   holder.push(h)
   h
 }

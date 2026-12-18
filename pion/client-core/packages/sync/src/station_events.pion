@@ -291,8 +291,9 @@ pub fn sql_is_thread_put(stmt : String) -> Bool {
   stmt == sql_thread_upsert() || stmt.starts_with(sql_thread_put([]))
 }
 
+/// A session's row put whole (`sql_session_put` of every column).
 pub fn sql_session_upsert() -> String {
-  "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+  sql_session_put(SESSION_SET)
 }
 
 /// A job's row put anew (a new `rowid`, the latest kept: `jobs.ts` `#putJobRow`) only where the row held differs in
@@ -721,19 +722,17 @@ pub struct StationEvents {
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
   mut active_cancel : Option[() -> Unit]
-  // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
+  // Subscription options for /events. Only legacy rate streams need all sessions.
   mut wants_host : Bool
-  // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
-  // `open`); none: every session's (`spare` null, while a station's rates are shown)
+  mut wants_rates : Bool
+  mut legacy_rates : Bool
   mut wants_open : Option[Array[String]]
   handoff : StreamHandoff
   mut live_rates_supported : Bool
   // whether its stream says it reads usage by day: none till a stream of this run opened
   mut usage_days_supported : Option[Bool]
   live_rates : Map[String, Double]
-  // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
   mut wants_logins : Array[String]
-  // the jobs' logs the stream asks for (`job=…&lines=…`: `#wanted`'s `logs`)
   mut wants_logs : Array[(String, Int)]
   // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
   // again and says no new link state
@@ -771,6 +770,7 @@ pub struct StationEvents {
   // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
   mut on_jobs_listed : () -> Unit
   // a job's event put in its session's detail (`sync.ts` `onJob`'s `patchDetail`): that session's
+  mut on_job_removed : (String) -> Unit
   mut on_job_detail : (String) -> Unit
   // an event of what its searches find told (`sync.ts` `SEARCHED`: a session, a thread, a job, each or its removal):
   // the searches of it shown asked again (`#searchStale`)
@@ -787,9 +787,7 @@ pub struct StationEvents {
   mut last_connects_overview : Option[base_codec::Json]
   /// Its `station_fit` readable as last written here: the handle, its overview row's and its fit row's generations then.
   mut last_fit_readable : Option[(Int, Int64, Int64, Bool)]
-  /// Its `profile_row` key as last read (`profile_key_before`) and the generations it stands by; its overview tag let go
-  /// of here (the handle, `sync_tag`'s generation then).
-  mut last_profile_key : Option[(Int, Int64, Int64, Int64, String)]
+  /// The handle and sync_tag generation when this station dropped its overview tag.
   mut overview_tag_gone : Option[(Int, Int64)]
   /// This station's part revisions as last read or written here (`read_part_revisions`): the handle, its overview
   /// row's generation, its row generation in each projection (`store::station_part_row_gen_sync`), then what they said.
@@ -911,7 +909,7 @@ pub fn StationEvents::new(
     active_stream_fiber: None,
     active_cancel: None,
     wants_host: false,
-    wants_open: Some([]),
+    wants_rates: false, legacy_rates: false, wants_open: Some([]),
     handoff: StreamHandoff::new(),
     live_rates_supported: false,
     usage_days_supported: None,
@@ -937,6 +935,7 @@ pub fn StationEvents::new(
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),
     on_jobs_listed: fn() -> Unit { () },
+    on_job_removed: fn(_) {},
     on_job_detail: fn(_key : String) -> Unit { () },
     on_searched: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
@@ -949,7 +948,6 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
-    last_profile_key: None,
     overview_tag_gone: None,
     last_part_revs: None,
     burst_overview_delta: None,
@@ -974,7 +972,6 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.last_row_overview = None
   self.last_connects_overview = None
   self.last_fit_readable = None
-  self.last_profile_key = None
   self.overview_tag_gone = None
   self.rd.kept_json = None
   self.last_part_revs = None
@@ -1032,7 +1029,7 @@ pub fn StationEvents::set_on_rows_changed(self : StationEvents, cb : (String, Ar
 /// The events of what a station holds in memory alone, taken by `on_memory_event` (`station/sync.ts` `#event`).
 fn is_memory_event(name : String) -> Bool {
   name == "drive-transfers" || name == "screens" || name == "terminals" || name == "presets" || name == "stars" || name == "presetProjects" ||
-  name == "progress" || name == "inboxState" || name == "sidebarOrder" || name == "boardDrafts" || name == "wsRecords" || name == "move" ||
+  name == "progress" || name == "inboxState" || name == "sidebarOrder" || name == "folders" || name == "boardDrafts" || name == "wsRecords" || name == "move" ||
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
   name == "person" ||
@@ -1099,7 +1096,7 @@ fn StationEvents::apply_committed_job_op(self : StationEvents, op : StagedJobOp)
       self.sync_authoritative_job_live(jid, open, Some(payload))
     }
     StagedJobOp::Remove(jid) => {
-      self.jobs.remove(jid)
+      self.forget_job(jid)
       self.sync_authoritative_job_live(jid, false, None)
     }
   }
@@ -1280,6 +1277,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.job_shown = fn(_st : String, _id : String) -> Bool { false }
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
+  self.on_job_removed = fn(_) {}
   self.on_job_detail = fn(_key : String) -> Unit { () }
   self.on_searched = fn() -> Unit { () }
   self.on_state_changed = fn(_s : ConnectionState) -> Unit { () }
@@ -1415,44 +1413,11 @@ pub fn StationEvents::running_session_count(self : StationEvents) -> Int {
   n
 }
 
-pub fn StationEvents::job_status(self : StationEvents, id : String) -> Option[JobStatus] {
-  self.jobs.get(id)
-}
-
-pub fn StationEvents::open_jobs(self : StationEvents) -> Array[JobStatus] {
-  let out : Array[JobStatus] = []
-  for i in 0..<self.job_order.length() {
-    match self.jobs.get(self.job_order[i]) {
-      Some(j) => if j.open { out.push(j) }
-      None => ()
-    }
-  }
-  out
-}
-
-pub fn StationEvents::open_job_count(self : StationEvents) -> Int {
-  let mut n = 0
-  for i in 0..<self.job_order.length() {
-    match self.jobs.get(self.job_order[i]) {
-      Some(j) => if j.open { n += 1 }
-      None => ()
-    }
-  }
-  n
-}
-
 fn StationEvents::track_session(self : StationEvents, s : SessionStatus) -> Unit {
   if self.sessions.get(s.key).is_none() {
     self.session_order.push(s.key)
   }
   self.sessions.set(s.key, s)
-}
-
-fn StationEvents::track_job(self : StationEvents, j : JobStatus) -> Unit {
-  if self.jobs.get(j.id).is_none() {
-    self.job_order.push(j.id)
-  }
-  self.jobs.set(j.id, j)
 }
 
 pub fn StationEvents::set_hooks(

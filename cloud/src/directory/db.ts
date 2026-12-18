@@ -353,7 +353,7 @@ export interface DirectoryHost {
   orgEnrolled(org: string, station: string, name: string, by: string, workspace: string): void;
   /** An account signed in with an email invited to orgs (directory/orgs.ts `joinOrgInvited`). */
   joinOrgInvited(sub: string, email: string): void;
-  /** An org's access rule ends at `at` (seconds): the Directory's alarm set no later (directory/orgs.ts `sweepExpiredAccess`). */
+  /** An org's binding ends at `at` (seconds): the Directory's alarm set no later (directory/orgs.ts `sweepExpiredBindings`). */
   orgExpiry(at: number): Promise<void>;
   /** What a member's credential for an org's workspace says (directory/orgs.ts `credentialLimit`); throws where none is given. */
   orgCredentialLimit(sub: string, workspace: string): { role: Role; expiresAt?: number } | undefined;

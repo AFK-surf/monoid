@@ -169,6 +169,31 @@ fn chat_nodes_calling(w : Double, h : Double, platform : Int, calls : Array[(Str
     sfbase::Topic::{ ..got, version: got.version + more, value: Some(codec::Json::Object(out)) }
   }, call: fn(name, params, done) {
     calls.push((name, params))
+    // (⌘F looking in the chat as `long` has its long messages said: the words in those, the made-up core's elsewhere)
+    let paras = long.untracked()
+    if name == "chat.find" && paras.length() > 0 {
+      let query = settings::text(Some(params), "query")
+      (base.call)(name, params, fn(res) {
+        guard res is Ok(.Object(o)) else { return done(res) }
+        let hits : Array[codec::Json] = []
+        for h in settings::items(Some(codec::Json::Object(o)), "hits") {
+          let seq = settings::number(Some(h), "seq")
+          if !collections::arr_iter(paras).any(fn(p) { p.0 == seq }) {
+            hits.push(h)
+          }
+        }
+        for p in paras {
+          let count = collections::arr_filter(p.1, fn(x) { x.contains(query) }).length()
+          if count > 0 {
+            hits.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(p.0, Option::None)), ("count", codec::Json::Number(count.to_double(), Option::None))])))
+          }
+        }
+        let out = o.copy()
+        out.set("hits", codec::Json::Array(hits))
+        done(Ok(codec::Json::Object(out)))
+      })
+      return
+    }
     // (the chat's picture asked, kept unanswered: what the test asks is that it is asked, and a picture drawn would
     // hand the host its bytes)
     if name != "chat.publishPreview" {

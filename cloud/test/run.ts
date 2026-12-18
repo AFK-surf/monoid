@@ -10,37 +10,25 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
-// Files taking at least 15 s with six at a time on four Linux x64 vCPUs (2026-12-17, 87 files).
+// Files taking at least 15 s with six at a time on four Linux x64 vCPUs (2026-12-17, 89 files).
 // Start them first so a late start does not leave the other workers idle.
 const SLOW_FIRST = [
-  "test/install-move.test.ts",
   "test/org-oracle.test.ts",
+  "test/install-move.test.ts",
+  "test/admin-scale.test.ts",
+  "test/admin-scale-last-seen.test.ts",
+  "test/org-rbac.test.ts",
   "test/feedback.test.ts",
   "test/install-rollback.test.ts",
-  "test/workspaces.test.ts",
-  "test/push.test.ts",
   "test/lifecycle.test.ts",
-  "test/lock-coordination.test.ts",
-  "test/admin-scale.test.ts",
-  "test/telemetry.test.ts",
-  "test/relay-rollup.test.ts",
-  "test/memberships.test.ts",
-  "test/admin-scale-last-seen.test.ts",
-  "test/admin.test.ts",
+  "test/workspaces.test.ts",
   "test/sockets.test.ts",
   "test/revoked-events.test.ts",
-  "test/events.test.ts",
+  "test/telemetry.test.ts",
   "test/org-security.test.ts",
-  "test/rigs.test.ts",
-  "test/install.test.ts",
-  "test/afk-login.test.ts",
-  "test/added-mail.test.ts",
-  "test/relay.test.ts",
-  "test/admin-hardening.test.ts",
-  "test/hub-load.test.ts",
-  "test/provision-keys.test.ts",
-  "test/email-login.test.ts",
-  "test/key-revocation.test.ts",
+  "test/events.test.ts",
+  "test/memberships.test.ts",
+  "test/admin-scale-cursors.test.ts",
 ];
 
 const args = process.argv.slice(2);
@@ -77,6 +65,8 @@ try {
   mkdirSync(bundles);
   mkdirSync(temporary);
   await writeBundles(bundles);
+  process.env.NODE_COMPILE_CACHE ??= join(dir, "compile-cache");
+  process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
   if (flags.length === 0) {
     // Node's --test CLI sorts positional files alphabetically; run() preserves our longest-first order.
     process.env[BUNDLES_ENV] = bundles;

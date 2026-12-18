@@ -49,7 +49,7 @@ fn lenders_read(core : ClientCore, s : sqlite_shell::SqliteShell, step : String,
   }
   let end = s.ran.length()
   let fits = pcs_asked(s, start, end, "SELECT readable FROM station_fit ")
-  let parts = pcs_asked(s, start, end, "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles ")
+  let parts = pcs_asked(s, start, end, "SELECT profiled IS NOT NULL, profiled")
   cw_say("lenders " + step + " stations=" + misses.to_string() + " fit=" + fits.to_string() + " profiled=" + parts.to_string() + " total=" + (end - start).to_string())
   ch_must(misses == expected && fits == fit_want && parts == expected && end - start == expected + fit_want,
     step + " point reads only: stations=" + misses.to_string() + " fit=" + fits.to_string() + " profiled=" + parts.to_string() + " total=" + (end - start).to_string())

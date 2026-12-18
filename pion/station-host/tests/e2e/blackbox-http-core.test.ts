@@ -167,7 +167,7 @@ test("blackbox HTTP: marks (read, title, keep, hidden, muted, dismissed, closed-
       db.close();
     }
     assert.equal((await s.ask(s.member, "POST", "/sessions/nope/title", {})).status, 404);
-    assert.deepEqual((await s.ask(s.member, "PUT", `/sessions/${encKey}/pin`)).json, { session: key, pinned: true });
+    assert.deepEqual((await s.ask(s.member, "PUT", `/sessions/${encKey}/pin`)).json, { session: key, pinned: true, folder: null });
     assert.deepEqual((await s.ask(s.member, "DELETE", `/sessions/${encKey}/pin`)).json, { session: key, pinned: false });
     assert.equal((await s.ask(s.member, "PUT", `/sessions/${encKey}/widget-state`, { state: {} })).status, 400);
     assert.equal((await s.ask(s.member, "PUT", `/sessions/${encKey}/widget-state`, { path: "w.html", state: { modelContent: { a: 1 } } })).status, 200);

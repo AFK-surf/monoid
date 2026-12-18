@@ -523,6 +523,45 @@ fn post_connect_route_notice_told(
   Ok(())
 }
 
+/// Whether a station's `describe` payload indicates it can run `runtime` in the queried workspace
+/// (`workspace.ts` `stationSupportsRuntime`). Checks `runtimes`, then `scheduling.accountSummary`,
+/// and fails open (`true`) for older stations advertising neither.
+fn station_supports_runtime(described : base_codec::Json, runtime : String) -> Bool {
+  if runtime == "" { return true }
+  match base_codec::json_get(described, "runtimes") {
+    Some(Arr(rts)) => {
+      for r in rts {
+        match r { Str(s) if s == runtime => return true; _ => () }
+      }
+      return false
+    }
+    _ => ()
+  }
+  match base_codec::json_get(prop(described, "scheduling"), "accountSummary") {
+    Some(Arr(buckets)) => {
+      for b in buckets {
+        if field(b, "runtime") == runtime { return true }
+        match base_codec::json_get(b, "runtimes") {
+          Some(Arr(rts)) => {
+            for r in rts {
+              match r { Str(s) if s == runtime => return true; _ => () }
+            }
+          }
+          _ => ()
+        }
+      }
+      return false
+    }
+    _ => true
+  }
+}
+
+struct ProbeResult {
+  candidates : Array[StationCandidate]
+  lacked_runtime : Bool
+  here_lacked_runtime : Bool
+}
+
 /// Concurrently probes all remote stations in `pool` using `"describe"` within a single 1.5 s deadline
 /// (`workspace.ts:104, 1131-1150`), reading `plane.host_load()` locally for `here`.
 fn probe_stations_concurrent(
@@ -535,19 +574,27 @@ fn probe_stations_concurrent(
   connect_id : String,
   pool : Array[String],
   auto_mode : Bool,
-) -> Array[StationCandidate] {
+  target_runtime : String = "",
+) -> ProbeResult {
   let described_by_idx = describe_stations_concurrent(w, plane, stop, data, ws, here, pool)
   let probed : Array[StationCandidate] = []
+  let mut lacked_runtime = false
+  let mut here_lacked_runtime = false
   for idx in 0..<pool.length() {
     match described_by_idx.get(idx) {
       Some(desc) => match parse_station_load_candidate(pool[idx], idx, desc, auto_mode) {
-        Some(c) => probed.push(StationCandidate::{ ..c, inflight: inflight_get(connect_id, pool[idx]) })
+        Some(c) => if station_supports_runtime(desc, target_runtime) {
+          probed.push(StationCandidate::{ ..c, inflight: inflight_get(connect_id, pool[idx]) })
+        } else {
+          lacked_runtime = true
+          if pool[idx] == here { here_lacked_runtime = true }
+        }
         None => ()
       }
       None => ()
     }
   }
-  probed
+  ProbeResult::{ candidates: probed, lacked_runtime, here_lacked_runtime }
 }
 
 /// This station as it would describe itself to another, of what routing a connect's chat reads: a full station taking
@@ -564,6 +611,7 @@ fn own_described(plane : host_mesh::PlaneInbox, accepts : Bool, ws : String = ""
   ]
   // (as its `describe` says it in the workspace: config.json's scheduling and that workspace's account summary)
   match plane.host_scheduling_in(ws) { Obj(s) => own.push(("scheduling", base_codec::json_obj(s))); _ => () }
+  match plane.host_runtimes_in(ws) { Some(rts) => own.push(("runtimes", rts)); None => () }
   match plane.host_pressure() { Some(p) => own.push(("pressure", base_codec::json_str(p))); None => () }
   base_codec::json_obj(own)
 }

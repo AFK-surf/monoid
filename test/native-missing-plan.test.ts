@@ -3024,3 +3024,106 @@ esac`);
   invoke("restore", { PUBLISHED: "yes" }, { "built.txt": "" });
   assert.ok(existsSync(join(invoke("gate", { JOBS: jobs("success"), READY_MS: "999999" }).out, "pending.json")));
 });
+
+test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split on macos-26 (MINI1=off), one entry on Mini1", { skip: process.platform === "win32" }, () => {
+  const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const envVars: Record<string, string> = {};
+  for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
+  const body = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml)![1]!.replace(/^          /gm, "");
+  const run = (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
+    const tmp = mkdtempSync(join(tmpdir(), "mac-matrix-plan-"));
+    try {
+      const bin = join(tmp, "bin");
+      mkdirSync(bin);
+      // `node scripts/native.ts missing <args>`: everything wanted is missing (or only `only` of it)
+      writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+exec "${process.execPath}" -e '
+import { missingWanted } from ${JSON.stringify(join(root, "scripts/native.ts"))};
+const only = ${JSON.stringify(only ?? null)};
+for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.includes(p + ":" + t)) console.log(p + ":" + t);
+' -- "\${@:3}"
+`);
+      chmodSync(join(bin, "node"), 0o755);
+      writeFileSync(join(tmp, "plan"), Object.entries(flags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+      const out = join(tmp, "out");
+      writeFileSync(out, "");
+      const res = spawnSync("bash", ["-euo", "pipefail", "-c", body.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
+        cwd: root, encoding: "utf8",
+        env: { ...process.env, ...envVars, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const kv: Record<string, string> = {};
+      for (const line of readFileSync(out, "utf8").split("\n")) { const eq = line.indexOf("="); if (eq > 0) kv[line.slice(0, eq)] = line.slice(eq + 1); }
+      return kv;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  type Entry = { slot: string; parts: string; cache_part: string };
+  const slots = (kv: Record<string, string>) => (JSON.parse(kv.mac_matrix!).include as Entry[]).map((e) => e.slot).sort();
+
+  // main with MINI1=off and every part missing: each heavy Apple part on its own VM, every part once
+  const offMain = run("off", "refs/heads/main", {});
+  assert.equal(offMain.natives_mac_runner, '"macos-26"');
+  assert.deepEqual(slots(offMain), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64", "shell-ios-arm64", "shell-ios-sim-arm64"]);
+  assert.deepEqual((JSON.parse(offMain.mac_matrix!).include as Entry[]).flatMap((e) => e.parts.split(" ")).sort(), offMain.missing_mac_list!.split(" ").sort());
+  assert.equal(offMain.branch_manifests, "");
+
+  // the failing main: only the iOS shells missing (client/shell changed)
+  const ios = run("off", "refs/heads/main", {}, "push", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64"]);
+  assert.deepEqual(slots(ios), ["shell-ios-arm64", "shell-ios-sim-arm64"]);
+  assert.equal(ios.natives_mac_manifests, "natives-mac-shell-ios-arm64 natives-mac-shell-ios-sim-arm64");
+
+  // main on Mini1: one entry, as before
+  const onMain = run("on", "refs/heads/main", {});
+  assert.equal(onMain.natives_mac_runner, '["self-hosted","quick"]');
+  assert.deepEqual(slots(onMain), ["default"]);
+  assert.equal(onMain.natives_mac_manifests, "natives-mac");
+
+  // a queue run with MINI1=off: each entry's manifest in branch_manifests
+  const queue = run("off", "refs/heads/gh-readonly-queue/main/pr-42", { check_mac: "true" }, "merge_group");
+  assert.deepEqual(slots(queue), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64"]);
+  const manifests = queue.branch_manifests!.split(" ");
+  for (const m of queue.natives_mac_manifests!.split(" ")) assert.ok(manifests.includes(m), m);
+  assert.ok(!manifests.includes("natives-mac") || queue.natives_mac_manifests!.split(" ").includes("natives-mac"));
+
+  // a branch with no Mac checks: nothing planned
+  const quiet = run("off", "refs/heads/feat/x", { check_mac: "false" });
+  assert.equal(quiet.mac_matrix, '{"include":[]}');
+  assert.equal(quiet.natives_mac_manifests, "");
+  assert.doesNotMatch(quiet.branch_manifests!, /natives-mac(?!-reader|-shell-station|-station-pion)/);
+
+  // main-natives-linux.yml's plan: the same split for publish-mac
+  const mn = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
+  const mnScript = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(mn)![1]!.replace(/^          /gm, "");
+  const mnRun = (mini1: string, missing: string[]) => {
+    const tmp = mkdtempSync(join(tmpdir(), "mn-mac-matrix-"));
+    try {
+      const bin = join(tmp, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(tmp, "missing.txt"), missing.join("\n") + "\n");
+      writeFileSync(join(bin, "node"), `#!/bin/sh\ncat "${join(tmp, "missing.txt")}"\n`);
+      chmodSync(join(bin, "node"), 0o755);
+      writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n");
+      chmodSync(join(bin, "gh"), 0o755);
+      const out = join(tmp, "out");
+      writeFileSync(out, "");
+      const res = spawnSync("bash", ["-c", mnScript.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
+        cwd: root, encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: "AFK-surf/monoid", GITHUB_SHA: "deadbeef" },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const kv: Record<string, string> = {};
+      for (const line of readFileSync(out, "utf8").split("\n")) { const eq = line.indexOf("="); if (eq > 0) kv[line.slice(0, eq)] = line.slice(eq + 1); }
+      return kv;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const mnOff = mnRun("off", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "launcher:darwin-arm64", "pion-reader:darwin-arm64"]);
+  assert.deepEqual(slots(mnOff), ["default", "shell-ios-arm64", "shell-ios-sim-arm64"]);
+  assert.equal(mnOff.missing_mac_reader_list, "pion-reader:darwin-arm64");
+  assert.deepEqual(slots(mnRun("on", ["shell-apple:ios-arm64", "launcher:darwin-arm64"])), ["default"]);
+  assert.equal(mnRun("off", ["pion-reader:darwin-arm64"]).mac_matrix, '{"include":[]}');
+  assert.equal(mnRun("off", []).mac_matrix, '{"include":[]}');
+});

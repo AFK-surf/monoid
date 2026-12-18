@@ -232,7 +232,7 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
     assert.equal((await ask(owner, "PUT", "/diagnostics/settings", { logs: "no" })).status, 400);
     assert.equal((await ask(owner, "PUT", "/diagnostics/settings", "{bad")).status, 400);
     assert.equal(
-      sse.events.some((e) => e.event === "overview" && e.data?.includes('"diagnostics":{"logs":false}') === true),
+      sse.events.some((e) => (e.event === "overview" || e.event === "overview-patch") && e.data?.includes('"diagnostics":{"logs":false}') === true),
       false,
       "refused PUTs must not broadcast diagnostics.logs=false",
     );
@@ -245,10 +245,10 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
     const ov1 = await ask(owner, "GET", "/overview");
     assert.deepEqual(ov1.json?.diagnostics, { logs: false });
     await sse.waitFor(
-      (e) => e.event === "overview" && e.data?.includes('"diagnostics":{"logs":false}') === true,
+      (e) => (e.event === "overview" || e.event === "overview-patch") && e.data?.includes('"diagnostics":{"logs":false}') === true,
       "overview SSE after diagnostics logs=false",
     );
-    const offIdx = sse.events.findLastIndex((e) => e.event === "overview" && e.data?.includes('"diagnostics":{"logs":false}') === true);
+    const offIdx = sse.events.findLastIndex((e) => (e.event === "overview" || e.event === "overview-patch") && e.data?.includes('"diagnostics":{"logs":false}') === true);
     assert.ok(offIdx >= 0);
 
     // 5. Owner turns logs back on -> 200, telemetry.logs removed while traces=true preserved, SSE overview carries diagnostics.logs=true.
@@ -259,7 +259,7 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
     const ov2 = await ask(owner, "GET", "/overview");
     assert.deepEqual(ov2.json?.diagnostics, { logs: true });
     await sse.waitFor(
-      (e) => sse.events.indexOf(e) > offIdx && e.event === "overview" && e.data?.includes('"diagnostics":{"logs":true}') === true,
+      (e) => sse.events.indexOf(e) > offIdx && (e.event === "overview" || e.event === "overview-patch") && e.data?.includes('"diagnostics":{"logs":true}') === true,
       "overview SSE after diagnostics logs=true",
     );
 

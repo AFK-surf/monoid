@@ -1699,7 +1699,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       self.thread_members.set(key, members)
       changed = 1
     }
-  } else if stmt == sql_session_upsert() {
+  } else if sql_is_session_put(stmt) {
     self.sessions.set(p_str(p, 0) + ":" + p_str(p, 1), p_str(p, 9))
     changed = 1
   } else if stmt == sql_job_upsert() {
@@ -4068,44 +4068,53 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
-  } else if stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity") && stmt.contains("FROM slack_said WHERE station = ? AND session = ?") {
+  } else if stmt.starts_with("SELECT s.session, s.i, s.k, s.out, s.call") || stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity") && stmt.contains("FROM slack_said WHERE station = ? AND session = ?") {
+    let many = stmt.contains("json_each")
     let union_at = stmt.index_of(" UNION ALL ")
     let head_stmt = if union_at >= 0 { stmt.slice(0, union_at) } else { stmt }
     let tail_stmt = if union_at >= 0 { stmt.slice(union_at, stmt.length()) } else { "" }
     let mut pi = 2
-    let min_at : Option[Double] = if head_stmt.contains(" AND at >= ?") {
+    let min_at : Option[Double] = if head_stmt.contains(if many { " AND s.at >= ?" } else { " AND at >= ?" }) {
       let v = match p[pi] { base_codec::Json::Num(n, _) => Some(n); _ => None }
       pi += 1
       v
     } else { None }
-    let max_at : Option[Double] = if head_stmt.contains(" AND at < ?") {
+    let max_at : Option[Double] = if head_stmt.contains(if many { " AND s.at < ?" } else { " AND at < ?" }) {
       let v = match p[pi] { base_codec::Json::Num(n, _) => Some(n); _ => None }
       pi += 1
       v
     } else { None }
-    let own : Option[String] = if head_stmt.contains(" AND dest != ?") {
+    let own : Option[String] = if head_stmt.contains(if many { " AND s.dest != ?" } else { " AND dest != ?" }) {
       let v = Some(p_str(p, pi))
       pi += 1
       v
     } else { None }
-    let has_neg_tail = tail_stmt.contains(" AND at < 0")
-    let has_high_tail = tail_stmt.contains(" AND at >= ?")
-    let pfx = p_str(p, 0) + "\n" + p_str(p, 1) + "\n"
-    for k in self.slack_said_keys {
-      if k.starts_with(pfx) {
-        match self.slack_said_rows.get(k) {
-          Some(r) => {
-            let at = match r[6] { base_codec::Json::Num(n, _) => n; _ => 0.0 }
-            let ok_lo = match min_at { Some(lo) => at >= lo; None => true }
-            let ok_hi = match max_at { Some(hi) => at < hi; None => true }
-            let ok_own = match own { Some(o) => sql::col_text(r, 7) != o; None => true }
-            let in_main = ok_lo && ok_hi
-            let in_tail = (has_neg_tail && at < 0.0) || (has_high_tail && at >= 10000000000000.0)
-            if (in_main || in_tail) && ok_own {
-              rows.push(base_codec::json_arr(r))
+    let has_neg_tail = tail_stmt.contains(if many { " AND s.at < 0" } else { " AND at < 0" })
+    let has_high_tail = tail_stmt.contains(if many { " AND s.at >= 10000000000000" } else { " AND at >= ?" })
+    let sessions = if many { sim_json_strs(p_str(p, 0)) } else { [p_str(p, 1)] }
+    let station = if many { p_str(p, 1) } else { p_str(p, 0) }
+    let bot = head_stmt.contains(if many { ", s.bot" } else { ", bot" })
+    for session in sessions {
+      let pfx = station + "\n" + session + "\n"
+      for k in self.slack_said_keys {
+        if k.starts_with(pfx) {
+          match self.slack_said_rows.get(k) {
+            Some(r) => {
+              let at = match r[6] { base_codec::Json::Num(n, _) => n; _ => 0.0 }
+              let ok_lo = match min_at { Some(lo) => at >= lo; None => true }
+              let ok_hi = match max_at { Some(hi) => at < hi; None => true }
+              let ok_own = match own { Some(o) => sql::col_text(r, 7) != o; None => true }
+              let in_main = ok_lo && ok_hi
+              let in_tail = (has_neg_tail && at < 0.0) || (has_high_tail && at >= 10000000000000.0)
+              if (in_main || in_tail) && ok_own {
+                let cols : Array[base_codec::Json] = []
+                if many { cols.push(base_codec::json_str(session)) }
+                for i in 0..<(if bot { 13 } else { 12 }) { cols.push(r[i]) }
+                rows.push(base_codec::json_arr(cols))
+              }
             }
+            None => ()
           }
-          None => ()
         }
       }
     }
@@ -6007,7 +6016,7 @@ test "E2E 14: SSE reconnect uses ?since=<eid> (never ?after=) and aborts stream 
   let mut saw_after = false
   for i in 0..<station.requests_seen.length() {
     let r = station.requests_seen[i]
-    if r == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1&since=ev%2F42" {
+    if r == "SSE /events?running=1&overviewPatch=1&profilePatch=1&spare=1&since=ev%2F42" {
       saw_since = true
     }
     if r.starts_with("SSE ") && r.contains("after=") {

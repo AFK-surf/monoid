@@ -134,6 +134,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pnpm-lock.yaml",
             "cloud/package.json",
             "cloud/pnpm-lock.yaml",
+            "cloud/patches/miniflare.patch",
         ):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
         # Mapped non-PR inputs on push: main map to their exact consumer groups instead of failing open.
@@ -1575,7 +1576,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
     def run_main(
         self, runs, jobs=None, attempt="1", sha=None, fail=None,
-        pr_runs=None, mg_runs=None, pr_trees=None, now_epoch=1800000000.0,
+        pr_runs=None, mg_runs=None, pr_trees=None, now_epoch=1800000000.0, include_guards=False,
     ):
         jobs = _station_api_jobs() if jobs is None else jobs
         pr_runs = [] if pr_runs is None else pr_runs
@@ -1590,14 +1591,14 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
                 tsha = pr_trees.get(csha)
                 return {"tree": {"sha": tsha}} if tsha else {}
             if "event=merge_group" in path:
-                return {"workflow_runs": mg_runs}
+                return {"workflow_runs": mg_runs[:50 if "per_page=50" in path else 25]}
             if "event=pull_request" in path:
                 return {"workflow_runs": pr_runs}
             if "/jobs?" in path:
                 rid = int(path.split("/")[-2])
                 rows = jobs[rid] if isinstance(jobs, dict) else jobs
                 return {"total_count": len(rows), "jobs": rows}
-            return {"workflow_runs": runs}
+            return {"workflow_runs": runs[25:50] if "page=2" in path.split("&") else runs[:25]}
 
         env = {
             "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t",
@@ -1620,6 +1621,8 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             planner._gh = old_gh
             os.environ.clear()
             os.environ.update(old_env)
+        if not include_guards:
+            res.pop("launcher_guards", None)
         return {k for k, v in res.items() if v}, logs
 
     def test_planned_skip_matches_real_github_matrix_names(self) -> None:
@@ -1753,14 +1756,17 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
     def test_main_cache_hard_inputs_refresh_only_their_scope(self) -> None:
         station = {"main_unit", "test_harness"}
         groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        host_scope = groups - station - {"host_token"} | {"host_linux_bin_cache"}
         for path, expected in (
-            ("pion/station-host/pion.lock", groups - station),
-            ("pion/station-host/host_upkeep/pion.lock", groups - station),
-            ("pion/station-host/pion.toml", groups - station),
-            ("pion/tools/codecgen/pion.toml", groups - station),
-            ("pion/sched/pion.toml", groups - station),
+            ("pion/client-core/pion.lock", {"host_token"}),
+            ("pion/client-core/pion.toml", {"host_token"}),
+            ("pion/station-host/pion.lock", host_scope),
+            ("pion/station-host/host_upkeep/pion.lock", host_scope),
+            ("pion/station-host/pion.toml", host_scope),
+            ("pion/tools/codecgen/pion.toml", host_scope),
+            ("pion/sched/pion.toml", host_scope),
             ("pion/base/pion.toml", groups),
-            ("pion/rules/pion.toml", groups),
+            ("pion/rules/pion.toml", host_scope | station),
             ("pion/station/pion.toml", station),
             ("pion/station/pion.lock", station),
             ("pion/station-test-harness/packages/example/pion.lock", station),
@@ -1779,7 +1785,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
     def test_main_cache_shared_source_throttle(self) -> None:
         self.commit("pion/station/packages/sql_db/src/meter.pion")
-        expected_refresh = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        expected_refresh = (set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin", "host_token"}) | {"host_linux_bin_cache"}
         for ts, refresh in (("07:15:00", True), ("07:29:59", True), ("07:30:00", False), ("07:45:00", False)):
             with self.subTest(ts=ts):
                 got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{ts}Z")])
@@ -1789,27 +1795,34 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
     def test_main_cache_shared_source_scopes_and_exemptions(self) -> None:
         groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
-        hosts = groups - {"main_unit", "test_harness"}
+        shared = groups - {"host_token"} | {"host_linux_bin_cache"}
+        hosts = shared - {"main_unit", "test_harness"}
         for path, expected in (
             ("pion/station/packages/sql_db/src/sql_db_test.pion", set()),
             ("pion/station/packages/sql_db/README.md", set()),
             ("pion/station-host/tests/e2e/foo.test.ts", set()),
             ("pion/station-host/tests/steady/opens.py", set()),
             ("pion/station-host/tests/cards.mjs", set()),
+            ("pion/station-host/host_main/src/main.pion", hosts - {"host_upkeep"}),
+            ("pion/station-host/scripts/build.sh", hosts),
+            ("pion/client-core/packages/sync/src/a.pion", {"host_token"}),
+            ("pion/client-core/packages/sync/src/a_test.pion", set()),
+            ("pion/client-core/packages/core_gate/src/a.pion", set()),
+            *((f"pion/station-host/host_plugins/tests/a.{ext}", set()) for ext in ("ts", "mjs", "json", "py", "sh")),
             ("pion/station-host/tests/hub_rig/hub_rig.test.mjs", set()),
-            ("pion/station-host/tests/hub_rig/src/main.pion", hosts),
-            ("pion/station-host/tests/runtime/src/main.pion", hosts),
-            ("pion/station-host/tests/streams/src/main.pion", hosts),
-            ("pion/station-host/tests/streams/sockets.c", hosts),
-            ("pion/station-host/tests/runtime/pion.toml", hosts),
+            ("pion/station-host/tests/hub_rig/src/main.pion", {"host_upkeep"}),
+            ("pion/station-host/tests/runtime/src/main.pion", {"host_upkeep"}),
+            ("pion/station-host/tests/streams/src/main.pion", {"host_upkeep"}),
+            ("pion/station-host/tests/streams/sockets.c", {"host_upkeep"}),
+            ("pion/station-host/tests/runtime/pion.toml", {"host_upkeep"}),
             ("pion/station-main/scripts/test_ci_plan_pion_station_main.py", set()),
             ("pion/station-test-harness/pion.toml", set()),
             ("pion/station-host/host_runtime/src/x.pion", hosts),
-            ("pion/station-host/host_connects/tests/src/main.pion", hosts),
-            ("pion/station-main/packages/station_common/src/x.pion", groups),
+            ("pion/station-host/host_connects/tests/src/main.pion", {"host_upkeep"}),
+            ("pion/station-main/packages/station_common/src/x.pion", shared),
             ("pion/base/packages/base_codec/notes.md", set()),
             ("pion/base/packages/base_codec/src/json.pion", groups),
-            ("pion/rules/packages/form/src/form.pion", groups),
+            ("pion/rules/packages/form/src/form.pion", shared),
             ("pion/sched/packages/sched_core/src/core.pion", hosts),
             ("pion/tools/codecgen/packages/codecgen_rt/src/runtime.pion", hosts),
         ):
@@ -2203,6 +2216,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             planner._gh = old_gh
             os.environ.clear()
             os.environ.update(old_env)
+        self.assertTrue(res.pop("launcher_guards"))
         got = {k for k, v in res.items() if v}
         self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}, logs)
         self.assertFalse(res["c_shims"], logs)
@@ -2338,26 +2352,92 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         )
         self.assertEqual(got_side, set(planner.ALL_BOOL_KEYS), logs_side)
 
-    def test_main_can_reuse_a_pass_across_up_to_sixteen_planned_skips(self) -> None:
-        self.assertEqual(planner.MAX_SKIP_REUSE_DEPTH, 16)
-        first_sha = self.commit("docs/pass-root.md")
-        r_pass = self.base(first_sha, id=10, run_number=10)
-        skipped_c_shims = _station_api_jobs("c_shims")
-        chain_runs = [r_pass]
-        chain_jobs = {10: _station_api_jobs()}
+    def test_main_guard_inputs_and_workflow_contract(self):
+        wf = (REPO_ROOT / planner.WORKFLOW).read_text()
+        self.assertIn('"launcher_guards"', wf.split("validate_plan()")[1].split("emit_plan()")[0])
+        self.assertNotIn('echo "launcher_guards=', wf)
+        base = self.shas[-1]
+        for path, expected in (("docs/ignore.md", False), ("pion/launcher/x.pion", True),
+                               ("station/native/launcher/x.rs", True), ("pion/station-test-harness/src/x.pion", True)):
+            sha = self.commit(path)
+            got, logs = self.run_main([self.base(base)], include_guards=True)
+            self.assertEqual("launcher_guards" in got, expected, logs)
+            base = sha
+        self.assertIn("launcher_guards", self.run_main([], include_guards=True)[0])
 
-        for step_idx in range(1, 18):
-            rid = 10 + step_idx
-            sha = self.commit(f"docs/skip-{step_idx}.md")
-            r = self.base(sha, id=rid, run_number=rid)
-            chain_runs.insert(0, r)
-            chain_jobs[rid] = skipped_c_shims
-            head_sha = self.commit(f"docs/head-{step_idx}.md")
-            got, logs = self.run_main(chain_runs, jobs=chain_jobs, sha=head_sha)
-            if step_idx <= 16:
-                self.assertEqual(got, set(), (step_idx, logs))
-            else:
-                self.assertEqual(got, {"c_shims"}, (step_idx, logs))
+    def test_rerun_only_warms_cache_and_never_renews_age(self):
+        base = self.shas[-1]
+        self.commit("pion/client-core/packages/sync/src/a.pion")
+        for created, expected in (("07:45:00", set()), ("07:29:59", {"host_token"}),
+                                  ("03:59:59", set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"})):
+            r = self.base(base, run_attempt=2, updated_at="2027-01-15T07:59:00Z",
+                          created_at=f"2027-01-15T{created}Z")
+            got, logs = self.run_cached_main([r])
+            self.assertEqual(got, expected, logs)
+            got, logs = self.run_main([r], include_guards=True)
+            self.assertEqual(got, set(planner.ALL_BOOL_KEYS) | {"launcher_guards"}, logs)
+
+    def test_failed_writer_blocks_older_cache(self):
+        jobs = _station_api_jobs()
+        for j in jobs:
+            if j["name"] == "station-host-token":
+                j["conclusion"] = "failure"
+        got, logs = self.run_cached_main(
+            [self.base(self.shas[-1], conclusion="failure"), self.base(self.shas[1], id=40, run_number=40)],
+            {50: jobs, 40: _station_api_jobs(), 95: _station_api_jobs()})
+        self.assertEqual(got, {"host_token"}, logs)
+
+    def test_older_merge_group_needs_clean_tree_and_first_attempt(self):
+        base = self.commit("pion/station/packages/host_shim/native/host_shim_test.c")
+        self.commit("docs/x.md")
+        runs = [self.base(base), self.base(self.shas[-1], id=40, run_number=40)]
+        mg = [self.base(f"{i:040x}", id=i, run_number=i, event="merge_group") for i in range(95, 68, -1)]
+        jobs = {50: _station_api_jobs("c_shims"), 69: _station_api_jobs()}
+        for sha, attempt, expected in ((base, 1, set()), (base, 2, {"c_shims"}), (self.shas[-1], 1, {"c_shims"})):
+            mg[-1]["run_attempt"] = attempt
+            got, logs = self.run_main(runs, jobs=jobs, mg_runs=mg,
+                                      pr_trees={mg[-1]["head_sha"]: self.git("rev-parse", f"{sha}^{{tree}}")})
+            self.assertEqual(got, expected, logs)
+
+    def test_older_queue_tree_between_pushes_stops_at_input_change(self):
+        first = self.shas[-1]
+        boundary = self.commit("pion/station/packages/host_shim/native/host_shim_test.c")
+        base = self.commit("docs/skip.md")
+        self.commit("docs/head.md")
+        runs = [self.base(base), self.base(first, id=40, run_number=40)]
+        mg = [self.base(f"{i:040x}", id=i, run_number=i, event="merge_group") for i in range(95, 78, -1)]
+        jobs = {50: _station_api_jobs("c_shims"), 79: _station_api_jobs()}
+        for sha, expected in ((boundary, set()), (first, {"c_shims"})):
+            mg[-1]["head_sha"] = sha
+            got, logs = self.run_main(runs, jobs=jobs, mg_runs=mg,
+                                      pr_trees={sha: self.git("rev-parse", f"{sha}^{{tree}}")})
+            self.assertEqual(got, expected, logs)
+
+    def test_verified_head_does_not_extend_skip_search(self):
+        from unittest.mock import patch
+
+        base = self.shas[-1]
+        self.commit("docs/head.md")
+        mg = self.base("a" * 40, id=95, run_number=95, event="merge_group")
+        with patch.object(planner, "_list_verified_runs", wraps=planner._list_verified_runs) as listing:
+            got, logs = self.run_main(
+                [self.base(base), self.base(self.shas[1], id=40, run_number=40)],
+                jobs={50: _station_api_jobs("c_shims"), 95: _station_api_jobs("host_e2e")},
+                mg_runs=[mg], pr_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")})
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(listing.call_count, 1)
+
+    def test_main_reuses_second_push_page_but_stops_at_failure(self):
+        runs = [self.base(self.shas[-1], id=10, run_number=10)]
+        jobs = {10: _station_api_jobs()}
+        for rid in range(11, 37):
+            runs.insert(0, self.base(self.commit(f"docs/{rid}.md"), id=rid, run_number=rid))
+            jobs[rid] = _station_api_jobs("c_shims")
+        self.commit("docs/head.md")
+        got, logs = self.run_main(runs, jobs=jobs)
+        self.assertEqual(got, set(), logs)
+        runs[24]["conclusion"] = "failure"
+        self.assertEqual(self.run_main(runs, jobs=jobs)[0], {"c_shims"})
 
 
 if __name__ == "__main__":

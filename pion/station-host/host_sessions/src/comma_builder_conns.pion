@@ -8,12 +8,18 @@ import "station_sys"
 // device and inode, looked at before each use): one removed, put back or renamed over is closed and opened anew, and
 // one whose file cannot be looked at (or names no inode) is opened for the build alone. One a build failed on is
 // closed, never kept. Idle, they let go of their clean pages; the builder's end closes them all.
+//
+// A kept index database carries what its builds keep of the index between them (`IndexDbWriteCache`), let go with the
+// connection alone: closed, let go for another, its file changed, or a build failed on it. An idle trim keeps it, as the
+// usage build every minute comes after the trim of each idle wait.
 let BUILDER_INDEX_DBS : Int = 4
 
 struct KeptDb {
   db : sql_db::Db
   id : String
   mut used : Int64
+  // (an index database's: comma_index_write_cache.pion; None for the store)
+  write_cache : Option[IndexDbWriteCache]
 }
 
 struct BuilderConns {
@@ -49,9 +55,10 @@ fn builder_with[T](
   path : String,
   tick : Int64,
   open : () -> Result[sql_db::Db, String],
-  f : (sql_db::Db) -> Result[T, String],
+  f : (sql_db::Db, Option[IndexDbWriteCache]) -> Result[T, String],
   keep : (Option[KeptDb]) -> Unit,
   counted : (Bool) -> Unit,
+  cached : Bool,
 ) -> Result[T, String] {
   // (looked at before the open: a file changed between the two is taken as changed at the next build)
   let id = builder_file_id(path)
@@ -66,16 +73,16 @@ fn builder_with[T](
       let db = open()?
       counted(false)
       match id {
-        Some(i) => { let k = KeptDb::{ db: db, id: i, used: tick }; keep(Some(k)); k }
+        Some(i) => { let k = KeptDb::{ db: db, id: i, used: tick, write_cache: if cached { Some(IndexDbWriteCache::new()) } else { None } }; keep(Some(k)); k }
         None => {
-          let res = f(db)
+          let res = f(db, None)
           db.close()
           return res
         }
       }
     }
   }
-  let res = f(k.db)
+  let res = f(k.db, k.write_cache)
   if res is Err(_) { k.db.close(); keep(None) }
   res
 }
@@ -94,12 +101,12 @@ fn BuilderConns::with_store[T](self : BuilderConns, data : String, f : (sql_db::
     // as a store from before has a read make `usage_span` or the chat order on it first)
     let _ = db.set_read_pragmas()
     Ok(db)
-  }, f, fn(k : Option[KeptDb]) -> Unit { self.store = k }, fn(r : Bool) -> Unit { self.count(r) })
+  }, fn(db : sql_db::Db, _c : Option[IndexDbWriteCache]) -> Result[T, String] { f(db) }, fn(k : Option[KeptDb]) -> Unit { self.store = k }, fn(r : Bool) -> Unit { self.count(r) }, false)
 }
 
 // `f` on an index database opened for writes (`comma_open_index_db`); past `BUILDER_INDEX_DBS` the one used longest
 // ago is closed.
-fn BuilderConns::with_index[T](self : BuilderConns, path : String, busy_ms : Int, f : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
+fn BuilderConns::with_index[T](self : BuilderConns, path : String, busy_ms : Int, f : (sql_db::Db, Option[IndexDbWriteCache]) -> Result[T, String]) -> Result[T, String] {
   self.tick = self.tick + 1L
   if !self.index.contains(path) && self.index.length() >= BUILDER_INDEX_DBS {
     let mut oldest = ""
@@ -110,10 +117,11 @@ fn BuilderConns::with_index[T](self : BuilderConns, path : String, busy_ms : Int
   }
   builder_with(self.index.get(path), path, self.tick, fn() -> Result[sql_db::Db, String] { comma_open_index_db(path, busy_ms) }, f, fn(k : Option[KeptDb]) -> Unit {
     match k { Some(v) => self.index.set(path, v); None => { let _ = self.index.remove(path) } }
-  }, fn(r : Bool) -> Unit { self.count(r) })
+  }, fn(r : Bool) -> Unit { self.count(r) }, true)
 }
 
-// What the builder keeps while it is idle: clean pages let go, the connections kept.
+// What the builder keeps while it is idle: clean pages let go, the connections and what their builds keep of the
+// index kept (an idle wait is shorter than the usage builds' minute: letting it go would make every such build cold).
 fn BuilderConns::release_memory(self : BuilderConns) -> Unit {
   match self.store { Some(k) => k.db.release_memory(); None => () }
   for p in self.index.keys() { self.index[p].db.release_memory() }
@@ -141,13 +149,18 @@ fn comma_with_store[T](conns : Option[BuilderConns], data : String, f : (sql_db:
 
 // `f` on workspace `ws`'s index database, kept by `conns` when given, else opened for this alone.
 fn comma_with_index[T](conns : Option[BuilderConns], data : String, ws : String, busy_ms : Int, f : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
+  comma_with_index_cached(conns, data, ws, busy_ms, fn(db : sql_db::Db, _c : Option[IndexDbWriteCache]) -> Result[T, String] { f(db) })
+}
+
+// `comma_with_index` with what the kept connection keeps of the index between builds (None on one opened for this alone).
+fn comma_with_index_cached[T](conns : Option[BuilderConns], data : String, ws : String, busy_ms : Int, f : (sql_db::Db, Option[IndexDbWriteCache]) -> Result[T, String]) -> Result[T, String] {
   comma_indexes_dir(data)
   let path = comma_index_path(data, ws)
   match conns {
     Some(c) => c.with_index(path, busy_ms, f)
     None => {
       let db = comma_open_index_db(path, busy_ms)?
-      let res = f(db)
+      let res = f(db, None)
       db.close()
       res
     }

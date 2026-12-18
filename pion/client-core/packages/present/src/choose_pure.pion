@@ -1225,7 +1225,7 @@ pub fn frequent_combos(
   fixed : Option[String],
   show_runtime : Bool,
   ultrafast_available : (String) -> Bool,
-  claude_tui : Bool,
+  overview_known : Bool,
   lang : String,
 ) -> Array[base_codec::Json] {
   let count_of = fn(v : base_codec::Json) -> Double {
@@ -1298,7 +1298,7 @@ pub fn frequent_combos(
       Some(f) => if runtime != f { continue }
       None => ()
     }
-    if cj_true(v, "tui") && (runtime != "claude" || !claude_tui) {
+    if cj_true(v, "tui") && (runtime != "claude" || !overview_known) {
       continue
     }
     let effort = match cj_text(v, "effort") {
@@ -1427,9 +1427,9 @@ pub fn frequent_combos(
 }
 
 /// `offersUltrafast`: whether one of `accounts` (those `allowed`) is a Codex subscription that reported Ultrafast for
-/// model `model_id`, on a station that tells model speeds. Per account: an empty list reported means none.
+/// model `model_id`. Per account: an empty list reported means none.
 pub fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !cj_true(overview, "modelSpeeds") || accounts.length() == 0 {
+  if accounts.length() == 0 {
     return false
   }
   let account_ids : Map[String, Bool] = Map::new()

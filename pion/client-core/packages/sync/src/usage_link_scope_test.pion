@@ -105,6 +105,7 @@ test "usage resume covers yesterday even when today's event followed the old inc
     let now = 1796990400000L
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "usage-resume")
     let h = match store::open_account_db(sh.sh, "usage-resume") {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic(e.message)

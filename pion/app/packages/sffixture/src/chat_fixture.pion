@@ -1368,7 +1368,6 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     // where its runtime keeps the session's transcript
     "session.transcript" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("/Users/lin/.claude/projects/release/7c1e5b2a-4f0d-4c8e-9a61-3b2f.jsonl"))]))))
     // the messages of the made-up chat that have every word (topics.ts find): all of it on the device
-    // the messages of the made-up chat that have every word (topics.ts find): all of it on the device
     "chat.find" => {
       let words : Array[String] = []
       for w in utf16::to_lower(settings::text(p, "query")).split(" ") {
@@ -1376,7 +1375,8 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
           words.push(w)
         }
       }
-      let all = settings::items(Some(rich_chat(f.older)), "messages")
+      // (the chat its page shows: the outline's long one in its modes, all of it, as the core looks in all of a chat)
+      let all = settings::items(Some(if outline_mode(f.mode) { outline_chat(f.mode, around=true) } else { rich_chat(f.older) }), "messages")
       let hits : Array[codec::Json] = []
       for m in all {
         let said = utf16::to_lower(settings::text(Some(m), "text"))

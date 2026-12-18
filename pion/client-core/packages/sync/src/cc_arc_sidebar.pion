@@ -114,6 +114,29 @@ fn ClientCore::chats_project_arc(
   let arc = paging.is_some() && (match topic.param("groupBy") { Some(base_codec::Json::Str(g)) => g == "arc"; _ => false })
   let window = match window { Some(n) => n; None => self.chats_window_for(topic) }
   if !arc { return self.chats_project(a, filter, window, paging, changed_keys, header_only, working, unknown, None) }
+  if self.folder_scopes.contains(a.ws) && paging is Some(pg) {
+    let flat = views::ChatFilter::{..filter,group_by_project:false}
+    // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
+    let threads : Array[String] = []
+    let sessions : Array[String] = []
+    let doc = self.folder_doc(a.ws)
+    // Without statistics SQLite can prefer chat_named_id and walk every active chat.
+    let index = if self.db.indexes_later.contains("chat_pin_folder") { "" } else { " INDEXED BY chat_pin_folder" }
+    for st in brief_addresses(a.briefs) {
+      if !self.can_read_station(st) { continue }
+      match store::rows_typed(self.db,"SELECT pin_folder,coalesce(cast(thread AS text),''),coalesce(session,id) FROM chat" + index + " WHERE station=? AND archived=0 AND pin_folder IS NOT NULL",[sql::SqlParam::Text(st)],fn(r : sql::SqlRow) { (r.col_text(0),r.col_text(1),r.col_text(2)) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => { for row in rows {
+          if !live_folder(doc,row.0) { continue }
+          if row.1 != "" { threads.push(st + "\u{1}" + row.1) } else { sessions.push(st + "\u{1}" + row.2) }
+        } }
+      }
+    }
+    return match self.chats_project(a,flat,window,None,changed_keys,header_only,working,unknown,None,arc_apart=(threads,sessions)) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(body) => sql::SqlResult::Ok(views::personal_arc(body,doc,pg,a.host.lang,!a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none()))
+    }
+  }
   let top = self.arc_top_of(a.ws)
   let first_pins = match self.arc_pins(a, filter, window) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   // (its top put by hand: the pinned it names within its window read too, older ones further back, so a window shows

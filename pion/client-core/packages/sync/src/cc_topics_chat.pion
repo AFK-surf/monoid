@@ -423,7 +423,7 @@ fn ClientCore::answer_chat_view(
   // (what its steps read once and hand on: its thread's record and chat row, `cc_chat_open_held.pion`)
   let held = ChatOpenHeld::new()
   let waits = match eff_th {
-    Some(th) => self.prepare_chat_open_sync(id, final_st, th, usable, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held))
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, usable, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held), window_rows=window.rows)
     None => None
   }
   self.spent_end("chat.sync", sync_from)
@@ -432,7 +432,7 @@ fn ClientCore::answer_chat_view(
     None => ()
   }
   let page = match eff_th {
-    Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held))
+    Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
   }
   let entries_from = self.spent_begin()

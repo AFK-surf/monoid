@@ -47,6 +47,11 @@ struct HeldTurns {
   mut asked_from : Int64
   mut asked_us_from : Int64
   mut cpu_us_from : Int64
+  /// (shown, `csw_delta`) of the worst turn; (count, worst ms) of shown ones; (shown, `pion_core_thread_csw`) as a turn
+  /// began (-1 where unknown or not reporting, or a turn of another session's: its switches then unsaid).
+  mut worst_ctx : (Bool, Option[(Int64, Int64)])
+  mut shown : (Int, Int64)
+  mut turn_from : (Bool, Int64)
   /// The app's subscriptions and calls the core answered in front (no wake), every one however short, in the window
   /// `core.fg` says once a minute (`fg_record`): how many, those of 16 ms or more, the longest and what it asked, and
   /// how many fell in each of `FG_BUCKETS_US`'s bands.
@@ -71,7 +76,7 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), shown: (0, 0L), turn_from: (false, -1L), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
   }
@@ -99,6 +104,14 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   h.asked_from = t.calls
   h.asked_us_from = t.us
   h.cpu_us_from = pion_core_thread_cpu_us()
+  h.turn_from = (sess.core.attend_shown(), if t.mark == "" { -1L } else { pion_core_thread_csw() })
+}
+
+/// The voluntary and involuntary switches between two `pion_core_thread_csw` readings (31 bits each, wrapping).
+fn csw_delta(from : Int64, now : Int64) -> Option[(Int64, Int64)] {
+  let m = 2147483647L
+  if from < 0L || now < 0L { return None }
+  Some((((now >> 31) - (from >> 31)) & m, ((now & m) - (from & m)) & m))
 }
 
 /// The µs SQLite took for the turn's statements and the pages it read in from the files for them: what the shell ran
@@ -242,12 +255,15 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let h = sess.held
   let cpu_from = h.cpu_us_from
   h.cpu_us_from = -1L
+  let (shown_from, csw_from) = h.turn_from
+  h.turn_from = (false, -1L)
   let held_us = pion_core_mono_us() - t0_us
   let ms = held_us / 1000L
   let reporting = sess.core.client_reporting() != Some(false)
   if !reporting { return }
   // The native SQL meter consumes the peak commit. Share one snapshot when both spans need it.
   let cpu_end = if ms >= HELD_MS { Some(pion_core_thread_cpu_us()) } else { None }
+  let csw_end = if ms >= HELD_MS && csw_from >= 0L { pion_core_thread_csw() } else { -1L }
   let snapshot = if ms >= HELD_MS && ms > h.worst_ms { Some(sql::turn_top(sess.sh, ms)) } else { None }
   if !wake {
     match raw {
@@ -286,7 +302,8 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
       cache_miss,
     }
   }
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot) {
+  let (shown, csw) = (shown_from || sess.core.attend_shown(), csw_delta(csw_from, csw_end))
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw) {
     Some(attrs) => sess.core.client_span("core.held", attrs)
     None => ()
   }
@@ -304,6 +321,8 @@ fn held_count(
   cpu_us : Option[Int64] = None,
   db : Option[sql::Sql] = None,
   snapshot : Option[sql::SqlResult[base_codec::Json]] = None,
+  shown : Bool = false,
+  csw : Option[(Int64, Int64)] = None,
 ) -> Option[Array[(String, base_codec::Json)]] {
   h.rounds += 1
   h.ms += ms
@@ -311,9 +330,11 @@ fn held_count(
     Some(c) => h.rounds_cpu_us += c
     None => h.rounds_cpu_known = false
   }
+  if shown { h.shown = (h.shown.0 + 1, if ms > h.shown.1 { ms } else { h.shown.1 }) }
   if ms > h.worst_ms {
     h.worst_ms = ms
     h.worst_holder = holder
+    h.worst_ctx = (shown, csw)
     h.worst_cpu_us = cpu_us
     h.worst_wal = None
     h.worst_dirty = match db { Some(d) => d.wal_dirty_writes(); None => 0L }
@@ -364,7 +385,16 @@ fn held_count(
     ("stillfail.sql.ms", base_codec::json_int64(h.worst_asked_us / 1000L)),
     ("stillfail.sql.turn", base_codec::json_str(base_codec::json_stringify(h.worst_top))),
     ("stillfail.sql.window", base_codec::json_str(base_codec::json_stringify(window))),
+    ("stillfail.shown", base_codec::json_bool(h.worst_ctx.0)),
   ]
+  if h.shown.0 > 0 {
+    attrs.push(("stillfail.shown_rounds", base_codec::json_int(h.shown.0)))
+    attrs.push(("stillfail.shown_worst_ms", base_codec::json_int64(h.shown.1)))
+  }
+  if h.worst_ctx.1 is Some((nv, niv)) {
+    attrs.push(("stillfail.offcpu.nvcsw", base_codec::json_int64(nv)))
+    attrs.push(("stillfail.offcpu.nivcsw", base_codec::json_int64(niv)))
+  }
   if base_codec::json_get(meter_j, "writeTop") is Some(base_codec::Json::Arr(items)) && items.length() > 0 {
     let wt = held_entries(base_codec::json_arr(items), 4, writes=true)
     attrs.push(("stillfail.sql.write_top", base_codec::json_str(base_codec::json_stringify(wt))))
@@ -410,6 +440,8 @@ fn held_count(
   h.worst_cpu_us = None
   h.rounds_cpu_us = 0L
   h.rounds_cpu_known = true
+  h.worst_ctx = (false, None)
+  h.shown = (0, 0L)
   h.sent_at = Some(now)
   Some(attrs)
 }

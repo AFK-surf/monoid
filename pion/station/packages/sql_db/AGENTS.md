@@ -24,9 +24,10 @@
   an inode taken again could carry the same cookie.
 - Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
   and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
-  Only `mesh_announcements`, outflow chat answers and live projects may defer the file check for up to 15 seconds
+  Only `mesh_announcements`, outflow chat answers, live projects and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
   only its named target.
-- Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`) through
-  `Db::set_*`, never `Db::exec`: a statement naming no table is taken as a write to every one, and every cache the
-  process keeps by its shared write generations is let go.
+- Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
+  …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
+  no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let
+  go. A setting not there yet gets a setter here.

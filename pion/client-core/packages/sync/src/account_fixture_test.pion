@@ -10,8 +10,8 @@ import "store"
 
 let EMPTY_ACCOUNT : Array[sqlite_ffi::Db] = []
 
-fn seed_empty_account(s : sqlite_shell::SqliteShell, name : String) -> Unit {
-  if s.has(name) { return }
+/// The empty account image, made once a test process. Only ever read: it is copied, never lent.
+fn ensure_empty_account() -> sqlite_ffi::Db {
   if EMPTY_ACCOUNT.length() == 0 {
     let builder = sqlite_shell::SqliteShell::new(effect::Runtime::new(), install_waiting=false)
     let h = match store::open_account_db(builder.sh, ":memory:") {
@@ -25,8 +25,21 @@ fn seed_empty_account(s : sqlite_shell::SqliteShell, name : String) -> Unit {
     builder.dispose()
     EMPTY_ACCOUNT.push(image)
   }
+  EMPTY_ACCOUNT[0]
+}
+
+fn seed_empty_account(s : sqlite_shell::SqliteShell, name : String) -> Unit {
+  if s.has(name) { return }
   let dst = match s.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
-  match dst.backup_from(EMPTY_ACCOUNT[0]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
+}
+
+/// The empty account written to a new file at `path`, for a test whose shell opens files on disk itself.
+fn seed_empty_account_file(path : String) -> Unit {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let dst = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
   let _ = dst.close()
 }
 

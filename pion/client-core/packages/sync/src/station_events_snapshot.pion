@@ -357,7 +357,7 @@ pub fn StationEvents::apply_jobs_at_cut(
         for i in 0..<deleted_order.length() {
           let did = deleted_order[i]
           if deleted_ids.get(did).is_some() {
-            self.jobs.remove(did)
+            self.forget_job(did)
           }
         }
         let kept_ord : Array[String] = []
@@ -777,7 +777,15 @@ fn StationEvents::write_chat_listing_in_burst(
       skipped.clear()
     }
   }
-  let changed = if self.rows_told.length() > 0 { 1 } else { 0 }
+  match self.mark_chats_listed_in_burst(b, self.rows_told.length() > 0) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(chats.length())
+  }
+}
+
+/// The station's rows read whole (`list` of `chats`), its revision moved where they wrote any row.
+fn StationEvents::mark_chats_listed_in_burst(self : StationEvents, b : sql::Burst, wrote : Bool) -> sql::SqlResult[Unit] {
+  let changed = if wrote { 1 } else { 0 }
   let marks = list_marks_before(b.db)
   match b.run_typed("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[
     sql::SqlParam::Text(self.station),
@@ -787,8 +795,81 @@ fn StationEvents::write_chat_listing_in_burst(
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       list_mark_written(b.db, "chats", self.station, marks)
-      sql::SqlResult::Ok(chats.length())
+      sql::SqlResult::Ok(())
     }
+  }
+}
+
+/// What a whole shared list sliced reads before its first slice, as `apply_snapshot` reconciles and skips in one:
+/// whether the station was listed, the sidecars it no longer lists (into `gone`) and the rows kept as they are
+/// (`listing.skipped`). Rows a stream event retells are left to the slices' replay.
+fn StationEvents::shared_listing_prep_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  rows : Array[base_codec::Json],
+  viewer : SharedViewer,
+  gone : Array[String],
+  listing : SharedListing,
+) -> sql::SqlResult[Unit] {
+  match chats_listed_in_burst(b, self.station) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(l) => listing.first = !l
+  }
+  let ids : Array[base_codec::Json] = []
+  for row in rows { ids.push(base_codec::json_str(j_str(row, "id"))) }
+  let params = [sql::SqlParam::Text(self.station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids)))]
+  match b.query_each("SELECT id FROM shared_sidecar WHERE station = ? AND id NOT IN (SELECT value FROM json_each(?))", params, fn(r : sql::SqlRow) -> Bool {
+    gone.push(r.col_text(0))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if self.shared_refetch { return sql::SqlResult::Ok(()) }
+  match self.shared_identity_changed(b, viewer) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) if self.shared_visibility_in_burst(b) == (viewer.hidden_known, viewer.muted_known) => {
+      let skip = self.listing_skip(viewer, MarkTargets::{ sessions: [], threads: [] })
+      match self.dirty_listing(b, rows, skip, listing.skipped) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+/// Rows of a sliced list kept as they are, confirmed as `write_chat_listing_in_burst` confirms a row it skips; once a
+/// confirmation (or one of this slice's writes, `moved`) moved other chat rows, the rest are written whole: `room` of
+/// them in this slice, the others carried to the next.
+fn StationEvents::confirm_kept_listing_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  kept : Array[base_codec::Json],
+  viewer : SharedViewer,
+  affected : Array[String],
+  listing : SharedListing,
+  moved : Bool,
+  room : Int,
+) -> sql::SqlResult[Int] {
+  if moved { listing.unskip = true }
+  let late : Array[base_codec::Json] = []
+  for row in kept {
+    if listing.unskip {
+      if late.length() < room { late.push(row) } else { listing.carry.push(row) }
+      continue
+    }
+    let chat_gen = b.db.table_generation("chat")
+    match (self.on_chat_client_key)(b, j_str(row, "id"), j_opt_str(row, "clientKey").unwrap_or("")) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if b.db.table_generation("chat") != chat_gen { listing.unskip = true }
+  }
+  if late.length() == 0 { return sql::SqlResult::Ok(kept.length()) }
+  match self.apply_shared_delta_in_burst(b, late, [], viewer, affected, concurrent=Some(Map::new())) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => sql::SqlResult::Ok(kept.length() - late.length() + n)
   }
 }
 
@@ -1119,6 +1200,7 @@ fn StationEvents::apply_shared_delta_in_burst(
   viewer : SharedViewer,
   affected : Array[String],
   concurrent : Option[Map[String, Option[base_codec::Json]]] = None,
+  moved : Array[Bool] = [],
 ) -> sql::SqlResult[Int] {
   let events = concurrent.unwrap_or(self.shared_events)
   let seen : Map[String, Bool] = Map::new()
@@ -1186,7 +1268,10 @@ fn StationEvents::apply_shared_delta_in_burst(
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
-            if b.db.table_generation("chat") != chat_gen { known.forget() }
+            if b.db.table_generation("chat") != chat_gen {
+              known.forget()
+              if moved.length() > 0 { moved[0] = true }
+            }
             count += 1
           }
         }
@@ -1214,7 +1299,10 @@ fn StationEvents::apply_shared_delta_in_burst(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        if b.db.table_generation("chat") != chat_gen { known.forget() }
+        if b.db.table_generation("chat") != chat_gen {
+          known.forget()
+          if moved.length() > 0 { moved[0] = true }
+        }
         count += 1
       }
     }
@@ -1245,7 +1333,10 @@ fn StationEvents::apply_shared_delta_in_burst(
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
-            if b.db.table_generation("chat") != chat_gen { known.forget() }
+            if b.db.table_generation("chat") != chat_gen {
+              known.forget()
+              if moved.length() > 0 { moved[0] = true }
+            }
             count += 1
           }
         }

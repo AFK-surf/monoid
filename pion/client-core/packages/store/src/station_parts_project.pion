@@ -79,6 +79,7 @@ fn part_platforms(v : base_codec::Json) -> Array[base_codec::Json] {
   platforms
 }
 
+// (`connectRuntimeChange` read by none, kept as the triggers make it: `station_parts.pion`'s `connects`)
 fn part_connects(v : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("connects", base_codec::json_arr(part_array(part_get(v, "connects")))),
@@ -443,6 +444,38 @@ fn part_text(column : String, value : base_codec::Json, t : OverviewTexts) -> Op
   Some(sb.to_string())
 }
 
+/// The profiles' `profiled` part written slim: `project_part`'s, its `profiles` list named by its count alone, as the
+/// overview kept beside `station_profile` names it (`slim_profiled_whole` reads it whole again).
+fn slim_profiled_text(value : base_codec::Json, texts : Option[OverviewTexts]) -> String {
+  let count = part_array(part_get(value, "profiles")).length().to_string()
+  let picked : Array[(String, String)] = []
+  match texts {
+    Some(t) => {
+      let keys = part_inputs("profiled")
+      for f in t.fields { if keys.contains(f.key) { picked.push((f.key_text, if f.key == "profiles" { count } else { f.text })) } }
+    }
+    None =>
+    match project_part("profiled", value) {
+      base_codec::Json::Obj(fs) => {
+        for f in fs {
+          picked.push((base_codec::json_stringify(base_codec::json_str(f.0)), if f.0 == "profiles" { count } else { base_codec::json_stringify(f.1) }))
+        }
+      }
+      _ => ()
+    }
+  }
+  let sb = StringBuilder::new()
+  sb.write_byte(123 as Byte) // '{'
+  for i in 0..<picked.length() {
+    if i > 0 { sb.write_byte(44 as Byte) } // ','
+    sb.write_string(picked[i].0)
+    sb.write_byte(58 as Byte) // ':'
+    sb.write_string(picked[i].1)
+  }
+  sb.write_byte(125 as Byte) // '}'
+  sb.to_string()
+}
+
 /// Whether an overview's `station_part.connects` is known to project as `prev`'s did without projecting it: of its
 /// inputs only `profiles` written, and whether it says any profile (all `part_connects` reads of it) the same.
 fn connects_kept(ed : Map[String, Option[base_codec::Json]], prev : Array[(String, base_codec::Json)], value : base_codec::Json) -> Bool {
@@ -467,6 +500,7 @@ fn write_parts(
   prev : Option[Array[(String, base_codec::Json)]] = None,
   cold_proven : Bool = false,
   reordered : Bool = false,
+  slim : Option[Bool] = None,
 ) -> (sql::SqlResult[Int], Option[Bool]) {
   let args = [sql::SqlParam::Text(station)]
   let names = ["address"]
@@ -478,8 +512,10 @@ fn write_parts(
   let mut alerts_same : Option[Bool] = None
   let exact = cold && cold_proven && prev.is_some() && edits.is_some()
   for col in part_fields(cold) {
+    // (slim: the profiles kept in `station_profile` alone, `true` where this write moved any of them)
+    let moved = cold && slim == Some(true)
     match edits {
-      Some(ed) if !part_edited(col, ed) && !(reordered && col == "profiled") => continue
+      Some(ed) if !part_edited(col, ed) && !(reordered && col == "profiled") && !moved => continue
       _ => ()
     }
     if !cold {
@@ -499,9 +535,14 @@ fn write_parts(
       Some(fs) if exact && same_cold_part(col, fs, value) => continue
       _ => ()
     }
-    let made = match texts { Some(t) => part_text(col, value, t); None => None }
+    let made = match (slim, texts) {
+      (Some(_), _) if cold => if col == "profiles" { Some(None) } else { Some(Some(slim_profiled_text(value, texts))) }
+      (_, Some(t)) => match part_text(col, value, t) { Some(text) => Some(Some(text)); None => None }
+      _ => None
+    }
     args.push(match made {
-      Some(text) => sql::SqlParam::Text(text)
+      Some(Some(text)) => sql::SqlParam::Text(text)
+      Some(None) => sql::SqlParam::Null
       None =>
       match project_part(col, value) {
         base_codec::Json::Null => sql::SqlParam::Null
@@ -516,7 +557,9 @@ fn write_parts(
       sets.push(set + "1")
       continue
     }
-    let differs = col + " IS NOT " + p
+    // (slim: the text kept says no profile, so their moving is told apart, as is a part kept whole before)
+    // (a column of what moved said moved where the overview before is not known, or projects otherwise)
+    let differs = col + " IS NOT " + p + (if moved && (match prev { Some(fs) => !same_cold_part(col, fs, value); None => true }) { " OR 1" } else { "" })
     names.push(col + ", " + rev)
     values.push(p + ", 0")
     sets.push(set + "(" + differs + ")")
@@ -533,7 +576,7 @@ fn write_parts(
     ") ON CONFLICT (address) DO UPDATE SET " + sets.join(", ") + " WHERE " + where_changed
     if cold { "INSERT INTO station_part_profiles " + tail } else { "INSERT INTO station_part " + tail }
   }
-  let before_gen = b.db.table_generation(parts_table(cold))
+  let before_gen = parts_gen(b.db, cold)
   let r = b.run_typed(stmt, params=args)
   match r {
     sql::SqlResult::Ok(0) => station_part_row_preserved(b.db, cold, before_gen)
@@ -554,7 +597,9 @@ fn write_parts(
 /// Return the combined change count even when none of the projections changed. `pre`: the texts `json_text` was made
 /// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of. `profiles_checked`
 /// is told `true` only when both cold columns are known after the write. A prior proof covers the column a
-/// single-column update leaves untouched. A trigger write supplies no proof.
+/// single-column update leaves untouched. A trigger write supplies no proof. `skip_primary`: the caller proved the
+/// `station` row already holds `json_text` as the split writer's (its text kept here at the row's generation, its
+/// profiles' count as it was): no statement of it, the profiles' slots alone written (`json_text` is not read).
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -568,15 +613,15 @@ pub fn upsert_overview_with_parts(
   profiles_checked : Option[Array[Bool]] = None,
   cold_proven : Bool = false,
   reordered : Bool = false,
-  profiles_text : Option[String] = None,
-  split_proven : Bool = false,
+  split : Bool = false,
+  prev_profiles : Option[Array[OverviewProfileText]] = None,
   pc_edit : Bool = true,
+  skip_primary : Bool = false,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
     return b.run_typed(fallback, params=args)
   }
-  let split = profiles_text.is_some()
   let made = if split { "2" } else { "1" }
   let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, " + made + ") " +
   "ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed), " +
@@ -587,20 +632,27 @@ pub fn upsert_overview_with_parts(
   let alerts_ov_gen = station_overview_gen_sync(b.db)
   let alerts_sp_gen = b.db.table_generation("station_part")
   let st_gen_before = b.db.table_generation("station")
-  let primary = match b.run_typed(stmt, params=args) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(count) => count
-  }
-  // Inline inserts and updates clear any companion in their trigger. The made predicate forces
-  // that update even when a user's inline object is byte-identical to the previous slim row.
-  let companion = match profiles_text {
-    Some(text) if !(split_proven && (match edited { Some(ed) => !ed.contains("profiles"); None => false })) =>
-    match b.run_typed("INSERT INTO station_overview_profiles (address, json) VALUES (?, ?) ON CONFLICT (address) DO UPDATE SET json = excluded.json WHERE station_overview_profiles.json IS NOT excluded.json", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(text)]) {
+  let primary = if skip_primary && split { 0 } else {
+    match b.run_typed(stmt, params=args) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(count) => count
     }
-    _ => 0
   }
+  // Inline inserts and updates clear any companion in their trigger. The made predicate forces
+  // that update even when a user's inline object is byte-identical to the previous slim row.
+  let texts = texts_of(value, pre)
+  let unchanged = prev_profiles.is_some() && (match edited { Some(ed) => !ed.contains("profiles"); None => false })
+  let companion = if split && !unchanged {
+    let _ = parts_gen(b.db, true)
+    let slots_before = b.db.table_generation("station_profile")
+    match write_profile_slots(b, station, value, texts, prev_profiles) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(count) => {
+        slots_written(b.db, slots_before)
+        count
+      }
+    }
+  } else { 0 }
   let n = primary + companion
   if n == 0 { return sql::SqlResult::Ok(0) }
   // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
@@ -624,7 +676,6 @@ pub fn upsert_overview_with_parts(
   for col in part_fields(false) {
     if !before.contains(col) { edits = None; break }
   }
-  let texts = texts_of(value, pre)
   let (hot, alerts_same) = write_parts(b, station, value, false, edits, texts, prev=prev_fields)
   let parts_written = match hot {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -643,7 +694,9 @@ pub fn upsert_overview_with_parts(
     })
   )
   if alerts_kept { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
-  if edits.is_none() && cold_ready {
+  // (split: the profiles' part written slim, its profiles in `station_profile` alone, whether this write moved any of them)
+  let slim = if split { Some(companion > 0) } else { None }
+  if edits.is_none() && cold_ready && slim != Some(true) {
     match prev_fields {
       Some(fs) if same_cold_part("profiled", fs, value) => return sql::SqlResult::Ok(n)
       _ => ()
@@ -654,7 +707,7 @@ pub fn upsert_overview_with_parts(
   // A whole overview can reorder keys without editing any of their values.
   let order_changed = reordered && (match prev_fields { Some(fs) => !same_cold_part("profiled", fs, value); None => true })
   let exact = cold_proven && edits.is_some() && prev_cold.is_some()
-  match write_parts(b, station, value, true, edits, texts, prev=prev_cold, cold_proven=exact, reordered=order_changed).0 {
+  match write_parts(b, station, value, true, edits, texts, prev=prev_cold, cold_proven=exact, reordered=order_changed, slim~).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => {
       // (its `profiles` part written or found as it projects, in this write: said where asked)
@@ -672,7 +725,7 @@ pub fn upsert_overview_with_parts(
 /// (`cols`) read again, every other column and station kept; of its profiles (`cold`) those `changed` names, all of the
 /// station's where it is `None`.
 fn station_part_cols_written(db : sql::Sql, station : String, cold : Bool, cols : Array[String], changed : Option[Array[String]], before_gen : Int64) -> Unit {
-  let cur_gen = db.table_generation(parts_table(cold))
+  let cur_gen = parts_gen(db, cold)
   match gen_guard_step(db, part_col_gen_cache(cold), before_gen, cur_gen) {
     Some(map) => { for col in cols { row_cache_bounded_set(map, part_col_gen_key(station, col), (Some(cur_gen), "")) } }
     None => ()
@@ -749,14 +802,14 @@ fn station_part_profiles_clean_all(db : sql::Sql) -> Unit {
   if db.is_read_only() { return }
   let map : Map[String, (Option[Int64], String)] = Map::new()
   map.set("*", (Some(1L), ""))
-  db.row_caches.set(PART_PROFILES_CLEAN, (db.table_generation("station_part_profiles"), map))
+  db.row_caches.set(PART_PROFILES_CLEAN, (parts_gen(db, true), map))
 }
 
 /// Whether `station`'s `profiles` part is known made by this core of its overview as kept (`PART_PROFILES_CLEAN`).
 fn profiles_part_clean(db : sql::Sql, station : String) -> Bool {
   if db.is_read_only() { return false }
   match db.row_caches.get(PART_PROFILES_CLEAN) {
-    Some((cached_gen, map)) if cached_gen == db.table_generation("station_part_profiles") => map.contains("*") || map.contains(station)
+    Some((cached_gen, map)) if cached_gen == parts_gen(db, true) => map.contains("*") || map.contains(station)
     _ => false
   }
 }

@@ -42,6 +42,7 @@ fn ikw_open(rt : effect::Runtime, stations : Int, meter : IkwMeter) -> ClientCor
     },
     fn(n : Int) -> Bytes { base.sh.random(n) },
   )
+  seed_empty_account(base, "inbox-keep-one-write")
   let h = match store::open_account_db(counted, "inbox-keep-one-write") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)

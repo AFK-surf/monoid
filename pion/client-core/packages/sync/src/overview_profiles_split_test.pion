@@ -19,7 +19,7 @@ fn outside_name(core : ClientCore) -> Unit {
 }
 
 fn split_rows(core : ClientCore) -> Int {
-  pcs_int(core, "SELECT count(*) FROM station_overview_profiles WHERE address='ws/a'")
+  pcs_int(core, "SELECT count(*) FROM station_profile WHERE address='ws/a'")
 }
 
 test "real SQLite: split overview preserves field order, reads, patches and generations" {
@@ -27,21 +27,27 @@ test "real SQLite: split overview preserves field order, reads, patches and gene
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, ps) = sab_station(rt, sh, "split-profile")
   let db = core.db
-  ch_must(split_rows(core) == 1, "split verified")
+  ch_must(split_rows(core) == ps.length(), "split verified")
   let n = pcs_int(core, "SELECT length(json) FROM station WHERE address='ws/a' AND kind='overview'")
   ch_must(n * 10 < owf_kept_text(core).length(), "station carries only the marker")
   let start = sh.ran.length()
   db.clear_wal_dirty_writes()
   or_patch(core, [("counts", base_codec::json_obj([("sessions", base_codec::json_int(7)), ("running", base_codec::json_int(7)), ("warm", base_codec::json_int(0))]))])
-  ch_must(pcs_asked(sh, start, sh.ran.length(), "INSERT INTO station_overview_profiles") == 0, "no profile write")
+  sab_slot_writes(sh, start, 0, 0, 0)
   ch_must(db.wal_dirty_bytes() < owf_kept_text(core).length().to_int64(), "patch dirtied less than one overview")
+  let warm = sh.ran.length()
+  ps[3] = sab_profile(3, 99, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[3]))
+  sab_slot_writes(sh, warm, 1, 0, 0)
   mt_run(db, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/a','older-shapes',0)")
   mt_run(db, "DELETE FROM pc_dirty")
   mt_run(db, "CREATE TEMP TRIGGER forbid_station AFTER UPDATE OF json ON station BEGIN SELECT RAISE(ABORT, 'station written'); END")
+  let patch_at = sh.ran.length()
   let before = store::station_overview_row_gen_sync(db, OR_ST)
   let ref_fit_gen = store::station_fit_row_gen_sync(db, "ws/ref")
   ps[4] = sab_profile(4, 12, "login")
   owf_event(core, "overview-patch", sab_profiles_patch(ps[4]))
+  sab_slot_writes(sh, patch_at, 0, 1, 1)
   ch_must(store::station_fit_row_gen_sync(db, "ws/ref") == ref_fit_gen, "other station keeps its fit generation")
   ch_must(before != store::station_overview_row_gen_sync(db, OR_ST), "profile-only write advances generation")
   ch_must(pcs_int(core, "SELECT count(*) FROM pc_dirty WHERE address='ws/a'") == 1, "accounts invalidated")
@@ -94,14 +100,18 @@ test "real SQLite: split overview preserves field order, reads, patches and gene
   ch_must(owf_kept_text(cold).contains("p-4"), "cold patch retained profiles")
   let saved = owf_kept_text(cold)
   let lost = sql::Burst::new(cold.db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
-    let _ = pcb_ok(tx.run("UPDATE station_overview_profiles SET json='[]' WHERE address='ws/a'"))
+    let _ = pcb_ok(tx.run("UPDATE station_profile SET json='[]' WHERE address='ws/a'"))
     sql::SqlResult::Err(shell::ShellError::{ message: "abort split write" })
   })
   ch_must(lost is sql::SqlResult::Err(_) && owf_kept_text(cold) == saved, "rolled back companion")
   ch_must(cold.events.overview_json_kept(cold.db).is_none(), "rollback invalidates proof")
   let gen = store::station_overview_row_gen_sync(cold.db, OR_ST)
-  mt_run(cold.db, "UPDATE station_overview_profiles SET json='[]' WHERE address='ws/a'")
+  mt_run(cold.db, "UPDATE station_profile SET json='[]' WHERE address='ws/a'")
   ch_must(store::station_overview_row_gen_sync(cold.db, OR_ST) != gen && !owf_kept_text(cold).contains("p-4"), "outside companion write")
+  let repair = sh.ran.length()
+  owf_event(cold, "overview", saved)
+  sab_slot_writes(sh, repair, 0, 1, 1)
+  ch_must(owf_kept_text(cold) == saved && split_rows(cold) == ps.length(), "outside changes force a full resync")
   sh.dispose()
 }
 
@@ -183,7 +193,7 @@ test "real SQLite: split overview invalidates the model for profiles without tex
   owf_event(core, "overview", "{\"profiles\":[2]}")
   let next = store::station_overview_gen_sync(db)
   ch_must(next > before && model() == "{\"profiles\":[2]}", "same-length model change")
-  mt_run(db, "UPDATE station_overview_profiles SET json='[3]' WHERE address='ws/a'")
+  mt_run(db, "UPDATE station_profile SET json='3' WHERE address='ws/a'")
   ch_must(store::station_overview_gen_sync(db) > next && model() == "{\"profiles\":[3]}", "external model change")
   sh.dispose()
 }
@@ -196,13 +206,13 @@ test "real SQLite: split overview leaves unknown schemas inline and ignores stal
   for name in ["station_drop_overview_profiles", "station_ins_overview_profiles", "station_upd_overview_profiles"] {
     mt_run(db, "DROP TRIGGER " + name)
   }
-  mt_run(db, "DROP TABLE station_overview_profiles")
-  mt_run(db, "CREATE TABLE station_overview_profiles(unrelated TEXT)")
+  mt_run(db, "DROP TABLE station_profile")
+  mt_run(db, "CREATE TABLE station_profile(unrelated TEXT)")
   let _ = pcb_ok(db.flush_soon())
   db.close()
   let inline = or_core(rt, sh, "split-drift")
   let raw = "{\"profiles\":[7]}"
-  ch_must(!inline.db.verified_tables.contains("station_overview_profiles"), "no split on drift")
+  ch_must(!inline.db.verified_tables.contains("station_profile"), "no split on drift")
   owf_event(inline, "overview", raw)
   ch_must(owf_kept_text(inline) == raw && split_rows_without_address(inline) == 0, "drift still writable")
   let c = or_core(rt, sh, "split-stale")
@@ -217,10 +227,110 @@ test "real SQLite: split overview leaves unknown schemas inline and ignores stal
   let _ = pcb_ok(c.db.flush_soon())
   c.db.close()
   let ro = pcb_ok(store::open_account_db(sh.sh, "split-stale")).db
-  ch_must(ro.is_read_only() && !ro.verified_tables.contains("station_overview_profiles"), "read-only requires all triggers")
+  ch_must(ro.is_read_only() && !ro.verified_tables.contains("station_profile"), "read-only requires all triggers")
   sh.dispose()
 }
 
 fn split_rows_without_address(core : ClientCore) -> Int {
-  pcs_int(core, "SELECT count(*) FROM station_overview_profiles")
+  pcs_int(core, "SELECT count(*) FROM station_profile")
+}
+
+test "real SQLite: split overview slots follow order, duplicates, insertions and shrink to zero" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "split-slots")
+  let big = base_codec::json_stringify(base_codec::json_arr(ps))
+  for pair in [
+    ("[{\"id\":\"x\"},null,{\"id\":\"x\",\"n\":1}]", 3),
+    ("[{\"id\":\"x\",\"n\":1},false,null,{\"id\":\"x\"}]", 4),
+    (big, 80),
+    ("[]", 0),
+  ] {
+    let raw = "{\"profiles\":" + pair.0 + "}"
+    owf_event(core, "overview", raw)
+    ch_must(owf_kept_text(core) == raw && split_rows(core) == pair.1, "ordered slots")
+    ch_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address='ws/a' AND (ord<0 OR ord>=" + pair.1.to_string() + ")") == 0, "no tail")
+  }
+  mt_run(core.db, "UPDATE station SET json='{\"profiles\":3}', made=CASE made WHEN 2 THEN -2 ELSE 2 END WHERE address='ws/a' AND kind='overview'")
+  mt_run(core.db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',2,'2'),('ws/a',0,'0'),('ws/a',1,'1')")
+  ch_must(owf_kept_text(core) == "{\"profiles\":[0,1,2]}", "slots are read by ordinal")
+  sh.dispose()
+}
+
+test "real SQLite: split overview reads a query-only legacy file then migrates once" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "split-migrate"
+  let db = css_real_db(sh, name)
+  let profiles = "[{\"id\":\"x\"},null,\"text\",false,1.0,{},[1],{\"id\":7},{\"id\":\"x\"}]"
+  let raw = "{\"profiles\":" + profiles + "}"
+  let triggers = mt_rows(db, "SELECT name,sql FROM sqlite_master WHERE name GLOB 'station_*_overview_profiles'")
+  ch_must(triggers.length() == 3, "all three guards")
+  mt_exec(db, "CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")
+  for r in triggers {
+    mt_exec(db, "DROP TRIGGER " + sql::col_text(r,0) + "; " + sql::col_text(r,1).replace("DELETE FROM station_profile ", "DELETE FROM station_overview_profiles "))
+  }
+  mt_exec(db, "DROP TABLE station_profile; INSERT INTO station(address,kind,json,made) VALUES ('ws/a','overview','{\"profiles\":9}',2), ('ws/b','overview','{\"profiles\":0}',-2)")
+  mt_run(db, "INSERT INTO station(address,kind,json,made) VALUES ('ws/inline','overview','{}',1),('ws/broken','overview','{\"profiles\":9}',2),('ws/object','overview','{\"profiles\":1}',2),('ws/number','overview','{\"profiles\":1}',2)")
+  mt_run(db, "INSERT INTO station_overview_profiles VALUES ('ws/a',?), ('ws/b','[]'), ('ws/orphan','[1]'), ('ws/inline','[2]'),('ws/broken','['),('ws/object','{}'),('ws/number','7')", params=[base_codec::json_str(profiles)])
+  db.close()
+  let ro_shell = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let answer = sh.sh.ask(op, args)
+      if op == "sql.open" && answer is shell::AskResult::Ok(v) {
+        let q = base_codec::json_obj([("id",base_codec::json_int(j_int(v,"id"))),("sql",base_codec::json_str("PRAGMA query_only=ON"))])
+        ch_must(sh.sh.ask("sql.exec", q) is shell::AskResult::Ok(_), "query only")
+      }
+      answer
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  let ro = pcb_ok(store::open_account_db(ro_shell, name)).db
+  ch_must(ro.is_read_only() && pcb_ok(store::get_station_overview_json(ro, OR_ST)) == Some(raw), "read-only legacy")
+  ro.close()
+  let rw = css_real_db(sh, name)
+  ch_must(mt_rows(rw, "SELECT 1 FROM sqlite_master WHERE name='station_overview_profiles'").length() == 0, "no legacy copy")
+  ch_must(mt_rows(rw, "SELECT ord FROM station_profile WHERE address <> 'ws/a'").length() == 0, "skip orphan and inline rows")
+  ch_must(mt_rows(rw, "SELECT ord FROM station_profile WHERE pid='x'").length() == 2, "both text ids")
+  ch_must(mt_rows(rw, "SELECT ord FROM station_profile WHERE pid IS NULL").length() == 7, "non-text ids")
+  ch_must(pcb_ok(store::get_station_overview_json(rw, OR_ST)) == Some(raw), "migrated bytes")
+  ch_must(pcb_ok(store::get_station_overview_json(rw, "ws/b")) == Some("{\"profiles\":[]}"), "empty array")
+  let missing = mt_rows(rw, "SELECT " + store::overview_profiles_sql(rw) + " FROM station s WHERE s.address='ws/broken'")
+  ch_must(missing.length() == 1 && sql::col_opt_text(missing[0], 0).is_none(), "missing slots are not an empty array")
+  rw.close()
+  let at = sh.ran.length()
+  let again = css_real_db(sh, name)
+  ch_must(om_writes(sh, at).length() == 0 && pcb_ok(store::get_station_overview_json(again, OR_ST)) == Some(raw), "steady reopen")
+  sh.dispose()
+}
+
+test "real SQLite: split overview reconnect skips equal slots and repairs only a changed one" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "split-reconnect")
+  let db = core.db
+  let saved = owf_kept_text(core)
+  let resend = fn() -> Int {
+    pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      core.events.write_overview(b, pc_parse(saved), [])
+    }))
+  }
+  mt_run(db, "DELETE FROM pc_dirty")
+  mt_exec(db, "CREATE TEMP TABLE slot_changes(ord INTEGER); CREATE TEMP TRIGGER slot_insert AFTER INSERT ON station_profile BEGIN INSERT INTO slot_changes VALUES(new.ord); END; CREATE TEMP TRIGGER slot_update AFTER UPDATE ON station_profile BEGIN INSERT INTO slot_changes VALUES(new.ord); END; CREATE TEMP TRIGGER slot_delete AFTER DELETE ON station_profile BEGIN INSERT INTO slot_changes VALUES(old.ord); END")
+  ch_must(sab_fits(core), "fit before reconnect")
+  core.events.clear_overview_baselines()
+  let at = sh.ran.length()
+  ch_must(resend() == 0, "unchanged overview")
+  sab_slot_writes(sh, at, 0, 1, 1)
+  ch_must(pcs_int(core, "SELECT count(*) FROM slot_changes") == 0, "no slot touched")
+  ch_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && sab_fits(core), "no false invalidation")
+  mt_run(db, "UPDATE station_profile SET json='{}',pid=NULL WHERE address='ws/a' AND ord=7")
+  mt_run(db, "DELETE FROM slot_changes")
+  let _ = resend()
+  ch_must(pcs_int(core, "SELECT count(*) FROM slot_changes") == 1 && pcs_int(core, "SELECT ord FROM slot_changes") == 7, "repair only slot seven")
+  ch_must(split_rows(core) == ps.length() && owf_kept_text(core) == saved, "restored text")
+  mt_run(db, "INSERT INTO station(address,kind,json,made) VALUES ('ws/bad','overview','{',2)")
+  ch_must(pcb_ok(store::get_station_overview_json(db, "ws/bad")) == Some("{"), "malformed station remains readable")
+  sh.dispose()
 }

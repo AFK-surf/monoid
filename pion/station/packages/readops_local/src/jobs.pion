@@ -171,6 +171,30 @@ pub fn shown(
       _ => ()
     }
   }
+  // (a job on its own schedule: what it says, small, whether paused and when next; its prompt in its own read alone)
+  match readops_core::field(j, "schedule_json") {
+    base_codec::Json::Str(text) if text != "" => match base_codec::json_parse(text) {
+      Ok(base_codec::Json::Obj(fields)) => {
+        let said : Array[(String, base_codec::Json)] = []
+        for f in fields { said.push(f) }
+        let paused = match readops_core::field(j, "paused") { base_codec::Json::Num(n, _) => n == 1.0; _ => false }
+        said.push(("paused", base_codec::json_bool(paused)))
+        match readops_core::field(j, "next_run_at") {
+          base_codec::Json::Num(n, r) => said.push(("nextRunAt", base_codec::Json::Num(n, r)))
+          _ => ()
+        }
+        out.push(("schedule", base_codec::json_obj(said)))
+        if detail {
+          match readops_core::field(j, "prompt") {
+            base_codec::Json::Str(p) if p != "" => out.push(("prompt", base_codec::json_str(p)))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
   if runs.length() > 0 {
     out.push(("runs", base_codec::json_arr(runs)))
     // (how many it had in all: those shown are its newest alone)
@@ -183,7 +207,8 @@ pub fn shown(
   Ok(base_codec::json_obj(out))
 }
 
-/// GET /jobs/:id.
+/// GET /jobs/:id; `listed`: as a list carries it (a stream's `job` event, which each chat's list is made of: no prompt,
+/// nor what woke each run).
 pub fn job(
   db : sql_db::Db,
   client : builders_core::ShellClient,
@@ -193,7 +218,8 @@ pub fn job(
     Ok(r) => r
     Err(e) => return Err(e)
   }
-  shown(db, client, row, detail=true)
+  let listed = match readops_core::json_val_or_null(args, "listed") { base_codec::Json::Bool(b) => b; _ => false }
+  shown(db, client, row, detail=!listed)
 }
 
 /// jobs.ts `rustLines`: split at `\n`, drop a `\r` before it, no trailing empty line.

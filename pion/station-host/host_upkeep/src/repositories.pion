@@ -20,7 +20,7 @@ fn repo_ceiling(repo : String) -> String {
 // is broken would otherwise be read as whatever repository holds the data directory, whose branches, worktrees and
 // packs upkeep would then prune.
 fn repo_git_argv(repo : String, args : Array[String]) -> Array[String] {
-  let argv = ["env","-u","GIT_DIR","-u","GIT_WORK_TREE","-u","GIT_COMMON_DIR","-u","GIT_INDEX_FILE","-u","GIT_OBJECT_DIRECTORY","-u","GIT_ALTERNATE_OBJECT_DIRECTORIES","GIT_TERMINAL_PROMPT=0","GIT_CEILING_DIRECTORIES=" + repo_ceiling(repo),"git","--no-lazy-fetch","-c","core.hooksPath=/dev/null","-C",repo]
+  let argv = ["env","-u","GIT_DIR","-u","GIT_WORK_TREE","-u","GIT_COMMON_DIR","-u","GIT_INDEX_FILE","-u","GIT_OBJECT_DIRECTORY","-u","GIT_ALTERNATE_OBJECT_DIRECTORIES","LC_ALL=C","GIT_NO_LAZY_FETCH=1","GIT_TERMINAL_PROMPT=0","GIT_CEILING_DIRECTORIES=" + repo_ceiling(repo),"git","-c","core.hooksPath=/dev/null","-C",repo]
   for a in args { argv.push(a) }
   argv
 }

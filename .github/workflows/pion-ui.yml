@@ -913,8 +913,8 @@ jobs:
           key: pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -1468,7 +1468,12 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          # Allow 32 s for the 3,4/4 replay shards and 13 s for the save and cleanup.
+          min_left=45
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_left=25
+          fi
+          if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -1491,6 +1496,15 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Run sfreplay_flows suite (3,4/4)
+        if: github.event_name != 'schedule'
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard "3,4/4" \
+            --weights-file pion/app/scripts/replay-flows-weights.json \
+            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1613,8 +1627,8 @@ jobs:
           key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -2138,11 +2152,12 @@ jobs:
           key: pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -2342,14 +2357,14 @@ jobs:
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
@@ -2541,10 +2556,10 @@ jobs:
           key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -2932,33 +2947,23 @@ jobs:
           key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Run full sfreplay_flows suite (1/1)
+      - name: Run replay tests (1,2/4) with motion at 60 and 120 fps (1/2)
         run: |
           set -euo pipefail
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
-          # All 94/94 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
-          # pion/app/scripts/rerecord.sh, never pinned as known red).
-          T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "1/1" \
-            --weights-file pion/app/scripts/replay-flows-weights.json \
-            --chunk-size 2 --jobs 4
-          echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
-
-      # Save both motion variants with the regular tests. The other half runs in pion-app-realsize.
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/2)
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 1/2
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2/4 1/2
 
       - name: Check CAS save budget
         id: save-budget
@@ -3096,9 +3101,9 @@ jobs:
           key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # mac-dmg.sh over a stand-in hdiutil, swift, tiffutil, ditto and codesign (no disk image, signing or Apple call; macOS
-# or Linux): an eject that fails after the unmount, an image detached though hdiutil said it failed, an attach that
+# or Linux): an eject that fails after the unmount, Spotlight kept off the volume, converts answered EAGAIN, an image detached though hdiutil said it failed, an attach that
 # failed yet attached, a run failing with its image attached, two runs at once (create to verify one at a time, each
 # letting go before it signs), a holder killed, and one never letting go.
 #   bash pion/app/scripts/mac-dmg-test.sh [mac-dmg.sh to test]
@@ -71,7 +71,10 @@ entry_of() {  # image path, device or mount point -> entry file
   return 1
 }
 case "$cmd" in
-  create) : > "$(last "$@")" ;;
+  create)
+    src=$(while [ "$#" -gt 0 ]; do [ "$1" != -srcfolder ] || { echo "$2"; break; }; shift; done)
+    [ -f "$src/.metadata_never_index" ] && echo "${ROLE:-x} create unindexed" >> "$STATE/events"
+    : > "$(last "$@")" ;;
   attach)
     img=$(last "$@")
     ! entry_of "$img" >/dev/null || { echo "hdiutil: attach failed - Resource busy" >&2; exit 16; }
@@ -107,6 +110,10 @@ case "$cmd" in
     fi
     echo "\"$target\" ejected." ;;
   convert)
+    # (CONVERT_EAGAIN: as many converts, this one counted, answered EAGAIN whatever is attached)
+    if [ "${CONVERT_EAGAIN:-0}" -ge "$(grep -c ' convert ' "$STATE/events")" ]; then
+      echo "hdiutil: convert failed - Resource temporarily unavailable" >&2; exit 35
+    fi
     ! entry_of "$1" >/dev/null || { echo "hdiutil: convert failed - Resource temporarily unavailable" >&2; exit 35; }
     [ "$2 $3 $4 $5" = "-format ULMO -ov -o" ] || { echo "unexpected conversion: $*" >&2; exit 2; }
     printf 'ulmo\n' > "$6" ;;
@@ -150,7 +157,7 @@ start() {
   mkdir -p "$at/state/images" "$at/Volumes" "$at/out"
   env PATH="$T/bin:$PATH" BIN="$T/bin" STATE="${SHARED_STATE:-$at/state}" VOLUMES="${SHARED_VOLUMES:-$at/Volumes}" \
     SYNC="$T/sync" LOCKFILE="${LOCKFILE:-$at/hdiutil.lock}" SF_MAC_DMG_LOCK="${LOCKFILE:-$at/hdiutil.lock}" \
-    TMPDIR="$at" MAC_SIGN_IDENTITY= "$@" \
+    TMPDIR="$at" MAC_SIGN_IDENTITY= SF_MAC_DMG_RETRY_SLEEPS="0 0 0 0 0" "$@" \
     bash "$T/scripts/mac-dmg.sh" "$T/app/Test.app" "$at/out/Test.dmg" "Test $name" > "$at/out.log" 2> "${ERR:-$at/err}" &
   PID=$!
 }
@@ -183,6 +190,24 @@ grep -q "hdiutil detach /dev/disk7 failed (attempt 1/6): hdiutil: couldn't eject
   || fail "flaky: hdiutil's own words not said: $(cat "$T/flaky/err")"
 grep -q 'No such file or directory' "$T/flaky/err" && fail "flaky: detached by a mount point gone: $(cat "$T/flaky/err")"
 [ "$(grep -c ' detach ' "$T/flaky/state/events")" = 2 ] || fail "flaky: not detached twice: $(cat "$T/flaky/state/events")"
+
+# Spotlight kept off the volume: .metadata_never_index staged before the image is made of it.
+grep -q '^x create unindexed' "$T/flaky/state/events" || fail "flaky: created without .metadata_never_index: $(cat "$T/flaky/state/events")"
+
+# diskimagesiod answering EAGAIN to four converts (three tries gave up): made at the fifth, each try after a detach.
+run eagain CONVERT_EAGAIN=4 CHECK_LOCK=1
+ok eagain
+[ "$(grep -c ' convert ' "$T/eagain/state/events")" = 5 ] || fail "eagain: not converted five times: $(cat "$T/eagain/state/events")"
+grep -q 'hdiutil convert failed (attempt 4/6); retrying in 0s' "$T/eagain/err" || fail "eagain: tries not said: $(cat "$T/eagain/err")"
+
+# EAGAIN to all six: a failure, what hdiutil has attached said, nothing left attached.
+run eagain6 CONVERT_EAGAIN=6 CHECK_LOCK=1
+[ "$(status eagain6)" != 0 ] || fail "eagain6: six failed converts succeeded"
+[ "$(grep -c ' convert ' "$T/eagain6/state/events")" = 6 ] || fail "eagain6: not converted six times: $(cat "$T/eagain6/state/events")"
+grep -q 'hdiutil convert failed 6 times; hdiutil info:' "$T/eagain6/err" || fail "eagain6: no diagnosis: $(cat "$T/eagain6/err")"
+grep -q '^framework' "$T/eagain6/err" || fail "eagain6: hdiutil info not said: $(cat "$T/eagain6/err")"
+[ "$(attached eagain6)" = 0 ] || fail "eagain6: an image left attached"
+[ ! -e "$T/eagain6/state/violations" ] || fail "eagain6: $(cat "$T/eagain6/state/violations")"
 
 # hdiutil saying a detach failed that did detach: done, not tried again.
 run gone DETACH_GONE=1 CHECK_LOCK=1

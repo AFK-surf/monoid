@@ -280,12 +280,36 @@ for platform in $platforms; do
       app_dmg="$out/app/mac/app-$variant.dmg"
       dmg=""
       if [ -f "$app_dmg" ]; then
-        # (tried again as mac-dmg.sh's: diskimagesiod answers EAGAIN now and then, two images verified at once on one Mac)
+        # (in mac-dmg.sh's hdiutil lock and tried again over its waits: diskimagesiod answers EAGAIN to two images at once
+        # on one Mac, and .github/release-desktop-both.sh makes the other brand's DMG beside this verify)
+        dmg_lock=${SF_MAC_DMG_LOCK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sf-mac-dmg-hdiutil.lock}
+        dmg_locked=
+        exec 9<>"$dmg_lock"
+        if python3 -c '
+import fcntl, os, signal, sys
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
+signal.alarm(max(1, int(sys.argv[1])))
+fcntl.flock(9, fcntl.LOCK_EX)
+signal.alarm(0)
+os.ftruncate(9, 0)
+os.lseek(9, 0, os.SEEK_SET)
+os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
+' "${SF_MAC_DMG_LOCK_WAIT_S:-90}" "release.sh $app_dmg"; then
+          dmg_locked=1
+        else
+          echo "release.sh: $dmg_lock still held after ${SF_MAC_DMG_LOCK_WAIT_S:-90} s; verifying without it" >&2
+        fi
         verified=
-        for attempt in 1 2 3; do
+        attempt=1
+        for wait in ${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10} ""; do
           if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
-          [ "$attempt" = 3 ] || { echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt/3); again in 2 s" >&2; sleep 2; }
+          [ -n "$wait" ] || break
+          echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt); again in $wait s" >&2
+          sleep "$wait"
+          attempt=$((attempt + 1))
         done
+        [ -z "$dmg_locked" ] || : > "$dmg_lock"
+        exec 9>&-
         [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
         codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
         dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)

@@ -253,7 +253,7 @@ fn PeerRead::run(self : PeerRead, w : World, put_fwd : PeerPutForwardPool) -> Un
           return
         }
         "session.handoff.file" => {
-          let _ = db.exec("PRAGMA query_only = ON;")
+          let _ = db.set_query_only(true)
           let ans = if self.ask.outside || self.ask.allow_rig {
             Err("not a full station of this workspace")
           } else {

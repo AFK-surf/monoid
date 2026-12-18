@@ -1,7 +1,7 @@
 // Advanced mesh settings, read when the station starts. An absent choice uses the default BBRv3 controller.
 export type Congestion = "cubic" | "bbr";
-export const BACKUP_KEEP_ALIVE_MS = 5000;
-export const BACKUP_IDLE_MS = 15000;
+export const BACKUP_KEEP_ALIVE_MS = 15000;
+export const BACKUP_IDLE_MS = 45000;
 
 export function congestionOf(raw: any): Congestion {
   return raw?.network?.congestion === "cubic" ? "cubic" : "bbr";

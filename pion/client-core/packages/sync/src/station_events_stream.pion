@@ -8,331 +8,6 @@ import "shell"
 import "store"
 import "wire"
 
-/// Apply a real `GET /chats?marks=1&own=1` payload atomically into SQLite `shared_mark`
-/// (and patch matching `chat`/`thread` rows in the same `sql::Burst` transaction),
-/// then invoke `on_marks_applied` so `ClientCore::viewer_marks` stays synchronized and
-/// only affected `(station, id)` / `thread` entries refresh.
-pub fn StationEvents::apply_marks_to_db(
-  self : StationEvents,
-  answer : base_codec::Json,
-  is_whole : Bool,
-  scoped_sessions : Array[String] = [],
-  scoped_threads : Array[Int] = [],
-  journal : Map[String, SharedMarkChange] = Map::new(),
-  shared_fence : String = "",
-  marks_tag : Option[(String, String)] = None,
-  marks_epoch : Option[Int] = None,
-  kept_gen : Option[Int64] = None,
-) -> sql::SqlResult[Array[String]] {
-  if !valid_station_marks(answer) {
-    return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
-  }
-  // (what the station took of reads asked here never taken lower by an answer read before it; a read still on its way
-  // is not the station's: its rows are shown read again over this, `sync_viewer_marks_from_payload`)
-  let payload = floor_station_reads(retell_station_marks(answer, journal), self.woke.reads_confirmed, is_whole, scoped_threads)
-  let staged = if is_whole { self.staged_shared } else { None }
-  let ready = match staged {
-    Some(snapshot) if snapshot.fence == shared_fence => Some(snapshot)
-    _ => None
-  }
-  let staged_delta = if is_whole { self.woke.staged_delta_changed } else { None }
-  let ready_delta = match staged_delta {
-    Some(rows) if self.woke.staged_delta_fence == shared_fence => Some(rows)
-    _ => None
-  }
-  let incoming_selves : Array[String] = []
-  for value in shared_items(payload, "selves") {
-    match value {
-      base_codec::Json::Str(s) => incoming_selves.push(s)
-      _ => ()
-    }
-  }
-  let selves = incoming_selves
-  let hidden_known = shared_field(payload, "hidden") is base_codec::Json::Arr(_)
-  let muted_known = shared_field(payload, "muted") is base_codec::Json::Arr(_)
-  let affected : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  let staged_archive_epoch = self.woke.staged_archive_epoch
-  let staged_delta_reading = self.woke.staged_delta_reading
-  let staged_ids : Array[String] = []
-  let staged_first = [false]
-  self.rows_told_clear()
-  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
-    let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
-    let targets = if is_whole {
-      match self.apply_whole_marks_in_burst(b, payload, affected, seen, kept_gen=if journal.length() == 0 && !floor_raises_reads(answer, self.woke.reads_confirmed) { kept_gen } else { None }) {
-        sql::SqlResult::Ok(value) => value
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      }
-    } else {
-      for si in 0..<scoped_sessions.length() {
-        let sess = scoped_sessions[si]
-        if sess.length() > 0 {
-          match b.run_typed(
-            "DELETE FROM shared_mark WHERE station = ? AND kind = 'pin' AND k = ?",
-            params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)]) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
-          }
-          push_unique_str(affected, seen, sess)
-        }
-      }
-      for ti in 0..<scoped_threads.length() {
-        let tid = scoped_threads[ti]
-        let tk = tid.to_string()
-        match b.run_typed(
-          "DELETE FROM shared_mark WHERE station = ? AND kind IN ('read', 'kept', 'hidden', 'muted') AND k = ?",
-          params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(tk)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        match b.run_typed(
-          "DELETE FROM shared_mark WHERE station = ? AND kind = 'dismissed' AND k >= ? AND k < ?",
-          params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(tk + ":"), sql::SqlParam::Text(tk + ";")]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        match self.patch_chats_for_thread_bool_in_burst(b, tid, "hidden", false, only_unshared=true) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(ids) => {
-            for ci in 0..<ids.length() {
-              push_unique_str(affected, seen, ids[ci])
-            }
-          }
-        }
-        match self.patch_chats_for_thread_bool_in_burst(b, tid, "muted", false, only_unshared=true) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(ids) => {
-            for ci in 0..<ids.length() {
-              push_unique_str(affected, seen, ids[ci])
-            }
-          }
-        }
-        push_unique_str(affected, seen, "thread:" + tk)
-      }
-      match base_codec::json_get(payload, "reads") {
-        Some(base_codec::Json::Obj(fs)) => {
-          for i in 0..<fs.length() {
-            let (th_s, val_j) = fs[i]
-            match val_j {
-              base_codec::Json::Num(n, _) => {
-                let rn = n.to_int()
-                match upsert_shared_mark_in_burst(b, self.station, "read", th_s, Some(rn.to_string())) {
-                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(_) => ()
-                }
-                match base_codec::parse_int64_str(th_s) {
-                  Some(th_i64) => {
-                    match self.set_read_in_burst(b, self.station, th_i64.to_int(), rn) {
-                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                      sql::SqlResult::Ok(_) => ()
-                    }
-                    push_unique_str(affected, seen, "thread:" + th_i64.to_string())
-                  }
-                  None => ()
-                }
-              }
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      match base_codec::json_get(payload, "pins") {
-        Some(base_codec::Json::Obj(fs)) => {
-          for i in 0..<fs.length() {
-            let (sess, val_j) = fs[i]
-            let at_opt : Option[Int64] = match val_j {
-              base_codec::Json::Num(n, repr) =>
-              if repr.length() > 0 && !repr.contains(".") {
-                match base_codec::parse_int64_str(repr) {
-                  Some(v) => Some(v)
-                  None => Some(n.to_int64())
-                }
-              } else {
-                Some(n.to_int64())
-              }
-              _ => None
-            }
-            match at_opt {
-              Some(at_v) => {
-                match upsert_shared_mark_in_burst(b, self.station, "pin", sess, Some(at_v.to_string())) {
-                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(_) => ()
-                }
-                push_unique_str(affected, seen, sess)
-              }
-              None => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      let bool_lists : Array[(String, String)] = [
-        ("kept", "kept"),
-        ("hidden", "hidden"),
-        ("muted", "muted"),
-      ]
-      for bi in 0..<bool_lists.length() {
-        let (field, kind) = bool_lists[bi]
-        match base_codec::json_get(payload, field) {
-          Some(base_codec::Json::Arr(xs)) => {
-            for i in 0..<xs.length() {
-              match xs[i] {
-                base_codec::Json::Num(n, _) => {
-                  let th = n.to_int()
-                  match upsert_shared_mark_in_burst(b, self.station, kind, th.to_string(), Some("1")) {
-                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                    sql::SqlResult::Ok(_) => ()
-                  }
-                  if kind == "hidden" || kind == "muted" {
-                    match self.patch_chats_for_thread_bool_in_burst(b, th, kind, true, only_unshared=true) {
-                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                      sql::SqlResult::Ok(ids) => {
-                        for ci in 0..<ids.length() {
-                          push_unique_str(affected, seen, ids[ci])
-                        }
-                      }
-                    }
-                  }
-                  push_unique_str(affected, seen, "thread:" + th.to_string())
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      match base_codec::json_get(payload, "dismissed") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            match xs[i] {
-              base_codec::Json::Str(dk) => {
-                if dk.length() > 0 {
-                  match upsert_shared_mark_in_burst(b, self.station, "dismissed", dk, Some("1")) {
-                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                    sql::SqlResult::Ok(_) => ()
-                  }
-                  push_unique_str(affected, seen, "dismissed:" + dk)
-                }
-              }
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      MarkTargets::{ sessions: scoped_sessions, threads: scoped_threads }
-    }
-    let viewer = SharedViewer::{
-      me: self.viewer_email, selves,
-      hidden_known: hidden_known || (!is_whole && was_hidden_known),
-      muted_known: muted_known || (!is_whole && was_muted_known),
-    }
-    let changed = match self.shared_identity_changed(b, viewer) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(value) => value
-    }
-    match ready {
-      Some(snapshot) => {
-        let rows = self.retold_shared_rows(snapshot.rows)
-        match self.reconcile_listing_in_burst(b, rows, staged_ids) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        let skip = if is_whole && !changed && !self.shared_refetch &&
-        was_hidden_known == viewer.hidden_known && was_muted_known == viewer.muted_known {
-          Some(self.listing_skip(viewer, targets))
-        } else { None }
-        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        match write_sync_tag_in_burst(b, self.station, "shared", self.woke.staged_shared_tag) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-      None => {
-        // Reproject marks only under the identity that made the on-disk rows. A new identity or discarded stale staged
-        // snapshot/delta needs the raw list (and must NOT confirm `chats:<station>`).
-        if changed || staged.is_some() || (staged_delta.is_some() && ready_delta.is_none()) {
-          return sql::SqlResult::Ok((viewer, true))
-        }
-        match ready_delta {
-          Some(delta_rows) => {
-            match self.apply_shared_delta_in_burst(b, delta_rows, self.woke.staged_delta_gone, viewer, staged_ids) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-            match write_sync_tag_in_burst(b, self.station, "shared", self.woke.staged_delta_tag) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => {
-            if is_whole && !self.shared_list_read {
-              match self.apply_retold_shared_rows(b, viewer, staged_ids) {
-                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(_) => ()
-              }
-            }
-          }
-        }
-        let all = is_whole && (was_hidden_known != hidden_known || was_muted_known != muted_known)
-        match self.reproject_shared_marks_in_burst(b, all, targets.sessions, targets.threads, selves, viewer.hidden_known, viewer.muted_known, affected, seen) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-    }
-    match write_sync_tag_in_burst(b, self.station, "marks", if is_whole { marks_tag } else { None }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    match self.put_shared_meta(b, viewer) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((viewer, false))
-    }
-  })
-  match res {
-    sql::SqlResult::Err(e) => {
-      self.burst_rolled_back()
-      self.rows_told_clear()
-      sql::SqlResult::Err(e)
-    }
-    sql::SqlResult::Ok((viewer, refetch)) => {
-      self.burst_committed()
-      if is_whole { if refetch { self.woke.marks_kept = None } else { self.keep_whole_marks(payload, viewer, marks_tag) } }
-      self.shared_viewer = Some(viewer)
-      self.shared_refetch = refetch
-      if is_whole {
-        self.marks_pending = false
-        self.staged_shared = None
-        self.woke.staged_shared_tag = None
-        self.clear_staged_delta()
-      }
-      for id in staged_ids { push_unique_str(affected, seen, id) }
-      let cb = self.on_marks_applied
-      cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
-      self.publish_changed_rows(affected, staged_first[0])
-      if is_whole && !refetch {
-        self.read_committed(OverlayDomain::Marks, marks_epoch)
-        if ready.is_some() || ready_delta.is_some() { self.read_committed(OverlayDomain::Shared, staged_archive_epoch) }
-        if !self.shared_list_read { self.shared_events.clear(); self.notify_cursor_committed() }
-      }
-      match ready {
-        Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
-        None => if ready_delta.is_some() && !refetch {
-          self.heard_list_read("chats", staged_delta_reading, true)
-        }
-      }
-      sql::SqlResult::Ok(affected)
-    }
-  }
-}
-
 /// Apply a batch of raw Station SSE events in a SINGLE `sql::Burst` transaction,
 /// parsing each event at most once before coalescing and applying.
 pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire::Event], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
@@ -363,6 +38,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   // The station recomputes a device's overview after replay-end. Only a committed, live move update
   // can confirm it, even where its value is identical to what the last stream told.
   let moves_told = if self.move_read_after.is_some() { Some([false]) } else { None }
+  let pin_events : Array[base_codec::Json] = []
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
   self.partial_reads.clear()
@@ -479,6 +155,14 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       match station_mark_change(ev_name, payload) {
         Some(mark) => {
           self.woke.marks_dirty_gen += 1
+          if mark.kind == "pin" {
+            pin_events.push(payload)
+            let folder = pin_event_folder(payload)
+            match write_station_mark(b, self.station, SharedMarkChange::{kind: "pinFolder",key: mark.key,value: folder}) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(current) => if self.marks_reads.length() > 0 { retold_marks.push(current) }
+            }
+          }
           match write_station_mark(b, self.station, mark) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(current) => if self.marks_reads.length() > 0 { retold_marks.push(current) }
@@ -654,6 +338,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       for i in 0..<staged_job_ops.length() {
         self.apply_committed_job_op(staged_job_ops[i])
       }
+      for pin in pin_events { (self.on_marks_dirty)("pin",pin) }
       self.publish_changed_rows(changed_chats, unlisted[0])
       self.commit_batch_watermark(missed_flag[0], replay_ended)
       if live_thread_entries.length() > 0 {
@@ -854,7 +539,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let sent_since = sent_since_cursor.is_some()
   let path = match adopt {
     Some(p) => p.path
-    None => events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
+    None => self.subscription_path(self.last_event_id)
   }
   self.handoff.wants_said = wants_of_path(path)
   self.handoff.first_done = false
@@ -999,7 +684,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         None => ()
       }
-      rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
+      rates_supported[0] = self.accept_rates(path, resp_headers)
       usage_days[0] = header_said(resp_headers, "stillfail-usage-days") == Some("1")
       has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.replay_ended_head = None

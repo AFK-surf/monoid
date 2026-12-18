@@ -140,14 +140,14 @@ test "parity(device-builds): moved workspace floor 426 enforcement and GET /lock
   }
   let below_ver = "0.1." + (f_moved - 1L).to_string()
   let at_ver = "0.1." + f_moved.to_string()
-  match b.check_floor_and_record(st_moved, v_moved, mk_head(Some(below_ver)), now_s) {
+  match b.check_floor_and_record(st_moved, v_moved, mk_head(Some(below_ver)), now_s, oldest=0L) {
     Some((code, body)) => debug_assert(code == 426 && body.contains("\"update\":true"), "below moved floor must return 426 update: " + body)
     None => panic("expected 426 for build below moved floor")
   }
-  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(Some(at_ver)), now_s) is None, "at moved floor allowed")
-  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(None), now_s) is None, "missing build allowed")
-  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(Some("0")), now_s) is None, "unnumbered build 0 allowed")
-  debug_assert(b.check_floor_and_record(st_home, v_home, mk_head(Some(below_ver)), now_s) is None, "unmoved workspace allows below moved floor")
+  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(Some(at_ver)), now_s, oldest=0L) is None, "at moved floor allowed")
+  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(None), now_s, oldest=0L) is None, "missing build allowed")
+  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(Some("0")), now_s, oldest=0L) is None, "unnumbered build 0 allowed")
+  debug_assert(b.check_floor_and_record(st_home, v_home, mk_head(Some(below_ver)), now_s, oldest=0L) is None, "unmoved workspace allows below moved floor")
 
   // 3) Real GET /lock/person route response (`Plane::lock_person_route`): verifies `serves` includes
   // `"builds"` and `"logs"` and `builds.devices` returns exact `{ build, at }` for the person's own devices alone.

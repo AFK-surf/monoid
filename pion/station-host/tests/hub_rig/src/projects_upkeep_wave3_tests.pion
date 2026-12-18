@@ -100,8 +100,8 @@ fn suite_wave3_upkeep_state_and_foreign_worktrees(w : World) -> Unit {
     let lock = Mutex::new(0)
     let r1_measured : Array[String] = []
     let owner1 = host_upkeep::SessionMaintenance::{
-      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r1_measured.push(k); Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+      with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r1_measured.push(k); Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let c1 = host_upkeep::ArchiveCadence::new(t0)
@@ -126,8 +126,8 @@ fn suite_wave3_upkeep_state_and_foreign_worktrees(w : World) -> Unit {
     let t1 = t0 + 60000L + 600000L
     let r2_measured : Array[String] = []
     let owner2 = host_upkeep::SessionMaintenance::{
-      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r2_measured.push(k); Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+      with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; r2_measured.push(k); Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let c2 = host_upkeep::ArchiveCadence::new(t1)
@@ -170,8 +170,8 @@ fn suite_wave3_reclaim_rebuildable_orphans(w : World) -> Unit {
     let stop = host_runtime::CancelToken::new()
     let lock = Mutex::new(0)
     let owner = host_upkeep::SessionMaintenance::{
-      with_idle: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let cleaned = match host_upkeep::clean_idle_custom(w, stop, db, dir, now, 24L * hour, 16, owner, lock, None) {

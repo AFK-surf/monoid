@@ -579,16 +579,6 @@ pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResu
   })
 }
 
-/// Check if any entry exists strictly before `before_n` for `(station, thread)` (pure SELECT).
-pub fn has_entries_before(db : sql::Sql, station : String, thread : Int, before_n : Int) -> sql::SqlResult[Bool] {
-  match row_typed(db, sql_entry_exists_before(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(before_n)], fn(_ : sql::SqlRow) -> Bool {
-    true
-  }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.is_some())
-  }
-}
-
 /// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
 pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
   match row_cache_get_account_doc(db, name) {
@@ -818,8 +808,8 @@ pub fn upsert_station_doc_in_burst(
 
 /// List station documents of a given `kind` (e.g. `"overview"`, `"roster"`), ordered by `address`.
 pub fn list_stations(db : sql::Sql, kind : String = "overview") -> sql::SqlResult[Array[StationDocRow]] {
-  if kind == "overview" && db.verified_tables.contains("station_overview_profiles") {
-    return rows_typed(db, overview_rows("s.kind = ? ORDER BY s.address"), [sql::SqlParam::Text(kind)], overview_row_of)
+  if kind == "overview" && has_overview_profiles(db) {
+    return rows_typed(db, overview_rows("s.kind = ? ORDER BY s.address", legacy=db.verified_tables.contains("station_overview_profiles")), [sql::SqlParam::Text(kind)], overview_row_of)
   }
   rows_typed(db, sql_station_doc_by_kind(), [sql::SqlParam::Text(kind)], station_doc_row_of)
 }
@@ -830,8 +820,8 @@ pub fn list_workspace_station_docs(
   ws : String,
   kind : String = "overview",
 ) -> sql::SqlResult[Array[StationDocRow]] {
-  if kind == "overview" && db.verified_tables.contains("station_overview_profiles") {
-    return rows_typed(db, overview_rows("s.address >= ? AND s.address < ? AND s.kind = ? ORDER BY s.address"), [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0"), sql::SqlParam::Text(kind)], overview_row_of)
+  if kind == "overview" && has_overview_profiles(db) {
+    return rows_typed(db, overview_rows("s.address >= ? AND s.address < ? AND s.kind = ? ORDER BY s.address", legacy=db.verified_tables.contains("station_overview_profiles")), [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0"), sql::SqlParam::Text(kind)], overview_row_of)
   }
   rows_typed(db, sql_station_doc_by_ws_kind(), [
     sql::SqlParam::Text(ws + "/"),
@@ -887,8 +877,8 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
 
 /// Fetch one station document by `(address, kind)`.
 pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overview") -> sql::SqlResult[Option[StationDocRow]] {
-  if kind == "overview" && db.verified_tables.contains("station_overview_profiles") {
-    return row_typed(db, OVERVIEW_ONE, [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], overview_row_of)
+  if kind == "overview" && has_overview_profiles(db) {
+    return row_typed(db, if db.verified_tables.contains("station_overview_profiles") { LEGACY_OVERVIEW_ONE } else { OVERVIEW_ONE }, [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], overview_row_of)
   }
   row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
 }
@@ -896,11 +886,10 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
 /// `get_station_model_overview`'s statement: the row named `station.json` (inside `json_each` a bare `json` is its own
 /// hidden column), its `CASE`s nested (SQLite's `AND` may ask `json_type` of a row that is not JSON, an error). A row
 /// naming one of the fields twice reads `''`: `->` takes the first of them, a parse the last.
-fn model_overview_sql(split : Bool) -> String {
-  let value = if split { "CASE WHEN o.key='profiles' AND op.json IS NOT NULL THEN json(op.json) ELSE station.json -> o.fullkey END" } else { "station.json -> o.fullkey" }
-  let source = if split { "station LEFT JOIN station_overview_profiles op ON op.address=station.address AND station.made IN (2,-2)" } else { "station" }
-  "SELECT CASE WHEN json_valid(station.json) THEN CASE json_type(station.json) WHEN 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'accountSubsets'), 0) <= 1 AND coalesce(sum(o.key = 'modelSpeeds'), 0) <= 1 AND coalesce(sum(o.key = 'claudeTui'), 0) <= 1 AND coalesce(sum(o.key = 'sessionRuntimeChange'), 0) <= 1 AND coalesce(sum(o.key = 'connectRuntimeChange'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 THEN json_group_object(o.key, " + value +
-  ") ELSE '' END FROM json_each(station.json) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'accountSubsets', 'modelSpeeds', 'claudeTui', 'sessionRuntimeChange', 'connectRuntimeChange', 'updates', 'schedulingEnforced')) END END FROM " + source + " WHERE station.address = ? AND station.kind = ?"
+fn model_overview_sql(split : Bool, legacy : Bool = false) -> String {
+  let value = if split { "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("station", legacy) + ",station.json -> o.fullkey)) ELSE station.json -> o.fullkey END" } else { "station.json -> o.fullkey" }
+  "SELECT CASE WHEN json_valid(station.json) THEN CASE json_type(station.json) WHEN 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 THEN json_group_object(o.key, " + value +
+  ") ELSE '' END FROM json_each(station.json) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END END FROM station WHERE station.address = ? AND station.kind = ?"
 }
 
 pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true)
@@ -911,46 +900,10 @@ let MODEL_INLINE_SQL : String = model_overview_sql(false)
 /// …) is never handed over nor parsed. `None`: no row, or a row that is not a JSON object; `{}` where it is one naming
 /// none of them; `""` where it names one of them twice (to be read whole). Only for real SQLite (`verified_tables` `station_part`): `SimAccountDb` knows no `json_each`.
 pub fn get_station_model_overview(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
-  let stmt = if db.verified_tables.contains("station_overview_profiles") { STATION_MODEL_OVERVIEW_SQL } else { MODEL_INLINE_SQL }
+  let stmt = if db.verified_tables.contains("station_overview_profiles") { model_overview_sql(true, legacy=true) } else if has_overview_profiles(db) { STATION_MODEL_OVERVIEW_SQL } else { MODEL_INLINE_SQL }
   match row_typed(db, stmt, [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
-  }
-}
-
-/// `station_chat_gpus_source`'s statement: a station's `profiles` part cut by SQLite's JSON1 to what `chatGpus` reads of
-/// it, its keys in their order and each kept (a key said twice is parsed as the last of them, whatever it holds): of a
-/// profile naming pool machines its `id`, `email`, `name` and `quota`'s `checkedAt` and `machines`, of any other `{}`.
-/// A part naming no `"machines"` reads `{}`, parsed by none; one not a JSON object, or with a `\u` escape anywhere (SQLite
-/// and a parse may tell keys apart differently: a `\u0000` cut short, an escaped key), is read whole, as is a profile
-/// naming one of those fields twice (`->` takes the first of them, a parse the last). Its `CASE`s are nested: SQLite's `AND`
-/// may ask `json_type` of what is not JSON, an error.
-pub let STATION_CHAT_GPUS_SQL : String = "SELECT profiles IS NOT NULL, CASE WHEN profiles IS NULL THEN NULL " +
-"WHEN instr(profiles, '\"machines\"') = 0 THEN '{}' " +
-"WHEN instr(profiles, '\\u') > 0 THEN profiles " +
-"WHEN NOT json_valid(profiles) THEN profiles " +
-"WHEN json_type(profiles) <> 'object' THEN profiles " +
-"ELSE coalesce((SELECT json_group_object(p.key, CASE " +
-"WHEN p.type <> 'object' THEN json('{}') " +
-"WHEN instr(p.value, '\"machines\"') = 0 THEN json('{}') " +
-"WHEN NOT ((SELECT coalesce(sum(k.key = 'id'), 0) <= 1 AND coalesce(sum(k.key = 'email'), 0) <= 1 AND coalesce(sum(k.key = 'name'), 0) <= 1 AND coalesce(sum(k.key = 'quota'), 0) <= 1 FROM json_each(p.value) AS k) " +
-"AND (SELECT coalesce(sum(q.key = 'checkedAt'), 0) <= 1 AND coalesce(sum(q.key = 'machines'), 0) <= 1 FROM json_each(p.value, '$.quota') AS q)) THEN json(p.value) " +
-"WHEN json_type(p.value, '$.quota.machines') = 'array' AND json_array_length(p.value, '$.quota.machines') > 0 " +
-"THEN json_object('id', p.value -> '$.id', 'email', p.value -> '$.email', 'name', p.value -> '$.name', " +
-"'quota', json_object('checkedAt', p.value -> '$.quota.checkedAt', 'machines', p.value -> '$.quota.machines')) " +
-"ELSE json('{}') END) FROM json_each(profiles) AS p), '{}') END " +
-"FROM station_part_profiles WHERE address = ?"
-
-/// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,
-/// as `station_part_source` answers: where the part is not made (no row, or one not filled yet) or the database is not
-/// real SQLite (`verified_tables` `station_part`: `SimAccountDb` knows no `json_each`), `station_part_source`'s own
-/// answer. A part naming no `"machines"` reads `{}`: its text, often hundreds of KB, is never handed over.
-pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResult[(Option[String], Bool)] {
-  if !db.verified_tables.contains("station_part") { return station_part_source(db, address, "profiles") }
-  match row_typed(db, STATION_CHAT_GPUS_SQL, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Bool, String) { (r.col_int(0) == 1, r.col_text(1)) }) {
-    sql::SqlResult::Ok(Some((true, text))) => sql::SqlResult::Ok((Some(text), true))
-    sql::SqlResult::Ok(_) => station_part_source(db, address, "profiles")
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 

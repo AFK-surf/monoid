@@ -173,8 +173,7 @@ const SAID = [
   ]],
   ["station/src/api/routes/events.ts", eventRoutesTs, [
     'const running = param(r, "running") === "1";',
-    'const overviewPatch = param(r, "overviewPatch") === "1";',
-    'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
+    'const profilePatch = param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
   ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
@@ -184,7 +183,7 @@ const SAID = [
   ]],
   ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],
   ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
-    'let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]',
+    'let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
   // (a workspace's records, read as a station's link opens: cc_ws_records.pion, views/ws-records.ts)
   ["station/src/mesh/ws-records-routes.ts", read("station/src/mesh/ws-records-routes.ts"), ['if (route === "/ws-records") {', 'const since = queryOf(query, "sinceRev");', 'return [200, records.read(ws, owner, recordKinds(queryOf(query, "kinds")), sinceRev)];']],
@@ -454,7 +453,7 @@ class Loopback {
     this.idleWaiters = [];
     this.cloudDown = false;
     this.meWorkspaces = new Map(); // sub -> the workspaces its `/v1/me` lists (`{ id, name }`), else the one `WS`
-    this.stationBuild = "0.1.9999";
+    this.stationBuild = "0.1.99999";
     this.stationChats = [{
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
       named: { thread: { title: "交付排期" }, firstText: null, channelName: null },
@@ -1656,9 +1655,10 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     }
     const eventsAsk = stationAsks.find((e) => e.path === "/events");
     assert.ok(eventsAsk, "the stream opened");
-    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+    for (const flag of ["running", "overviewPatch", "profilePatch"]) {
       assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
     }
+    for (const flag of ["views", "rows", "shared"]) assert.equal(eventsAsk.url.searchParams.get(flag), null, `/events no longer carries ${flag}`);
     assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {
@@ -1957,7 +1957,7 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
     readAccountDb(dataDir, (db) => {
       const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
       assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
-      const ov = db.prepare("SELECT s.json, op.json AS profiles FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2) WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
+      const ov = db.prepare("SELECT s.json, CASE WHEN s.made IN (2,-2) THEN coalesce((SELECT '[' || group_concat(json, ',') || ']' FROM (SELECT p.json FROM station_profile p WHERE p.address=s.address ORDER BY p.ord)),'[]') END AS profiles FROM station s WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
       const profiles = ov?.profiles == null ? JSON.parse(ov.json).profiles : JSON.parse(ov.profiles);
       assert.ok(ov?.json && profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
       assert.ok(ov?.json && profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);

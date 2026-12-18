@@ -864,8 +864,21 @@ fn login_home_may_move(p : ProfileLogin) -> Bool {
   }
 }
 
-fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin) -> Unit {
+fn pool_console_only_on_disk(w : World, data : String) -> Bool {
+  match disk_json(w, data + "/share/pool.json") {
+    Ok(j) => field(j, "profile_mode") == "console_only" && field(j, "role") != "pool"
+    Err(_) => false
+  }
+}
+
+fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin, console_only~ : Bool = false) -> Unit {
   if !p.fresh || p.created.is_some() || p.create_error.is_some() { return }
+  if console_only || pool_console_only_on_disk(w, self.data) {
+    let words = host_upkeep::config_lang(w, self.data)
+    p.create_error = Some(words.tr("station.refused.profile.consoleManaged", []))
+    self.cleanup_home_async(p.home)
+    return
+  }
   if !login_home_may_move(p) { return }
   let email : Option[String] = if p.runtime == "codex" {
     let (e, _, _) = host_upkeep::codex_auth_email_plan(w, p.home)

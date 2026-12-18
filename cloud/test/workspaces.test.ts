@@ -498,7 +498,19 @@ function directoryDb(sqlite: DatabaseSync) {
       return { toArray: () => [] };
     },
   };
-  return new DirectoryDb({ storage: { sql } } as unknown as DurableObjectState, {} as Env);
+  // (as the Durable Object's: all of it or none of it)
+  const transactionSync = <T>(run: () => T): T => {
+    sqlite.exec("SAVEPOINT tx");
+    try {
+      const out = run();
+      sqlite.exec("RELEASE tx");
+      return out;
+    } catch (error) {
+      sqlite.exec("ROLLBACK TO tx; RELEASE tx");
+      throw error;
+    }
+  };
+  return new DirectoryDb({ storage: { sql, transactionSync } } as unknown as DurableObjectState, {} as Env);
 }
 
 test("station and rig views seek one workspace and keep enrollment order across workspaces for admin", (t) => {

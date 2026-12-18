@@ -441,3 +441,36 @@ test "R1 P1-4: a write naming its station bare is the same station's: shown, wri
   pst_event(core, pst_ov(true, false, 30, true, []))
   ch_must(pst_personal(core) && !core.puts_shown(), "its word lets it go")
 }
+
+test "profile by station and by key batches profiled parts in one statement and shows pending edits" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = pst_real_core(rt, s, ChStation::new())
+  let st = ch_st("st1")
+  pst_event(core, "{\"autoChats\":{\"enabled\":false,\"canEdit\":true},\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"usedBy\":[]}]}")
+  ch_must(pcs_int(core, "SELECT count(*) FROM station_profile") == 1, "split overview")
+  // (the part kept slim, its profiles kept in `station_profile` alone)
+  ch_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE profiles IS NULL AND json_extract(profiled, '$.profiles') = 1") == 1, "profiled part kept")
+  let _ = ch_call(core, 1, "profile.put", "{\"station\":\"" + st + "\",\"id\":\"p1\",\"input\":{\"name\":\"Day\"}}")
+  let _ = ch_call(core, 2, "autoChats.save", "{\"station\":\"" + st + "\",\"enabled\":true}")
+  let mut params = [("station", base_codec::json_str(st)), ("id", base_codec::json_str("p1"))]
+  for _ in 0..<2 {
+    core.overview_cache.profiled_overviews.clear()
+    core.db.row_caches.remove("station_part_cold_val")
+    let start = s.ran.length()
+    let item = pst_value(core, "profile", params)
+    ch_must(csp_ran(s, start, "LEFT JOIN station_part_profiles") == 1, "one batch")
+    ch_must(csp_ran(s, start, "station_fit") == 0, "no fit lookup")
+    ch_must(csp_ran(s, start, "FROM station_part_profiles") == 0, "no per-station fallback")
+    ch_must(csp_ran(s, start, "FROM station_profile") == csp_ran(s, start, "LEFT JOIN station_part_profiles"), "the slots read in the batch alone")
+    ch_must(present::cj_string(present::cj_at(item, "profile"), "name") == Some("Day"), base_codec::json_stringify(item))
+    let mut enabled = false
+    for row in present::cj_arr(item, "stations") {
+      if present::cj_string(row, "id") == Some("st1") { enabled = present::cj_true(row, "acceptAutoChats") }
+    }
+    ch_must(enabled, "pending autoChats setting")
+    params = [("key", present::cj_at(item, "key"))]
+  }
+  core.stop()
+  s.dispose()
+}

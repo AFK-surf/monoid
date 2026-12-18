@@ -65,7 +65,7 @@ fn handoff_chat_insert_row_in_tx(
       "INSERT OR IGNORE INTO dismissed(viewer,thread,n,at) VALUES(?1,?2,?3,?4)",
       [g("viewer"), tid_j, g("n"), g("at")],
     )
-    "pins" => t.run("INSERT OR REPLACE INTO pins(viewer,session,at) VALUES(?1,?2,?3)", [g("viewer"), sk_j, g("at")])
+    "pins" => t.run("INSERT OR REPLACE INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4)", [g("viewer"), sk_j, g("at"), sql_db::pin_folder(g("folder")).unwrap_or(base_codec::json_null())])
     "deliveries" => t.run(
       "INSERT OR IGNORE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
       [tid_j, g("n"), sk_j, g("delivered_at")],
@@ -298,6 +298,7 @@ fn handoff_handle_chat_prepare(
     }
   }, fn(e : sql_db::SqlError) -> String { e.message })
   write_res?
+  enqueue_usage_maintenance()
 
   owner.failover.handoff_prepared.set(session_key, true)
   handoff_arm_prepared_sweep(owner, owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
@@ -470,7 +471,9 @@ fn handoff_chat_activate_db(
       }
     }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  enqueue_usage_maintenance()
+  Ok(())
 }
 
 /// Target-side Fence 3 activation (`session.handoff.chat.activate`): idempotent via `activatedByOrigin`;
@@ -615,7 +618,7 @@ fn handoff_chat_cleanup_prepared(
   if prop(meta, "wasHanded") is Bool(true) {
     let prev = prop(meta, "prevSession")
     let prev_ws = { let s = field(prev, "ws"); if s != "" { s } else { "handed:" + ws } }
-    let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
       let prev_rt = field(prev, "runtime")
       let prev_prof = field(prev, "profile")
       if prev_rt != "" && prev_prof != "" {
@@ -646,6 +649,7 @@ fn handoff_chat_cleanup_prepared(
       let _ = t.run("DELETE FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
+    if cleanup.is_ok() { enqueue_usage_maintenance() }
     let _ = station_sys::unlink(handoff_in_path(data, session_key))
     if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
     return
@@ -655,7 +659,7 @@ fn handoff_chat_cleanup_prepared(
     Ok(Some(r)) => text_column(r, "workspace")
     _ => ""
   }
-  let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
     let _ = t.run("DELETE FROM deliveries WHERE session=?1", [k])
     let _ = t.run("DELETE FROM pins WHERE session=?1", [k])
@@ -676,6 +680,7 @@ fn handoff_chat_cleanup_prepared(
     }
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })
+  if cleanup.is_ok() { enqueue_usage_maintenance() }
   let _ = station_sys::unlink(handoff_in_path(data, session_key))
   if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
   if ws_dir != "" {

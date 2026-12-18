@@ -48,6 +48,10 @@ pub fn fixture_reset() -> Unit {
   fix_presets_said.v = 0
   fix_job_more.v = 0
   fix_reflect_runs.v = -1
+  fix_schedule_paused.v = -1
+  fix_schedule_manual.v = 0
+  fix_sync_manual.v = 0
+  fix_sync_paused.v = 1
   new_fix.presets.clear()
   for p in [fix_preset_design(), fix_preset("p-tc", "web-app + backend", ["web-app", "backend"], "")] {
     new_fix.presets.push(p)

@@ -213,18 +213,6 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     _ => ()
   }
   let mut next = present::cj_at(v, "next")
-  let overview = self.choose_overview(station)
-  let ov = match overview {
-    Some(x) => x
-    None => base_codec::Json::Null
-  }
-  match present::cj_get(next, "profiles") {
-    Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 && overview.is_some() && !present::cj_true(ov, "accountSubsets") {
-      self.choose_unsaved(station, of_name)
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_account_subsets")))
-    }
-    _ => ()
-  }
   if present::cj_true(params, "tui") && !present::cj_true(v, "claudeModeAvailable") {
     self.choose_unsaved(station, of_name)
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_claude_tui")))
@@ -263,11 +251,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   }
   if cj_string(next, "speed") == Some("ultrafast") && !present::cj_true(v, "ultrafastAvailable") {
     self.choose_unsaved(station, of_name)
-    return Err(invalid_params(if !present::cj_true(ov, "modelSpeeds") {
-      i18n::tr(lang, "core-logic.choose.error.station_model_speeds")
-    } else {
-      i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")
-    }))
+    return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
   }
   // Not run here till its account is borrowed (`pick.borrow`).
   if !present::cj_none(present::cj_at(v, "borrow")) {
@@ -418,7 +402,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         if present::cj_true(v, "fastAvailable") {
           p.push(("fast", present::cj_at(next, "fast")))
         }
-        if present::cj_true(ov, "modelSpeeds") && present::cj_get(next, "speed").is_some() {
+        if present::cj_get(next, "speed").is_some() {
           p.push(("speed", present::cj_at(next, "speed")))
         }
         if present::cj_arr(v, "contexts").length() > 0 {
@@ -680,15 +664,6 @@ fn ClientCore::choose_repick(self : ClientCore, station : String, of_name : Stri
     _ => return Err(invalid_params(i18n::tr(lang, "core-logic.choose.repick.none")))
   }
   let subset = present::norm_profiles(present::cj_get(present::cj_at(v, "draft"), "profiles"))
-  match subset {
-    Some(ps) => if ps.length() > 1 {
-      match self.choose_overview(station) {
-        Some(ov) => if !present::cj_true(ov, "accountSubsets") { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_account_subsets"))) }
-        None => ()
-      }
-    }
-    None => ()
-  }
   let params = match subset {
     Some(ps) => if ps.length() > 1 {
       base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("profiles", present::ch_str_arr(ps)), ("repick", base_codec::json_bool(true))])
@@ -1063,7 +1038,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
         let carry = match at { Some(p) => p.carry; None => None }
         match self.choose_create(station, of_name, carry) {
-          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"))
+          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"),folder=cj_string(params,"folder"))
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }
@@ -1213,15 +1188,15 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
 /// `next`, else one made now), looked at again where it waited (`write_refused`).
 /// `project`: the folder it is opened in (choose-calls.ts): asked beside what was picked, kept from agents there, before a
 /// preset's default project; never in what is remembered of the picks (`choose_used`).
-fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None) -> protocol::CoreEvent {
-  let ask = match project {
+fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None) -> protocol::CoreEvent {
+  let ask = if folder is Some(fid) { j_set_field(picked,"folder",base_codec::json_str(fid)) } else { match project {
     Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
     _ => match self.current_prefs_doc() {
       sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
       j_set_field(picked, "autoProject", base_codec::json_bool(false))
       _ => picked
     }
-  }
+  } }
   match self.write_refused(station) {
     Some(e) => return protocol::CoreEvent::Err(id, e)
     None => ()

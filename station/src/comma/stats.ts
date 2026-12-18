@@ -1437,6 +1437,23 @@ export class IndexSync {
   close(): void { this.#index.gone(this.#token); }
 }
 
+/// What Comma's answer `held` to the page `page` says of its copy. A probe (`probePage`) only asks. Any other page must
+/// leave Comma holding at least its `through` in its epoch (`advanced`): a reset is applied whole, so a reset not taken is
+/// `stuck`, as is a page Comma answers by holding exactly where it began; sending either again changes nothing (a peer
+/// answering every page `{}` would be sent the first page for ever). Holding less, or another epoch, is `behind`: Comma
+/// may rebuild its copy once, after which the page from what it holds goes.
+type PageProgress = "probe" | "advanced" | "behind" | "stuck";
+
+export function indexPageAdvanced(page: Page, held: Held): PageProgress {
+  if (!page.reset && page.through <= page.since) return "probe";
+  if (held.epoch === page.epoch && held.through >= page.through) return "advanced";
+  if (page.reset || (held.epoch === page.epoch && held.through === page.since)) return "stuck";
+  return "behind";
+}
+
+/// Pages in a row Comma may answer `behind` before the sending ends, until one advances or Comma holds all.
+export const INDEX_BEHIND_MOST = 2;
+
 /// Comma's answer to a page, or null when it is not one.
 export function heldFrom(result: unknown): Held | null {
   if (typeof result !== "object" || result === null) return null;

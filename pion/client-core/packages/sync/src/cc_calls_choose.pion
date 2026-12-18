@@ -428,15 +428,6 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       }
     }
     let addr = choose_address(scope_ws, id)
-    match present::norm_profiles(present::cj_get(params, "profiles")) {
-      Some(ps) => if ps.length() > 1 {
-        match self.choose_overview(addr) {
-          Some(ov) => if !present::cj_true(ov, "accountSubsets") { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_account_subsets"))) }
-          None => ()
-        }
-      }
-      None => ()
-    }
     let (options, now) = self.choose_on_station(addr)
     let next : Array[(String, base_codec::Json)] = [
       ("runtime", present::cj_opt_str(now.runtime)),
@@ -674,9 +665,6 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     None => ()
   }
   if speed == Some("ultrafast") {
-    if !present::cj_true(ov, "modelSpeeds") {
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_model_speeds")))
-    }
     let allowed = match profiles {
       Some(ps) => Some(ps)
       None => match profile { Some(p) => if p.length() > 0 { Some([p]) } else { None }; None => None }
@@ -692,13 +680,8 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
   }
   let ask : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(runtime)), ("model", present::cj_opt_str(chosen_model))]
-  if present::cj_true(ov, "modelSpeeds") {
-    present::push_speed(ask, speed)
-  }
+  present::push_speed(ask, speed)
   if tui && runtime == Some("claude") {
-    if !present::cj_true(ov, "claudeTui") {
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_claude_tui")))
-    }
     ask.push(("tui", base_codec::json_bool(true)))
   }
   match effort {

@@ -16,10 +16,12 @@ struct ChatOpenHeld {
   chat : Array[views::ThreadChatRead]
   // (the JSON of `thread`'s last record, as parsed for that read: `None` where it does not parse)
   parsed : Array[(store::ThreadRead, Option[base_codec::Json])]
+  // (a weighted window at a place as its opening read it, by chat and `entry`'s generation: `cc_chat_open_at.pion`)
+  at_window : Array[(String, Int, Int64, store::WeightedAtWindow)]
 }
 
 fn ChatOpenHeld::new() -> ChatOpenHeld {
-  ChatOpenHeld::{ entry_max: [], active: [], thread: [], chat: [], parsed: [] }
+  ChatOpenHeld::{ entry_max: [], active: [], thread: [], chat: [], parsed: [], at_window: [] }
 }
 
 fn ChatOpenHeld::last_thread(self : ChatOpenHeld) -> Option[store::ThreadRead] {
@@ -99,4 +101,49 @@ fn held_entry_max_read(db : sql::Sql, held : Option[ChatOpenHeld], st : String, 
       sql::SqlResult::Ok(n)
     }
   }
+}
+
+/// O(log N) 1-row PK lookup of the highest locally held `entry` sequence for `(st, th)` (`0` when empty),
+/// never scanning or copying full `0..INT_MAX` entry lists!
+fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Int {
+  let max_n = match held_entry_max_read(self.db, held, st, th) {
+    sql::SqlResult::Ok(n) => n
+    _ => 0
+  }
+  self.held_entry_max_from(st, th, max_n)
+}
+
+/// `held_entry_max_n` given what `store::log_max_n` read of it (`max_n`), so one opening reads it once.
+fn ClientCore::held_entry_max_from(self : ClientCore, st : String, th : Int, max_n : Int) -> Int {
+  if max_n > 0 {
+    return max_n
+  }
+  match self.db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+    base_codec::json_int(1),
+  ]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      let top_n = sql::col_int(rows[0], 0)
+      if top_n > 0 { return top_n }
+    }
+    _ => ()
+  }
+  let win = self.entry_window_numbers(st, th, 0, 2147483647, true)
+  if win.length() > 0 { win[win.length() - 1] } else { 0 }
+}
+
+fn ClientCore::held_entry_min_n(self : ClientCore, st : String, th : Int) -> Int {
+  match self.db.all("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n ASC LIMIT 1", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+  ]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      let min_n = sql::col_int(rows[0], 0)
+      if min_n > 0 { return min_n }
+    }
+    _ => ()
+  }
+  let all_nums = self.entry_window_numbers(st, th, 0, 2147483647, true)
+  if all_nums.length() > 0 { all_nums[0] } else { 1 }
 }

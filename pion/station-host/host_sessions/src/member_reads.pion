@@ -121,6 +121,16 @@ fn answer_member_s1a_or_projected(
       }
     }
   }
+  // (a person's inbox state written, tagged as a `GET` of it saying the same is: admin.ts `applyS1aTag`)
+  if ask.method == "PUT" && path == "/inbox-state" {
+    let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
+    if ps == 200 {
+      ask.answer_headers(200, [("content-type", "application/json"), ("etag", host_mesh::s1a_get_etag_as_read(ask.viewer, "/inbox-state", ask.headers, pb))], pb)
+    } else {
+      ask.answer(ps, "application/json", pb)
+    }
+    return
+  }
   if ask.method == "POST" && path == "/changed/shared" {
     match shared_etag {
       Some(tag) => {
@@ -144,6 +154,13 @@ fn answer_member_s1a_or_projected(
 // `route_read`, reader_data's readops) on a read connection (`ReadConn`, the members' read lane's), in one read
 // snapshot. None: not a read the reader serves.
 fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, bring : Option[BringBudget] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
+  if path == "/folders" && changed.is_none() {
+    if who.sub == "" { return Some(said(403,"folders are a person's own")) }
+    return Some(match folder_doc(conn.db,[base_codec::json_str(who.workspace),base_codec::json_str(who.sub)]) {
+      Ok(doc) => reply(200,base_codec::json_stringify(doc))
+      Err(_) => said(500,"cannot read folders")
+    })
+  }
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = station_ops::core_lang(heads)
@@ -734,7 +751,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
   }
   while !host_runtime::cancelled(token) {
     let db = match sql_db::Db::attach(db_path) {
-      Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
+      Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
       Err(e) => {
         failures = failures + 1
         io_eprintln(w, "usage cache: the store did not open; trying again: " + e.message)
@@ -781,7 +798,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
 /// Keeps startup `read_indexes` O(1) while converging old v13 stores in bounded 32-row transactions.
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(db_path) {
-    Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
+    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => {
       io_eprintln(w, "usage: remote runs backfill open failed: " + e.message)
       return

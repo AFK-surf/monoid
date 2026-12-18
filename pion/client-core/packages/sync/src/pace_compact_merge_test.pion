@@ -24,10 +24,12 @@ fn pcm_text(j : base_codec::Json) -> String {
 }
 
 /// The canonical merge as the core made it before: `prev` decoded, joined, encoded where it changed.
-fn pcm_old(prev : Option[base_codec::Json], said : base_codec::Json, req : Option[PaceTailReq]) -> (Option[(base_codec::Json, base_codec::Json, String, Bool)]) {
-  let whole = match prev {
-    Some(p) => match decode_pace_compact(p) { Some(d) => d; None => panic("pace compact merge: prev decodes") }
-    None => base_codec::Json::Null
+/// `decoded` is `prev` decoded where the caller has it already: the merges read and never change what they join.
+fn pcm_old(prev : Option[base_codec::Json], said : base_codec::Json, req : Option[PaceTailReq], decoded : Option[base_codec::Json] = None) -> (Option[(base_codec::Json, base_codec::Json, String, Bool)]) {
+  let whole = match (prev, decoded) {
+    (Some(_), Some(d)) => d
+    (Some(p), None) => match decode_pace_compact(p) { Some(d) => d; None => panic("pace compact merge: prev decodes") }
+    (None, _) => base_codec::Json::Null
   }
   match merge_profile_pace(whole, said, "", req_tail=req) {
     PaceMerge::Refetch => None
@@ -41,8 +43,15 @@ fn pcm_old(prev : Option[base_codec::Json], said : base_codec::Json, req : Optio
 }
 
 /// Both merges of one answer, held to each other; the next body.
-fn pcm_check(what : String, prev : Option[base_codec::Json], said : base_codec::Json, req : Option[PaceTailReq], decoded_same : Bool = true) -> (base_codec::Json, Bool) {
-  let old = pcm_old(prev, said, req)
+fn pcm_check(
+  what : String,
+  prev : Option[base_codec::Json],
+  said : base_codec::Json,
+  req : Option[PaceTailReq],
+  decoded_same : Bool = true,
+  prev_decoded : Option[base_codec::Json] = None,
+) -> (base_codec::Json, Bool) {
+  let old = pcm_old(prev, said, req, decoded=prev_decoded)
   let tail = present::cj_true(said, "tail")
   let next = if tail {
     match prev { Some(p) => merge_pace_tail_compact(p, said, req); None => PaceMerge::Refetch }
@@ -148,8 +157,10 @@ test "pace compact merge: a tail the request did not ask, or not of the codec's 
     ("a speed tuple short", present::cj_with(said, "speedHours", pcm_json("[[490190,\"m\",1]]"))),
     ("a cache tuple short", present::cj_with(said, "cacheQuarters", pcm_json("[[1,\"m\",\"claude\",1,1,1,1,1,1,1,1]]"))),
   ]
+  // (the week held decoded once for every case)
+  let prev_decoded = decode_pace_compact(prev)
   for c in cases {
-    let _ = pcm_check(c.0, Some(prev), c.1, Some(req))
+    let _ = pcm_check(c.0, Some(prev), c.1, Some(req), prev_decoded~)
     match merge_pace_tail_compact(prev, c.1, Some(req)) {
       PaceMerge::Refetch => ()
       _ => panic("pace compact merge: " + c.0 + ": refetch")

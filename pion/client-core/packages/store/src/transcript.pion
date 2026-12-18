@@ -320,7 +320,7 @@ pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
 /// A session's detail as kept (its threads by their ids), none where none is.
 fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
   if has_session_detail_jobs(db) {
-    let stmt = "SELECT COALESCE(sd.detail, s.detail), sdj.jobs FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?"
+    let stmt = jobs_sql(db, "SELECT COALESCE(sd.detail, s.detail), sdj.jobs FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?")
     return match row_typed(db, stmt, tr_params_typed(st, key), fn(r : sql::SqlRow) -> Option[base_codec::Json] {
       detail_with_jobs(r, 0, 1, true)
     }) {
@@ -479,7 +479,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
   let keys_param = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked)))
   let split = has_session_detail_jobs(db)
   let q = if split {
-    DETAIL_MANY_JOBS
+    jobs_sql(db, DETAIL_MANY_JOBS)
   } else if has_session_detail(db) {
     "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value"
   } else {
@@ -591,15 +591,34 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
     }
   }
   let made_keys : Array[base_codec::Json] = []
-  for pair in key_ids { made_keys.push(base_codec::json_str(pair.0)) }
-  let _ = db.query_each(
-    "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
-    fn(r : sql::SqlRow) -> Bool {
-      take(r.col_text(0), r.col_int(1))
-      true
-    },
-  )
+  // The probe joined members to existing threads. Orphans would also
+  // disappear in the thread lookup below. Either table can change that set.
+  let mg = db.table_generation("thread_member")
+  let tg = db.table_generation("thread")
+  for pair in key_ids {
+    let key = pair.0
+    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, mg, tg, open_reads_key(st, key)) is Some(text) {
+      if card_array(parsed_opt(Some(text))) is Some(xs) {
+        let mut i = 0
+        while i + 1 < xs.length() {
+          match xs[i] { base_codec::Json::Num(n, _) => take(key, n.to_int()); _ => () }
+          i += 2
+        }
+        continue
+      }
+    }
+    made_keys.push(base_codec::json_str(key))
+  }
+  if made_keys.length() > 0 {
+    let _ = db.query_each(
+      "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
+      fn(r : sql::SqlRow) -> Bool {
+        take(r.col_text(0), r.col_int(1))
+        true
+      },
+    )
+  }
   for pair in key_ids {
     for t in pair.1 { take(pair.0, t) }
   }
@@ -726,22 +745,23 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
       }
     } else { None }
     let q = if split {
-      "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail), sdj.jobs FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?"
+      jobs_sql(db, "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail), sdj.jobs, sdj.[jobs]='s' FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?")
     } else {
       "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?"
     }
-    let row = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String], Option[String]) {
-      (r.col_int(0) == 1, r.col_opt_text(1), if split { r.col_opt_text(2) } else { None })
+    let row = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String], Option[String], Bool) {
+      (r.col_int(0) == 1, r.col_opt_text(1), if split { r.col_opt_text(2) } else { None }, split && r.col_int(3) == 1)
     }) {
       sql::SqlResult::Ok(found) => found
       sql::SqlResult::Err(_) => return false
     }
-    let (legacy, prev, old_jobs) = row.unwrap_or((false, None, None))
+    let (legacy, prev, old_jobs, slots) = row.unwrap_or((false, None, None, false))
     let replace = legacy || prev != Some(json)
     if !replace && jobs == old_jobs { return false }
     let sg = db.table_generation("session")
     let dg = db.table_generation("session_detail")
-    let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let jg = jobs_generation(db)
+    let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Bool, Int64)] {
       if row.is_none() {
         match b.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params_typed(st, key)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -760,18 +780,19 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
           }
         }
       }
-      let write = match jobs {
-        Some(text) => b.run_typed(JOBS_INSERT, params=jobs_params(st, key, text))
-        None if !replace => b.run_typed("DELETE FROM session_detail_jobs WHERE station=? AND key=?", params=tr_params_typed(st, key))
-        None => return sql::SqlResult::Ok(())
-      }
-      match write {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        _ => sql::SqlResult::Ok(())
+      match jobs {
+        Some(text) => write_jobs(b, st, key, text, slots && !replace)
+        None if !replace => job_write(b.run_typed("DELETE FROM session_detail_jobs WHERE station=? AND key=?", params=tr_params_typed(st, key)))
+        None => sql::SqlResult::Ok((false, 0L))
       }
     })
-    if result is sql::SqlResult::Err(_) { return false }
-    if replace { session_detail_no_jobs_on_write(db, sg, dg, if legacy || row.is_none() { 1L } else { 0L }, st, key) }
+    let writes = match result {
+      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Ok((_, n)) => n
+    }
+    let sessions = if legacy || row.is_none() { 1L } else { 0L }
+    preserve_projections(db, st, key, sg, dg, jg, sessions, if replace { 1L } else { 0L }, writes)
+    if replace { session_detail_no_jobs_on_write(db, sg, dg, sessions, st, key) }
     return row.is_none() || prev != Some(json) || (old_jobs.is_some() && jobs != old_jobs)
   }
   let prev = match first_opt_text(db, "SELECT detail FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {
@@ -814,18 +835,40 @@ pub let SESSION_UPSERT_BATCH : Int = 32
 /// The most sessions taken out of the list by one statement of `sessions_put_in_burst`.
 pub let SESSION_UNLIST_BATCH : Int = 64
 
-/// One summary written; several written by one statement take its row of values once each.
+/// One summary written; several written by one statement take its row of values once each. Where every row of a
+/// statement is listed already, it sets only the columns (`SESSION_LISTED_SET`) some row of it moves, so an index of
+/// columns none moved is not written.
 let SESSION_UPSERT : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+/// `SESSION_UPSERT`'s columns set, replaced by those that moved (never a statement of its own: each the store keeps is
+/// one whole).
+let SESSION_UPSERT_ALL_SET : String = "listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+/// The columns a listed row's put may set, as `SESSION_LISTED_ROWS` reads them from its second on.
+let SESSION_LISTED_SET : Array[String] = ["ord", "last_active", "process", "connect", "archived_at", "turns", "summary"]
 let SESSION_UPSERT_ROW : String = "(?, ?, 1, ?, ?, ?, ?, ?, ?, ?)"
-let SESSION_LISTED_ROWS : String = "SELECT key, ord, last_active, process, connect, archived_at, turns, summary FROM session WHERE station = ? AND listed = 1"
+let SESSION_LISTED_ROWS : String = "SELECT key, ord, last_active, process, connect, archived_at, turns, summary, typeof(last_active), typeof(archived_at), typeof(turns) FROM session WHERE station = ? AND listed = 1"
 
-/// Whether a column read back holds what `want` writes: numbers only by the same text (a double's spelling that
-/// differs is written again, never taken as the same), text and NULL exactly.
+/// Whether a column read back holds what `want` writes: numbers only of the same value and the same text (a double's
+/// spelling that differs is written again, never taken as the same; a number short enough is held with no text, so its
+/// value alone tells two apart), text and NULL exactly.
 fn session_col_same(have : base_codec::Json, want : base_codec::Json) -> Bool {
   match (have, want) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
-    (base_codec::Json::Str(a), base_codec::Json::Str(b)) => a == b
-    (base_codec::Json::Num(_, ra), base_codec::Json::Num(_, rb)) => ra == rb
+    // (text not read back whole, its bytes not UTF-8, is written again)
+    (base_codec::Json::Str(a), base_codec::Json::Str(b)) => a == b && !a.contains("\u{FFFD}")
+    (base_codec::Json::Num(a, ra), base_codec::Json::Num(b, rb)) => a.to_bits() == b.to_bits() && ra == rb
+    _ => false
+  }
+}
+
+/// Whether INTEGER column `i` of a listed row read back (its `typeof` at `t`) holds what `want` binds: NULL only as
+/// NULL (a REAL beyond any number, `1e999`, reads as none in JSON), a number only as an integer of the same value and
+/// text (past 2^53 its text tells it whole; a driver that read it near has none, so it is written again); anything
+/// else is written again.
+fn session_int_col_same(h : Array[base_codec::Json], i : Int, t : Int, want : base_codec::Json) -> Bool {
+  let typ = if t < h.length() { sql::col_text(h, t) } else { "" }
+  match want {
+    base_codec::Json::Null => h[i] is base_codec::Json::Null && typ == "null"
+    base_codec::Json::Num(_, _) => typ == "integer" && session_col_same(h[i], want)
     _ => false
   }
 }
@@ -946,8 +989,8 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let same = match have.get(key) {
       Some(h) =>
       (h[1] is base_codec::Json::Num(_, _)) && sql::col_double(h, 1) == ord &&
-      session_col_same(h[2], active) && session_col_same(h[3], process) && session_col_same(h[4], connect) &&
-      session_col_same(h[5], archived) && session_col_same(h[6], turns) && session_col_same(h[7], summary)
+      session_int_col_same(h, 2, 8, active) && session_col_same(h[3], process) && session_col_same(h[4], connect) &&
+      session_int_col_same(h, 5, 9, archived) && session_int_col_same(h, 6, 10, turns) && session_col_same(h[7], summary)
       None => false
     }
     if !same { rows.push([st_j, base_codec::json_str(key), base_codec::json_num(ord), active, process, connect, archived, turns, summary]) }
@@ -958,12 +1001,33 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let params : Array[base_codec::Json] = []
     let values : Array[String] = []
     let changed : Array[String] = []
+    // (a row not listed yet sets every column; one listed, as `same` reads it, those that moved)
+    let mut fresh = false
+    let moved = [false, false, false, false, false, false, false]
     for j in at..<(at + n) {
-      changed.push(sql::col_text(rows[j], 1))
+      let key = sql::col_text(rows[j], 1)
+      changed.push(key)
       for v in rows[j] { params.push(v) }
       values.push(SESSION_UPSERT_ROW)
+      match have.get(key) {
+        Some(h) => {
+          if !((h[1] is base_codec::Json::Num(_, _)) && sql::col_double(h, 1).to_bits() == sql::col_double(rows[j], 2).to_bits()) { moved[0] = true }
+          for c in 1..<SESSION_LISTED_SET.length() {
+            // (`last_active`, `archived_at` and `turns` by their `typeof` too)
+            let t = if c == 1 { 8 } else if c == 4 { 9 } else if c == 5 { 10 } else { -1 }
+            let same = if t < 0 { session_col_same(h[c + 1], rows[j][c + 2]) } else { session_int_col_same(h, c + 1, t, rows[j][c + 2]) }
+            if !same { moved[c] = true }
+          }
+        }
+        None => fresh = true
+      }
     }
-    let stmt = if n == 1 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ROW, values.join(", ")) }
+    let set : Array[String] = []
+    for c in 0..<SESSION_LISTED_SET.length() {
+      if moved[c] { set.push(SESSION_LISTED_SET[c] + " = excluded." + SESSION_LISTED_SET[c]) }
+    }
+    let one = if fresh || set.length() == 0 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ALL_SET, set.join(", ")) }
+    let stmt = if n == 1 { one } else { one.replace(SESSION_UPSERT_ROW, values.join(", ")) }
     let before_sess = b.db.table_generation("session")
     match b.run(stmt, params=params) {
       sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)

@@ -47,6 +47,14 @@ fn ssh_dump(db : sql::Sql) -> String {
   out.join("\n")
 }
 
+fn ssh_opt_i(v : Option[Int64]) -> String {
+  match v { Some(n) => n.to_string(); None => "-" }
+}
+
+fn ssh_opt_s(v : Option[String]) -> String {
+  match v { Some(t) => "'" + t; None => "-" }
+}
+
 /// What the hot core holds, each against SQLite as it is: the rows held as `put_summary_in_burst` reads them alone,
 /// whether listed as `sessions_is_listed` says, the least place as `min(ord)` says. The rows it checked.
 fn ssh_audit(core : ClientCore, step : String) -> Int {
@@ -59,10 +67,13 @@ fn ssh_audit(core : ClientCore, step : String) -> Int {
   let mut n = 0
   for key in hot.order {
     let held = match hot.rows.get(key) { Some(h) => h; None => panic("sse apply session hot: " + step + ": " + key + " in order alone") }
-    let rows = mt_rows_p(db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [base_codec::json_str(TS_ST), base_codec::json_str(key)])
-    let kept = if rows.length() == 1 { Some((sql::col_double(rows[0], 0), sql::col_text(rows[0], 1), sql::col_int(rows[0], 2))) } else { None }
-    let said = fn(r : Option[(Double, String, Int)]) -> String {
-      match r { Some((o, s, l)) => o.to_string() + "|" + s + "|" + l.to_string(); None => "none" }
+    let rows = mt_rows_p(db, HOT_SESSION_ONE, [base_codec::json_str(TS_ST), base_codec::json_str(key)])
+    let kept = if rows.length() == 1 { Some(HotSessionRow::of(sql::SqlRow::of_json(rows[0]), 0)) } else { None }
+    let said = fn(r : Option[HotSessionRow]) -> String {
+      match r {
+        Some(h) => [h.ord.to_string(), h.summary, h.listed.to_string(), ssh_opt_i(h.last_active), ssh_opt_s(h.process), ssh_opt_s(h.connect), ssh_opt_i(h.archived_at), ssh_opt_i(h.turns), h.exact.to_string()].join("|")
+        None => "none"
+      }
     }
     ssh_must(said(held) == said(kept), step + ": " + key + " held as " + said(held) + " but kept as " + said(kept))
     n += 1
@@ -98,7 +109,7 @@ struct SshPair {
 }
 
 fn ssh_read(s : String) -> Bool {
-  s.starts_with("SELECT ord, summary, listed FROM session") || s.starts_with("SELECT key, ord, summary, listed FROM session")
+  s == HOT_SESSION_ONE || s == HOT_SESSION_MANY
 }
 
 fn ssh_write(s : String) -> Bool {

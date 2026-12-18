@@ -1,0 +1,34 @@
+// What `sessions_put_in_burst` takes as a listed row's column held as the list says it, of the row as a driver answering
+// in JSON text hands it (a REAL past any number, `1e999`, comes as `null`; its `typeof` says what it is).
+
+import "base_codec"
+
+fn scs_row(last_active : base_codec::Json, kind : String) -> Array[base_codec::Json] {
+  [
+    base_codec::json_str("k"), base_codec::json_num(0.0), last_active, base_codec::Json::Null, base_codec::Json::Null, base_codec::Json::Null,
+    base_codec::Json::Null, base_codec::json_str("{}"), base_codec::json_str(kind), base_codec::json_str("null"), base_codec::json_str("null"),
+  ]
+}
+
+fn scs_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("session col same: " + msg) }
+}
+
+test "session col same: an INTEGER column is the same only as an integer of the same value and text or as NULL, by its typeof" {
+  let n = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => panic("bad number " + s)
+    }
+  }
+  scs_must(session_int_col_same(scs_row(n("42"), "integer"), 2, 8, n("42")), "an integer")
+  scs_must(!session_int_col_same(scs_row(n("42"), "integer"), 2, 8, n("9")), "another integer")
+  scs_must(session_int_col_same(scs_row(base_codec::Json::Null, "null"), 2, 8, base_codec::Json::Null), "none")
+  scs_must(!session_int_col_same(scs_row(base_codec::Json::Null, "real"), 2, 8, base_codec::Json::Null), "a REAL past any number, read as null")
+  scs_must(session_int_col_same(scs_row(n("9007199254740993"), "integer"), 2, 8, n("9007199254740993")), "past 2^53, read whole")
+  let near = base_codec::Json::Num(9007199254740992.0, "")
+  scs_must(!session_int_col_same(scs_row(near, "integer"), 2, 8, n("9007199254740992")), "past 2^53, read near")
+  scs_must(!session_int_col_same(scs_row(n("42"), "integer"), 2, 12, n("42")), "no typeof read")
+  scs_must(!session_col_same(base_codec::json_str("\u{FFFD}"), base_codec::json_str("\u{FFFD}")), "text not read whole")
+  scs_must(session_col_same(n("1"), n("1")) && !session_col_same(n("1"), n("9")), "numbers by value")
+}

@@ -138,6 +138,21 @@ fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
   admin_stop_job(w, db, jobs, id)
 }
 
+// A member's pause, resume or run now of a schedule of their workspace (routes/hub.ts' `jobs/:id/(pause|resume|trigger)`).
+fn member_manage_schedule(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, ask : host_mesh::MemberAsk, id : String, action : String) -> host_http::Reply {
+  if ask.viewer.read_only() { return said(403, "read-only") }
+  let home = home_workspace(w, owner.data).unwrap_or("")
+  let visible = match db.first(
+    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
+    [base_codec::json_str(id), base_codec::json_str(home)],
+  ) {
+    Ok(Some(row)) => text_column(row, "ws") == ask.viewer.workspace
+    _ => false
+  }
+  if !visible { return said(404, "no such job") }
+  admin_manage_schedule(db, jobs, owner.notices, id, action, clock_now_ms(w))
+}
+
 // P1-7: Reuse the production launcher control channel opened by host_main (--launcher-fds / --control-fd / --launcher-pipe).
 fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk) -> host_http::Reply {
   if !ask.viewer.manages() || !ask.viewer.home {
@@ -175,6 +190,10 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
       }
       let pl = match plane { Some(p) => p; None => return Some(Some(said(409, words.tr("station.cloudOrigin.cannot", [])))) }
       if pool.submit(SettingsAsked(MemberSettingsJob::{ ask: ask, plane: pl, words: words, box: owner.box })) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
+    }
+    ("POST", 4) if parts[1] == "jobs" && parts[2] != "" && (parts[3] == "pause" || parts[3] == "resume" || parts[3] == "trigger") => {
+      let id = http::url_decode(parts[2].replace("+", "%2B"))
+      Some(Some(member_manage_schedule(w, db, jobs, owner, ask, id, parts[3])))
     }
     ("POST", 4) if parts[1] == "jobs" && parts[2] != "" && parts[3] == "stop" => {
       let id = http::url_decode(parts[2].replace("+", "%2B"))

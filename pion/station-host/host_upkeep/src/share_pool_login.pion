@@ -605,14 +605,29 @@ fn Sharing::pool_said_role(self : Sharing) -> Unit {
     None => 0L
   }
   let want : Option[String] = if pool { Some("pool") } else { None }
+  let mode = self.pool_profile_mode()
   let changed = self.slots_view.with_lock(fn(view) {
-    let changed = view.get("pool:role") != want
+    let role_changed = view.get("pool:role") != want
+    let mode_changed = view.get("pool:profile_mode") != Some(mode)
     if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
+    view.set("pool:profile_mode", mode)
     view.set("pool:left_gen", left.to_string())
-    if changed { view.set(SLOTS_CHANGED, "1") }
-    changed
+    if role_changed || mode_changed { view.set(SLOTS_CHANGED, "1") }
+    role_changed || mode_changed
   })
   if changed { self.wake_sessions() }
+}
+
+// Current profile management mode ("standard" or "console_only"), read atomically from slots_view.
+pub fn ShareHandle::profile_mode(self : ShareHandle) -> String {
+  self.slots_view.with_lock(fn(view) {
+    match view.get("pool:profile_mode") { Some("console_only") => "console_only"; _ => "standard" }
+  })
+}
+
+// Whether this station is locked to Monoid Console-managed pool profiles only.
+pub fn ShareHandle::profile_mode_console_only(self : ShareHandle) -> Bool {
+  self.profile_mode() == "console_only"
 }
 
 // Whether this station is a pool now, as the share actor said it last (`pool_said_role`).

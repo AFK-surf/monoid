@@ -320,7 +320,7 @@ pub fn ClientCore::station_tally_refresh(
     skip_chat_row_all=s.stations_broad,
     skip_chat_row_stations=part_stations,
     skip_chat_watch=s.stations,
-    skip_chat_jobs=s.jobs,
+    skip_chat_jobs=s.pending_made,
   ) {
     out.push(told)
   }
@@ -555,7 +555,12 @@ pub fn ClientCore::station_tally_refresh(
   }
   if s.jobs {
     // (a job's card: what is held of it as it was told, `job`)
-    for name in ["chatJobs", "longJobs", "job"] {
+    let changed = self.chat_jobs_changed(self.frame_touched.owners)
+    self.frame_touched.owners = JobOwners::new()
+    if s.pending_made { all("chatJobs") } else {
+      out.push(ChatRefresh::Topic("chatJobs", changed))
+    }
+    for name in ["longJobs", "job"] {
       all(name)
     }
     if !s.stations {

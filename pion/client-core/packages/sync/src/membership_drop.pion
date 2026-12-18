@@ -215,26 +215,6 @@ pub struct PendingPurgeEntry {
   pub stations : Array[String]
 }
 
-/// Encode `{ "<ws>": ["ws/st1", ...] }` for one account (legacy array helper).
-pub fn encode_account_purges_obj(purges : Map[String, Array[String]]) -> base_codec::Json {
-  let ws_keys = purges.keys()
-  let fields : Array[(String, base_codec::Json)] = []
-  for i in 0..<ws_keys.length() {
-    let ws = ws_keys[i]
-    match purges.get(ws) {
-      Some(sts) => {
-        let arr : Array[base_codec::Json] = []
-        for j in 0..<sts.length() {
-          arr.push(base_codec::json_str(sts[j]))
-        }
-        fields.push((ws, base_codec::json_arr(arr)))
-      }
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
-}
-
 /// Encode `{ "<ws>": { "op_gen": N, "stations": ["ws/st1", ...] } }` for one account.
 pub fn encode_account_purge_entries_obj(purges : Map[String, PendingPurgeEntry]) -> base_codec::Json {
   let ws_keys = purges.keys()
@@ -330,47 +310,6 @@ pub fn extract_flat_ws_purge_entries(doc : base_codec::Json) -> Map[String, Pend
   out
 }
 
-/// Parse a flat per-account `{ "<ws>": ["ws/st1", ...] }` map (stations-only projection).
-pub fn extract_flat_ws_purges(doc : base_codec::Json) -> Map[String, Array[String]] {
-  let entries = extract_flat_ws_purge_entries(doc)
-  let out : Map[String, Array[String]] = Map::new()
-  let ks = entries.keys()
-  for i in 0..<ks.length() {
-    match entries.get(ks[i]) {
-      Some(e) => out.set(ks[i], e.stations)
-      None => ()
-    }
-  }
-  out
-}
-
-/// Merge one account's pending purges into a multi-account `{ "<sub1>": { "<ws>": [...] } }` document.
-pub fn merge_host_pending_purges(
-  existing_doc : Option[base_codec::Json],
-  account_sub : String,
-  purges : Map[String, Array[String]],
-) -> base_codec::Json {
-  let out_fields : Array[(String, base_codec::Json)] = []
-  match existing_doc {
-    Some(base_codec::Json::Obj(pairs)) => {
-      for i in 0..<pairs.length() {
-        let (k, v) = pairs[i]
-        if k.length() > 0 && k != account_sub {
-          match v {
-            base_codec::Json::Obj(_) => out_fields.push((k, v))
-            _ => ()
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  if account_sub.length() > 0 && purges.length() > 0 {
-    out_fields.push((account_sub, encode_account_purges_obj(purges)))
-  }
-  base_codec::json_obj(out_fields)
-}
-
 fn encode_meta_pending_purge_entries_doc(
   account_sub : String,
   purges : Map[String, PendingPurgeEntry],
@@ -409,23 +348,6 @@ pub fn extract_account_pending_purge_entries(
     }
     _ => out
   }
-}
-
-/// Extract ONLY `account_sub`'s pending purge station lists from `{ "<sub1>": { "<ws>": ... } }`.
-pub fn extract_account_pending_purges(
-  doc : base_codec::Json,
-  account_sub : String,
-) -> Map[String, Array[String]] {
-  let entries = extract_account_pending_purge_entries(doc, account_sub)
-  let out : Map[String, Array[String]] = Map::new()
-  let ks = entries.keys()
-  for i in 0..<ks.length() {
-    match entries.get(ks[i]) {
-      Some(e) => out.set(ks[i], e.stations)
-      None => ()
-    }
-  }
-  out
 }
 
 /// Extract pending purge entries ONLY from a dedicated per-account host storage document

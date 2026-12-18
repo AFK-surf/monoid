@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_native"
 import "host_shim"
 import "station_common"
 import "station_mesh"
@@ -19,7 +20,7 @@ fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, prio
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
     chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
-    res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
+    continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
   }
@@ -839,4 +840,57 @@ test "Hub refuses device-proved vault writes as direct-iroh-only and carries the
     // (past the route check: no credential is answered 401, never the direct-iroh refusal)
     debug_assert(match hub_test_last(p).payload { Res(m, _) => m.status == 401; _ => false }, method + " " + path + " is carried by the Hub")
   }
+}
+
+test "Hub SSE keeps private encoders out of multicast and finishes before FIN" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hub-zstd-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(root) && host_native::acquire_shell(root), "shell")
+  let p = hub_test_plane()
+  let old = hub_test_member(p, 11L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let st = hub_test_member(p, 12L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  st.meta.headers.push(("stillfail-hub-sse", "zstd"))
+  p.hub_result(old, 200, "text/event-stream", "", false, true)
+  debug_assert(!old.continuous, "no opt-in")
+  p.hub_result(st, 200, "text/event-stream", "", false, true)
+  debug_assert(match hub_test_last(p).payload { Res(m, _) => hub_meta_header(m, "stillfail-hub-sse") == Some("zstd"); _ => false }, "negotiated")
+  p.hub_many("-12,-11", "data: one\n\n")
+  let complete = fn() -> Unit {
+    let call = p.hub.packing
+    debug_assert(call != 0L, "pending codec call")
+    let _ = p.hub_codec_done(mzs_wait_shell(call), 10L, 10L)
+  }
+  complete()
+  debug_assert(st.encoder >= 0L, "opened once")
+  complete()
+  let last = hub_test_last(p)
+  debug_assert(last.id == old.id && match last.payload { Data(b) => b.to_string() == "data: one\n\n"; _ => false }, "legacy stays plain")
+  let first = match p.hub.outbox[2] {
+    HubBinary(bytes) => match station_mesh::hub_frame_decode(bytes) {
+      Ok(f) => match f.payload { Data(b) => b; _ => panic("expected data") }
+      _ => panic("expected frame")
+    }
+    _ => panic("expected binary")
+  }
+  let opened = mzs_call_shell(9601L, "zstd.open", base_codec::json_obj([]), None)
+  let id = base_codec::json_get(decoded(opened.json), "id").unwrap_or(base_codec::Json::Null)
+  let args = base_codec::json_obj([("id", id), ("most", base_codec::json_int(2097152))])
+  let decoded_first = mzs_call_shell(9602L, "zstd.push", args, Some(first))
+  debug_assert(decoded_first.bytes == Some("data: one\n\n".to_bytes()), "first flush before FIN")
+  p.hub_many("-12", "data: two\n\n")
+  complete()
+  let second = match hub_test_last(p).payload { Data(b) => b; _ => panic("second flush") }
+  let decoded_second = mzs_call_shell(9603L, "zstd.push", args, Some(second))
+  debug_assert(decoded_second.bytes == Some("data: two\n\n".to_bytes()), "second flush")
+  debug_assert(match base_codec::json_get(decoded(decoded_second.json), "whole") { Some(Bool(false)) => true; _ => false }, "missing tail")
+  p.hub_result(st, 0, "", "", true, false)
+  complete()
+  let tail = hub_test_last(p)
+  debug_assert(tail.id == st.id && tail.flags == (station_mesh::HUB_SSE | station_mesh::HUB_FIN) && !p.hub.streams.contains(st.id), "finished")
+  let trailer = match tail.payload { Data(b) => b; _ => panic("trailer") }
+  let ended = mzs_call_shell(9604L, "zstd.push", args, Some(trailer))
+  debug_assert(match base_codec::json_get(decoded(ended.json), "whole") { Some(Bool(true)) => true; _ => false }, "complete frame")
+  let _ = mzs_call_shell(9605L, "zstd.close", args, None)
+  host_native::release_shell()
+  let _ = station_sys::unlink(root)
 }

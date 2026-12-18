@@ -422,3 +422,16 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
   }
   out
 }
+
+/// Overview checks only the types of these two computed fields. Replace even malformed inputs as logins_offered does.
+fn logins_offered_for_fit(logins : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(logins.length())
+  for l in logins {
+    if cj_is_obj(l) {
+      out.push(cj_with(cj_with(l, "offered", base_codec::json_bool(false)), "planText", base_codec::json_str("")))
+    } else {
+      out.push(l)
+    }
+  }
+  out
+}

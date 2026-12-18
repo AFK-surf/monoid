@@ -33,17 +33,32 @@ export async function stillOurs(entry: ProcessRow): Promise<boolean> {
 
 /// How often a group being ended is looked at.
 const LOOK_MS = 100;
+const KILL_LOOK_MS = 10;
+const KILL_CONFIRM_MS = 200;
 
-/// SIGTERM a group, SIGKILL it if it is still there after `graceMs`. A group that is not this process's children has
-/// no exit to wait on: it is looked at every 100 ms within the grace (as the Rust does), and only then. On the clock of
-/// whoever runs it.
-export function endGroup(pgid: number, graceMs: number): Effect.Effect<void> {
+/// SIGTERM a group, SIGKILL it if it is still there after `graceMs`, then confirm boundedly that the group exited
+/// (failing if it remains alive after SIGKILL). A group that is not this process's children has no exit to wait on: it
+/// is looked at every 100 ms within the grace (as the Rust does), and only then. On the clock of whoever runs it.
+export function endGroup(
+  pgid: number,
+  graceMs: number,
+  ops?: { signal?: (pgid: number, sig: NodeJS.Signals) => void; alive?: (pgid: number) => boolean; confirmKillMs?: number },
+): Effect.Effect<void, Error> {
+  const sig = ops?.signal ?? signalGroup;
+  const alive = ops?.alive ?? groupAlive;
+  const confirmMs = ops?.confirmKillMs ?? KILL_CONFIRM_MS;
   return Effect.gen(function* () {
-    signalGroup(pgid, "SIGTERM");
+    sig(pgid, "SIGTERM");
     for (let i = 0; i < Math.max(1, Math.floor(graceMs / LOOK_MS)); i++) {
       yield* Effect.sleep(LOOK_MS);
-      if (!groupAlive(pgid)) return;
+      if (!alive(pgid)) return;
     }
-    signalGroup(pgid, "SIGKILL");
+    sig(pgid, "SIGKILL");
+    if (!alive(pgid)) return;
+    for (let i = 0; i < Math.max(1, Math.ceil(confirmMs / KILL_LOOK_MS)); i++) {
+      yield* Effect.sleep(KILL_LOOK_MS); // timer: bounded post-SIGKILL exit check
+      if (!alive(pgid)) return;
+    }
+    if (alive(pgid)) return yield* Effect.fail(new Error(`process group ${pgid} remained alive after SIGKILL`));
   });
 }

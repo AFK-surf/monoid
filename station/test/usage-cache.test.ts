@@ -12,6 +12,9 @@ import { CACHE_RAW_READ } from "../src/store/usage-cache.ts";
 import { cacheBucketOf, readCacheBuckets, readProfileHours, readSpendHours, spendHourOf, SPEND_HOURS_READ, SPEND_HOURS_RAW_READ } from "../src/store/profile-hours.ts";
 import { QUARTER_MS, installUsage15m } from "../src/store/usage-15m.ts";
 import { key as modelKey } from "../../shared/shapes/model-key.ts";
+import { Store } from "../src/store/store.ts";
+import { hasCompactUsage } from "../src/store/usage-compact.ts";
+import type { UsageCall, UsageFor } from "../src/store/usage.ts";
 
 type Call = {
   id: string; at: number; session: string; profile: string; runtime: string; model: string; subagent: number; fast: number;
@@ -1034,4 +1037,28 @@ test("streamed cache and spend match SQLite grouping and binary order across the
   assert.deepEqual(pending, [CACHE_HOURS_READ, CACHE_QUARTERS_READ].map((sql) =>
     JSON.stringify(d.prepare(sql).all(-8, "[]").map(cacheBucketOf))));
   d.close();
+});
+
+test("a call grown on a store without compact contexts leaves its session's note as it is (no INSERT, so no usage_cache_dirty_replace)", () => {
+  const store = Store.open(":memory:");
+  assert.equal(hasCompactUsage(store.db), false, "a store with no compact contexts");
+  store.insertSession({ key: "s", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w/s", token: "s", ws: null, createdAt: 0, lastActiveAt: 0 });
+  const of: UsageFor = { turn: null, person: "p", thread: null, profile: "cc" };
+  const c = (id: string, at: number, output: number, genMs = 0): UsageCall => ({ id, at, model: "m", subagent: false, fast: false,
+    input: 10, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output, calls: 1, context: 20_000, window: 200_000, genMs });
+  const rec = (calls: UsageCall[]) => store.recordUsage("/s", { session: "s", offset: calls.length, model: "m" }, "claude", calls.map((x) => [x, of]));
+  const note = () => store.db.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() as { since_at: number | null; rev: number } | undefined;
+  rec([c("a", 5_000_000, 1)]);
+  store.db.prepare("DELETE FROM usage_cache_dirty").run();
+  // (grown with nothing noted: no note)
+  rec([c("a", 5_000_000, 3, 100)]);
+  assert.equal(note(), undefined, "a call grown notes nothing");
+  // (a new call notes its time; the first grown after it leaves the note as it is)
+  rec([c("a", 5_000_000, 3, 100), c("b", 6_000_000, 1)]);
+  assert.deepEqual({ ...note() }, { since_at: 6_000_000, rev: 1 });
+  rec([c("a", 5_000_000, 9, 400), c("b", 6_000_000, 4)]);
+  assert.deepEqual({ ...note() }, { since_at: 6_000_000, rev: 1 }, "grown calls leave since_at and rev as they were");
+  assert.deepEqual({ ...store.db.prepare("SELECT output, gen_ms, gen_output FROM usage WHERE id = 'a'").get() }, { output: 9, gen_ms: 400, gen_output: 9 });
+  assert.deepEqual({ ...store.db.prepare("SELECT output, gen_ms, gen_output FROM usage WHERE id = 'b'").get() }, { output: 4, gen_ms: 0, gen_output: 0 });
+  store.close();
 });

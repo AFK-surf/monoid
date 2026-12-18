@@ -592,8 +592,8 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
     ("w/s1", None, [b6e3_jb_make("s", now, [("port", base_codec::json_int(1)), ("startedAt", base_codec::json_int64(now - hr))])]),
   ], clk)
   let gs = cj_arr(v_grp, "groups")
-  b6e3_pm_must(b6e3_pm_str(gs[0], "key") == "services" && b6e3_pm_str(gs[0], "head") == "长时间运行的网页服务 · 1" && b6e3_pm_str(cj_arr(gs[0], "jobs")[0], "whereText") == "不属于任何对话", "services group")
-  b6e3_pm_must(b6e3_pm_str(gs[1], "head") == "长时间运行的后台任务 · 2" && b6e3_pm_str(cj_arr(gs[1], "jobs")[0], "id") == "j1" && b6e3_pm_str(cj_arr(gs[1], "jobs")[0], "whereText") == "orchard · 对话" && b6e3_pm_str(cj_arr(gs[1], "jobs")[1], "whereText") == "orchard · 修登录 · 已归档", "jobs group")
+  b6e3_pm_must(b6e3_pm_str(gs[0], "key") == "services" && b6e3_pm_str(gs[0], "head") == "长时间运行的网页服务  1" && b6e3_pm_str(cj_arr(gs[0], "jobs")[0], "whereText") == "不属于任何对话", "services group")
+  b6e3_pm_must(b6e3_pm_str(gs[1], "head") == "长时间运行的后台任务  2" && b6e3_pm_str(cj_arr(gs[1], "jobs")[0], "id") == "j1" && b6e3_pm_str(cj_arr(gs[1], "jobs")[0], "whereText") == "orchard · 对话" && b6e3_pm_str(cj_arr(gs[1], "jobs")[1], "whereText") == "orchard · 修登录 · 已归档", "jobs group")
 
   let watch_j = b6e3_jb_make("w", now, [("startedAt", base_codec::json_int64(now - 5L * hr)), ("watch", base_codec::json_bool(true))])
   b6e3_pm_must(cj_arr(long_jobs([("w/s1", None, [watch_j])], clk), "groups").length() == 0 && b6e3_pm_str(job_shown(watch_j, clk), "word") == "监控中", "watch excluded from long_jobs")
@@ -603,7 +603,7 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
   let st_every = [("w/s1", None, [watch_j, b6e3_jb_make("new", now, [("startedAt", base_codec::json_int64(now - 60000L))]), b6e3_jb_make("q", now, [("startedAt", base_codec::json_int64(now - 60000L)), ("queued", base_codec::json_bool(true))])])]
   let v_every = long_jobs(st_every, clk, every=true)
   let ge = cj_arr(v_every, "groups")
-  b6e3_pm_must(ge.length() == 3 && b6e3_pm_str(ge[0], "key") == "queued" && b6e3_pm_str(ge[0], "head") == "排队中 · 1" && b6e3_pm_str(cj_arr(ge[0], "jobs")[0], "id") == "q" && b6e3_pm_str(ge[1], "key") == "watches" && b6e3_pm_str(ge[1], "head") == "定时监控 · 1" && b6e3_pm_str(ge[2], "key") == "jobs" && b6e3_pm_str(ge[2], "head") == "后台任务 · 1" && b6e3_pm_str(cj_arr(ge[2], "jobs")[0], "id") == "new", "every: queued apart and first, watches apart, a minute-old job listed")
+  b6e3_pm_must(ge.length() == 3 && b6e3_pm_str(ge[0], "key") == "queued" && b6e3_pm_str(ge[0], "head") == "排队中  1" && b6e3_pm_str(cj_arr(ge[0], "jobs")[0], "id") == "q" && b6e3_pm_str(ge[1], "key") == "watches" && b6e3_pm_str(ge[1], "head") == "定时与监控  1" && b6e3_pm_str(ge[2], "key") == "jobs" && b6e3_pm_str(ge[2], "head") == "后台任务  1" && b6e3_pm_str(cj_arr(ge[2], "jobs")[0], "id") == "new", "every: queued apart and first, watches apart, a minute-old job listed")
   b6e3_pm_must(!cj_true(v_every, "lit") && cj_arr(v_every, "ids").length() == 0, "every lights nothing")
   b6e3_pm_must(long_next(st_every, [], now.to_double(), every=true) is Some(_), "every asked again as an age changes")
   b6e3_pm_must(cj_arr(long_jobs(st_every, clk), "groups").length() == 0, "the bell's lists none of these")
@@ -644,7 +644,7 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
     terminals=[HeldTerminals::{ address: "w/s1", name: Some("orchard"), terminals: [b6e3_pm_parse("{\"id\":\"term-1\",\"cwd\":\"/Users/ann/monoid\",\"at\":" + (now - 2L * hr).to_string() + ",\"typing\":\"Ann\"}")] }],
   )
   let g_stv = cj_arr(v_stv, "groups")
-  b6e3_pm_must(g_stv.length() == 3 && b6e3_pm_str(g_stv[0], "head") == "长时间开着的模拟器 · 2" && b6e3_pm_str(g_stv[1], "head") == "长时间开着的终端 · 1" && b6e3_pm_str(g_stv[2], "head") == "长时间开着的远程连接 · 1", "sim/term/view groups")
+  b6e3_pm_must(g_stv.length() == 3 && b6e3_pm_str(g_stv[0], "head") == "长时间开着的模拟器  2" && b6e3_pm_str(g_stv[1], "head") == "长时间开着的终端  1" && b6e3_pm_str(g_stv[2], "head") == "长时间开着的远程连接  1", "sim/term/view groups")
   b6e3_pm_must(b6e3_pm_str(cj_arr(g_stv[1], "jobs")[0], "name") == "monoid" && b6e3_pm_str(cj_arr(g_stv[1], "jobs")[0], "whereText") == "orchard · /Users/ann/monoid · Ann 正在输入", "terminal row")
   b6e3_pm_must(long_next([], [HeldScreens::{ address: "w/s1", name: None, screens: screens_arr, own: true }], now.to_double()) == Some((hr - 60000L).to_double()), "long_next screen")
 

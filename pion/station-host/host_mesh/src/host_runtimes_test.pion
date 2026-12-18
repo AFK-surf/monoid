@@ -1,0 +1,48 @@
+import "base_codec"
+
+test "PlaneInbox::host_runtimes_in returns None before publish and per-workspace runtimes after publish" {
+  let inbox = PlaneInbox::new()
+  debug_assert(inbox.host_runtimes_in("ws1").is_none(), "empty summary returns None")
+
+  // Summary without `runtimes` field stays None (legacy/existing tests).
+  let _ = inbox.set_host_account_summary("{\"summaries\":{\"ws1\":[]}}")
+  debug_assert(inbox.host_runtimes_in("ws1").is_none(), "summary without runtimes returns None")
+
+  // Summary with `runtimes` returns per-workspace list and [] for unlisted workspaces.
+  let _ = inbox.set_host_account_summary("{\"summaries\":{\"ws1\":[],\"ws2\":[]},\"runtimes\":{\"ws1\":[\"agy\",\"claude\"],\"ws2\":[\"claude\",\"codex\"]}}")
+  match inbox.host_runtimes_in("ws1") {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == "[\"agy\",\"claude\"]", "ws1 runtimes: " + base_codec::json_stringify(v))
+    None => panic("expected Some for ws1")
+  }
+  match inbox.host_runtimes_in("ws2") {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == "[\"claude\",\"codex\"]", "ws2 runtimes: " + base_codec::json_stringify(v))
+    None => panic("expected Some for ws2")
+  }
+  match inbox.host_runtimes_in("ws3") {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == "[]", "unlisted ws returns []: " + base_codec::json_stringify(v))
+    None => panic("expected Some([]) for unlisted ws")
+  }
+}
+
+test "add_host_description and described_station preserve runtimes" {
+  let inbox = PlaneInbox::new()
+  let fields_before : Array[(String, base_codec::Json)] = []
+  inbox.add_host_description(fields_before, "ws1")
+  debug_assert(base_codec::json_obj_get(fields_before, "runtimes").is_none(), "omitted when unpublished")
+
+  let _ = inbox.set_host_account_summary("{\"summaries\":{\"ws1\":[]},\"runtimes\":{\"ws1\":[\"claude\",\"codex\"]}}")
+  let fields_after : Array[(String, base_codec::Json)] = []
+  inbox.add_host_description(fields_after, "ws1")
+  match base_codec::json_obj_get(fields_after, "runtimes") {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == "[\"claude\",\"codex\"]", "add_host_description runtimes")
+    None => panic("expected runtimes in host description")
+  }
+
+  let row = base_codec::json_obj([("id", base_codec::json_str("station-a"))])
+  let ans = base_codec::json_obj([("sessions", base_codec::json_bool(true)), ("runtimes", decoded("[\"claude\",\"codex\"]"))])
+  let merged = described_station(row, ans)
+  match base_codec::json_get(merged, "runtimes") {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == "[\"claude\",\"codex\"]", "described_station keeps runtimes")
+    None => panic("expected described_station to preserve runtimes")
+  }
+}

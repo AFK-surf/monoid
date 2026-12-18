@@ -78,7 +78,7 @@ fn ChatPage::new(weighted : Bool) -> ChatPage {
   ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, "") }
 }
 
-fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None) -> ChatPage {
+fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
   let key = chat_page_key(station, thread)
   match self.chat_pages.get(key) { Some(p) => return p; None => () }
   let summary = match held_thread_read(self.db, held, station, thread) {
@@ -95,6 +95,9 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
       let latest = self.chat_latest(station, thread, held=held)
       if n <= latest {
         let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
+        // (a weighted window reads only what fills its screen, `cc_chat_open_at.pion`)
+        let to_w = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
+        if weighted && self.open_at_weighted(None, station, thread, (n, window_rows), (from, to_w, latest, latest), true, at_offset, held) { return self.chat_pages.get(key).unwrap_or(page) }
         let held = self.entry_window_numbers(station, thread, from, n, false)
         if held.length() > 0 {
           let mut i = held.length() - 1
@@ -132,6 +135,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     }
     _ => ()
   }
+  if self.page_at_window(p, st, th, held) is Some(raw) { return sql::SqlResult::Ok(raw) }
   let md = self.md_store_for(st)
   let result = match p.first {
     Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
@@ -314,7 +318,7 @@ fn latest_of(summary : Option[store::ThreadRecord], held_last : Int) -> Int {
 
 /// Read the opening page once, also for page calls issued before a subscription.
 fn ClientCore::chat_window_bounds(self : ClientCore, st : String, th : Int, rows : Int) -> (Int, Option[Int]) {
-  let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0)
+  let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0, window_rows=rows)
   if p.entries.is_none() { let _ = self.page_entries(p, st, th, rows, self.rt.now()) }
   (p.first.unwrap_or(1), p.last)
 }
@@ -879,7 +883,7 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   let held_before = [-1]
   // (the stream it is asked on: what a stream before answered without blocks nothing on this one)
   let req_stream = self.station_stream_no(st)
-  let finish = fn() -> protocol::CoreEvent {
+  let finish = fn(to : Int) -> protocol::CoreEvent {
     // (a jump asked meanwhile, let go of, opened again, or moved: what it read is not put over it)
     if self.chat_page_jumped(st, th, p, jump) || p.first != first || p.last != last { return page_more(id, p.last.is_some() || p.has_gap) }
     // A bounded page is usable only when every requested entry is held (channels.ts range).
@@ -913,7 +917,16 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
       sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
     }
   }
-  if self.entry_window_numbers(st, th, after + 1, to, to >= latest).length() >= to - after { return Some(finish()) }
+  let held_after = self.entry_window_numbers(st, th, after + 1, to, to >= latest)
+  if held_after.length() >= to - after { return Some(finish(to)) }
+  // (offline, or its window cut there offline: on to the end of what is held unbroken after it, nothing asked; one
+  // answered offline on its way does the same)
+  let mut k = 0
+  while k + 1 < held_after.length() && held_after[k + 1] == held_after[k] + 1 { k += 1 }
+  let local_to = if held_after.length() > 0 && held_after[0] == after + 1 { Some(held_after[k]) } else { None }
+  if local_to is Some(lt) && (!self.link_online(st) || (self.chat_open_sync.slots.get(cos_slot_key(st, th)) is Some(slot) && slot.capped_offline)) {
+    return Some(finish(lt))
+  }
   held_before[0] = match store::chat_entry_range(self.md_store_for(st), th, after + 1, to) {
     sql::SqlResult::Ok((rows, _)) => rows.length()
     _ => 0
@@ -934,7 +947,11 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
     None => ()
   }
   self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?from=" + (after + 1).to_string() + "&to=" + to.to_string(), fn(c : OpenCall, r : Result[Unit, protocol::CoreError]) -> Unit {
-    match r { Err(e) => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e)); Ok(_) => self.chat_page_answer(c, finish()) }
+    match (r, local_to) {
+      (Err(e), Some(lt)) if e.code == "offline" => self.chat_page_answer(c, finish(lt))
+      (Err(e), _) => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
+      (Ok(_), _) => self.chat_page_answer(c, finish(to))
+    }
   }, page=Some(p))
   None
 }
@@ -1170,7 +1187,7 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
     }
     None => {
       if call.is_none() { self.end_unpaged_arounds(st, th, false) }
-      let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0)
+      let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0, window_rows=base_rows)
       (p, self.chat_page_jump(p))
     }
   }

@@ -14,6 +14,12 @@ pub enum Command {
   // A pass asked by hand: the ended jobs it cached are looked up again (`JobUpkeepGate::request`).
   JobUpkeepFresh
   StopJob(String)
+  // A schedule paused, resumed or run now (`pause`, `resume`, `trigger`: job_schedules.pion).
+  ManageSchedule(String, String)
+  // A schedule a move brought here: its session, name, command, directory and carried schedule (JSON).
+  AdoptSchedule(String, String, String, String, String)
+  // A schedule stopped for a move back (its session, id and the stop's `op`): job_schedules.pion `schedule_stop_for_move`.
+  StopScheduleForMove(String, String, String)
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
   UpJobsIn(String)
@@ -505,6 +511,18 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::StopJob(id), done) })
     }))
+    routes.pattern("POST","/admin-api/jobs/:id/pause",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ManageSchedule(id, "pause"), done) })
+    }))
+    routes.pattern("POST","/admin-api/jobs/:id/resume",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ManageSchedule(id, "resume"), done) })
+    }))
+    routes.pattern("POST","/admin-api/jobs/:id/trigger",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ManageSchedule(id, "trigger"), done) })
+    }))
     routes.get("/admin-api/chats",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ListChats, done) })
     }))
@@ -514,6 +532,9 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     match share {
       // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.
       Some(sh) => routes.pattern("POST","/admin-api/profiles/:id/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        if sh.profile_mode_console_only() {
+          return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+        }
         let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
         host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
           if !sh.send(host_upkeep::ShareMsg::Profile(id,json::stringify(body),"",done)) { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
@@ -533,17 +554,29 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       None => ()
     }
     routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
     }))
     routes.pattern("DELETE","/admin-api/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteLogin(id), done) })
     }))
     routes.pattern("POST","/admin-api/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SubmitLoginCode(id, text), done) })
     }))
     routes.add("POST","/admin-api/profiles/machine",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostMachineProfile(text), done) })
     }))
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {

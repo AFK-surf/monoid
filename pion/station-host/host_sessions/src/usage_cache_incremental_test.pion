@@ -186,7 +186,7 @@ test "usage-cache incremental: written late, replaced, changed, deleted, the fil
   debug_assert(filling.0 >= now_calls, "the fill under way: whole, " + filling.0.to_string())
   ucd_whole(db, s, UCD_NOW, "the fill under way")
   br_run(db, "UPDATE usage_cache_fill SET done = 1 WHERE id = 1", [])
-  // Quarters slid out of the window: whole, the slid ones let go of.
+  // Quarters slid out of the window: let go of first, the session then made from its note's quarter on alone.
   let later = UCD_NOW + builders_usage::USAGE_CACHE_KEEP_MS - 30L * UCD_Q
   ucd_call(db, s + "-s", s, later - 1000L, 39500L, 41000L)
   let slid = uci_step_cost(db, later)
@@ -195,7 +195,8 @@ test "usage-cache incremental: written late, replaced, changed, deleted, the fil
     "SELECT COUNT(*) AS n FROM usage WHERE session = ?1 AND at >= ?2",
     [base_codec::json_str(s), sql_db::int64_to_json(builders_usage::usage_cache_kept_from(later) * UCD_Q)],
   )
-  debug_assert(slid.0 >= left, "slid out: whole, " + slid.0.to_string() + " of " + left.to_string())
+  debug_assert(left > 20, "calls left in the window: " + left.to_string())
+  debug_assert(slid.0 == 1, "slid out: the new call alone, " + slid.0.to_string() + " of " + left.to_string())
   ucd_whole(db, s, later, "slid out")
   debug_assert(
     br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1 AND quarter < ?2", [base_codec::json_str(s), sql_db::int64_to_json(builders_usage::usage_cache_kept_from(later))]) ==

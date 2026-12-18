@@ -107,6 +107,8 @@ export type RemoteOptions = {
   backTidy?: { read: () => Promise<number | null>; write: (at: number) => Promise<void> };
   /// Whether this station is opted into automatic new-chat assignment (`acceptAutoChats` in config.json).
   acceptAutoChats?: () => boolean;
+  /// Sorted, deduplicated runtimes with at least one enabled profile allowed in `workspace`.
+  runtimes?: (workspace?: string) => string[];
   /// Active OTLP traces batcher for internal `station.task` spans.
   traces?: () => Traces | null;
   /// Lazily reads `<data>/rescue/node_id` and signs the domain-separated binding for `describe`.
@@ -417,6 +419,7 @@ export class Remote {
   private described: ((peer: string, workspace: string) => Json) | null = null;
   private connectorDescription: ((workspace: string) => Json) | null = null;
   private acceptAutoChats: (() => boolean) | null = null;
+  private runtimes: ((workspace?: string) => string[]) | null = null;
   private traces: (() => Traces | null) | null = null;
   private version: string;
   private rigs: ((workspace: string, session: string, rig: Json, described: Json | null) => Promise<Json>) | null = null;
@@ -455,6 +458,7 @@ export class Remote {
     this.readJobsEnds = options.jobsEnds ?? (async (ids, _interactive, withNotices) => this.store.jobsEnds(ids, withNotices));
     this.version = options.version ?? runningVersion();
     this.acceptAutoChats = options.acceptAutoChats ?? null;
+    this.runtimes = options.runtimes ?? null;
     this.traces = options.traces ?? null;
     this.rescueBinding = options.rescueBinding ?? null;
     this.rescuePeerCache = options.rescuePeerCache ?? null;
@@ -1132,6 +1136,7 @@ export class Remote {
     if (await this.diskGate.isPaused()) answer.diskLow = true;
     if (this.load !== null) answer.load = await this.measuredLoad();
     const ws = workspace || undefined;
+    if (this.runtimes !== null) answer.runtimes = this.runtimes(ws);
     const colabAccts = this.colabAccounts?.(ws) ?? [];
     if (colabAccts.length > 0) {
       const colabBoxes = (this.sandboxes?.(ws) ?? []).filter(isColab);
@@ -1168,8 +1173,8 @@ export class Remote {
   }
 
   /// This station's own description (load, mode, sessions) without sending a peer RPC to itself.
-  selfDescribe(): Promise<Json> {
-    return this.describe();
+  selfDescribe(workspace?: string): Promise<Json> {
+    return this.describe("", workspace ?? "");
   }
 
   /// Extracts valid advertised Colab sandboxes from a peer's `describe` answer.

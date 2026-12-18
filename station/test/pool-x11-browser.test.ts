@@ -12,8 +12,8 @@ import {
   X11_POOL_PRIMARY_TAB,
   buildXauthBuffer,
   clampX11PoolSize,
-  isChromiumBinary,
   parsePoolBrowserBackend,
+  poolBrowserPolicyDir,
   resolvePoolNetnsHelper,
   shouldUseX11PoolBrowser,
   x11PoolChromiumArgs,
@@ -41,6 +41,7 @@ test("shouldUseX11PoolBrowser enforces fail-safe auto probing and legacy passkey
     gid: 1000,
     binary: "/usr/bin/chromium",
     isExecutable: async () => true,
+    isDirectory: async () => true,
     sudoOk: async () => true,
     findTool: async () => "/usr/bin/tool",
     readPasskeys: async () => [],
@@ -76,15 +77,68 @@ test("shouldUseX11PoolBrowser enforces fail-safe auto probing and legacy passkey
   assert.equal(await shouldUseX11PoolBrowser("/tmp/profile", { ...okDeps, readPasskeys: async () => [{ credentialId: "pk-1" }] }), false);
   assert.equal(await shouldUseX11PoolBrowser("/tmp/profile", { ...okDeps, readPasskeys: async () => null }), false);
 
-  // Non-Chromium browsers (e.g. google-chrome) use /etc/opt/chrome/policies/managed, so auto falls back to CDP.
-  assert.equal(isChromiumBinary("/usr/bin/chromium"), true);
-  assert.equal(isChromiumBinary("/usr/bin/chromium-browser"), true);
-  assert.equal(isChromiumBinary("/usr/bin/google-chrome-stable"), false);
-  assert.equal(await shouldUseX11PoolBrowser("/tmp/profile", { ...okDeps, binary: "/usr/bin/google-chrome-stable" }), false);
+  // Supported Chrome/Chromium binaries require their managed policy directory to exist; unsupported browsers fall back to CDP.
+  assert.equal(poolBrowserPolicyDir("/usr/bin/google-chrome-stable"), "/etc/opt/chrome/policies/managed");
+  assert.equal(poolBrowserPolicyDir("/usr/bin/google-chrome"), "/etc/opt/chrome/policies/managed");
+  assert.equal(poolBrowserPolicyDir("/opt/google/chrome/chrome"), "/etc/opt/chrome/policies/managed");
+  assert.equal(poolBrowserPolicyDir("/usr/bin/chromium"), "/etc/chromium/policies/managed");
+  assert.equal(poolBrowserPolicyDir("/usr/bin/chromium-browser"), "/etc/chromium/policies/managed");
+  assert.equal(poolBrowserPolicyDir("/usr/bin/microsoft-edge"), null);
+  assert.equal(poolBrowserPolicyDir(""), null);
+
   assert.equal(
     await shouldUseX11PoolBrowser("/tmp/profile", {
       ...okDeps,
       binary: "/usr/bin/google-chrome-stable",
+      isDirectory: async (p) => p === "/etc/opt/chrome/policies/managed",
+    }),
+    true,
+  );
+  assert.equal(
+    await shouldUseX11PoolBrowser("/tmp/profile", {
+      ...okDeps,
+      binary: "/usr/bin/google-chrome-stable",
+      isDirectory: async () => false,
+    }),
+    false,
+  );
+  assert.equal(
+    await shouldUseX11PoolBrowser("/tmp/profile", {
+      ...okDeps,
+      binary: "/usr/bin/google-chrome-stable",
+      isDirectory: async (p) => p === "/etc/chromium/policies/managed",
+    }),
+    false,
+  );
+  assert.equal(
+    await shouldUseX11PoolBrowser("/tmp/profile", {
+      ...okDeps,
+      binary: "/usr/bin/chromium",
+      isDirectory: async (p) => p === "/etc/chromium/policies/managed",
+    }),
+    true,
+  );
+  assert.equal(
+    await shouldUseX11PoolBrowser("/tmp/profile", {
+      ...okDeps,
+      binary: "/usr/bin/chromium",
+      isDirectory: async () => false,
+    }),
+    false,
+  );
+  assert.equal(
+    await shouldUseX11PoolBrowser("/tmp/profile", {
+      ...okDeps,
+      binary: "/usr/bin/chromium",
+      isDirectory: async (p) => p === "/etc/opt/chrome/policies/managed",
+    }),
+    false,
+  );
+  assert.equal(await shouldUseX11PoolBrowser("/tmp/profile", { ...okDeps, binary: "/usr/bin/microsoft-edge" }), false);
+  assert.equal(
+    await shouldUseX11PoolBrowser("/tmp/profile", {
+      ...okDeps,
+      binary: "/usr/bin/microsoft-edge",
       env: { STILLFAIL_POOL_BROWSER_BACKEND: "x11" },
     }),
     true,

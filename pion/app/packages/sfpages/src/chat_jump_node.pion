@@ -63,7 +63,6 @@ struct ChatJump {
   mut ask_to : Double
   asked_card : signals::Signal[String]
   flashed : signals::Signal[(String, Double, String)]
-  found : signals::Signal[(String, Array[String])]
   mut outline_at : Option[view::View]
   reader : signals::Signal[(Double, Bool)]
   mut rail_at : Option[view::View]
@@ -113,7 +112,6 @@ fn ChatJump::new() -> ChatJump {
     ask_to: -1.0,
     asked_card: signals::signal("", same=fn(a, b) { a == b }),
     flashed: signals::signal(("", -1.0, ""), same=fn(a, b) { a == b }),
-    found: signals::signal(("", []), same=fn(a, b) { a == b }),
     outline_at: Option::None,
     reader: signals::signal((-1.0, true), same=fn(a, b) { a == b }),
     rail_at: Option::None,
@@ -628,13 +626,13 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             }
             Option::None => false
           }
+          // (a search's words typed in ⌘F's bar, which marks them; the message, elsewhere, not one it finds: it flashes)
           if words.length() > 0 {
-            jump.found.set((sk, words))
-          } else {
-            let at = v.cause_at()
-            jump.flashed.set((sk, at, ""))
-            sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+            find_open_found(chat, words, -1.0)
           }
+          let at = v.cause_at()
+          jump.flashed.set((sk, at, ""))
+          sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
           place.bring(sk, offset=sfbase::kept_place_under(off, c), glide=in_sight)
           return
         }
@@ -790,11 +788,12 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         }
         // (what it marks said before it is brought, so the row reads what it marks sought as the list lays it out
         // there: back where the reader was, nothing of it shown; ⌘F's, its words marked by the find, nothing flashing;
-        // a search's, its words marked, nothing flashing; else it flashes, from now)
+        // a search's, its words typed in ⌘F's bar, the reader at this message of what it finds, so the bar's marks are
+        // the only ones and closing it lets them go (find_open_found), nothing flashing; else it flashes, from now)
         jump.asked_card.set(if card { k } else { "" })
         if back is Option::None && !finds {
           if words.length() > 0 {
-            jump.found.set((k, words))
+            find_open_found(chat, words, m.seq)
           } else {
             let at = v.cause_at()
             jump.flashed.set((k, at, passage))

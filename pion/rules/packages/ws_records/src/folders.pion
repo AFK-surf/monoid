@@ -1,0 +1,154 @@
+// Personal records carried by a device. Compare revisions with the same record rule as presets.
+import "base_codec" as b
+import "form"
+
+pub fn folder_id(s : String) -> Bool {
+  s != "" && all_of(s,64,fn(c) { alnum(c) || c == 95 || c == 45 })
+}
+
+fn folder_text(s : String) -> Bool {
+  let mut i = 0
+  while i < s.length() {
+    let (cp, width) = point_at(s,i)
+    if cp < 32 || (cp >= 127 && cp <= 159) { return false }
+    i += width
+  }
+  true
+}
+
+pub fn folder_name(name : String) -> Bool {
+  js_trim(name) != "" && units(name) <= 80 && !name.contains(",") && folder_text(name)
+}
+
+fn folder_icon(s : String) -> Bool {
+  let l = ascii_lower(s)
+  if units(s) > 64 || !folder_text(s) || l.starts_with("data:") || l.starts_with("http:") || l.starts_with("https:") { return false }
+  if !s.starts_with("glyph:") { return true }
+  let parts = s.split(":")
+  if parts.length() > 3 || parts[1] == "" || !all_of(parts[1],64,fn(c) { alnum(c) || c == 45 }) { return false }
+  parts.length() == 2 || (parts[2] != "" && all_of(parts[2],64,fn(c) { c >= 97 && c <= 122 }))
+}
+
+fn folder_version(v : b::Json) -> Bool {
+  sidebar_number(v,"rev") >= 1L && sidebar_number(v,"updatedAt") >= 0L
+}
+
+fn folder_record(id : String, v : b::Json) -> Option[b::Json] {
+  if !folder_id(id) || text_of(v,"id") != Some(id) || !folder_version(v) { return None }
+  let fields = [("id",b::json_str(id)),("rev",b::json_int64(sidebar_number(v,"rev"))),("updatedAt",b::json_int64(sidebar_number(v,"updatedAt")))]
+  if let Some(gone) = b::json_get(v,"gone") {
+    guard gone is Bool(true) else { return None }
+    fields.push(("gone",gone))
+    return Some(b::json_obj(fields))
+  }
+  guard text_of(v,"name") is Some(name) && folder_name(name) else { return None }
+  fields.push(("name",b::json_str(name)))
+  if let Some(p) = b::json_get(v,"prompt") {
+    guard p is Str(s) && units(s) <= 4000 else { return None }
+    fields.push(("prompt",p))
+  }
+  if let Some(icon) = b::json_get(v,"icon") {
+    guard icon is Str(s) && folder_icon(js_trim(s)) else { return None }
+    if js_trim(s) != "" { fields.push(("icon",b::json_str(js_trim(s)))) }
+  }
+  if let Some(refs) = b::json_get(v,"refs") {
+    guard refs is Arr(xs) && xs.length() <= 50 else { return None }
+    let seen : Array[String] = []
+    let out : Array[b::Json] = []
+    for x in xs {
+      guard x is Str(s) else { return None }
+      let r = js_trim(s)
+      if units(r) > 512 { return None }
+      if r != "" && !seen.contains(r) { seen.push(r); out.push(b::json_str(r)) }
+    }
+    fields.push(("refs",b::json_arr(out)))
+  }
+  Some(b::json_obj(fields))
+}
+
+fn folder_keys(v : b::Json, top : Bool) -> Option[b::Json] {
+  guard v is Arr(xs) else { return None }
+  let seen : Map[String,Bool] = Map::new()
+  let out : Array[b::Json] = []
+  for x in xs {
+    guard x is Str(s) else { return None }
+    if top && s.starts_with("folder:") {
+      if !folder_id(s.slice(7,s.length())) { return None }
+    } else if s.index_of("/") <= 0 || s.index_of("/") == s.length() - 1 { return None }
+    if !seen.contains(s) { seen.set(s,true); out.push(x) }
+  }
+  Some(b::json_arr(out))
+}
+
+fn folder_order(v : b::Json) -> Option[b::Json] {
+  if !folder_version(v) { return None }
+  let fields = [("rev",b::json_int64(sidebar_number(v,"rev"))),("updatedAt",b::json_int64(sidebar_number(v,"updatedAt")))]
+  if let Some(top) = b::json_get(v,"top") {
+    guard folder_keys(top,true) is Some(keys) else { return None }
+    fields.push(("top",keys))
+  }
+  if let Some(by) = b::json_get(v,"byFolder") {
+    guard by is Obj(xs) else { return None }
+    let out : Array[(String,b::Json)] = []
+    for pair in xs { let (id,list) = pair
+      guard folder_id(id) && folder_keys(list,false) is Some(keys) else { return None }
+      out.push((id,keys))
+    }
+    fields.push(("byFolder",b::json_obj(out)))
+  }
+  Some(b::json_obj(fields))
+}
+
+fn sorted_folder_map(rows : Map[String,b::Json]) -> b::Json {
+  let ids = rows.keys()
+  form::sort_strings_utf16(ids)
+  let out : Array[(String,b::Json)] = []
+  for id in ids { out.push((id,rows[id])) }
+  b::json_obj(out)
+}
+
+pub fn empty_folders() -> b::Json { b::json_obj([("folders",b::json_obj([]))]) }
+
+pub fn merge_folders(a : b::Json,both : b::Json,newer : (b::Json,b::Json) -> b::Json) -> Result[b::Json,String] {
+  let rows : Map[String,b::Json] = Map::new()
+  let times : Map[String,b::Json] = Map::new()
+  let mut order : Option[b::Json] = None
+  let mut migrated : Option[b::Json] = None
+  let mut has_times = false
+  let bad = "invalid folder record"
+  for d in [a,both] {
+    guard b::json_get(d,"folders") is Some(Obj(xs)) else { return Err(bad) }
+    for pair in xs { let (id,raw) = pair
+      guard folder_record(id,raw) is Some(r) else { return Err(bad) }
+      rows.set(id,match rows.get(id) { Some(old) => newer(old,r); None => r })
+    }
+    if let Some(o) = b::json_get(d,"order") {
+      guard folder_order(o) is Some(v) else { return Err(bad) }
+      order = Some(match order { Some(old) => newer(old,v); None => v })
+    }
+    if let Some(m) = b::json_get(d,"migratedFromProjects") {
+      let rev = sidebar_number(m,"rev")
+      let at = sidebar_number(m,"at")
+      if rev < 1L || at < 0L { return Err(bad) }
+      let old = migrated.unwrap_or(b::json_null())
+      if rev > sidebar_number(old,"rev") || (rev == sidebar_number(old,"rev") && at > sidebar_number(old,"at")) {
+        migrated = Some(b::json_obj([("rev",b::json_int64(rev)),("at",b::json_int64(at))]))
+      }
+    }
+    if let Some(ms) = b::json_get(d,"migratedStations") {
+      guard ms is Obj(entries) else { return Err(bad) }
+      has_times = true
+      for pair in entries { let (sid,t) = pair
+        guard safe_int(Some(t)) is Some(at) && at >= 0L else { return Err(bad) }
+        if at > safe_int(times.get(sid)).unwrap_or(-1L) { times.set(sid,b::json_int64(at)) }
+      }
+    }
+  }
+  let fields = [("folders",sorted_folder_map(rows))]
+  if let Some(o) = order { fields.push(("order",o)) }
+  if let Some(m) = migrated { fields.push(("migratedFromProjects",m)) }
+  if has_times { fields.push(("migratedStations",sorted_folder_map(times))) }
+  let doc = b::json_obj(fields)
+  if b::json_stringify(doc).to_bytes().length() > 1048576 { return Err("request too large") }
+  Ok(doc)
+}

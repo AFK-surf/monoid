@@ -13,7 +13,7 @@ import { Moves } from "../src/move/station.ts";
 import { MoveAsks } from "../src/tools/move.ts";
 import { plainStore } from "../src/vault/plain.ts";
 import { given, message } from "./hub-fakes.ts";
-import { PeerGone, PeerStopped } from "../src/mesh/peer.ts";
+import { markMayHaveRun, PeerGone, PeerStopped } from "../src/mesh/peer.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { hearLines } from "../src/ops/log.ts";
@@ -1259,4 +1259,131 @@ test("Moves.failedChats reports failed/refused chat moves with sessions and toNa
   await w.quiet();
   assert.equal(out.failed, null, JSON.stringify(out.failed));
   assert.deepEqual(a.moves.failedChats(WS), []);
+});
+
+test("a job whose start there timed out, perhaps run there, through the move's own asking stays stopped here, never on both", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  a.jobs.push({ id: "a-dev", session: chat.key, name: "dev", command: "npm run dev", cwd: a.rig.session(chat.key).workspace, port: 3000, watch: false });
+  w.tamper((to, r) => {
+    if (to === B && r.method === "move.job.start") {
+      // (it ran there, its answer lost: as mesh/peer.ts says a request written with no answer in time)
+      b.jobs.push({ ...r.job, id: "b-dev" });
+      throw markMayHaveRun(new Error("peer request timed out; execution may have happened"));
+    }
+    return r;
+  });
+  const out = await a.moves.scheduler.move(WS, B, { all: true, follow: ["jobs"] });
+  await w.quiet();
+  assert.ok((out.failures ?? []).some((f) => f.item.id === `${chat.key}#dev`), `the job's move failed: ${JSON.stringify(out.failures)}`);
+  assert.ok(!a.jobs.some((j) => j.name === "dev"), "not run here again");
+  assert.ok(b.jobs.some((j) => j.name === "dev"), "it runs there");
+  const item = (await a.moves.scheduler.plan(WS, B)).items.find((x) => x.id === `${chat.key}#dev`);
+  assert.notEqual(item?.state, "here", `kept, not said here: ${JSON.stringify(item)}`);
+});
+
+test("a job's start that may have run there, then refused as it is asked again, stays stopped here and kept, never on both", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  a.jobs.push({ id: "a-dev", session: chat.key, name: "dev", command: "npm run dev", cwd: a.rig.session(chat.key).workspace, port: 3000, watch: false });
+  let starts = 0;
+  w.tamper((to, r) => {
+    if (to === B && r.method === "move.job.start") {
+      starts += 1;
+      // (taken there, its connection gone before it answered; asked again, refused: it is there already)
+      if (starts === 1) {
+        b.jobs.push({ ...r.job, id: "b-dev" });
+        throw markMayHaveRun(new PeerGone());
+      }
+      throw new Refused("a job of that name runs here");
+    }
+    return r;
+  });
+  const out = await a.moves.scheduler.move(WS, B, { all: true, follow: ["jobs"] });
+  await w.quiet();
+  assert.ok(starts >= 2, `asked again: ${starts}`);
+  assert.ok((out.failures ?? []).some((f) => f.item.id === `${chat.key}#dev`), `the job's move failed: ${JSON.stringify(out.failures)}`);
+  assert.ok(!a.jobs.some((j) => j.name === "dev"), "not run here again");
+  assert.ok(b.jobs.some((j) => j.name === "dev"), "it runs there");
+  const item = (await a.moves.scheduler.plan(WS, B)).items.find((x) => x.id === `${chat.key}#dev`);
+  assert.equal(item?.state, "stopped", `kept: ${JSON.stringify(item)}`);
+});
+
+test("round 11: handover failing in jobs.stop releases chat hold, restores stopped jobs, and allows retry without handingAlready", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  a.jobs.push({ id: "a-j1", session: chat.key, name: "j1", command: "sleep 60", cwd: a.rig.session(chat.key).workspace, port: null, watch: false });
+  const origKeep = a.moves.jobs.keep.bind(a.moves.jobs);
+  let failOnce = true;
+  a.moves.jobs.keep = async (keys, why) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("schedule process group still running after SIGKILL");
+    }
+    return await origKeep(keys, why);
+  };
+  await assert.rejects(a.moves.handover.handOver(chat.key, B), /没有迁到|stayed|not moved/i);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key), null, "chat stays here after jobs.stop failure");
+  assert.ok(a.jobs.some((j) => j.name === "j1"), "stopped job restored on failure");
+  // Retry must NOT fail with handingAlready and must hand over cleanly to B.
+  await a.moves.handover.handOver(chat.key, B);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key)?.station, B, "retry handover succeeded");
+  assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B");
+});
+
+test("round 12: partial jobs.stop failure with plain job + schedule restores plain job exactly once (no duplicate) and allows retry", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const chat = await stillfailChat(a);
+  const cwd = a.rig.session(chat.key).workspace;
+  a.jobs.push(
+    { id: "a-plain", session: chat.key, name: "plain0", command: "sleep 60", cwd, port: null, watch: false },
+    { id: "a-sched", session: chat.key, name: "sched1", command: "sleep 60", cwd, port: null, watch: false, schedule: { json: '{"type":"interval","everySec":3600,"atMs":0,"tz":"UTC","mode":"command"}', prompt: "p", paused: false, lastSlot: null, summary: "", id: "a-sched" } },
+  );
+  // Intercept underlying JobsModule stop: plain0 stops ok, sched1 fails on first attempt, succeeds on retry.
+  // Use real JobsModule.keep + real Handover.#fail -> startKeptOne without mocking keep itself!
+  let failSched = true;
+  const origStart = a.moves.jobs.startKeptOne.bind(a.moves.jobs);
+  let plainRestores = 0;
+  a.moves.jobs.startKeptOne = async (job) => {
+    const before = a.started.length;
+    await origStart(job);
+    if (job.name === "plain0" && a.started.length > before) plainRestores += 1;
+  };
+  const origKeep = a.moves.jobs.keep.bind(a.moves.jobs);
+  a.moves.jobs.keep = async (keys, why) => {
+    if (failSched) {
+      failSched = false;
+      // Stop & keep plain0 via real keep on just plain0, then throw when stopping sched1 (leaving sched1 running).
+      const saved = a.jobs.splice(1, 1);
+      try {
+        await origKeep(keys, why);
+      } finally {
+        a.jobs.push(...saved);
+      }
+      throw new Error("schedule process group still running after SIGKILL");
+    }
+    return await origKeep(keys, why);
+  };
+  await assert.rejects(a.moves.handover.handOver(chat.key, B), /没有迁到|stayed|not moved/i);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key), null, "chat not handed over on partial stop failure");
+  assert.equal(b.rig.store.getSession(chat.key), null, "chat never arrived on B");
+  assert.equal(plainRestores, 1, "plain0 restored exactly once, never duplicated");
+  assert.equal(a.jobs.filter((j) => j.name === "plain0").length, 1, "exactly one plain0 instance running on A");
+  assert.equal(a.jobs.filter((j) => j.name === "sched1").length, 1, "sched1 still has exactly one instance (not duplicated)");
+  // Retry handover now succeeds cleanly.
+  await a.moves.handover.handOver(chat.key, B);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(chat.key)?.station, B, "retry handover succeeded");
+  assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B on retry");
 });

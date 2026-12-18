@@ -555,7 +555,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   debug_assert(strs_of(prop(shown_one(h.shown,"w1"),"sessions")) == [cl,gpt], "a secondary key includes both sessions at acceptance")
   let hand_res = h.hand_with(
     dir, "st-a", "w1", lang, "st-b", "beta", "w1", cl,
-    fn(k : String) -> Array[String] { stopped_job_sessions.push(k); [k + "#j1"] },
+    fn(k : String) -> Result[Array[String], (String, Array[String])] { stopped_job_sessions.push(k); Ok([k + "#j1"]) },
     fn(_ks : Array[String]) -> Unit { () },
     fn(o : host_upkeep::HandOut, _hubs : Array[base_codec::Json]) -> Result[Unit, String] {
       handout_keys = o.keys
@@ -627,12 +627,19 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
       h.follow_jobs_back_with(
         dir, "st-b", ks, done_back,
         fn(item_id : String) -> Result[Unit, String] { restored_back_jobs.push(item_id); Ok(()) },
-        fn(_c : base_codec::Json) -> Unit { () },
+        fn(_c : base_codec::Json) -> Result[Unit, String] { Ok(()) },
       )
     },
   )
   debug_assert(lent_back_keys == [cl, gpt], "move.back must call lent_back for both cl and gpt")
   debug_assert(restored_back_jobs.length() == 2 && restored_back_jobs.contains(cl + "#job-a") && restored_back_jobs.contains(gpt + "#job-b"), "move.back must restore jobs for both cl and gpt")
+
+  // 5b. A kept job not started again here (its chat's 20 full) stays kept, stopped; let go of only once it runs here.
+  debug_assert(host_upkeep::move_jobs_set_kept(dir, cl + "#job-k", base_codec::json_obj([("session", base_codec::json_str(cl)), ("name", base_codec::json_str("job-k")), ("command", base_codec::json_str("true"))])).is_ok(), "seed kept job-k")
+  h.follow_jobs_back_with(dir, "st-b", [cl], [], fn(_i : String) -> Result[Unit, String] { Ok(()) }, fn(_c : base_codec::Json) -> Result[Unit, String] { Err("this chat has 20 jobs already") })
+  debug_assert(host_upkeep::move_jobs_get(dir, cl + "#job-k").is_some(), "not started: kept")
+  h.follow_jobs_back_with(dir, "st-b", [cl], [], fn(_i : String) -> Result[Unit, String] { Ok(()) }, fn(_c : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  debug_assert(host_upkeep::move_jobs_get(dir, cl + "#job-k").is_none(), "started: let go of")
 
   // 6. P1 #2: When 2nd member's lend fails, 1st member's already-lent account is rolled back via undo_lend and hand_group never runs.
   let undone : Array[String] = []
@@ -700,11 +707,11 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   let job_failures : Array[base_codec::Json] = []
   let job_res = h.move_single_job_with(
     dir, "w1", lang, "st-b", "w1", cl + "#job-a", true, job_done, job_lent, job_failures,
-    fn(_s : String) -> Array[base_codec::Json] { [] },
+    fn(_s : String) -> Result[Array[base_codec::Json], String] { Ok([]) },
     fn(_id : String) -> Result[Unit, String] { Ok(()) },
     fn(_c : base_codec::Json) -> Unit { () },
-    fn(carried : base_codec::Json) -> Result[Unit, String] {
-      if field(carried, "session") == gpt { Err("target refused job-b") } else { Ok(()) }
+    fn(carried : base_codec::Json) -> Result[Unit, (String, Bool)] {
+      if field(carried, "session") == gpt { Err(("target refused job-b", true)) } else { Ok(()) }
     },
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
     fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },

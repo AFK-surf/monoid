@@ -26,8 +26,7 @@ test "overview batch: two devices share one view but keep their own event histor
   let mut token = 0L
   for viewer in viewers {
     token = token + 1L
-    let path = if token == 1L { "/events?noping=1" } else { "/events?noping=1&overviewPatch=1" }
-    events.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", token, inbox), fn(_ : host_mesh::Viewer) -> Option[String] { None })
+    events.open(host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", token, inbox), fn(_ : host_mesh::Viewer) -> Option[String] { None })
     let _ = inbox.input.try_recv()
   }
   let made : Array[String] = []
@@ -50,13 +49,13 @@ test "overview batch: two devices share one view but keep their own event histor
   for _ in viewers {
     match inbox.input.try_recv() {
       Ok(Some(More(tok, frame, _))) => {
-        if tok <= 2L && frame.contains("event: overview\n") { whole = whole + 1 }
-        if tok > 2L && frame.contains("event: overview-patch\n") { patches = patches + 1 }
+        if tok == 2L && frame.contains("event: overview\n") { whole = whole + 1 }
+        if tok != 2L && frame.contains("event: overview-patch\n") { patches = patches + 1 }
       }
       _ => panic("missing update")
     }
   }
-  debug_assert(whole == 2 && patches == 3, "a reconnect gets its own full frame")
+  debug_assert(whole == 1 && patches == 4, "a reconnect gets its own full frame; every other stream a patch")
   for tok in events.clients.keys() { events.gone(tok) }
   db.close()
 }
@@ -177,4 +176,31 @@ test "overview batch: a disconnected member never starts or resumes an event str
   debug_assert(!events.open_ready(ask, true, build), "a disconnect while waiting for the first read also wins")
   debug_assert(events.clients.length() == 0 && events.told_overviews.length() == 0, "no baseline for an undelivered view")
   db.close()
+}
+
+test "overview batch: a row stream beside a whole stream takes the rows whose bytes moved, never the whole table" {
+  let a = "{\"id\":\"a\",\"quota\":{\"windows\":[{\"resetsAt\":9000000}]}}"
+  let drift = a.replace("9000000", "9005000")
+  let b = "{\"id\":\"b\",\"usage\":{\"turns\":1}}"
+  let used = b.replace(":1}", ":2}")
+  let c = "{\"id\":\"c\",\"usage\":{\"turns\":7}}"
+  let before = "{\"counts\":1,\"profiles\":[" + a + "," + b + "," + c + "]}"
+  let after = "{\"counts\":2,\"profiles\":[" + drift + "," + used + "," + c + "]}"
+  let changes : Map[String, Map[String, OverviewChange]] = Map::new()
+  let delta = overview_change(changes, before, after, Some(12L))
+  // Alone on its device: the one row that moved as compared.
+  let (alone, _) = match delta.patch(true, false) { Some(pair) => pair; None => panic("missing patch") }
+  debug_assert(alone == "{\"set\":{\"counts\":2},\"profilesPatch\":{\"set\":[" + used + "]}}", alone)
+  // Beside a whole stream: the drifted row too, so it applies to the very bytes the whole stream holds.
+  let (mixed, applied) = match delta.patch(true, true) { Some(pair) => pair; None => panic("missing patch") }
+  debug_assert(mixed == "{\"set\":{\"counts\":2},\"profilesPatch\":{\"set\":[" + drift + "," + used + "]}}", mixed)
+  debug_assert(applied == after, applied)
+  // What the table whole would have cost such a stream before.
+  let (table, _) = match delta.patch(false, true) { Some(pair) => pair; None => panic("missing patch") }
+  debug_assert(table.contains("\"profiles\":[") && table.length() > mixed.length(), table)
+  // A counts tick tells counts alone: no reading rides along.
+  let tick_before = "{\"counts\":2,\"machine\":{\"cpu\":1},\"processes\":[{\"pgid\":1,\"rssMb\":10}]}"
+  let tick_after = "{\"counts\":3,\"machine\":{\"cpu\":9},\"processes\":[{\"pgid\":1,\"rssMb\":11}]}"
+  let (tick, _) = match overview_change(changes, tick_before, tick_after, Some(12L)).patch(true, false) { Some(pair) => pair; None => panic("missing tick") }
+  debug_assert(tick == "{\"set\":{\"counts\":3}}", tick)
 }

@@ -134,7 +134,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 
 - **`#jobs` (`jobs_key`)**:
   - `node.*` (17): `append`, `endLeftBehind`, `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`, `pidAlive`, `pressure`, `readExit`, `recordedGroups`, `signal`, `spawn`, `tail`
-  - `store.*` (10): `addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`, `jobEnded`, `jobsUp`, `now`, `remoteQueueJobs`, `runningJobsAtLeast` (Note: `jobEnded` also removes `args[0]` from host's `running` map immediately)
+  - `store.*` (10): `addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`, `jobEnded`, `jobsHeldFull`, `jobsUp`, `now`, `remoteQueueJobs` (Note: `jobEnded` also removes `args[0]` from host's `running` map immediately)
   - `tell` (2): `log`, `node.endGroup`
 - **`#live` (`live_key`, `uncounted: true`)**:
   - bare RPC (4, **no** `node.` prefix): `locate`, `page`, `state`, `tailRead`

@@ -19,6 +19,7 @@ let AP_ST : String = "ws-ord/maple"
 let AP_SHIFT : String = "UPDATE chat SET ord = ord +"
 
 fn ap_db(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(s, name)
   let db = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("archived_page_ord_test: open: " + e.message)

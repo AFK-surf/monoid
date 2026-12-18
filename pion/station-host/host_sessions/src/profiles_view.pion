@@ -40,7 +40,8 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
 fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
-  let key = profile_projection_key(viewer) + if mar_available { "/mar" } else { "" }
+  let console_only = is_console_only_mode(share)
+  let key = profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -77,6 +78,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   for p in ps {
     let id = field(p,"id")
     if id == "" || (joined.is_some() && field(p,"runtime") == "acp") { continue }
+    if console_only && !is_pool_borrowed_profile(p) { continue }
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
     // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
     match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }

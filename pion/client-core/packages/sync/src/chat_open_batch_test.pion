@@ -42,6 +42,7 @@ test "offline stations read last contact together and retry a failed list by key
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
+  seed_empty_account(s, "offline")
   let db = batch_ok(store::open_account_db(sh, "offline")).db
   let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
   batch_stations(core, 25)
@@ -98,6 +99,7 @@ fn batch_rows(rows : Array[Array[base_codec::Json]]) -> String {
 fn batch_md_state(batch : Bool) -> String {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "trees")
   let db = batch_ok(store::open_account_db(s.sh, "trees")).db
   batch_ok(store::ensure_md_kept_counted(db))
   let _ = batch_ok(db.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('md_kept', '')"))

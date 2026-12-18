@@ -23,6 +23,9 @@ fn job_topic_mask(name : String) -> Int {
 struct JobChatAnswer {
   found : Option[(String, Option[String], Bool, Bool, Option[String])]
   from_agent : Bool
+  /// Found as the one listed chat of the session asked (`chat_job_many`'s `sole`): no listed chat has that id, and no
+  /// other listed chat that session.
+  by_session : Bool
   creator_read : Bool
   mut topics_mask : Int
 }
@@ -86,6 +89,7 @@ fn JobChatsMemo::sync(self : JobChatsMemo, db : sql::Sql) -> Unit {
 fn JobChatsMemo::keep(
   self : JobChatsMemo, db : sql::Sql, chat_gen : Int64, agent_gen : Int64, pair : (String, String),
   found : Option[(String, Option[String], Bool, Bool, Option[String])], topic : String, from_agent : Bool, creator_read : Bool,
+  by_session~ : Bool = false,
 ) -> Unit {
   if db.is_read_only() || db.table_generation("chat") != chat_gen || db.table_generation("chat_agent") != agent_gen {
     self.incomplete = self.incomplete | job_topic_mask(topic)
@@ -108,7 +112,7 @@ fn JobChatsMemo::keep(
   }
   keys.set(k, pair.1)
   let mask = match self.found.get(k) { Some(old) => old.topics_mask; None => 0 }
-  self.found.set(k, JobChatAnswer::{ found, from_agent, creator_read, topics_mask: mask | job_topic_mask(topic) })
+  self.found.set(k, JobChatAnswer::{ found, from_agent, by_session, creator_read, topics_mask: mask | job_topic_mask(topic) })
 }
 
 // SQLite does not report trigger writes to table_generation. Include both sides even
@@ -201,8 +205,13 @@ fn JobChatsMemo::advance_over_chat_writes(
   let keys = self.by_station.get(station)
   let agents : Map[String, Bool] = Map::new()
   let mut unknown_agents = agent_before != agent_after
+  // (a row told neither way may have taken any session: an answer found as the one chat of its session is let go of)
+  let mut unknown_rows = false
   for row in rows {
-    if row.before.is_none() && row.after.is_none() { unknown_agents = true }
+    if row.before.is_none() && row.after.is_none() {
+      unknown_agents = true
+      unknown_rows = true
+    }
     if (self.dirty & 1) == 0 && job_fleet_changed(row) { self.dirty = self.dirty | 1 }
     if keys.is_some() {
       job_agent_keys(row.before, agents)
@@ -214,14 +223,77 @@ fn JobChatsMemo::advance_over_chat_writes(
     let key = at.get(k).unwrap_or("")
     let entry = match self.found.get(k) { Some(e) => e; None => continue }
     let hit = match entry.found { Some(c) => touched.contains(c.0); None => false }
-    if drop_station_all || hit || touched.contains(key) ||
-    ((entry.from_agent || entry.found.is_none()) && (unknown_agents || agents.contains(key))) {
+    if drop_station_all || ((hit || touched.contains(key)) && (archived || !job_chat_answer_holds(key, entry, rows))) ||
+    ((entry.from_agent || entry.found.is_none()) && (unknown_agents || agents.contains(key))) || (entry.by_session && unknown_rows) {
       self.dirty = self.dirty | entry.topics_mask
       self.found.remove(k)
       at.remove(k)
     }
   }
   if at.length() == 0 { self.by_station.remove(station) }
+}
+
+/// Whether the rows told leave an answer of a listed chat (`chat_job_many`'s listed probe, which no session or archived
+/// row displaces) as it was: found by its own id (`key` the chat's id), or as the one listed chat of the session `key`
+/// (`by_session`); each told row of that chat there before and after, neither archived, its `title`, `creator` and
+/// `session` written as they were (the columns made of its last record, `chat_columns` and `sql_chat_upsert`), and its
+/// `mine` the one found (`job_chat_mine_holds`). One found by its session holds only where no other row told takes `key`
+/// as its id or its session, before or after (a chat by that id comes first, another of that session may): it was the
+/// one candidate, so its place moving changes nothing. Its agents and activity are not of the answer: whether it is at
+/// work is `running`'s. Any other answer, or a hit no row of that chat explains, is not.
+fn job_chat_answer_holds(key : String, entry : JobChatAnswer, rows : Array[RowTold]) -> Bool {
+  let (id, mine) = match entry.found {
+    Some(c) if !entry.from_agent && !c.2 && (c.0 == key || entry.by_session) => (c.0, c.3)
+    _ => return false
+  }
+  let by_session = id != key
+  let mut told = false
+  for row in rows {
+    if row.id != id {
+      if by_session && (row.id == key || job_row_session_is(row.before, key) || job_row_session_is(row.after, key)) { return false }
+      continue
+    }
+    match (row.before, row.after) {
+      (Some(a), Some(b)) => {
+        if present::cj_is_obj(present::cj_at(a, "archived")) || present::cj_is_obj(present::cj_at(b, "archived")) { return false }
+        for f in ["title", "creator", "session"] {
+          if !json_text_same(present::cj_at(a, f), present::cj_at(b, f)) { return false }
+        }
+        if by_session && !job_row_session_is(Some(b), key) { return false }
+        if !job_chat_mine_holds(row, b, mine) { return false }
+        told = true
+      }
+      _ => return false
+    }
+  }
+  told
+}
+
+/// Whether a told record says `key` as its session.
+fn job_row_session_is(doc : Option[base_codec::Json], key : String) -> Bool {
+  match doc {
+    Some(d) => present::cj_string(d, "session") == Some(key)
+    None => false
+  }
+}
+
+/// Whether a told row's `mine` column is still `mine` (the one found): a record that says none keeps the column it was
+/// written over, which a burst writing the row twice may have moved between its first `before` and last `after`, so it
+/// is read of the counts the burst kept of the row (its column as the burst began and as it ended), else of the last
+/// record saying it as `sql_chat_upsert` takes it; one saying neither is not known to hold.
+fn job_chat_mine_holds(row : RowTold, after : base_codec::Json, mine : Bool) -> Bool {
+  match row.counts {
+    Some(d) => match (d.old, d.next) {
+      (Some(oc), Some(nc)) => return oc.mine == nc.mine && nc.mine == mine
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(after, "mine") {
+    Some(base_codec::Json::Bool(m)) => m == mine
+    Some(base_codec::Json::Num(v, _)) => (v.to_int() != 0) == mine
+    _ => false
+  }
 }
 
 /// Consume only the topics this path refreshes. The immediate station hook leaves longJobs for the tally.
@@ -282,6 +354,12 @@ fn JobChats::want(self : JobChats, station : String, key : String) -> Unit {
     return
   }
   let k = job_chat_key(station, key)
+  // (a remote task's owner (`remote:<workspace>:<station>:<session>`, `jobs.ts`) is the runner's own key for whose
+  // task it runs, never a chat's id, session or agent on any station: found none at once, nothing read, kept or asked)
+  if key.starts_with("remote:") {
+    self.found.set(k, None)
+    return
+  }
   if self.asked.contains(k) {
     return
   }
@@ -318,7 +396,8 @@ fn JobChats::read(self : JobChats) -> Unit {
   let creator = self.need_creator || store::job_creator_ready(self.db)
   // longJobs is eager. Route even its first SQL-backed read through the workspace filter.
   if self.topic == "longJobs" { self.memo.served_topics.set(self.topic, true) }
-  let (named, named_read) = match store::chat_job_many(self.db, asked, creator=creator) {
+  let sole : Map[String, Bool] = Map::new()
+  let (named, named_read) = match store::chat_job_many(self.db, asked, creator=creator, sole~) {
     sql::SqlResult::Ok(m) => (m, true)
     sql::SqlResult::Err(_) => (Map::new(), false)
   }
@@ -329,7 +408,7 @@ fn JobChats::read(self : JobChats) -> Unit {
       Some(c) => {
         let f = Some((c.id, c.title, c.archived, c.mine, c.creator))
         self.found.set(k, f)
-        self.memo.keep(self.db, chat_gen, agent_gen, a, f, self.topic, false, creator)
+        self.memo.keep(self.db, chat_gen, agent_gen, a, f, self.topic, false, creator, by_session=sole.contains(k))
       }
       None => rest.push(a)
     }

@@ -706,7 +706,11 @@ fn session_columns_present(db : sql_db::Db) -> Result[(Bool, Bool), String] {
 }
 
 fn read_job_session(db : sql_db::Db, key : base_codec::Json) -> Result[Option[JobSessionRow], String] {
-  let (ws, conv) = session_columns_present(db)?
+  read_job_session_with(db, key, session_columns_present(db)?)
+}
+
+fn read_job_session_with(db : sql_db::Db, key : base_codec::Json, columns : (Bool, Bool)) -> Result[Option[JobSessionRow], String] {
+  let (ws, conv) = columns
   let mut row : Option[JobSessionRow] = None
   match db.each_row(job_session_sql(ws, conv), [key], fn(c : sql_db::RowCursor) -> Unit {
     match row {
@@ -1208,9 +1212,22 @@ fn ReadingStepper::read_jobs_window(
   for i in start..<end {
     kids.push(base_codec::json_str(keys[i]))
   }
+  let lasts = job_ends(db, kids)?
+  let with_jobs : Array[base_codec::Json] = []
+  for i in start..<end {
+    match lasts.get(keys[i]) {
+      Some(n) => if !json_is_null(n) { with_jobs.push(base_codec::json_str(keys[i])) }
+      None => ()
+    }
+  }
+  if with_jobs.length() == 0 { return Ok(out) }
+  self.visible_jobs(db, with_jobs, Some(lasts), session_columns_present(db)?)
+}
+
+fn job_ends(db : sql_db::Db, kids : Array[base_codec::Json], known : Bool = false) -> Result[Map[String, base_codec::Json], String] {
   let (marks, params) = in_list(kids)
   let lasts : Map[String, base_codec::Json] = Map::new()
-  match db.each_row(jobs_window_ends_sql(marks), params, fn(c : sql_db::RowCursor) -> Unit {
+  match db.each_row(jobs_window_ends_sql(marks, known), params, fn(c : sql_db::RowCursor) -> Unit {
     match c.opt_str(0) {
       Some(k) => lasts.set(k, c.json(1))
       None => ()
@@ -1219,19 +1236,21 @@ fn ReadingStepper::read_jobs_window(
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  let with_jobs : Array[base_codec::Json] = []
-  for i in start..<end {
-    match lasts.get(keys[i]) {
-      Some(n) => if !json_is_null(n) { with_jobs.push(base_codec::json_str(keys[i])) }
-      None => ()
-    }
-  }
-  if with_jobs.length() == 0 {
-    return Ok(out)
-  }
+  Ok(lasts)
+}
+
+// Scoped windows already have job ends. For keys from jobs, check visibility first to skip orphan sessions.
+fn ReadingStepper::visible_jobs(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  with_jobs : Array[base_codec::Json],
+  ends : Option[Map[String, base_codec::Json]],
+  columns : (Bool, Bool),
+) -> Result[Map[String, SessionJobsState], String] {
+  let out : Map[String, SessionJobsState] = Map::new()
   let (smarks, sparams) = in_list(with_jobs)
   let rows : Map[String, JobSessionRow] = Map::new()
-  let (ws, conv) = session_columns_present(db)?
+  let (ws, conv) = columns
   match db.each_row(jobs_window_sessions_sql(smarks, ws, conv), sparams, fn(c : sql_db::RowCursor) -> Unit {
     let k = match c.opt_str(0) { Some(k) => k; None => return }
     if !rows.contains(k) {
@@ -1255,6 +1274,10 @@ fn ReadingStepper::read_jobs_window(
   }
   if seen.length() == 0 {
     return Ok(out)
+  }
+  let lasts = match ends {
+    Some(xs) => xs
+    None => job_ends(db, seen, true)?
   }
   let (cmarks, cparams) = in_list(seen)
   let chats : Map[String, LatestChat] = Map::new()

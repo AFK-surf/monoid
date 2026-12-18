@@ -543,17 +543,20 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "job_start",
-      "Start a background job: a shell command the station runs apart from your turns, its output kept in a log, for work that outlives a turn. You are told when it ends; inside it, `stillfail-job notify <words>` messages you on the way. With port it is a web service: kept up, given PORT, opened by members through the link returned (post it where people should see it). With watch it watches something for a long while (CI, a deploy, a metric): its chat shows as watching and is not archived as idle. Skill stillfail-jobs says the rest.",
+      "Start a background job: a shell command run apart from your turns, output in a log; you are told when it ends; `stillfail-job notify <words>` inside it messages you. port: a web service kept up (PORT, a link returned). watch: a long watch. schedule: run at each time, or wake you (prompt). More: skill stillfail-jobs.",
       s_obj(
         [
           ("command", s_str("The shell command (run by sh -c).")),
           ("name", s_str("A short name for it.")),
-          ("summary", s_str("One line for people: what it is for.")),
+          ("summary", s_str("What it is for, a line for people.")),
           ("cwd", s_str("Where it runs; default this session's workspace.")),
           ("port", s_int_range(Some(1024), Some(65535), "For a web service: the port it listens on (127.0.0.1 is enough).")),
           ("watch", s_bool("It keeps watch for a long while. Not with a port.")),
+          ("schedule", s_str("Cron (\"0 9 * * 1-5\"), \"every 30m\" or a time, once.")),
+          ("tz", s_str("IANA zone (UTC).")),
+          ("prompt", s_str("Without command: what wakes you.")),
         ],
-        ["command"],
+        [],
       ),
     ),
   )
@@ -587,13 +590,16 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "job_manage",
-      "Say what came of a job's run (report: its newest run, or one of its own; a turn a notice woke is otherwise said changed when you posted or ended all_done, noop when you went back to waiting), or what it is for (update).",
+      "Say what came of a job's run (report; else a turn a notice woke is said changed when you posted or ended all_done, noop when you went back to waiting), what it is for (update), or pause, resume, trigger (run now) or update a schedule.",
       s_obj(
         [
           ("id", s_str("")),
-          ("action", s_str_enum(["report", "update"], "")),
+          ("action", s_str_enum(["report", "update", "pause", "resume", "trigger"], "")),
           ("outcome", s_str_enum(["changed", "ok", "noop", "failed"], "For report.")),
           ("summary", s_str("One line for people.")),
+          ("schedule", s_str("For update: its new schedule.")),
+          ("tz", s_str("")),
+          ("prompt", s_str("")),
         ],
         ["id", "action"],
       ),

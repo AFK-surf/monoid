@@ -1185,7 +1185,7 @@ fn thread_row_held(b : sql::Burst, station : String, id : Int) -> sql::SqlResult
 /// and the least `ord` listed, read as a summary first needs it and held as each listed one is put. A run writes
 /// `session` only through `put_summary_in_burst`, which keeps all three as SQLite then holds them.
 struct SessionsKnown {
-  rows : Map[String, (Double, String, Int)]
+  rows : Map[String, HotSessionRow]
   /// `sessions_list_known_in_burst` as the run began: a run moves it from neither side (where it is not listed, no row
   /// is listed, and none a summary puts becomes so).
   list_known : Bool
@@ -1209,12 +1209,12 @@ fn StationEvents::sessions_known_in_burst(self : StationEvents, b : sql::Burst, 
     }
   }
   if keys.length() == 0 { return sql::SqlResult::Ok(None) }
-  let rows : Map[String, (Double, String, Int)] = Map::new()
-  match b.query_each("SELECT key, ord, summary, listed FROM session WHERE station = ? AND key IN (SELECT value FROM json_each(?))", [
+  let rows : Map[String, HotSessionRow] = Map::new()
+  match b.query_each(HOT_SESSION_MANY, [
     sql::SqlParam::Text(self.station),
     sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))),
   ], fn(r : sql::SqlRow) -> Bool {
-    rows.set(r.col_text(0), (r.col_double(1), r.col_text(2), r.col_int(3)))
+    rows.set(r.col_text(0), HotSessionRow::of(r, 1))
     true
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1229,12 +1229,14 @@ fn StationEvents::sessions_known_in_burst(self : StationEvents, b : sql::Burst, 
 /// 1:1 with `SessionsThreadsStore.putSummary` (`sessions-threads.ts:154-196`). Its row, whether the sessions are listed
 /// and their least `ord` are read alone, or taken of `known` (`sessions_known_in_burst`, kept as it writes); `held` is
 /// its row as just read (`apply_sse_session_pending`), `Some(None)` where there is none; `hot`: through `HotSessionRows`.
+/// What it writes (`unchanged`), the columns it sets (`session_set_moved`) and `owners_unchanged` all stand on `existing`
+/// reading as SQLite holds the row now, as each of those three keeps it.
 fn StationEvents::put_summary_in_burst(
   self : StationEvents,
   b : sql::Burst,
   summary : base_codec::Json,
   known : Option[SessionsKnown] = None,
-  held : Option[Option[(Double, String, Int)]] = None,
+  held : Option[Option[HotSessionRow]] = None,
   hot : Bool = false,
 ) -> sql::SqlResult[Option[(String, Bool)]] {
   let key = match j_opt_str(summary, "key") {
@@ -1257,15 +1259,9 @@ fn StationEvents::put_summary_in_burst(
     }
   }
   let shown = j_is_null_or_absent(summary, "archivedAt")
-  let old_listed = match existing { Some(r) => r.2; None => 0 }
-  let listed = if shown && list_known {
-    1
-  } else if existing.is_some() && !shown {
-    0
-  } else {
-    old_listed
-  }
-  let mut ord = match existing { Some(r) => r.0; None => 0.0 }
+  let old_listed = match existing { Some(r) => r.listed; None => 0 }
+  let listed = if shown && list_known { 1 } else if existing.is_some() && !shown { 0 } else { old_listed }
+  let mut ord = match existing { Some(r) => r.ord; None => 0.0 }
   if listed == 1 && (existing.is_none() || old_listed != 1) {
     let held_least = match known { Some(k) => k.least; None => self.hot_session_least(b.db, hot) }
     let least = match held_least {
@@ -1281,10 +1277,7 @@ fn StationEvents::put_summary_in_burst(
     ord = least - 1.0
   }
   let raw_json = base_codec::json_stringify(summary)
-  let unchanged = match existing {
-    Some(r) => r.1 == raw_json && old_listed == listed
-    None => false
-  }
+  let unchanged = existing is Some(r) && r.summary == raw_json && old_listed == listed
   let last_active = match j_opt_int64(summary, "lastActiveAt") {
     Some(v) => Some(v)
     None => j_opt_int64(summary, "lastActive")
@@ -1297,7 +1290,10 @@ fn StationEvents::put_summary_in_burst(
   if !unchanged {
     let gens = hot_session_gens(b.db)
     let before_sess = b.db.table_generation("session")
-    match b.run_typed(sql_session_upsert(), params=[
+    // (each column bound as its type: the row reads as `written` says however few the statement sets)
+    let written = HotSessionRow::written(ord, raw_json, listed, last_active, process, connect, archived_at, turns)
+    let stmt = match existing { Some(old) => sql_session_put(session_set_moved(old, written)); None => sql_session_upsert() }
+    match b.run_typed(stmt, params=[
       sql::SqlParam::Text(self.station),
       sql::SqlParam::Text(key),
       sql::SqlParam::Int(listed),
@@ -1310,11 +1306,24 @@ fn StationEvents::put_summary_in_burst(
       sql::SqlParam::Text(raw_json),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => store::session_summary_caches_preserved(b.db, before_sess, self.station, [key])
+      sql::SqlResult::Ok(_) => {
+        let owners_unchanged = match existing {
+          Some(r) if r.listed == 0 && listed == 0 => true
+          Some(r) if r.listed == 1 && listed == 1 && r.ord == ord =>
+          match base_codec::json_parse(r.summary) {
+            // SQLite may resolve duplicate or escaped keys differently.
+            base_codec::JsonParseResult::Ok(old) =>
+            j_opt_str(old, "key") == j_opt_str(summary, "key") && j_opt_str(old, "workspace") == j_opt_str(summary, "workspace") && base_codec::json_stringify(old) == r.summary
+            _ => false
+          }
+          _ => false
+        }
+        store::session_summary_caches_preserved(b.db, before_sess, self.station, [key], owners_unchanged)
+      }
     }
     match known {
       Some(k) => {
-        k.rows.set(key, (ord, raw_json, listed))
+        k.rows.set(key, written)
         if listed == 1 && (existing.is_none() || old_listed != 1) {
           // (the row just listed is the least now: below every other)
           k.least = Some(ord)
@@ -1322,7 +1331,7 @@ fn StationEvents::put_summary_in_burst(
           k.least = None
         }
       }
-      None => if hot { self.hot_session_settle(b.db, gens, key, (ord, raw_json, listed), existing) }
+      None => if hot { self.hot_session_settle(b.db, gens, key, written, existing) }
     }
   }
   self.track_session(SessionStatus::{

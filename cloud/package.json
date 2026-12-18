@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "types": "wrangler types",
-    "check": "tsgo --noEmit",
+    "check": "tsgo --noEmit && node --test test/miniflare-wire.ts",
     "test": "node test/run.ts",
     "dev": "wrangler dev",
     "deploy": "python3 deploy.py",
@@ -29,6 +29,11 @@
     "typescript": "5.9.3",
     "workerd": "1.20260907.1",
     "wrangler": "4.129.1"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "miniflare@5.20260907.0-alpha": "patches/miniflare.patch"
+    }
   },
   "packageManager": "pnpm@10.33.0"
 }

@@ -20,7 +20,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "commaCustomLightness" || f == "commaCustomScheme" ||
   f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" ||
   f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glass" || f == "glassFrost" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
+  f == "glass" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
@@ -123,21 +123,20 @@ fn is_valid_custom_accent(s : String) -> Bool {
   acc < 360
 }
 
-fn is_valid_glass_frost(s : String) -> Bool {
-  if s == "0" || s == "100" {
-    return true
+/// The glass an older app's frost said (`glassFrost`, "0".."100": 100 solid, above 0 frosted), moved forward once into
+/// `glass` where none is set and dropped, as the prefs are read and as they are next written.
+fn glass_frost_forward(prefs : Map[String, base_codec::Json]) -> Unit {
+  match prefs.get("glassFrost") {
+    None => return
+    Some(base_codec::Json::Str(f)) =>
+    match prefs.get("glass") {
+      Some(base_codec::Json::Str(_)) => ()
+      _ =>
+      if f == "100" { prefs.set("glass", base_codec::json_str("solid")) } else if f != "" && f != "0" { prefs.set("glass", base_codec::json_str("frosted")) }
+    }
+    Some(_) => ()
   }
-  let bs = s.to_bytes()
-  if bs.length() == 1 {
-    let c = bs[0].to_int()
-    return c >= 49 && c <= 57
-  }
-  if bs.length() == 2 {
-    let c0 = bs[0].to_int()
-    let c1 = bs[1].to_int()
-    return c0 >= 49 && c0 <= 57 && c1 >= 48 && c1 <= 57
-  }
-  false
+  prefs.remove("glassFrost")
 }
 
 fn is_valid_window_zoom(s : String) -> Bool {
@@ -546,6 +545,7 @@ pub fn apply_prefs_patch(
     None => ()
   }
   prefs.remove("chatPage")
+  glass_frost_forward(prefs)
   // (what an older build kept for experimental features since graduated is not kept on: `experimentalOf`)
   match prefs.get("experimental") {
     Some(raw) => {
@@ -984,12 +984,6 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:glass")
     None => ()
   }
-  match prefs.get("glassFrost") {
-    Some(base_codec::Json::Str(s)) =>
-    if !is_valid_glass_frost(s) { return Err("invalid:glassFrost") }
-    Some(_) => return Err("invalid:glassFrost")
-    None => ()
-  }
   match prefs.get("commaTheme") {
     Some(base_codec::Json::Str(s)) if s == "default" || s == "light" || s == "signal-light" || s == "dark" || s == "signal-dark" || s == "custom" => ()
     Some(_) => return Err("invalid:commaTheme")
@@ -1303,6 +1297,17 @@ pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
     }
+  }
+  let parsed = match parsed {
+    base_codec::Json::Obj(_) =>
+    if base_codec::json_get(parsed, "glassFrost") is Some(_) {
+      let (m, _) = obj_to_map(parsed)
+      glass_frost_forward(m)
+      map_to_sorted_obj(m)
+    } else {
+      parsed
+    }
+    _ => parsed
   }
   row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
   sql::SqlResult::Ok(parsed)

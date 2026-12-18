@@ -243,7 +243,7 @@ export type HandoverDeps = {
   } | null;
   /// The jobs of sessions here up now (with what it takes to run them again), and stopping them; one started again
   /// here (a hand-over that failed).
-  jobs: { of(keys: string[]): CarriedJob[]; stop(keys: string[], why: string): Promise<void>; start(job: CarriedJob): void };
+  jobs: { of(keys: string[]): CarriedJob[]; stop(keys: string[], why: string): Promise<void>; start(job: CarriedJob): void | Promise<void> };
   /// What a profile here is known by elsewhere (null: none here), and the profile here of one so known (null: none).
   /// `present`: whether profile `id` is one of this station's (in its config): one that is not is a login of no
   /// station's to its chats unless the station they go to has it (the plan's rule, move/accounts.ts), no need of them.
@@ -677,7 +677,7 @@ export class Handover {
             await this.#save(o);
             for (const j of o.jobs) {
               try {
-                this.#d.jobs.start(j);
+                await this.#d.jobs.start(j);
               } catch (e) {
                 log.warn("handover", "a job of a chat taken back not started again", { job: j.name, error: (e as Error).message });
               }
@@ -1225,8 +1225,8 @@ export class Handover {
       o.jobs = this.#d.jobs.of(keys);
       await this.#save(o);
       this.#d.fail?.("held");
-      await this.#d.jobs.stop(keys, `its chat is being handed to ${name || "another station"}`);
       try {
+        await this.#d.jobs.stop(keys, `its chat is being handed to ${name || "another station"}`);
         await this.#send(o, opts.progress, begun);
       } catch (e) {
         const error = this.#stageError(o, e);
@@ -1618,7 +1618,7 @@ export class Handover {
     if (o.held !== false) for (const k of o.keys) if (!this.#d.hub.releaseChat(k)) this.#d.hub.wakeChat(k);
     for (const j of o.jobs) {
       try {
-        this.#d.jobs.start(j);
+        await this.#d.jobs.start(j);
       } catch (e) {
         log.warn("handover", "a job of a chat not handed over not started again", { job: j.name, error: (e as Error).message });
       }

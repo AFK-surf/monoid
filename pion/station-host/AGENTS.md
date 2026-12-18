@@ -90,16 +90,15 @@ this host lacks, the parity audit's (below).
   each serves, one turned off since too) and those other stations run on it, once. The summary says it, the pick holds
   it against the cap while a policy is in force, the station's own world reads it; with none in force the pick counts
   as before.
-- A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's id,
-  the asking workspace's alone, each account folded through its `accountPolicies` first (in force or shadowed). An
-  account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime, egress
-  group, billing, models, models turned off, labels, taints and priority are one with the larger of their caps (none
-  where either has none); others are each said with their own cap and the account's sessions. A bucket says the models
-  its accounts keep to (none a profile turned off), or for those keeping to none the ones turned off (`disabledModels`),
-  so a chat of one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends,
-  an account's standing changes or other stations' sessions on a shared account change, never the sampler; the same
-  bytes again tell nobody. Left out until first counted (a station from before says none), then `[]` where no account is
-  usable.
+- A station says its accounts only via `describe.scheduling.accountSummary` (buckets with no account id, asking
+  workspace alone, folded through `accountPolicies` first) plus `describe.runtimes` (enabled runtimes per workspace).
+  An account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime,
+  egress group, billing, models, models turned off, labels, taints and priority are one with the larger cap (none where
+  either has none); others are each said with their own cap and the account's sessions. A bucket says the models its
+  accounts keep to (none turned off), or for those keeping to none the ones turned off (`disabledModels`), so a chat of
+  one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, an account's
+  standing changes or shared-account sessions change, never the sampler; same bytes tell nobody. Left out until first
+  counted (older stations say none), then `[]` where none is usable.
 - A lent copy carries what a policy judges its account by (egress group, labels, taints) and its host's id for it
   (`sourceProfileId`), which `accountPolicies` name it by; a host says no egress group as `egressGroup` "". A copy
   saying none of it (lent by a station from before) is no account for a policy (`is_unsaid_borrowed`): left out of the

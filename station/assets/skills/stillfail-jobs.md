@@ -36,6 +36,8 @@ wake you; a notice, completion or user message will. Waiting on anything else me
 `watch` out: people see what you wait for, and the timeout asks you again as usual.
 Give the next post a title naming the watch (e.g. 监控 · PR #482 的 CI); watch chats can be renamed immediately.
 Stop the job when no longer needed; the chat then becomes ordinary again.
+Something to do at set times (每天 9 点, every 30 minutes, a reminder) is no loop: `job_start` with `schedule` (skill
+stillfail-cron), which the station runs itself and people can pause, resume or run now.
 
 Watch with a loop that checks and notifies on changes. A check that fails (a command erroring or timing out, an empty
 answer) is news too: count the failures and notify while they go on, never hide them (`2>/dev/null`, `|| true`) in a

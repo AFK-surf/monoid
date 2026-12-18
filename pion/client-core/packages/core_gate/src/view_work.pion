@@ -226,7 +226,6 @@ let VW_OVER_HELD : Array[(String, Array[String])] = [
   ("rates", ["rows", "bytes"]),
   ("message", ["rows"]),
   ("thing", ["rows"]),
-  ("job", ["bytes"]),
 ]
 fn in_list(xs : Array[String], v : String) -> Bool {
   for x in xs { if x == v { return true } }

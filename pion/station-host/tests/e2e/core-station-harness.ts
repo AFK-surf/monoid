@@ -381,6 +381,8 @@ export async function coreAndStation(coreBin: string, claude?: string, hub?: { h
   const relay = await relayUp();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const s = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  // (the station says a build the core still talks to: stationDir's 9400 is under its OLDEST_STATION)
+  fs.writeFileSync(path.join(s.app, "BUILD"), `${BUILD.replace(/^0\.1\./, "")}\n`);
   const membership = { workspace: WS, workspace_name: "Probe", name: "probe-station", peers: [{ id: s.id, name: "probe-station", ips: [] }], grant_keys: grantKeys };
   const p = await plane(() => ({ ...membership, workspaces: [], relay_url: relay, relay_urls: [relay] }));
   fs.mkdirSync(path.join(s.data, "mesh"), { recursive: true });

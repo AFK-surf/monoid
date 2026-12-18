@@ -451,7 +451,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let (home, token, planned) = match kind {
     station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
     _ => {
-      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, on, None, served_endpoint=model_server_endpoint_for_session(owner, key))?
+      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, on, None, served_endpoint=model_server_endpoint_for_session(owner, key), console_only=is_console_only_mode(owner.borrow.share))?
       (h, None, Some(spec))
     }
   }

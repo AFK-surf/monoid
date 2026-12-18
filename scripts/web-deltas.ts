@@ -10,11 +10,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlibConstants, zstdCompress, zstdDecompress } from "node:zlib";
+import { zstdCompress, zstdDecompress } from "node:zlib";
+import { brotliQ11Cached } from "../shared/brotli-cache.ts";
 import { ensureNativeDelta, makeTreeFromBufferAsync } from "./delta.ts";
 import { apiWithRetry, encodeObjectKey, listKeys, parseWebDeltaBasesManifest, type ListPage, type Sleep } from "./release-prune.ts";
 
-const brotliCompressAsync = promisify(brotliCompress);
 const zstdCompressAsync = promisify(zstdCompress);
 const zstdDecompressAsync = promisify(zstdDecompress);
 const defaultJobs = () => Math.min(4, Math.max(1, availableParallelism()));
@@ -263,12 +263,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
 
       const computeFullBrSize = async (): Promise<number> => {
         if (existsSync(brPath)) return statSync(brPath).size;
-        const compressed = await brotliCompressAsync(newBuf, {
-          params: {
-            [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: newBuf.length,
-          },
-        });
+        const compressed = await brotliQ11Cached(newBuf);
         return compressed.length;
       };
 

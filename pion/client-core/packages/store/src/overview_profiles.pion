@@ -1,3 +1,4 @@
+import "base_codec"
 import "sql"
 
 /// Only the top-level marker is ours. A nested object or a quoted string may have the same text.
@@ -45,11 +46,31 @@ fn overview_row_of(r : sql::SqlRow) -> StationDocRow {
   StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_profiles_json(r.col_text(2), r.col_opt_text(4)), confirmed: r.col_opt_int64(3) }
 }
 
-fn overview_rows(predicate : String) -> String {
-  "SELECT s.address, s.kind, s.json, s.confirmed, op.json FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2) WHERE " + predicate
+pub fn has_overview_profiles(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("station_profile") || db.verified_tables.contains("station_overview_profiles")
+}
+
+// An external writer can leave made unchanged when it replaces the slim document.
+fn profile_array_sql(alias : String, legacy : Bool) -> String {
+  let address = alias + ".address"
+  let value = if legacy {
+    "(SELECT json FROM station_overview_profiles WHERE address=" + address + ")"
+  } else {
+    "(SELECT CASE WHEN count(*)=json_extract(" + alias + ".json,'$.profiles') AND coalesce(sum(json_valid(json)),0)=count(*) THEN coalesce('[' || group_concat(json, ',') || ']', '[]') END FROM (SELECT sp.json FROM station_profile sp WHERE sp.address=" + address + " ORDER BY sp.ord))"
+  }
+  "CASE WHEN " + alias + ".made IN (2,-2) AND " + alias + ".kind='overview' THEN CASE WHEN json_valid(" + alias + ".json) THEN CASE WHEN json_type(" + alias + ".json,'$.profiles')='integer' THEN " + value + " END END END"
+}
+
+pub fn overview_profiles_sql(db : sql::Sql) -> String {
+  profile_array_sql("s", db.verified_tables.contains("station_overview_profiles"))
+}
+
+fn overview_rows(predicate : String, legacy : Bool = false) -> String {
+  "SELECT s.address, s.kind, s.json, s.confirmed, " + profile_array_sql("s", legacy) + " FROM station s WHERE " + predicate
 }
 
 pub let OVERVIEW_ONE : String = overview_rows("s.address = ? AND s.kind = ?")
+let LEGACY_OVERVIEW_ONE : String = overview_rows("s.address = ? AND s.kind = ?", legacy=true)
 
 pub fn get_station_overview_json(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
   match get_station_doc(db, address) {
@@ -61,35 +82,94 @@ pub fn get_station_overview_json(db : sql::Sql, address : String) -> sql::SqlRes
 
 /// Use the complete document only where a projection needs to be made again.
 fn overview_source(db : sql::Sql, binary : Bool = false) -> String {
-  if !db.verified_tables.contains("station_overview_profiles") { return if binary { "jsonb(s.json)" } else { "s.json" } }
+  let raw = if binary { "jsonb(s.json)" } else { "s.json" }
+  if !has_overview_profiles(db) { return raw }
   let f = if binary { "jsonb" } else { "json" }
-  "CASE WHEN op.json IS NOT NULL AND json_valid(op.json) THEN " + f + "_set(s.json, '$.profiles', " + f + "(op.json)) ELSE " + (if binary { "jsonb(s.json)" } else { "s.json" }) + " END"
-}
-
-fn overview_from(db : sql::Sql) -> String {
-  if db.verified_tables.contains("station_overview_profiles") { " FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2)" } else { " FROM station s" }
+  "coalesce((SELECT " + f + "_set(s.json, '$.profiles', " + f + "(ps)) FROM (SELECT " + overview_profiles_sql(db) + " AS ps LIMIT 1 OFFSET 0) WHERE json_valid(ps)), " + raw + ")"
 }
 
 /// Check the whole contract before trusting a companion on a read-only handle.
-fn overview_profiles_ready(defs : Map[String, String]) -> Bool {
-  if defs.get("station") != Some("made") { return false }
-  for pair in overview_profile_defs() {
-    if defs.get(pair.0) != Some(pair.1) { return false }
+fn verify_overview_profiles(db : sql::Sql, defs : Map[String, String]) -> Unit {
+  let legacy = defs.contains("station_overview_profiles") && !defs.contains("station_profile")
+  if defs.get("station") != Some("made") { return }
+  for pair in overview_profile_defs(legacy~) {
+    if defs.get(pair.0) != Some(pair.1) { return }
   }
-  true
+  if legacy { db.verified_tables.set("station_overview_profiles", true) } else { db.verified_tables.set("station_profile", true) }
 }
 
 /// An unfamiliar table belongs to another layout. Leave it and its triggers alone.
 fn overview_profile_install(db : sql::Sql, names : Map[String, Bool], defs : Map[String, String]) -> String {
   if !db.verified_tables.contains("station_part_made") || !names.contains("station") { return "" }
+  let migrate = names.contains("station_overview_profiles")
+  if migrate && (names.contains("station_profile") || defs.get("station_overview_profiles") != Some(overview_profile_defs(legacy=true)[0].1)) { return "" }
   let changes : Array[String] = []
   for pair in overview_profile_defs() {
     if defs.get(pair.0) == Some(pair.1) { continue }
     if names.contains(pair.0) {
-      if pair.0 == "station_overview_profiles" { return "" }
-      changes.push("DROP TRIGGER " + pair.0 + ";")
+      if pair.0 == "station_profile" { return "" }
+      changes.push(if pair.0 == "station_profile_pid" { "DROP INDEX station_profile_pid;" } else { "DROP TRIGGER " + pair.0 + ";" })
     }
     changes.push(pair.1 + ";")
   }
+  if migrate {
+    // json_each.value decodes scalars. Keep their original quotes, numbers and null.
+    changes.push("INSERT INTO station_profile(address,ord,pid,json) SELECT op.address,CAST(j.key AS INTEGER),CASE WHEN j.type='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END,CASE WHEN j.type IN ('object','array') THEN j.value ELSE op.json -> j.fullkey END FROM station s JOIN station_overview_profiles op ON op.address=s.address CROSS JOIN json_each(CASE WHEN json_valid(op.json) THEN CASE WHEN json_type(op.json)='array' THEN op.json END END) j WHERE s.kind='overview' AND s.made IN (2,-2); DROP TABLE station_overview_profiles;")
+  }
   changes.join(" ")
+}
+
+// Previous slots are supplied only for this handle and the same committed generation.
+fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Json, texts : Option[OverviewTexts], previous : Option[Array[OverviewProfileText]]) -> sql::SqlResult[Int] {
+  let old = previous.unwrap_or([])
+  let items = match texts { Some(t) => texts_profiles(t); None => None }
+  let ps = match base_codec::json_get(value, "profiles") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let address = sql::SqlParam::Text(station)
+  let mut changed = 0
+  if previous.is_none() || ps.length() < old.length() {
+    match b.run_typed("DELETE FROM station_profile WHERE address = ? AND ord >= ?", params=[address, sql::SqlParam::Int(ps.length())]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+  }
+  if previous.is_none() && ps.length() > 0 {
+    // A reconnect loses the in-memory baseline. Compare the original JSON texts
+    // in SQLite so an unchanged overview invalidates neither fits nor accounts.
+    let raw : Array[base_codec::Json] = Array::with_capacity(ps.length())
+    for i in 0..<ps.length() {
+      raw.push(base_codec::json_str(match items { Some(xs) => xs[i].text; None => base_codec::json_stringify(ps[i]) }))
+    }
+    let stmt = "INSERT INTO station_profile (address, ord, pid, json) SELECT ?1, CAST(j.key AS INTEGER), " +
+    "CASE WHEN json_valid(j.value) THEN CASE WHEN json_type(j.value)='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END END, j.value " +
+    "FROM json_each(?2) AS j WHERE true ON CONFLICT (address,ord) DO UPDATE SET pid=excluded.pid, json=excluded.json " +
+    "WHERE station_profile.json IS NOT excluded.json OR station_profile.pid IS NOT excluded.pid"
+    return match b.run_typed(stmt, params=[address, sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(raw)))]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(changed + n)
+    }
+  }
+  for i in 0..<ps.length() {
+    if i < old.length() && physical_equal(old[i].value, ps[i]) { continue }
+    let (id, text) = match items {
+      Some(xs) => (xs[i].id, xs[i].text)
+      None => {
+        let key = match base_codec::json_get(ps[i], "id") { Some(base_codec::Json::Str(k)) => Some(k); _ => None }
+        (key, base_codec::json_stringify(ps[i]))
+      }
+    }
+    if i < old.length() && text == old[i].text { continue }
+    let pid = match id { Some(k) => sql::SqlParam::Text(k); None => sql::SqlParam::Null }
+    let json = sql::SqlParam::Text(text)
+    let ord = sql::SqlParam::Int(i)
+    let wrote = if i < old.length() {
+      b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
+    } else {
+      b.run_typed("INSERT OR REPLACE INTO station_profile (address, ord, pid, json) VALUES (?, ?, ?, ?)", params=[address, ord, pid, json])
+    }
+    match wrote {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+  }
+  sql::SqlResult::Ok(changed)
 }

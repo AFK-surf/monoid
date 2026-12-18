@@ -35,7 +35,8 @@ let PACE_SPEED_QUARTER_HOURS : Int64 = 8L
 
 // P1-5: Workspace visibility rule matching launch.pion:160 & accounts/index.ts.
 // Borrowed copies follow `share.workspaces`; owned profiles exclude `withheld` (and respect legacy `workspaces`).
-fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, home : String) -> Bool {
+fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, home : String, console_only~ : Bool = false) -> Bool {
+  if console_only && !is_pool_borrowed_profile(p) { return false }
   let ws = if viewer.workspace != "" { viewer.workspace } else { home }
   if field(p,"runtime") == "acp" && (!viewer.home || (ws != "" && ws != home)) { return false }
   if ws == "" { return true }
@@ -339,11 +340,15 @@ fn pace_allowed_in(data : String, viewer : host_mesh::Viewer) -> PaceAllowed {
     Some(cfg) => match prop(cfg, "profiles") { Arr(a) => a; _ => [] }
     None => []
   }
+  let console_only = match pace_read_json_file(data + "/share/pool.json") {
+    Some(j) => field(j, "profile_mode") == "console_only" && field(j, "role") != "pool"
+    None => false
+  }
   let allowed : Map[String, String] = Map::new()
   let ids : Array[String] = []
   for p in ps {
     let id = field(p, "id")
-    if id != "" && profile_allowed_in_pace(p, viewer, home) {
+    if id != "" && profile_allowed_in_pace(p, viewer, home, console_only~) {
       if !allowed.contains(id) { ids.push(id) }
       allowed.set(id, field(p, "runtime"))
     }

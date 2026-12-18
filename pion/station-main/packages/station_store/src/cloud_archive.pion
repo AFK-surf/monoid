@@ -675,6 +675,7 @@ pub fn cloud_archives_for_target(db : sql_db::Db, target_id : String, after_rowi
   for r in rows {
     match r.get("_rowid") { Some(base_codec::Json::Num(n, _)) => last = n.to_int64(); _ => () }
     out.push(CloudReceipt::{
+      target_scope: text_of(r, "target_scope"),
       conversation_key: text_of(r, "conversation_key"),
       target_id: text_of(r, "target_id"),
       ws: text_of(r, "ws"),

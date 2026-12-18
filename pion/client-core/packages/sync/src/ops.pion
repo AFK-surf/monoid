@@ -575,7 +575,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
   }
   if op == "session.new" {
     let body = p_pick(params, [
-      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset",
+      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset", "folder",
     ])
     return make_station_op(params, "POST", "/sessions", Some(body), OpEffect::Session(None))
   }
@@ -682,12 +682,12 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "chat.pin" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let sess_enc = match p_at(params, "session") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    let method_name = if p_bool(params, "pinned") { "PUT" } else { "DELETE" }
+    let method_name = if p_bool(params, "pinned") || (!j_has(params,"pinned") && j_str(params,"folder") != "") { "PUT" } else { "DELETE" }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: method_name,
       path: "/sessions/" + sess_enc + "/pin",
-      body: None,
+      body: if method_name == "PUT" && base_codec::json_get(params,"folder").is_some() { Some(p_pick(params,["folder"])) } else { None },
       fallback: None,
       effect: OpEffect::Session(p_word(params, "session")),
     })
@@ -730,7 +730,8 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
     return make_station_op(params, "POST", "/threads/" + th.to_string() + "/report", Some(body), OpEffect::None)
   }
   if op == "chats.archived" {
-    return make_station_op(params, "GET", "/chats?archived=1", None, OpEffect::None)
+    // (read a page at a time and answered as one list: `cc_archived_pages.pion`)
+    return make_station_op(params, "GET", ARCHIVED_FIRST_PAGE, None, OpEffect::None)
   }
   if op == "chat.forSession" {
     return make_station_op(params, "POST", "/threads", Some(p_pick(params, ["session"])), OpEffect::Thread(false))
@@ -785,13 +786,14 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
       effect: OpEffect::None,
     })
   }
-  if op == "job.stop" {
+  if op == "job.stop" || op == "job.pause" || op == "job.resume" || op == "job.trigger" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: "POST",
-      path: "/jobs/" + id_enc + "/stop",
+      // (a schedule paused, resumed or run now: POST /jobs/:id/pause|resume|trigger, routes/hub.ts)
+      path: "/jobs/" + id_enc + "/" + (match op { "job.pause" => "pause"; "job.resume" => "resume"; "job.trigger" => "trigger"; _ => "stop" }),
       body: None,
       fallback: None,
       effect: OpEffect::Job,

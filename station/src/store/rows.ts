@@ -111,7 +111,7 @@ export type SessionRow = {
 
 /// A session as it is first recorded (what NewSession::default leaves out may be left out).
 export type NewSession = {
-  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null;
+  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null; initialFolder?: string;
   runtime: string; profile: string; profilePinned?: boolean; profiles?: string[] | null; model?: string | null; effort?: string | null;
   fast?: boolean | null; speed?: ModelSpeed | null; tui?: boolean; context?: number | null; workspace: string; cwd?: string | null; runtimeSessionId?: string | null; token: string;
   createdAt: number; lastActiveAt: number; ws?: string | null; toldNotes?: number;
@@ -435,6 +435,10 @@ export type JobRow = {
   small?: boolean;
   /// It runs in a sandbox, the chat's there (agents/sandbox.ts): a task asked of one of the station's sandboxes.
   sandbox?: SandboxPlace;
+  /// Said only of a job on its own schedule (`schedule`: store/job-schedule.ts), which has no process between its runs.
+  kind?: "schedule";
+  /// Unique lease bound to the move that adopted this schedule on this station (null/absent for local or returned).
+  moveLease?: string | null;
 };
 
 export type JobNotice = { at: number; text: string };
@@ -485,7 +489,7 @@ export type StoreChange =
   /// The Slack users a viewer said are them changed.
   | { type: "identities"; viewer: string }
   /// The chats a viewer pinned changed.
-  | { type: "pins"; viewer: string; session?: string; at?: number | null }
+  | { type: "pins"; viewer: string; folder?: string | null; session?: string; at?: number | null }
   /// The decisions a viewer dismissed changed.
   /// `card`: the card dismissed (its thread and entry); `kept`: a chat kept from archiving, or let go again.
   | { type: "dismissed"; viewer: string; card?: { thread: number; n: number }; kept?: { thread: number; kept: boolean } }
@@ -929,6 +933,8 @@ export function toJob(r: Json): JobRow {
     ...(r.small === 1 ? { small: true } : {}),
     // (`size` held a sandbox's size before sandboxes were station_task's targets; such a job runs nowhere now)
     ...(typeof r.size === "string" && r.size.startsWith("{") ? { sandbox: JSON.parse(r.size) as SandboxPlace } : {}),
+    ...(r.kind === "schedule" ? { kind: "schedule" as const } : {}),
+    ...(typeof r.move_lease === "string" && r.move_lease !== "" ? { moveLease: r.move_lease } : {}),
   };
 }
 

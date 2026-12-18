@@ -121,6 +121,8 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
 test("the web beta includes changes to the static build, the packer and its file list", () => {
   assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin org preview");
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
+  assert.equal(plan("shared/brotli-cache.ts").parts, "web-beta");
+  assert.equal(plan("shared/brotli-cache.ts").bundle, "true");
   // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
   assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin org");
   assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin org");

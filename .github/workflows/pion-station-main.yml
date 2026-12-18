@@ -1977,7 +1977,7 @@ jobs:
           expected_bools = {
               "c_shims", "main_unit", "test_harness", "host_unit", "host_upkeep",
               "host_portable_x64", "host_portable_arm64", "host_e2e", "host_token",
-              "host_engines", "host_rows_parity", "host_linux_bin_cache",
+              "host_engines", "host_rows_parity", "host_linux_bin_cache", "launcher_guards",
           }
           if len(lines) != len(expected_bools) + 1:
               sys.exit(1)
@@ -2000,24 +2000,8 @@ jobs:
           }
           emit_plan() {
             local out="$1"
-            local force_guards="${2:-}"
-            local changed_z="${3:-}"
             plan_tests_passed
             printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
-            local guards="false"
-            if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -qx 'test_harness=true' || { [ -z "$changed_z" ] && printf '%s\n' "$out" | grep -v '^host_linux_bin_cache=' | grep -q '=true$'; }; then
-              guards="true"
-            elif [ -n "$changed_z" ] && python3 - "$changed_z" <<'PY'
-          import re, sys
-          data = open(sys.argv[1], "rb").read()
-          pat = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|(?:station/native/launcher|pion/launcher)/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
-          paths = [p.decode("utf-8", errors="surrogateescape") for p in data.split(b"\0") if p]
-          sys.exit(0 if any(pat.match(p) for p in paths) else 1)
-          PY
-            then
-              guards="true"
-            fi
-            echo "launcher_guards=$guards" >> "$GITHUB_OUTPUT"
           }
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             plan_out=""
@@ -2058,25 +2042,25 @@ jobs:
             fi
             if [ -z "$base" ]; then
               plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-              emit_plan "$plan_out" "true"
+              emit_plan "$plan_out"
               echo "Plan mode: merge_group fallback all (base unavailable): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
               exit 0
             fi
             changed_file="$RUNNER_TEMP/changed.z"
             if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
               plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-              emit_plan "$plan_out" "true"
+              emit_plan "$plan_out"
               echo "Plan mode: merge_group fallback all (git diff failed): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
               exit 0
             fi
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul < "$changed_file")"
-            emit_plan "$plan_out" "" "$changed_file"
+            emit_plan "$plan_out"
             echo "Plan mode: merge_group ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-            emit_plan "$plan_out" "true"
+            emit_plan "$plan_out"
             echo "Plan mode: all (event=$GITHUB_EVENT_NAME): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
@@ -2086,14 +2070,14 @@ jobs:
           fi
           if [ -z "$base" ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-            emit_plan "$plan_out" "true"
+            emit_plan "$plan_out"
             echo "Plan mode: fallback all (base unavailable): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
           changed_file="$RUNNER_TEMP/changed.z"
           if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
-            emit_plan "$plan_out" "true"
+            emit_plan "$plan_out"
             echo "Plan mode: fallback all (git diff failed): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
@@ -2105,7 +2089,7 @@ jobs:
             esac
           fi
           plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py "${plan_args[@]}" < "$changed_file")"
-          emit_plan "$plan_out" "" "$changed_file"
+          emit_plan "$plan_out"
           echo "Plan mode: ${GITHUB_EVENT_NAME} ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
       - name: Expand working tree when station jobs are planned

@@ -49,7 +49,6 @@ fn known_plan_gaps() -> Array[(String, String)] {
     ("slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633", "USE TEMP B-TREE FOR ORDER BY"),
     ("transcript.pion:SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOI #577473", "USE TEMP B-TREE FOR ORDER BY"),
     ("transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe", "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY"),
-    ("transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb", "SCAN log_use USING COVERING INDEX log_use_evicted"),
   ]
 }
 
@@ -514,10 +513,13 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
+  // Both profile tables exist only while the open copies the old arrays.
+  gs.exec("CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")?
   gs.exec(made_lines(g.made, ["mdStart"]))?
   gs.exec("DELETE FROM meta WHERE key = 'md_kept_copy'")?
   // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
   gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  gs.exec(store::MARKS_SUM_TABLE)?
   gs.exec(store::TAG_FILL_TABLE)?
   gs.exec(store::RUN_FILL_TABLE)?
   let asked : Array[StoreStatement] = []

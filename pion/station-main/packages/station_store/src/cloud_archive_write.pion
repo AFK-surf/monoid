@@ -35,6 +35,7 @@ pub struct CloudConversation {
 }
 
 pub struct CloudReceipt {
+  pub target_scope : String
   pub conversation_key : String
   pub target_id : String
   pub ws : String
@@ -73,6 +74,7 @@ pub struct CloudEvictPlan {
 }
 
 pub struct CloudCursor {
+  pub anchor : String
   pub archived_at : Int64
   pub key : String
 }
@@ -190,25 +192,19 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
   }
   let ids_j = caw_json_i64_list(threads)
   let max_n : Map[String, (Int64, Int64)] = Map::new()
-  for t in threads { max_n.set(t.to_string(), (0L, 0L)) }
+  // Drive both index seeks from the bounded thread list, including threads with no history.
+  let mut evicted_threads = 0
   if threads.length() > 0 {
-    for r in db.all("SELECT thread, MAX(n) AS n FROM entries WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", [ids_j])? {
-      let tk = caw_i64(r, "thread").to_string()
-      let cur = max_n.get(tk).unwrap_or((0L, 0L))
-      max_n.set(tk, (caw_i64(r, "n"), cur.1))
-    }
-    for r in db.all("SELECT thread, MAX(n) AS n FROM letters WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", [ids_j])? {
-      let tk = caw_i64(r, "thread").to_string()
-      let cur = max_n.get(tk).unwrap_or((0L, 0L))
-      max_n.set(tk, (cur.0, caw_i64(r, "n")))
-    }
-  }
-  let evicted_threads = if threads.length() == 0 {
-    0
-  } else {
-    match db.first("SELECT COUNT(*) AS c FROM threads WHERE id IN (SELECT value FROM json_each(?1)) AND cloud_evicted_at IS NOT NULL", [ids_j])? {
-      Some(r) => caw_i64(r, "c").to_int()
-      None => 0
+    for r in db.all(
+      "SELECT CAST(j.value AS INTEGER) AS thread, " +
+      "  (SELECT MAX(n) FROM entries WHERE thread = CAST(j.value AS INTEGER)) AS en, " +
+      "  (SELECT MAX(n) FROM letters WHERE thread = CAST(j.value AS INTEGER)) AS ln, " +
+      "  (t.cloud_evicted_at IS NOT NULL) AS ev " +
+      "FROM json_each(?1) j LEFT JOIN threads t ON t.id = CAST(j.value AS INTEGER)",
+      [ids_j],
+    )? {
+      max_n.set(caw_i64(r, "thread").to_string(), (caw_i64(r, "en"), caw_i64(r, "ln")))
+      evicted_threads += caw_i64(r, "ev").to_int()
     }
   }
   let evicted = evicted_threads > 0 || evicted_members > 0
@@ -243,20 +239,18 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
       blocked = Some("several workspaces")
     } else if retired {
       blocked = Some("retired")
-    } else if db.first(
-      "SELECT 1 AS x FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1)) AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",
-      [ids_j, keys_j],
-    )?.is_some() {
-      blocked = Some("shared thread")
-    } else if db.first("SELECT 1 AS x FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", [ids_j])?.is_some() {
-      blocked = Some("card waiting")
-    } else if db.first("SELECT 1 AS x FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", [ids_j])?.is_some() {
-      blocked = Some("card waiting")
-    } else if db.first(
-      "SELECT 1 AS x FROM deliveries INDEXED BY deliveries_pending WHERE session IN (SELECT value FROM json_each(?1)) AND delivered_at IS NULL LIMIT 1",
-      [keys_j],
-    )?.is_some() {
-      blocked = Some("undelivered")
+    } else {
+      if let Some(r) = db.first(
+        "SELECT CASE " +
+        "  WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER) " +
+        "    WHERE ts.session NOT IN (SELECT value FROM json_each(?2))) THEN 'shared thread' " +
+        "  WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN pending_cards pc ON pc.thread = CAST(j.value AS INTEGER)) THEN 'card waiting' " +
+        "  WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN pending_system_cards psc ON psc.thread = CAST(j.value AS INTEGER)) THEN 'card waiting' " +
+        "  WHEN EXISTS (SELECT 1 FROM json_each(?2) j CROSS JOIN deliveries d INDEXED BY deliveries_pending ON d.session = j.value " +
+        "    WHERE d.delivered_at IS NULL) THEN 'undelivered' " +
+        "END AS reason",
+        [ids_j, keys_j],
+      )? { blocked = caw_opt_str(r, "reason") }
     }
   }
   Ok(CloudConversation::{
@@ -278,6 +272,7 @@ pub fn cloud_receipts(db : sql_db::Db, anchor : String) -> Result[Array[CloudRec
   let out : Array[CloudReceipt] = []
   for r in rows {
     out.push(CloudReceipt::{
+      target_scope: text_of(r, "target_scope"),
       conversation_key: text_of(r, "conversation_key"),
       target_id: text_of(r, "target_id"),
       ws: text_of(r, "ws"),
@@ -658,18 +653,18 @@ pub fn transcript_referenced_outside(db : sql_db::Db, runtime : String, id : Str
 pub fn cloud_archived_sessions(db : sql_db::Db, after : Option[CloudCursor], through : Int64, limit : Int = 64) -> Result[Array[CloudCursor], sql_db::SqlError] {
   let rows = match after {
     Some(c) => db.all(
-      "SELECT key, archived_at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND archived_at <= ?1 AND (archived_at, key) > (?2, ?3) ORDER BY archived_at, key LIMIT " +
+      "SELECT key, archived_at, COALESCE(NULLIF(conv, ''), key) AS anchor FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND archived_at <= ?1 AND (archived_at, key) > (?2, ?3) ORDER BY archived_at, key LIMIT " +
       limit.to_string(),
       [sql_db::int64_to_json(through), sql_db::int64_to_json(c.archived_at), base_codec::json_str(c.key)],
     )?
     None => db.all(
-      "SELECT key, archived_at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND archived_at <= ?1 ORDER BY archived_at, key LIMIT " +
+      "SELECT key, archived_at, COALESCE(NULLIF(conv, ''), key) AS anchor FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND archived_at <= ?1 ORDER BY archived_at, key LIMIT " +
       limit.to_string(),
       [sql_db::int64_to_json(through)],
     )?
   }
   let out : Array[CloudCursor] = []
-  for r in rows { out.push(CloudCursor::{ archived_at: caw_i64(r, "archived_at"), key: text_of(r, "key") }) }
+  for r in rows { out.push(CloudCursor::{ anchor: text_of(r, "anchor"), archived_at: caw_i64(r, "archived_at"), key: text_of(r, "key") }) }
   Ok(out)
 }
 

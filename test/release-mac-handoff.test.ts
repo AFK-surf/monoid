@@ -265,8 +265,16 @@ test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-
     assert.equal(said(shell, { WORK: "/a", CORE: core, STILLFAIL_MAC_OUT: "/t/mac-monoid" }), `/t/mac-monoid${suffix}`);
   }
   assert.match(release, /macout=\$\{STILLFAIL_MAC_OUT:-\$root\/pion\/app\/out\/mac\}/);
-  assert.match(release, /for attempt in 1 2 3; do\n\s+if hdiutil verify "\$app_dmg" >\/dev\/null; then verified=1; break; fi\n\s+\[ "\$attempt" = 3 \] \|\| \{[^}]*sleep 2; \}/,
-    "release.sh verifies the DMG with mac-dmg.sh's three tries");
+  assert.match(release, /for wait in \$\{SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10\} ""; do\n\s+if hdiutil verify "\$app_dmg" >\/dev\/null; then verified=1; break; fi\n/,
+    "release.sh verifies the DMG over mac-dmg.sh's waits");
+  assert.match(dmg, /^RETRY_SLEEPS="\$\{SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10\}"$/m, "mac-dmg.sh's waits are release.sh's");
+  // (release.sh's verify is in the lock mac-dmg.sh's create to verify are in: one file, flocked before, let go after)
+  const lockOf = /\$\{SF_MAC_DMG_LOCK:-\$\{RUNNER_TEMP:-\$\{TMPDIR:-\/tmp\}\}\/sf-mac-dmg-hdiutil\.lock\}/;
+  assert.match(release, lockOf);
+  assert.match(dmg, lockOf);
+  const verifyAt = release.indexOf('if hdiutil verify "$app_dmg"');
+  assert.ok(release.lastIndexOf("fcntl.flock(9, fcntl.LOCK_EX)", verifyAt) > release.lastIndexOf('exec 9<>"$dmg_lock"', verifyAt));
+  assert.ok(release.indexOf("exec 9>&-", verifyAt) > verifyAt, "the lock let go after the verify");
   assert.equal(/^\s*hdiutil verify "\$app_dmg" >\/dev\/null \|\|/m.test(release), false, "no bare one-try hdiutil verify");
   // (out/.macos-min, shared by every variant, written only by a build of the app, never by `sign` or STILLFAIL_MAC_FROM's renaming)
   assert.match(macApp, /^if \[ "\$\{1:-build\}" != sign \] && \[ -z "\$\{STILLFAIL_MAC_FROM:-\}" \] && \[ "\$\(cat out\/\.macos-min/m);

@@ -185,6 +185,7 @@ fn test_w6_comma_ws_index_refusal(w : World, base : String) -> Result[Unit, Stri
           let conn = E2eWsBuf::new(cfd)
           if !e2e_ws_handshake(w, conn) { tcp_close(w, cfd); return }
           let _ = e2e_ws_send(w, cfd, "{\"type\":\"connected\",\"connector_run_id\":\"one\",\"device_id\":\"one\"}")
+          let held : Map[String, String] = Map::new()
           let mut did_refuse = false
           while !host_runtime::cancelled(stop) {
             let raw = match e2e_ws_recv(w, conn) { Some(t) => t; None => break }
@@ -212,7 +213,15 @@ fn test_w6_comma_ws_index_refusal(w : World, base : String) -> Result[Unit, Stri
                 }
               }
             }
-            let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":{\"epoch\":null,\"through\":0}}")
+            // A reset can arrive before the first build. Accept it even when empty. Probes only read the copy.
+            let reset = match base_codec::json_get(p, "reset") { Some(Bool(true)) => true; _ => false }
+            let through = w6_jnum(p, "through")
+            if reset || through > w6_jnum(p, "since") {
+              let epoch = base_codec::json_stringify(base_codec::json_str(e2e_jstr(p, "epoch")))
+              held.set(m, "{\"epoch\":" + epoch + ",\"through\":" + through.to_string() + "}")
+            }
+            let result = held.get(m).unwrap_or("{\"epoch\":null,\"through\":0}")
+            let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":" + result + "}")
           }
           tcp_close(w, cfd)
         })

@@ -74,13 +74,15 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["moving", opt("ChatMoving"), { doc: "It is going to another station now (its station's overview `move.chats`, or a move of it asked here and taken):\nread-only, its menu, swipes and cards offering no change (each refused `chat_moving` if asked). As the chat's page\nsays it (ChatView::moving) but how far (`progress`), which only the page says. Absent otherwise." }],
   ["deletable", opt("bool"), { doc: "The station says this chat owns its session and the viewer can write." }],
   ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
+  ["pinFolder", opt("String")],
+  ["pinFolderAt", opt("i64"), { client: opt("I54") }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
-  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "untitled", "swipeArchive",
+  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinFolder", "pinFolderAt", "pinned", "pending", "untitled", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
 
@@ -175,7 +177,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ], { doc: "A time sub-group boundary inside a project group's `items`." }),
   ChatProjectGroup: struct([
     ["key", "String", { doc: "Stable group key for keyed diffs: \"unclassified\", \"project:<name>\", or \"pin:<station>/<id>\" (`groupBy` \"arc\")." }],
-    ["kind", "String", { doc: "project | unclassified | pin (`groupBy` \"arc\": one pinned chat, its label empty)" }],
+    ["kind", "String", { doc: "project | folder | unclassified | pin (`groupBy` \"arc\": one pinned chat, its label empty)" }],
     ["label", "String"],
     ["project", opt("String"), { doc: "Project name for kind=\"project\"; absent for unclassified." }],
     ["chatCount", "i64", { client: "I54", doc: "Full-scope count of matching chats in this group (across the active filter, not truncated to the loaded window)." }],
@@ -202,6 +204,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["note", opt("ListNote")],
     ["syncing", opt("String"), { said: true, doc: "While what changed since the device was last with the stations is still being brought (station/sync.ts\n`#catching`), what the mark at the list's top beside its filter says (its tip, and to a screen reader): 正在同步 while a\nstation has yet to say what changed, then how many chats are left (正在同步 · 还剩 12 个对话). Stations not reached are\nleft out (the list says so where it says what is wrong with them). Absent once all is here, and from a core before it." }],
     ["interrupted", opt(vec("InterruptedStation")), { doc: "Stations in this workspace with turns cut off by a non-update restart awaiting manual resume or dismissal. Absent when none." }],
+    ["folders", opt("bool"), { skipNone: true, doc: "A readable station supports personal pin folders." }],
     ["projects", opt("bool"), { doc: "True when any non-rig station in this workspace advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when at least one online non-rig station advertises `projects` and the viewer is not a read-only viewer." }],
   ], { keepNone: true }),
@@ -429,6 +432,9 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["projects", opt("bool"), { doc: "True when this chat's host station advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when this chat's host station is online, advertises `projects`, and the viewer is not a read-only member." }],
     ["threadMoved", opt("bool"), { doc: "The chat has moved from the requested station. Use its session for message writes because the thread belongs to the destination." }],
+    ["pinFolder", opt("String")],
+    ["pinFolderAt", opt("i64"), { client: opt("I54") }],
+    ["folders", opt("bool"), { doc: "This chat’s station supports personal pin folders." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],

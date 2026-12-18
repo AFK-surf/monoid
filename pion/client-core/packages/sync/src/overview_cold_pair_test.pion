@@ -24,36 +24,46 @@ fn cold_saved(db : sql::Sql) -> Array[base_codec::Json] {
   }
 }
 
+/// `ws/a`'s profiles' `column` as read (a part kept slim made whole of `station_profile`).
+fn cold_read(db : sql::Sql, column : String) -> String {
+  match store::station_part_source(db, "ws/a", column) {
+    sql::SqlResult::Ok((Some(text), true)) => text
+    _ => panic("cold projections: " + column + " not kept")
+  }
+}
+
 test "cold projections: prove both columns on this connection and lose the proof on raw writes, rollback and reopen" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "cold-pair")
   owf_whole(core, sab_fields([sab_profile(1,10,"ok")]))
   let start = sh.ran.length()
-  let _ = views::rewrite_kept_profiles(core.db,OR_ST,sab_key(),"en",present::fm_served,sab_decorate)
+  let _ = kept_profile_rows_made(core.db,OR_ST,sab_key(),"en",present::fm_served,sab_decorate)
   sab_must(cold_sql(sh,start).1.contains("profiled_rev=?6"),"backfill checks revision")
   let patch = fn(c : ClientCore, used : Int, fast : Bool) -> Unit {
     let at = sh.ran.length()
     owf_event(c,"overview-patch",sab_profiles_patch(sab_profile(1,used,"ok")))
     let (update,insert) = cold_sql(sh,at)
     sab_must(update.contains("SET profiles = ") && update.contains("profiled = ") && update.contains(" IS NOT ") != fast, "update " + update)
-    sab_must(insert != "" && insert.contains(" VALUES ") == fast, "rows " + insert)
+    sab_must(insert == "", "rows " + insert)
   }
   patch(core,11,true)
   let saved = cold_saved(core.db)
+  sab_read_profiles(core)
   let prior = owf_profile_rows(core)
+  sab_must(prior != "", "read filled the row")
   let at = sh.ran.length()
   let tx = sql::Burst::new(core.db)
   let payload = store::station_part_parsed(sab_profiles_patch(sab_profile(1,12,"ok")))
   sab_must(core.events.apply_overview_patch(tx,payload,[],None) is sql::SqlResult::Ok(_),"in burst")
-  sab_must(cold_sql(sh,at).1.contains(" VALUES ") && owf_profile_rows(core) != prior,"direct rewrite in burst")
+  sab_must(cold_sql(sh,at).1 == "" && owf_profile_rows(core) == "","invalidated in burst")
   tx.rollback()
   sab_must(owf_profile_rows(core) == prior && base_codec::json_eq(base_codec::json_arr(saved),base_codec::json_arr(cold_saved(core.db))),"rollback")
   patch(core,13,false)
   patch(core,14,true)
   owf_run(core,"UPDATE station_part_profiles SET profiles='{}' WHERE address='ws/a'")
   patch(core,15,false)
-  sab_must(sql::col_text(cold_saved(core.db),0).contains("p-1"),"repaired")
+  sab_must(sql::col_opt_text(cold_saved(core.db),0).is_none() && cold_read(core.db,"profiles").contains("p-1"),"repaired")
   patch(core,16,true)
   owf_run(core,"UPDATE station_part_profiles SET profiled_rev=profiled_rev+1 WHERE address='ws/a'")
   patch(core,17,false)
@@ -81,7 +91,7 @@ test "cold projections: compare emitted pairs in order and revise only changed c
   }
   let _ = send("{\"profiles\":"+first+",\"sharing\":true}")
   let init = cold_saved(core.db)
-  sab_must(sql::col_text(init,0) == "{\"p\":{\"id\":\"p\",\"n\":1},\"p\":{\"id\":\"p\",\"n\":2}}","duplicate ids")
+  sab_must(cold_read(core.db,"profiles") == "{\"p\":{\"id\":\"p\",\"n\":1},\"p\":{\"id\":\"p\",\"n\":2}}","duplicate ids")
   let one = fn(stmt : String, count : Int) -> Unit {
     let r = cold_saved(core.db)
     sab_must(stmt.contains("SET profiled = ") && !stmt.contains(" IS NOT "),stmt)
@@ -97,6 +107,6 @@ test "cold projections: compare emitted pairs in order and revise only changed c
   sab_must(cold_sql(sh,at).0 == "" && store::station_part_row_gen_sync(core.db,OR_ST,true) == gen,"equivalent replacement")
   owf_event(core,"overview-patch","{\"set\":{\"profiles\":[true,{\"id\":\"p\",\"n\":1.0},{\"id\":\"p\",\"n\":2}],\"name\":\"Other\"}}")
   let last = cold_saved(core.db)
-  sab_must(sql::col_int(last,2) == sql::col_int(init,2)+1 && sql::col_int(last,3) == sql::col_int(init,3)+5 && sql::col_text(last,0).contains("1.0"),"first duplicate changed spelling")
+  sab_must(sql::col_int(last,2) == sql::col_int(init,2)+1 && sql::col_int(last,3) == sql::col_int(init,3)+5 && cold_read(core.db,"profiles").contains("1.0"),"first duplicate changed spelling")
   sh.dispose()
 }

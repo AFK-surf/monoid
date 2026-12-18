@@ -49,16 +49,18 @@ test("control roles read and change what they may, and enter no workspace by it"
     const { org, sub, olga, adam, aud, mia, gus } = await orgSetUp(h);
     for (const who of [olga, adam, aud]) for (const list of ["teams", "members", "grants", "workspaces", "pools", "stations", "provision-keys"]) assert.equal((await who("GET", `/v1/orgs/${org}/${list}`)).status, 200, list);
     for (const who of [olga, adam, aud]) assert.equal((await who("GET", `/v1/orgs/${org}/audit`)).status, 200);
-    assert.deepEqual(await json(mia("GET", `/v1/orgs/${org}`)), { id: org, name: "Acme Corp", status: "active", roles: [], allow_member_create_ws: false });
+    assert.deepEqual(await json(mia("GET", `/v1/orgs/${org}`)), { id: org, name: "Acme Corp", status: "active", roles: [], allow_member_create_ws: false, my_permissions: { owner: false, org: [], teams: {} } });
     for (const list of ["teams", "members", "workspaces", "audit"]) assert.deepEqual(await refused(mia("GET", `/v1/orgs/${org}/${list}`)), [403, "forbidden"], list);
     assert.deepEqual(await refused(gus("GET", `/v1/orgs/${org}`)), [404, "org_not_found"]);
     assert.deepEqual((await json(adam("GET", "/v1/orgs"))).orgs[0].roles, ["admin"]);
 
-    // An auditor writes nothing; an org-wide admin no policy and no owner; owners alone.
+    // An auditor writes nothing; an org-wide admin no policy and no owner (owners alone), an auditor's role it holds.
     assert.deepEqual(await refused(aud("POST", `/v1/orgs/${org}/teams`, { name: "x" })), [403, "forbidden"]);
     assert.deepEqual(await refused(adam("PATCH", `/v1/orgs/${org}`, { guests_policy: "allow" })), [403, "forbidden"]);
     assert.deepEqual(await refused(adam("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.mia, role: "owner" })), [403, "forbidden"]);
-    assert.deepEqual(await refused(adam("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.mia, role: "auditor" })), [403, "forbidden"]);
+    const audit = await json(adam("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.mia, role: "auditor" }));
+    assert.equal(audit.role, "auditor");
+    await json(adam("DELETE", `/v1/orgs/${org}/grants/${audit.id}`));
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}`, { guests_policy: "sometimes" })), [400, "invalid_policy"]);
     assert.equal((await json(olga("PATCH", `/v1/orgs/${org}`, { guests_policy: "by_workspace", allow_member_create_ws: true }))).guests_policy, "by_workspace");
 
@@ -78,12 +80,12 @@ test("control roles read and change what they may, and enter no workspace by it"
     assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/members/${sub.olga}/offboard`, {})), [409, "last_org_owner"]);
     assert.deepEqual(await refused(olga("DELETE", "/v1/me")), [409, "last_org_owner"]);
     assert.deepEqual(await refused(adam("PATCH", `/v1/orgs/${org}/members/${sub.olga}`, { status: "suspended" })), [403, "forbidden"]);
-    // Owned by a team too, its owner may go.
-    await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "team", principal_id: t, role: "owner" }));
-    await json(olga("PUT", `/v1/orgs/${org}/teams/${t}/members/${sub.max}`));
+    // An owner is a person, never a team, for good; with another owner, its owner may go.
+    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "team", principal_id: t, role: "owner" })), [400, "invalid_role"]);
+    const max = await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.max, role: "owner" }));
     await json(olga("DELETE", `/v1/orgs/${org}/grants/${owner.id}`));
     assert.deepEqual((await json(olga("GET", "/v1/orgs"))).orgs[0].roles, []);
-    assert.deepEqual(await refused(h.as(await h.login("max"))("DELETE", `/v1/orgs/${org}/teams/${t}/members/${sub.max}`)), [409, "last_org_owner"]);
+    assert.deepEqual(await refused(h.as(await h.login("max"))("DELETE", `/v1/orgs/${org}/grants/${max.id}`)), [409, "last_org_owner"]);
   } finally {
     await h.close();
   }
@@ -136,7 +138,7 @@ test("a team tree's rules let its people and those under it in; they move, are s
     assert.deepEqual(await refused(olga("DELETE", `/v1/orgs/${org}/teams/${eng}`)), [409, "team_has_children"]);
     await json(olga("DELETE", `/v1/orgs/${org}/teams/${infra}`));
     assert.deepEqual(await iamOf(h, prod), []);
-    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_workspace_access WHERE principal_id = ?", infra), [{ n: 0 }]);
+    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_role_bindings WHERE principal_id = ?", infra), [{ n: 0 }]);
 
     // Offboarded: out of its teams, grants, rules and every workspace of the org, its account kept.
     const left = await json(olga("POST", `/v1/orgs/${org}/members/${sub.mia}/offboard`, { mode: "remove" }));

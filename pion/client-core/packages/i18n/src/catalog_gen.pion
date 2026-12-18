@@ -200,10 +200,14 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.activity.feishu.call调用飞书 API呼叫飛書 APICalling the Feishu APIFeishu API を呼び出し中Feishu API 호출 중
   #|core-logic.activity.job.list查看后台任务列表查看背景任務列表Listing background jobsバックグラウンドジョブ一覧を確認中백그라운드 작업 목록 확인 중
   #|core-logic.activity.job.log查看后台任务日志 {id}查看背景任務日誌 {id}Reading background job log {id}バックグラウンドジョブのログを確認中 {id}백그라운드 작업 로그 확인 중 {id}
+  #|core-logic.activity.job.pause暂停定时任务 {id}暫停定時任務 {id}Pausing scheduled job {id}予定ジョブを一時停止 {id}예약 작업 일시 중지 {id}
+  #|core-logic.activity.job.resume恢复定时任务 {id}恢復定時任務 {id}Resuming scheduled job {id}予定ジョブを再開 {id}예약 작업 재개 {id}
+  #|core-logic.activity.job.schedule设定定时任务 {name}設定定時任務 {name}Scheduling job {name}スケジュールジョブを設定 {name}예약 작업 설정 {name}
   #|core-logic.activity.job.service启动服务 {name} (:{port})啟動服務 {name} (:{port})Starting service {name} (:{port})サービス {name} (:{port}) を起動中서비스 {name} (:{port}) 시작 중
   #|core-logic.activity.job.servicePort启动服务 (:{port})啟動服務 (:{port})Starting a service (:{port})サービス (:{port}) を起動中서비스 (:{port}) 시작 중
   #|core-logic.activity.job.start启动后台任务 {name}啟動背景任務 {name}Starting background job {name}バックグラウンドジョブを開始中 {name}백그라운드 작업 시작 중 {name}
   #|core-logic.activity.job.stop停止后台任务 {id}停止背景任務 {id}Stopping background job {id}バックグラウンドジョブを停止中 {id}백그라운드 작업 중지 중 {id}
+  #|core-logic.activity.job.trigger立即运行任务 {id}立即執行任務 {id}Running job {id} nowジョブを今すぐ実行 {id}작업 지금 실행 {id}
   #|core-logic.activity.job.watch启动监控任务 {name}啟動監控任務 {name}Starting watch job {name}監視ジョブを開始中 {name}모니터링 작업 시작 중 {name}
   #|core-logic.activity.limit.set设置工作区空间上限 {gib} GiB設定工作區空間上限 {gib} GiBSetting the workspace storage limit to {gib} GiBワークスペースの容量上限を {gib} GiB に設定中워크스페이스 용량 한도를 {gib} GiB로 설정 중
   #|core-logic.activity.limit.view查看工作区空间上限查看工作區空間上限Checking the workspace storage limitワークスペースの容量上限を確認中워크스페이스 용량 한도 확인 중
@@ -336,9 +340,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.choose.error.preset_model模型由预设「{name}」决定；要换模型，请编辑这个预设，或选「不用预设」模型由預設「{name}」決定；要換模型，請編輯這個預設，或選「不用預設」The model is set by the preset “{name}”; to use another, edit the preset or pick “No preset”モデルはプリセット「{name}」で指定されています。別のモデルを使うには、プリセットを編集するか「プリセットなし」を選択してください모델이 프리셋 ‘{name}’에 의해 지정되어 있습니다. 다른 모델을 쓰려면 프리셋을 편집하거나 ‘프리셋 없음’을 선택하세요
   #|core-logic.choose.error.preset_model_station这台 station 上没有预设「{name}」的模型 {model}：请换到有它的 station，或编辑预设、选「不用预设」這台 station 上沒有預設「{name}」的模型 {model}：請換到有它的 station，或編輯預設、選「不用預設」This station does not run {model}, the model of the preset “{name}”; switch to a station that does, or edit the preset or pick “No preset”この station にはプリセット「{name}」のモデル {model} がありません。対応する station に切り替えるか、プリセットを編集または「プリセットなし」を選択してください이 station에는 프리셋 ‘{name}’의 {model} 모델이 없습니다. 해당 모델이 있는 station으로 전환하거나, 프리셋을 편집하거나 ‘프리셋 없음’을 선택하세요
   #|core-logic.choose.error.preset_station预设「{name}」只在它指定的 station 上开对话；请换到其中一台（不在线就等它上线），或编辑预设、选「不用预设」預設「{name}」只在它指定的 station 上開對話；請換到其中一台（不在線上就等它上線），或編輯預設、選「不用預設」The preset “{name}” opens chats only on the stations it names; switch to one of them (wait for it if it is offline), or edit the preset or pick “No preset”プリセット「{name}」は指定された station でのみチャットを開きます。対象の station に切り替える（オフラインの場合はオンラインになるのを待つ）か、プリセットを編集または「プリセットなし」を選択してください프리셋 ‘{name}’에 지정된 station에서만 대화를 열 수 있습니다. 해당 station 중 하나로 전환하거나(오프라인이면 온라인이 될 때까지 대기), 프리셋을 편집하거나 ‘프리셋 없음’을 선택하세요
-  #|core-logic.choose.error.station_account_subsets该机器的 Station 版本较旧，请先更新后再多选账号該機器的 Station 版本較舊，請先更新後再多選帳號Update this station before selecting multiple accounts複数アカウントを選択するには、先にこの Station をアップデートしてください여러 계정을 선택하려면 먼저 이 기기의 Station을 업데이트하세요
   #|core-logic.choose.error.station_claude_tui请更新 station 后再使用 Claude TUI 模式。請更新 station 後再使用 Claude TUI 模式。Update the station to use Claude TUI mode.Claude TUI モードを使用するには station をアップデートしてください。Claude TUI 모드를 사용하려면 station을 업데이트하세요.
-  #|core-logic.choose.error.station_model_speeds请更新此 station 以使用 Ultrafast，或选择标准、Fast。請更新此 station 以使用 Ultrafast，或選擇標準、Fast。Update this station to use Ultrafast, or choose Standard or Fast.Ultrafast を使用するにはこの station をアップデートするか、標準または Fast を選択してください。Ultrafast를 사용하려면 이 station을 업데이트하거나, 표준 또는 Fast를 선택하세요.
   #|core-logic.choose.error.ultrafast_unavailable请选用支持 Ultrafast 的 Codex 模型和符合条件的 ChatGPT 订阅，也可选择标准或 Fast。請選用支援 Ultrafast 的 Codex 模型和符合條件的 ChatGPT 訂閱，也可選擇標準或 Fast。To use Ultrafast, choose a supported Codex model and an eligible ChatGPT subscription, or choose Standard or Fast.Ultrafast を使用するには、対応する Codex モデルと対象の ChatGPT サブスクリプションを選択するか、標準または Fast を選択してください。Ultrafast를 사용하려면 지원되는 Codex 모델과 조건을 충족하는 ChatGPT 구독을 선택하거나, 표준 또는 Fast를 선택하세요.
   #|core-logic.choose.force.dropped所选账号「{account}」无法运行 {model}，已改为自动分配所選帳號「{account}」無法執行 {model}，已改為自動分配Account “{account}” can't run {model}; switched to auto選択したアカウント「{account}」では {model} を実行できないため、自動割り当てに切り替えました선택한 계정 ‘{account}’에서 {model} 모델을 실행할 수 없어 자동 배정으로 전환했습니다
   #|core-logic.choose.force.moves_off当前账号「{account}」无法运行 {model}，将自动切换到能运行它的账号目前帳號「{account}」無法執行 {model}，將自動切換到能執行它的帳號Account “{account}” can't run {model}; will switch to one that can現在のアカウント「{account}」では {model} を実行できないため、実行可能なアカウントへ自動的に切り替えます현재 계정 ‘{account}’에서 {model} 모델을 실행할 수 없어 실행 가능한 계정으로 자동 전환합니다
@@ -566,7 +568,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.jobs.every.jobs后台任务背景任務Background jobsバックグラウンドジョブ백그라운드 작업
   #|core-logic.jobs.every.queued排队中排隊中Queued待機中대기 중
   #|core-logic.jobs.every.services网页服务網頁服務Web servicesWeb サービス웹 서비스
-  #|core-logic.jobs.every.watches定时监控定時監控Scheduled watches定期監視예약 모니터링
+  #|core-logic.jobs.every.watches定时与监控定時與監控Schedules & watchesスケジュールと監視일정 및 모니터링
   #|core-logic.jobs.exit_code退出码 {code}結束代碼 {code}Exit code {code}終了コード {code}종료 코드 {code}
   #|core-logic.jobs.list_sep，，, 、, 
   #|core-logic.jobs.live_count{n} 个运行中{n} 個執行中{n} running{n} 件実行中{n}개 실행 중
@@ -586,6 +588,28 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.jobs.output最后输出最後輸出Last output最終出力마지막 출력
   #|core-logic.jobs.output_at最后输出 · {ago}最後輸出 · {ago}Last output · {ago}最終出力 · {ago}마지막 출력 · {ago}
   #|core-logic.jobs.restart_count第 {n} 次第 {n} 次Attempt {n}{n} 回目{n}번째 시도
+  #|core-logic.jobs.schedule.cronCron {expr}Cron {expr}Cron {expr}Cron {expr}Cron {expr}
+  #|core-logic.jobs.schedule.daily每天 {time}每天 {time}Daily {time}毎日 {time}매일 {time}
+  #|core-logic.jobs.schedule.day0周日週日Sun日曜일요일
+  #|core-logic.jobs.schedule.day1周一週一Mon月曜월요일
+  #|core-logic.jobs.schedule.day2周二週二Tue火曜화요일
+  #|core-logic.jobs.schedule.day3周三週三Wed水曜수요일
+  #|core-logic.jobs.schedule.day4周四週四Thu木曜목요일
+  #|core-logic.jobs.schedule.day5周五週五Fri金曜금요일
+  #|core-logic.jobs.schedule.day6周六週六Sat土曜토요일
+  #|core-logic.jobs.schedule.everyDays每 {n} 天每 {n} 天Every {n} days{n}日ごと{n}일마다
+  #|core-logic.jobs.schedule.everyHours每 {n} 小时每 {n} 小時Every {n} h{n}時間ごと{n}시간마다
+  #|core-logic.jobs.schedule.everyMinutes每 {n} 分钟每 {n} 分鐘Every {n} min{n}分ごと{n}분마다
+  #|core-logic.jobs.schedule.everySeconds每 {n} 秒每 {n} 秒Every {n}s{n}秒ごと{n}초마다
+  #|core-logic.jobs.schedule.hourly每小时第 {m} 分每小時第 {m} 分Hourly at :{m}毎時 {m} 分매시 {m}분
+  #|core-logic.jobs.schedule.in{span}后{span}後in {span}{span}後{span} 후
+  #|core-logic.jobs.schedule.mode.command执行命令執行命令Runs a commandコマンドを実行명령 실행
+  #|core-logic.jobs.schedule.mode.wake直接唤醒直接喚醒Wakes the agentエージェントを起こす에이전트 깨우기
+  #|core-logic.jobs.schedule.next下次 {time}下次 {time}Next {time}次回 {time}다음 {time}
+  #|core-logic.jobs.schedule.once单次 {time}單次 {time}Once {time}1回 {time}1회 {time}
+  #|core-logic.jobs.schedule.runs{n} 次运行{n} 次執行{n} runs{n} 回実行{n}회 실행
+  #|core-logic.jobs.schedule.weekdays工作日 {time}工作日 {time}Weekdays {time}平日 {time}평일 {time}
+  #|core-logic.jobs.schedule.weekly每{day} {time}每{day} {time}Every {day} {time}毎週{day} {time}매주 {day} {time}
   #|core-logic.jobs.services.restarting{n} 个在重启{n} 個重新啟動中{n} restarting{n} 件再起動中{n}개 재시작 중
   #|core-logic.jobs.services.up{n} 个在线{n} 個在線{n} up{n} 件稼働中{n}개 온라인
   #|core-logic.jobs.signalled被信号结束被訊號結束Killed by signalシグナルにより終了시그널로 종료됨
@@ -600,8 +624,11 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.jobs.word.crashed意外退出意外退出Crashed異常終了비정상 종료
   #|core-logic.jobs.word.ended已结束已結束Ended終了종료됨
   #|core-logic.jobs.word.failed启动失败啟動失敗Start failed起動失敗시작 실패
+  #|core-logic.jobs.word.lastFailed上次失败上次失敗Last run failed前回失敗지난 실행 실패
   #|core-logic.jobs.word.live运行中執行中Running実行中실행 중
+  #|core-logic.jobs.word.paused已暂停已暫停Paused一時停止中일시 중지됨
   #|core-logic.jobs.word.restarting正在重启正在重新啟動Restarting再起動中재시작 중
+  #|core-logic.jobs.word.scheduled定时运行定時執行Scheduledスケジュール実行예약 실행
   #|core-logic.jobs.word.stopped已停止已停止Stopped停止済み중지됨
   #|core-logic.jobs.word.up在线在線Up稼働中온라인
   #|core-logic.jobs.word.watching监控中監控中Watching監視中모니터링 중

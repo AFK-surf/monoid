@@ -33,7 +33,7 @@ pub fn sql_folder_archived() -> String {
 
 /// The chats a one-step tidy asks to sort (`sql_chat_unsorted`, with `include_classified` `sql_chat_unlocked`), each by
 /// its station and id.
-pub fn query_chat_organize(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int) -> sql::SqlResult[Array[(String, String)]] {
+pub fn query_chat_organize(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false) -> sql::SqlResult[Array[(String, String)]] {
   if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
   let rows : Array[ChatWindowRow] = []
   let place : Map[String, Int] = Map::new()
@@ -41,14 +41,17 @@ pub fn query_chat_organize(db : sql::Sql, stations : Array[String], include_clas
     let st = stations[i]
     if place.contains(st) { continue }
     place.set(st, i)
-    if include_classified {
-      match read_window(db, sql_chat_unlocked(), [sql::SqlParam::Text(st), sql::SqlParam::Int(limit)], rows) {
+    if include_classified || personal {
+      let stmt = if personal {
+        "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM chat AS c INDEXED BY chat_recent WHERE c.archived=0 AND c.station=?1 AND coalesce(c.hidden,0)=0 AND coalesce(c.led,0)=0 AND c.thread IS NOT NULL AND c.pin_folder IS NULL AND c.pinned_at IS NULL ORDER BY c.pinned_at DESC,c.last_active DESC LIMIT ?2"
+      } else { sql_chat_unlocked() }
+      match read_window(db, stmt, [sql::SqlParam::Text(st), sql::SqlParam::Int(limit)], rows) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
     }
   }
-  if !include_classified {
+  if !include_classified && !personal {
     let params = [sql::SqlParam::Text(in_order(stations)), sql::SqlParam::Int(limit)]
     for stmt in [sql_chat_unsorted(), sql_chat_unsorted(empty=true)] {
       match read_window(db, stmt, params, rows) {

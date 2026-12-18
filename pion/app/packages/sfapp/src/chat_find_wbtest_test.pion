@@ -1510,3 +1510,51 @@ test "⌘F find_bar_node: single-layer liquid glass capsule when open, zero hidd
   }
   ui::set_glass_solid(Option::None)
 }
+
+///|
+/// Whether a line is drawn under `words` where they are drawn, of any colour: a find's or a search's stroke.
+fn stroked_any(t : ui::Tester, words : String) -> Bool {
+  let text = collections::arr_filter(t.text_runs(), fn(r) { r.text.contains(words) })
+  let under = fn(x : Double, y : Double) {
+    collections::arr_iter(text).any(fn(r) { x >= r.x0 - 3.0 && x <= r.x1 + 3.0 && y >= r.base && y <= r.bottom + 8.0 })
+  }
+  let w = sf::message_stroke.width
+  collections::arr_iter(t.drawn_lines()).any(fn(l) { l.4 == w && under(l.0, l.1) }) ||
+  collections::arr_iter(t.drawn_rects()).any(fn(b) { b.3 == w && under(b.0, b.1) })
+}
+
+///|
+test "a chat opened from a search at a message, 大屏: ⌘F's bar open with the words, the reader at that message; × lets every mark go, and none is back once another chat was shown" {
+  let calls : Array[Made] = []
+  let t = find_chat_tester(calls)
+  let r = place_within_ref
+  let key = sfpages::chat_key(r)
+  sfbase::open_chat_found(r, 3.0, ["有问题随时说"])
+  t.run_for(sfpages::found_draw_ms)
+  t.run_for(ui::move_most_ms)
+  // (the bar open in this chat with the search's words, what it found marked, the reader at the message gone to)
+  if !(sfpages::find_chat() == key) { panic("assertion failed at chat_find_wbtest: the find's bar not open in the chat: \{utf16::debug_quote(sfpages::find_chat())}") }
+  if !(sfpages::find_query() == "有问题随时说") { panic("assertion failed at chat_find_wbtest: the bar's words \{utf16::debug_quote(sfpages::find_query())}") }
+  if !(t.query(.Button, label=sf::t("web-main.find.close")) is Some(_)) { panic("assertion failed at chat_find_wbtest: no find's bar") }
+  if !(sfpages::find_at_in(key, 3.0) == 0) { panic("assertion failed at chat_find_wbtest: the reader not at the message gone to") }
+  if !(stroked_any(t, "有问题随时说")) { panic("assertion failed at chat_find_wbtest: the words not stroked") }
+  // (× : the bar gone, nothing marked)
+  t.click(.Button, label=sf::t("web-main.find.close"))
+  t.run_for(sfpages::find_in_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfpages::find_chat() == "") { panic("assertion failed at chat_find_wbtest: the bar still open") }
+  if !(sfpages::find_words_in(key).length() == 0) { panic("assertion failed at chat_find_wbtest: words still marked") }
+  if stroked_any(t, "有问题随时说") { panic("assertion failed at chat_find_wbtest: a stroke left under the words once the bar was closed") }
+  // (opened from a search again, another chat shown, then this one: nothing marked in it)
+  sfbase::open_chat_found(r, 3.0, ["有问题随时说"])
+  t.run_for(sfpages::found_draw_ms)
+  if !(stroked_any(t, "有问题随时说")) { panic("assertion failed at chat_find_wbtest: the words not stroked the second time") }
+  sfbase::open_chat(sfbase::ChatRef::{ ..r, session: "s-c2", title: "" })
+  t.run_for(ui::move_most_ms)
+  sfbase::open_chat(r)
+  t.run_for(sfpages::found_draw_ms)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("有问题随时说") is Some(_)) { panic("abort: fail at chat_find_wbtest: the message not drawn again") }
+  if !(sfpages::find_chat() == "") { panic("assertion failed at chat_find_wbtest: the bar open again in \{utf16::debug_quote(sfpages::find_chat())}") }
+  if stroked_any(t, "有问题随时说") { panic("assertion failed at chat_find_wbtest: a stroke left under the words after another chat was shown") }
+}

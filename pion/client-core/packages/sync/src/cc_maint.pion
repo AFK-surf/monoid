@@ -570,6 +570,7 @@ pub fn ClientCore::maint_tell(self : ClientCore) -> Unit {
       ("stillfail.forced", base_codec::json_bool(t.forced)),
       ("stillfail.ms", base_codec::json_int64(t.ms)),
       ("stillfail.outcome", base_codec::json_str(t.outcome)),
+      ("stillfail.shown", base_codec::json_bool(self.attend_shown())),
     ]
     if t.kind != "" {
       attrs.push(("stillfail.kind", base_codec::json_str(t.kind)))
@@ -599,11 +600,17 @@ pub fn ClientCore::maint_web(self : ClientCore) -> Bool {
 pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[store::MaintQuiet], web : Bool) -> Option[Int64] {
   self.maint.web = web
   self.maint.last_stepped_name = ""
-  if self.maint.pending.length() == 0 || !self.maint.begun {
+  if !self.maint.begun {
     return None
   }
   if self.db.is_closed() || self.db.is_read_only() || self.membership.is_unauthenticated() {
     self.maint.pending = []
+    return None
+  }
+  // (a database within its room runs no `room.keep`: the chats' messages an older core let go of are kept again here,
+  // once an account, after the first views, whatever is pending)
+  self.transcript_room_clear_legacy_entries_once()
+  if self.maint.pending.length() == 0 {
     return None
   }
   let names : Array[String] = []
@@ -1050,6 +1057,7 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     Some(r) => r
     None => return store::MaintStepped::More(false)
   }
+  self.transcript_room_clear_legacy_entries_once()
   if self.transcripts.epoch != run.epoch {
     self.maint.keep = None
     return store::MaintStepped::More(false)
@@ -1113,8 +1121,8 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
   self.transcripts.ends.remove(k)
   self.transcripts.unbroken.remove(k)
   self.transcripts.probing.remove(k)
-  self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
+  self.transcripts.room.evicted_checked.set(k, true)
   run.left = match run.left {
     Some(n) => Some(n - (bytes_before - store::transcript_bytes(self.db, st, key)))
     None => None

@@ -10,7 +10,7 @@ import { PoolConfigError, PoolNotKept } from "../../share/pool.ts";
 import { type Viewer, managesStation } from "../../mesh/credential.ts";
 import { tr, type Lang } from "../../ops/i18n.ts";
 import { portableName } from "../../ops/paths.ts";
-import { CodedRefusal } from "../../ops/notice-code.ts";
+import { CodedRefusal, code } from "../../ops/notice-code.ts";
 
 /// Who may share: a workspace manager.
 function manager(viewer: Viewer, lang: Lang) {
@@ -54,11 +54,15 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
   };
   const view = async (r: Request) => overview(r);
   const route = (method: string, pattern: RegExp, handle: (r: Request, args: string[]) => Promise<Answer>): Route => ({ method, pattern, handle });
+  const refuseConsoleOnly = (lang: Lang) => {
+    if (sharing?.isConsoleOnly?.() === true) throw new Refusal(403, tr(lang, "station.refused.profile.consoleManaged"), { errorCode: code("station.refused.profile.consoleManaged") });
+  };
 
   return [
     // A profile on the machine's own login.
     route("POST", /^\/profiles\/machine$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const id = await a.newMachineProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
@@ -66,6 +70,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     // A Claude subscription made of a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
     route("POST", /^\/profiles\/claude-token$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const id = await a.newClaudeTokenProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
@@ -73,12 +78,18 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     // A keyed profile, made once its key works.
     route("POST", /^\/profiles$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const id = await a.newKeyedProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
     ),
     // A sign-in that makes a profile once it succeeds.
-    route("POST", /^\/logins$/, (r) => answer(async (a) => ok(await a.newLogin(input(r), r.viewer, r.lang)))),
+    route("POST", /^\/logins$/, (r) =>
+      answer(async (a) => {
+        refuseConsoleOnly(r.lang);
+        return ok(await a.newLogin(input(r), r.viewer, r.lang));
+      }),
+    ),
     route("PUT", /^\/*archiving\/*$/, (r) =>
       answer(async (a) => {
         await a.putArchiving(input(r), r.viewer, r.lang);
@@ -99,6 +110,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     ),
     route("PUT", /^\/*profiles\/+priorities\/*$/, (r) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         await a.putPriorities(input(r).priorities, r.viewer, r.lang);
         return ok(await view(r));
       }),
@@ -122,6 +134,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/*$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         await a.deleteProfile(segment(id!), r.viewer, r.lang);
         return ok(await view(r));
       }),
@@ -168,16 +181,23 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
       answer((a) => {
+        refuseConsoleOnly(r.lang);
         const profile = known(a, segment(id!));
         // (the pool's console's sign-in is none of a member's: never cancelled from here)
         if (a.memberJob(profile) !== null) a.logins.cancel(profile);
         return ok({ job: a.memberJob(profile) });
       }),
     ),
-    route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) }))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
+      answer(async (a) => {
+        refuseConsoleOnly(r.lang);
+        return ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) });
+      }),
+    ),
     // Signed in anew by a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
     route("POST", /^\/*profiles\/+([^/]+)\/+login-token\/*$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const profile = segment(id!);
         await a.giveClaudeTokenTo(profile, input(r), r.viewer, r.lang);
         return ok({ id: profile, overview: await view(r) });
@@ -185,6 +205,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+login-code(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const i = input(r);
         const code = i.code === undefined || i.code === null ? "" : typeof i.code === "string" ? i.code : JSON.stringify(i.code);
         if (a.memberJob(segment(id!)) === null) throw new Refusal(400, tr(r.lang, "station.login.notWaitingForCode"));
@@ -200,6 +221,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     route("POST", /^\/*profiles\/+([^/]+)\/+share\/*$/, (r, [id]) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         const body = input(r);
         // `among`: the stations the page chose from (a workspace's): only theirs change (share/index.ts shareProfile).
@@ -217,6 +239,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     route("POST", /^\/*profiles\/+([^/]+)\/+move\/*$/, (r, [id]) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         const to = input(r).station;
         if (typeof to !== "string" || !/^[0-9a-f]{64}$/.test(to)) throw new Refusal(400, "station must be a station id");
@@ -260,6 +283,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     route("PUT", /^\/*pool\/+hosts\/*$/, (r) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         const i = input(r);
         try {
@@ -275,6 +299,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     route("DELETE", /^\/*pool\/+hosts\/+([0-9a-f]{64})\/*$/, (r, [station]) =>
       answer(async () => {
         if (!sharing) return error(503, "station starting");
+        refuseConsoleOnly(r.lang);
         manager(r.viewer, r.lang);
         try {
           return ok({ hosts: await sharing.deletePoolHost(r.viewer.workspace, station!) });
@@ -288,6 +313,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     // A sign-in for a new profile: dropped, or given its code. Any other id is no route.
     route("DELETE", /^\/*logins\/+([^/]+)\/*$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const login = segment(id!);
         if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         // (one making its profile now ends as that does)
@@ -297,6 +323,7 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     ),
     route("POST", /^\/*logins\/+([^/]+)\/+code(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
+        refuseConsoleOnly(r.lang);
         const login = segment(id!);
         if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         const i = input(r);
