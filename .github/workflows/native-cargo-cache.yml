@@ -13,6 +13,10 @@ on:
       - 'client/Cargo.lock'
       - 'station/native/mesh/Cargo.toml'
       - 'station/native/mesh/Cargo.lock'
+      - 'station/native/launcher/Cargo.toml'
+      - 'station/native/launcher/Cargo.lock'
+      - 'station/native/screen/Cargo.toml'
+      - 'station/native/screen/Cargo.lock'
       - 'scripts/native.ts'
       - '.github/actions/setup-native-linux/**'
       - '.github/workflows/native-cargo-cache.yml'
@@ -129,3 +133,91 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
           key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+
+  # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
+  # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run
+  # cold-builds windows + the launcher + the screen. Key, paths, autocrlf and test profile match launcher-windows
+  # exactly (.github/test_cargo_cache.py).
+  warm-launcher-windows:
+    name: warm (launcher-windows)
+    runs-on: windows-2025
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Disable Defender real-time scan (or exclude workspace and Cargo cache)
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"))
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
+          $rt = "exclusions-only"
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            station/native/launcher
+            station/native/screen
+            station/src/ops
+      - name: Cache key (rustc + Cargo.toml + Cargo.lock)
+        id: cargo-key
+        run: |
+          k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          test "${#k}" -eq 32
+          echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
+      - id: launcher-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/launcher/target
+            station/native/screen/target
+          key: ${{ steps.cargo-key.outputs.key }}
+          restore-keys: launcher-windows-
+      - name: Warm launcher and screen Cargo test targets
+        if: steps.launcher-cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
+          cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
+          (cargo test --no-run --manifest-path station/native/launcher/Cargo.toml --locked) > "$RUNNER_TEMP/launcher-build.log" 2>&1 &
+          pid_launcher=$!
+          (cargo test --no-run --manifest-path station/native/screen/Cargo.toml --locked) > "$RUNNER_TEMP/screen-build.log" 2>&1 &
+          pid_screen=$!
+          rc_launcher=0
+          rc_screen=0
+          wait "$pid_launcher" || rc_launcher=$?
+          wait "$pid_screen" || rc_screen=$?
+          echo "::group::launcher build (exit $rc_launcher)"
+          cat "$RUNNER_TEMP/launcher-build.log"
+          echo "::endgroup::"
+          echo "::group::screen build (exit $rc_screen)"
+          cat "$RUNNER_TEMP/screen-build.log"
+          echo "::endgroup::"
+          [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher build failed ($rc_launcher)"; exit "$rc_launcher"; }
+          [ "$rc_screen" -eq 0 ] || { echo "::error::screen build failed ($rc_screen)"; exit "$rc_screen"; }
+          find station/native/launcher/target station/native/screen/target -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          find station/native/launcher/target station/native/screen/target -type f -name '*.pdb' -delete 2>/dev/null || true
+      - if: steps.launcher-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/launcher/target
+            station/native/screen/target
+          key: ${{ steps.cargo-key.outputs.key }}

@@ -1430,12 +1430,13 @@ jobs:
             station/native/screen
             station/src/ops
       - uses: ./.github/actions/node
-      # Key by rustc -vV + both Cargo.lock files (single 32-hex id -> cache-prune kind `launcher-windows`):
-      # omitting rustc left an exact hit on an older image's target/ that recompiled every crate from scratch on every run.
-      - name: Cache key (rustc + Cargo.lock)
+      # Key by rustc -vV + test profile + both crates' Cargo.toml and Cargo.lock (single 32-hex id -> cache-prune kind
+      # `launcher-windows`): omitting rustc left an exact hit on an older image's target/ that recompiled every crate from
+      # scratch on every run. native-cargo-cache.yml's warm-launcher-windows saves this key on main (same formula).
+      - name: Cache key (rustc + Cargo.toml + Cargo.lock)
         id: cargo-key
         run: |
-          k="$({ rustc -vV; cat station/native/launcher/Cargo.lock station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'merge_group'
@@ -1464,8 +1465,12 @@ jobs:
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_BUILD_JOBS: '2'
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: |
           export STILLFAIL_NODE="$(command -v node)"
+          # Fetch first, one at a time: two cold `cargo test`s otherwise block each other on ~/.cargo/.package-cache.
+          cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
+          cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
           (cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
           pid_launcher=$!
           (cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
