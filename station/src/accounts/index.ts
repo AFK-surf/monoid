@@ -323,6 +323,8 @@ export type AccountsDeps = {
   /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
   acp?: () => { probe(profile: RuntimeProfile): Promise<AcpProbe> } | undefined;
   fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
+  /// Mistral Vibe says the models it offers and each model's thinking levels in ACP session/new (no model turn).
+  vibe?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   random?: () => number;
@@ -428,6 +430,7 @@ const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   devin: "station.profile.devinSubscription",
   agy: "station.profile.agySubscription",
   kiro: "station.profile.kiroSubscription",
+  vibe: "station.profile.vibeSubscription",
 };
 
 /// Whether `p`'s saved name is still one of the generic fallback names written when a subscription sign-in had no
@@ -2119,6 +2122,7 @@ export class Accounts {
       if (p.runtime === "devin") return tr(lang, "station.profile.devinSubscription");
       if (p.runtime === "agy") return tr(lang, "station.profile.agySubscription");
       if (p.runtime === "kiro") return tr(lang, "station.profile.kiroSubscription");
+      if (p.runtime === "vibe") return tr(lang, "station.profile.vibeSubscription");
       return profileId;
     };
     const name = signedIn
@@ -2923,6 +2927,33 @@ export class Accounts {
         const previous = this.checks.get(id);
         if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
         log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
+      }
+    }
+    if (profile.runtime === "vibe" && this.deps.vibe?.()) {
+      try {
+        const catalog = await this.deps.vibe()!.catalog(profile);
+        Object.assign(check, {
+          state: "ok",
+          detail: tr(lang, "station.profile.signedIn"),
+          models: catalog.models.length > 0 ? catalog.models : null,
+          ...(catalog.models.length > 0 ? { modelEfforts: { vibe: catalog.efforts } } : {}),
+          checkedAt: wall.now(),
+        });
+      } catch (e) {
+        const msg = (e as Error).message || String(e);
+        const low = msg.toLowerCase();
+        const isAuth =
+          low.includes("sign in to mistral") ||
+          low.includes("sign-in has expired") ||
+          low.includes("missing api key") ||
+          low.includes("unauthenticated") ||
+          low.includes("invalid mistral oidc");
+        Object.assign(check, {
+          state: isAuth && accessKind(profile) === "subscription" ? "needs_login" : "failed",
+          detail: msg,
+          models: null,
+          checkedAt: wall.now(),
+        });
       }
     }
     if (kind !== "service" && profile.runtime !== "acp") check.decision = await this.decisionOf(profile, check, rediscover);

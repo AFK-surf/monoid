@@ -601,6 +601,14 @@ pub fn classify(flavor : String, text : String) -> String {
     } else {
       parse_claude::failure_of(text, auth=["needs an active google ai ultra subscription", "plan is not signed in", "plan credential could not be loaded"])
     }
+  } else if flavor == "vibe" {
+    // (Mistral Vibe 3.2.4: vibe/acp/exceptions.py and vibe/core/config/models.py OIDC/API-key/allowance phrases)
+    let low = jscase::lower(text)
+    if low.contains("out of vibe allowance") || low.contains("vibe allowance") {
+      "rate_limit"
+    } else {
+      parse_claude::failure_of(text, auth=["sign in to mistral to continue", "your mistral sign-in has expired", "missing api key for", "invalid mistral oidc", "sign-in could not be checked"])
+    }
   } else if flavor == "agy" {
     parse_claude::failure_of(
       text,

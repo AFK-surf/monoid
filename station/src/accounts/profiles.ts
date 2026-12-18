@@ -198,6 +198,8 @@ function ownAccessKinds(runtime: Runtime): AccessKind[] {
   if (runtime === "devin") return ["subscription", "env"];
   // Kiro: a Kiro account signed in to, or its own variables (KIRO_API_KEY).
   if (runtime === "kiro") return ["subscription", "env"];
+  // Mistral Vibe: a Mistral account signed in to (OIDC), a Mistral API key, or its own variables.
+  if (runtime === "vibe") return ["subscription", "api-provider", "env"];
   return ["subscription", "opencode-go", "api-provider", "env"];
 }
 

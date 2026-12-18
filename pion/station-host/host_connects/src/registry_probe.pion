@@ -68,6 +68,23 @@ pub fn latest_fx(w : World, stop : host_runtime::CancelToken) -> Option[String] 
   }
 }
 
+/// Mistral Vibe's latest version on PyPI (`runtimes.ts` `VIBE_LATEST`).
+pub fn latest_vibe(w : World, stop : host_runtime::CancelToken) -> Option[String] {
+  match http_request_cancel(w, stop, "GET", "https://pypi.org/pypi/mistral-vibe/json", [("user-agent", "stillfail-station")], "", 15000) {
+    Ok((200, body, _)) => match base_codec::json_parse(body) {
+      Ok(j) => match base_codec::json_get(j, "info") {
+        Some(info) => match base_codec::json_get(info, "version") {
+          Some(Str(v)) => host_upkeep::version_in(v)
+          _ => None
+        }
+        None => None
+      }
+      Err(_) => None
+    }
+    _ => { io_eprintln(w, "updates: the runtime's latest version not read: vibe"); None }
+  }
+}
+
 pub fn latest_of(
   w : World,
   stop : host_runtime::CancelToken,

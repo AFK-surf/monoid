@@ -579,12 +579,14 @@ fn run_cascade_fs_batch(data : String, cleanups : Array[DeleteSessionCleanup], b
           }
           None => ()
         }
-      } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx") && kept_sid_valid(sid) {
+      } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx" || srt == "vibe") && kept_sid_valid(sid) {
         let base = real_data + "/transcripts/" + srt + "/" + sid
         remove_if_inside_data(None, base + ".jsonl", real_data, false)
         remove_if_inside_data(None, base + ".jsonl.zst", real_data, false)
-        if srt == "fx" {
+        if srt == "fx" || srt == "vibe" {
           remove_if_inside_data(None, base + ".instructions", real_data, false)
+        }
+        if srt == "fx" {
           for home in profile_homes_in_data(real_data) {
             remove_if_inside_data(None, station_drivers::fx_session_store(home, sid, "/"), real_data, true)
           }

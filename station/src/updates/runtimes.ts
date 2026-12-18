@@ -20,13 +20,15 @@ export const RUNTIMES = RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && r
 export const KINDS: Kind[] = ["station", ...RUNTIMES];
 
 export const kindName = (k: Kind) => (k === "station" ? "Station" : runtimeLabel(k));
-export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : k === "kiro" ? "kiro-cli" : k);
+export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : k === "kiro" ? "kiro-cli" : k === "vibe" ? "vibe-acp" : k);
 /// Where the latest is said: the npm registry's latest of the runtime's package (none for Devin: its manifest says it,
 /// DEVIN_MANIFEST).
 export const kindPackage = (k: Kind) => (k === "claude" ? "@anthropic-ai/claude-code" : k === "codex" ? "@openai/codex" : k === "dsh" ? "@deepseek-ai/dsh" : k === "grok" ? "@xai-official/grok" : k === "cursor" ? "@cursor/sdk" : k === "copilot" ? "@microsoft/copilot-sdk" : k === "pi" ? "@earendil-works/pi-coding-agent" : "");
 
 /// Where fx's installer reads its latest version (`v0.0.20`).
 export const FX_LATEST = "https://releases.fx.sh/latest.txt";
+/// Where Mistral Vibe's latest version is read from PyPI (`mistral-vibe`).
+export const VIBE_LATEST = "https://pypi.org/pypi/mistral-vibe/json";
 
 /// Whether `fx status --json` printed (`stdout`) is Vercel's fx: another `fx` (a JSON viewer of the same name) says no
 /// status of fx's.
@@ -165,6 +167,11 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promi
   if (kind === "kiro") return { program: found.onPath, args: ["update"] };
   // fx updates itself the way its installer put it (`fx upgrade`).
   if (kind === "fx") return { program: found.onPath, args: ["upgrade"] };
+  // Mistral Vibe is installed and upgraded via `uv tool` (PyPI `mistral-vibe`, Python >=3.12).
+  if (kind === "vibe") {
+    const uv = await findCommandSoon("uv", env);
+    return uv !== null ? { program: uv.onPath, args: ["tool", "upgrade", "mistral-vibe"] } : new Unable("station.updates.vibeNoUv");
+  }
   if (kind === "hermes") return new Unable("station.updates.hermesExternal");
   // The Devin CLI's installer keeps its versions under its data directory (devin/cli/_versions), the command a link to
   // the current one: the installer again fetches the latest and switches it (`devin update` wants a terminal: without
@@ -260,6 +267,10 @@ export async function howToUninstallSoon(kind: Kind, found: Found, env: Env): Pr
   if (kind === "kiro") return new Unable("station.updates.uninstallKiro", { path: realPath });
   // Nor fx (its installer puts one file on the PATH, its data in ~/.fx).
   if (kind === "fx") return new Unable("station.updates.uninstallFx", { path: realPath });
+  if (kind === "vibe") {
+    const uv = await findCommandSoon("uv", env);
+    return uv !== null ? { program: uv.onPath, args: ["tool", "uninstall", "mistral-vibe"] } : new Unable("station.updates.uninstallVibe", { path: realPath });
+  }
   // The Devin CLI's installer's, removed by itself (docs.devin.ai/cli/reference/commands: `--force` asks nothing, and
   // without `--clean` its sign-in and history stay).
   if (kind === "devin") return realPath.includes("/devin/cli/_versions/") ? { program: found.onPath, args: ["uninstall", "--force"] } : elsewhere;
@@ -351,6 +362,10 @@ export async function howToInstallSoon(kind: Kind, env: Env, node: OwnNode | nul
   if (kind === "agy") return platform.agyInstall;
   if (kind === "kiro") return platform.kiroInstall ?? new Unable("station.updates.kiroUnsupported");
   if (kind === "fx") return platform.fxInstall ?? new Unable("station.updates.fxUnsupported");
+  if (kind === "vibe") {
+    const uv = await findCommandSoon("uv", env);
+    return uv !== null ? { program: uv.onPath, args: ["tool", "install", "mistral-vibe"] } : new Unable("station.updates.vibeNoUv");
+  }
   if (kind === "devin") return platform.devinInstall;
   // DeepSeek Harness is an npm package (it runs on the Node npm is of: 22.19 or newer), Pi too (22.19 too; it needs none
   // of its dependencies' install scripts, which it says to leave out).

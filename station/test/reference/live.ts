@@ -761,6 +761,11 @@ export function acpClassify(flavor: string, text: string): FailureReason {
   if (flavor === "grok") return failureOf(text, { auth: ["access token", "subscription"] });
   // (fx 0.0.20's own words of its Google AI Ultra plan: parse_acp `classify`)
   if (flavor === "fx") return text.toLowerCase().includes("plan allowance used up") ? "rate_limit" : failureOf(text, { auth: ["needs an active google ai ultra subscription", "plan is not signed in", "plan credential could not be loaded"] });
+  if (flavor === "vibe") {
+    const low = text.toLowerCase();
+    if (low.includes("out of vibe allowance") || low.includes("vibe allowance")) return "rate_limit";
+    return failureOf(text, { auth: ["sign in to mistral to continue", "your mistral sign-in has expired", "missing api key for", "invalid mistral oidc", "sign-in could not be checked"] });
+  }
   if (flavor === "agy")
     return failureOf(text, { auth: ["authentication required", "not logged into antigravity", "authentication expired", "couldn't sign in", "invalid_grant", "unauthenticated", "token expired", "verification required"], limit: ["resource_exhausted", "quota"] });
   return failureOf(text);

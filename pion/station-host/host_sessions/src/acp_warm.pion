@@ -80,10 +80,10 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
     }
     _ => ()
   }
-  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "acp" {
+  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
   }
-  if self.kept.runtime == "fx" {
+  if self.kept.runtime == "fx" || self.kept.runtime == "vibe" {
     match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
       Some(opt) => { let cur = field(opt, "currentValue"); if cur != "" && self.warm.current_model == "" { self.warm.current_model = cur } }
       None => ()
@@ -204,7 +204,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
   }
   // (fx: its model, then its effort, by its options' ids as its session last said them: fx.ts `retune`, `set`; a model it
   // does not offer starts its process again)
-  if run.runtime == "fx" {
+  if run.runtime == "fx" || run.runtime == "vibe" {
     run.absorb(p.warm.config_options)
     let picker = match station_drivers::kiro_option(run.options, "model") { Some(o) => o; None => return Ok([]) }
     let asks : Array[AcpAsk] = []
@@ -423,7 +423,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     0
   }
   self.last_said = field(snap, "saidLast")
-  if self.kept.runtime == "fx" {
+  if self.kept.runtime == "fx" || self.kept.runtime == "vibe" {
     self.said_in_msg = field(snap, "saidLast")
     self.said_msg = field(snap, "saidMsg")
   }

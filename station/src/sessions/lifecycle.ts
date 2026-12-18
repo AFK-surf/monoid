@@ -1714,7 +1714,7 @@ export async function deleteSessionDbAndCollect(
           const logical = join(parent, basename(found));
           if (runtime === "agy") addAgyExclusive(source.id, logical);
           else exclusiveFiles.push(logical);
-          if (runtime === "fx") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
+          if (runtime === "fx" || runtime === "vibe") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
           if (runtime === "claude") {
             const subDir = join(parent, basename(found, ".jsonl"));
             await jsonlFilesSoon(subDir, exclusiveFiles);

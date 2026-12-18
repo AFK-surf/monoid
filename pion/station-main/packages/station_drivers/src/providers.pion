@@ -495,7 +495,7 @@ pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
       if src.id == "google-vertex" {
         return [RuntimeKind::Agy]
       }
-      let extra = if src.id == "xai" { [RuntimeKind::Grok] } else if src.id == "google" { [RuntimeKind::Agy] } else { [] }
+      let extra = if src.id == "xai" { [RuntimeKind::Grok] } else if src.id == "google" { [RuntimeKind::Agy] } else if src.id == "mistral" { [RuntimeKind::Vibe] } else { [] }
       runtimes_of_endpoints(at, extra=extra)
     }
     AccessKind::OpencodeGo => [RuntimeKind::Claude, RuntimeKind::Codex, RuntimeKind::Dsh, RuntimeKind::Pi, RuntimeKind::Mar]
@@ -575,6 +575,12 @@ pub fn access_env(
   if runtime_kind_eq(runtime, RuntimeKind::Agy) {
     if access_kind_eq(kind, AccessKind::ApiProvider) && opt_str_eq(via.provider, Some("google")) {
       return [("GEMINI_API_KEY", key)]
+    }
+    return []
+  }
+  if runtime_kind_eq(runtime, RuntimeKind::Vibe) {
+    if access_kind_eq(kind, AccessKind::ApiProvider) && opt_str_eq(via.provider, Some("mistral")) {
+      return [("MISTRAL_API_KEY", key)]
     }
     return []
   }

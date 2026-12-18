@@ -69,6 +69,7 @@ struct ProfileLogins {
   stop : Option[host_runtime::CancelToken]
   pending : Map[String, ProfileLogin]
   interactive : Map[String, InteractiveLoginState]
+  vibe : Map[String, VibeLoginSteps]
   events : Map[Int64, String]
   mut next_event : Int64
   mut next_run_id : Int64
@@ -113,6 +114,7 @@ fn open_profile_logins(
     stop: stop,
     pending: Map::new(),
     interactive: Map::new(),
+    vibe: Map::new(),
     events: Map::new(),
     next_event: PROFILE_LOGIN_EVENTS,
     next_run_id: 0L,
@@ -408,6 +410,7 @@ fn is_scrubbed_login_var(k : String) -> Bool {
   k == "AGY_ADC_AUTH" || k == "AGY_ACCOUNT" || k == "ANTIGRAVITY_GEMINI_DIR" ||
   k == "KIRO_HOME" || k == "KIRO_DATA_DIR" || k == "KIRO_API_KEY" || k == "KIRO_MODEL" || k == "SSH_CONNECTION" ||
   station_drivers::ultra_scrubbed(k) ||
+  station_drivers::vibe_is_scrubbed_var(k) ||
   k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM"
 }
 
@@ -475,7 +478,7 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
 }
 
 fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None, plan : String = "") -> host_http::Reply {
-  if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" && station_drivers::ultra_plan_of(runtime, "subscription", plan).is_none() {
+  if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" && runtime != "vibe" && station_drivers::ultra_plan_of(runtime, "subscription", plan).is_none() {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
   let now = host_shim::wall_ms()
@@ -563,6 +566,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       }
       self.pending.set(id, p)
       self.events.set(ev_id, id)
+      if runtime == "vibe" {
+        self.vibe.set(id, VibeLoginSteps::new())
+        let _ = child.write_stdin(vibe_login_init_line().to_bytes())
+      }
       self.sync_update_hold()
       reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("job", profile_login_job_json(p))])))
     }
@@ -598,6 +605,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
     None => ()
   }
   let _ = self.pending.remove(id)
+  let _ = self.vibe.remove(id)
   let _ = self.events.remove(p.event_id)
   p.state = "cancelled"
   self.close_page(p,if p.fresh { "" } else { p.home })
@@ -815,6 +823,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
     }
     if now < p.expires_at { continue }
     let _ = self.events.remove(p.event_id)
+    let _ = self.vibe.remove(id)
     self.kill_and_finalize_pty(p, station_sys::SIG_KILL, false)
     let mut can_cleanup = true
     let timeout_msg = match self.interactive.get(id) {
@@ -914,6 +923,7 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
           "devin" => "station.profile.devinSubscription"
           "agy" => "station.profile.agySubscription"
           "kiro" => "station.profile.kiroSubscription"
+          "vibe" => "station.profile.vibeSubscription"
           _ => ""
         }
       }
@@ -975,6 +985,36 @@ fn ProfileLogins::on_sys_with(
   let mut changed = false
   let mut signed_in : Option[String] = None
   match station_sys::decode_sys_event(bytes) {
+    Some(ProcStdout(b)) if self.vibe.contains(id) => {
+      let st = self.vibe[id]
+      let (parsed_changed, fail_err, done) = vibe_login_parse_stdout(p, st, b.to_string())
+      if parsed_changed { changed = true }
+      if done {
+        let _ = self.events.remove(event_id)
+        let _ = self.vibe.remove(id)
+        self.kill_and_finalize_pty(p, station_sys::SIG_TERM, true)
+        p.state = "done"
+        self.close_page(p, p.home)
+        settle(p)
+        signed_in = if p.fresh { p.created } else { Some(p.id) }
+        self.sync_update_hold()
+        return (true, true, signed_in)
+      }
+      match fail_err {
+        Some(err_msg) => {
+          let _ = self.events.remove(event_id)
+          let _ = self.vibe.remove(id)
+          self.kill_and_finalize_pty(p, station_sys::SIG_KILL, false)
+          p.state = "failed"
+          p.error = Some(err_msg)
+          self.close_page(p, if p.fresh { "" } else { p.home })
+          if p.fresh && p.created.is_none() { self.drop_login_home(p) }
+          self.sync_update_hold()
+          return (true, true, None)
+        }
+        None => ()
+      }
+    }
     Some(ProcStdout(b)) | Some(ProcStderr(b)) => {
       let chunk = b.to_string()
       p.raw_output = tail_utf8_bytes(p.raw_output + chunk, PROFILE_LOGIN_OUTPUT_MAX)
@@ -1004,9 +1044,11 @@ fn ProfileLogins::on_sys_with(
   }
   if p.exited && p.out_eof && p.err_eof {
     let _ = self.events.remove(event_id)
+    let was_vibe = self.vibe.contains(id)
+    let _ = self.vibe.remove(id)
     match p.child { Some(ch) => { ch.close(); p.child = None }; None => () }
     if p.state != "cancelled" {
-      if p.exit_code == Some(0) {
+      if !was_vibe && p.exit_code == Some(0) {
         profile_login_finalize_pty(p, true)
         p.state = "done"
         // (its page closed first: its account's own Chrome ends before the home it keeps its profile in moves)
@@ -1040,6 +1082,7 @@ fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   }
   self.pending.clear()
   self.interactive.clear()
+  self.vibe.clear()
   self.events.clear()
   self.pool_logins.clear()
   self.sync_update_hold()

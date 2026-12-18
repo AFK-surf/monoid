@@ -65,6 +65,7 @@ import { devinData } from "../agents/devin.ts";
 import { ULTRA, type UltraHarness, ultraEnv, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
+import { VIBE_MIN_VERSION, vibeHome, vibeProbeEnv, vibeScrubbed, vibeVersionOk } from "../agents/vibe.ts";
 import { AGY_LOGIN_ENV, AGY_NO_UPDATES, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { Refused } from "../api/request.ts";
@@ -127,7 +128,7 @@ const DEVIN_COLS = 1000;
 const DEVIN_ROWS = 40;
 
 /// The login commands, by runtime (a Google AI Ultra plan harness's by its runtime too: ultra.ts).
-export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string } & Partial<Record<keyof typeof ULTRA, string>>;
+export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string; vibe?: string } & Partial<Record<keyof typeof ULTRA, string>>;
 /// How often the Antigravity CLI's sign-in file is looked for once its code went in, and for how long.
 const AGY_POLL_MS = 500;
 const AGY_WAIT_MS = 90_000;
@@ -209,6 +210,7 @@ type Running = {
   chose?: boolean;
   agy?: AgySteps;
   kiro?: KiroSteps;
+  vibe?: { buf: string; step: "init" | "start" | "complete"; attemptId?: string };
   /// A Google AI Ultra plan sign-in's harness.
   ultra?: UltraHarness;
   said?: string;
@@ -525,6 +527,10 @@ export class LoginManager {
     } else if (profile.runtime === "codex") {
       env.CODEX_HOME = profile.home;
       [command, args] = [this.commands.codex, ["login", "--device-auth"]];
+    } else if (profile.runtime === "vibe") {
+      env = { ...vibeScrubbed(env), ...vibeProbeEnv(), VIBE_HOME: vibeHome(profile.home) };
+      dirs.push(env.VIBE_HOME);
+      [command, args] = [this.commands.vibe ?? "vibe-acp", []];
     } else {
       return this.refused(profile.id, profile.runtime, `unknown runtime ${profile.runtime}`);
     }
@@ -536,6 +542,7 @@ export class LoginManager {
       run, job, child: null, raw: "", output: "", exited: true, opened, lang, home: profile.home,
       ...(ultra !== undefined ? { ultra } : {}),
       ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
+      ...(profile.runtime === "vibe" ? { vibe: { buf: "", step: "init" } } : {}),
       ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
       letGo: holdUpdates(),
@@ -652,13 +659,30 @@ export class LoginManager {
     }
     // A later failure to write (the command gone) is its end's to say.
     child.stdin?.on("error", () => {});
-    for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk: Buffer) => this.output(id, run, chunk.toString("utf8")));
+    if (running.vibe !== undefined) {
+      child.stdout?.on("data", (chunk: Buffer) => this.vibeOutput(id, run, chunk.toString("utf8")));
+      child.stderr?.on("data", (chunk: Buffer) => this.output(id, run, chunk.toString("utf8")));
+      child.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: 1,
+            clientCapabilities: { _meta: { "browser-auth-delegated": true } },
+            clientInfo: { name: "still.fail", version: "0.1" },
+          },
+        })}\n`,
+      );
+    } else {
+      for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk: Buffer) => this.output(id, run, chunk.toString("utf8")));
+    }
     // Everything it said is in before its end is judged: `close` comes after its output ends.
     child.once("close", (code, signal) => {
       const current = this.jobs.get(id);
       if (!current || current.run !== run) return;
       current.exited = true;
-      if (code === 0) return this.finish(id, "done", null);
+      if (current.vibe === undefined && code === 0) return this.finish(id, "done", null);
       if (current.ultra?.login.tooOld(current.output)) return this.finish(id, "failed", tr(lang, "station.login.ultraTooOld", { runtime: runtimeLabel(profile.runtime), version: current.ultra.minVersion }));
       const after = current.said !== undefined ? lastLines(stripAnsi(current.said)) : "";
       const said = after !== "" ? after : lastLines(current.output);
@@ -1224,6 +1248,72 @@ export class LoginManager {
     this.stopAll();
     await Promise.all([...this.kiroFiles.values()]);
     await this.background.close();
+  }
+
+  private vibeOutput(profile: string, run: number, chunk: string) {
+    const running = this.jobs.get(profile);
+    if (!running || running.run !== run || !running.vibe) return;
+    running.vibe.buf += chunk;
+    let nl: number;
+    while ((nl = running.vibe.buf.indexOf("\n")) >= 0) {
+      const line = running.vibe.buf.slice(0, nl).trim();
+      running.vibe.buf = running.vibe.buf.slice(nl + 1);
+      if (line === "") continue;
+      let msg: any;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg?.method !== undefined) continue;
+      const errMsg = typeof msg?.error?.message === "string" && msg.error.message !== "" ? msg.error.message : null;
+      if (msg?.id === 1 && running.vibe.step === "init") {
+        if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        if (!vibeVersionOk(msg?.result?.agentInfo?.version)) {
+          return this.finish(profile, "failed", tr(running.lang, "station.vibe.tooOld", { version: VIBE_MIN_VERSION }));
+        }
+        running.vibe.step = "start";
+        running.child?.stdin?.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "authenticate",
+            params: { methodId: "browser-auth-delegated", action: "start", signInTarget: "mistral" },
+          })}\n`,
+        );
+      } else if (msg?.id === 2 && running.vibe.step === "start") {
+        if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        const meta = msg?.result?._meta?.["browser-auth-delegated"];
+        const attemptId = typeof meta?.attemptId === "string" && meta.attemptId !== "" ? meta.attemptId : null;
+        const url =
+          (typeof meta?.signInUrl === "string" && meta.signInUrl !== "" ? meta.signInUrl : null) ??
+          (typeof meta?.verificationUriComplete === "string" && meta.verificationUriComplete !== "" ? meta.verificationUriComplete : null) ??
+          (typeof meta?.verificationUri === "string" && meta.verificationUri !== "" ? meta.verificationUri : null);
+        if (attemptId === null || url === null) {
+          return this.finish(profile, "failed", "Mistral Vibe did not return a sign-in URL");
+        }
+        const userCode = typeof meta?.userCode === "string" && meta.userCode !== "" ? meta.userCode : null;
+        running.vibe.step = "complete";
+        running.vibe.attemptId = attemptId;
+        running.job.state = "needs_approval";
+        running.job.url = url;
+        running.job.userCode = userCode;
+        this.emit(profile);
+        running.child?.stdin?.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "authenticate",
+            params: { methodId: "browser-auth-delegated", action: "complete", attemptId },
+          })}\n`,
+        );
+      } else if (msg?.id === 3 && running.vibe.step === "complete") {
+        if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        running.child?.stdin?.end();
+        return this.finish(profile, "done", null);
+      }
+      if (this.jobs.get(profile) !== running) return;
+    }
   }
 
   private output(profile: string, run: number, chunk: string) {

@@ -393,6 +393,10 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
     }
     "kiro" => if os == "win32" { Plan::Unable("station.updates.kiroUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"]) }
     "fx" => if os == "win32" { Plan::Unable("station.updates.fxUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://fx.sh/setup.sh | bash"]) }
+    "vibe" => match find_command(path, "uv") {
+      Some(uv) => how(uv.on_path, ["tool", "install", "mistral-vibe"])
+      None => Plan::Unable("station.updates.vibeNoUv", [])
+    }
     "devin" => devin_install_for_os(os)
     "dsh" | "grok" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
     "pi" => npm_install_for_os(path, node, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind), os)

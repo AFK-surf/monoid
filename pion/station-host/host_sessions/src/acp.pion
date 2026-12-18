@@ -105,7 +105,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   }
   let run = AcpRun::of(spec,input)
   // (fx's context as its last call left it: fx.ts keeps it with the session)
-  if spec.runtime is Fx || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
+  if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
   run.agy_retry_experiments = retry_open && p.session == ""
   if p.session != "" {
     if p.warm.current_model != "" && (run.model == "" || spec.runtime is Acp) { run.model = p.warm.current_model }
@@ -365,7 +365,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           (o.stage < 4 && (o.stage < 2 || field(up,"sessionUpdate") != "config_option_update"))) { continue }
         acp_track_last_said(p, frame, o.session, o.stage)
         // (Kiro's config options said anew, its snapshot's: kiro.ts `heard`, `absorb`)
-        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
+        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
           match prop(up,"configOptions") { Arr(_) => p.warm.config_options = prop(up,"configOptions"); _ => () }
         }
         if spec.runtime is Devin && field(up,"sessionUpdate") == "config_option_update" {
@@ -381,7 +381,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
         run.updated(kept,params,o.session,o.prompt_id)
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
-        if spec.runtime is Fx || spec.runtime is Acp {
+        if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp {
           if run.context[0] > 0 { p.warm.fx_context[0] = run.context[0] }
           if run.context[1] > 0 { p.warm.fx_context[1] = run.context[1] }
         }
