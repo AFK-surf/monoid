@@ -9,7 +9,7 @@ import { type Lang, tr } from "../ops/i18n.ts";
 import { wall } from "../ops/fibers.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
-import { type Found as PlatformFound, type NodeBuild, platform, WINDOWS } from "../platform/index.ts";
+import { type Found as PlatformFound, type NodeBuild, platform } from "../platform/index.ts";
 import { RUNTIME_KINDS, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 
 /// The environment commands run in: the station's own (its PATH says where the runtimes are).
@@ -85,7 +85,7 @@ function normalizeOwnDir(p: string, win: boolean): string {
 }
 
 /// Whether `dir` is a station-owned versioned Node directory (`<data>/node/node-v*`).
-export function isOwnNodeDir(dir: string, data: string, win = WINDOWS): boolean {
+export function isOwnNodeDir(dir: string, data: string, win = platform.os === "windows"): boolean {
   const home = normalizeOwnDir(ownNodeHome(data), win);
   const d = normalizeOwnDir(dir, win);
   if (!d.startsWith(`${home}/`)) return false;
@@ -94,7 +94,7 @@ export function isOwnNodeDir(dir: string, data: string, win = WINDOWS): boolean 
 }
 
 /// Whether `cmdPath` is a command inside a station-owned versioned Node directory (`<data>/node/node-v*`).
-function isOwnNodeCommand(cmdPath: string, node: OwnNode | null, win = WINDOWS): boolean {
+function isOwnNodeCommand(cmdPath: string, node: OwnNode | null, win = platform.os === "windows"): boolean {
   if (node === null) return false;
   const home = normalizeOwnDir(dirname(node.at), win);
   const c = normalizeOwnDir(cmdPath, win);
@@ -103,7 +103,7 @@ function isOwnNodeCommand(cmdPath: string, node: OwnNode | null, win = WINDOWS):
 
 /// Redirects an npm update whose `--prefix` points into a legacy station-owned `<data>/node/node-v*` directory to
 /// `<data>/node/global`, preventing Windows EPERM on `node.exe`.
-export function redirectOwnNodePrefix(how: How, data: string, win = WINDOWS): How {
+export function redirectOwnNodePrefix(how: How, data: string, win = platform.os === "windows"): How {
   const idx = how.args.indexOf("--prefix");
   if (idx < 0 || idx + 1 >= how.args.length) return how;
   const cur = how.args[idx + 1]!;
@@ -116,8 +116,9 @@ export function redirectOwnNodePrefix(how: How, data: string, win = WINDOWS): Ho
 
 function applyOwnNodePath(env: Env, globalBin: string | null, nodeBins: string[]) {
   if (globalBin !== null) {
-    const same = (a: string, b: string) => (WINDOWS ? a.toLowerCase() === b.toLowerCase() : a === b);
-    const key = WINDOWS ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
+    const win = platform.os === "windows";
+    const same = (a: string, b: string) => (win ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const key = win ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
     const cur = env[key] ?? "";
     const parts = cur === "" ? [] : cur.split(delimiter);
     if (!parts.some((d) => same(d, globalBin))) {
