@@ -782,8 +782,9 @@ def main() -> int:
     any_failed = False
     t_all = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
-        # One testbin per distinct set of build defines the passes ask for, linked side by side (pionc's CAS is
-        # shared safely between processes): the plain one (no defines), each --fps rate's, each --motion-fps rate's.
+        # One testbin per distinct set of build defines the passes ask for, the first linked alone and the rest side by
+        # side (pionc's CAS is shared safely between processes): the plain one (no defines), each --fps rate's, each
+        # --motion-fps rate's.
         def pass_defines(fps: int | None, judge: bool) -> dict[str, str]:
             d: dict[str, str] = {}
             if judge:
@@ -811,18 +812,16 @@ def main() -> int:
             else:
                 to_build.append((key, d))
         t_build = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(to_build))) as bex:
-            futs = {
-                key: bex.submit(
-                    build_and_find_testbin,
-                    pionc,
-                    args.pkg_dir,
-                    os.path.join(tmp_dir, f"testbin{i}"),
-                    all_tests,
-                    d,
-                )
-                for i, (key, d) in enumerate(to_build)
-            }
+        # The first testbin is linked alone: what pionc learns of the package's tests (its `testmeta`, which CI's saved
+        # CAS drops with `--drop-testbin`) does not depend on the defines, so the rest find it made instead of each
+        # making it again side by side (3 variants: 31-33 CPU-s side by side, 10-11 CPU-s first-then-rest).
+        def link(i: int, d: dict[str, str]) -> tuple[str, dict[str, str]]:
+            return build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, f"testbin{i}"), all_tests, d)
+
+        if to_build:
+            built[to_build[0][0]] = link(0, to_build[0][1])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(to_build) - 1)) as bex:
+            futs = {key: bex.submit(link, i, d) for i, (key, d) in enumerate(to_build) if i > 0}
             for key, fut in futs.items():
                 built[key] = fut.result()
         if to_build:
