@@ -370,7 +370,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      col.show(fn() { adding.others.get() || adding.made.get() is Some(_) }, fn(s) {
+      sf::fold_part_node(col, fn() { adding.others.get() || adding.made.get() is Some(_) }, fn(s) {
         sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         first_command_steps_node(s, core, here)
       }, loc="src/sfapp/settings/station_add.pion@stillfail")

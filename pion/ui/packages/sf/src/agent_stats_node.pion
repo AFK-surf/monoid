@@ -203,7 +203,7 @@ pub fn stats_card_node(parent : view::View, says : () -> Bool, parts : Array[(()
 /// A part of a card in `parent` (group_rows', as nodes) while `shown()` says so, what `make` makes in it: there whole
 /// as it is made where it shows then; one that comes to show later opens its room from none to all of its height (a
 /// Move as long as it is tall, cut to the room it has so far), what is under it going down with it, and closes again
-/// as it goes; its words faded in from half as it opens (reveal's). `look`: where it stands (out of its column).
+/// as it goes; what it holds coming into focus as it opens and going out of it as it closes (fold_look_node). `look`: where it stands (out of its column).
 
 pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::View) -> Unit, look? : (view::View) -> ui::Style, loc~ : String = "") -> Unit {
   // (where it starts said as it is made, by what a reader reads: a topic read outside any reader would be held by the
@@ -228,7 +228,8 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
     }
     b.clips(.Is(true), loc="src/controls/agent_stats_node.pion@ui").height(.By(fn() { Some(tall() * share.shown(b)) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
     inner.v = Some(b.box(fn(i) {
-      i.alpha(.By(fn() { 0.5 + 0.5 * share.shown(b) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      fold_look_node(i, fn() { share.shown(b) })
+      i.presses(.By(fn() { shown() })).hides(.By(fn() { !shown() }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
       i.show(at_once=true, fn() { shown() || closing.get() }, make, loc="src/controls/agent_stats_node.pion@ui")
     }, loc="src/controls/agent_stats_node.pion@ui"),)
     b.reacts(shown, fn(on) {
@@ -249,6 +250,63 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
     })
   })
   |> ignore
+}
+
+///|
+/// What folds open and shut drawn by how far open it is (`open()`: 0 shut, 1 open), on what it holds (`inner`, under
+/// the room that cuts it): out of focus, smaller about its top's middle, a little up and clear while shut, sharp, whole
+/// and in its place open; the one look opening and closing.
+pub fn fold_look_node(inner : view::View, open : () -> Double) -> Unit {
+  let shut = fn() { 1.0 - dclamp(open(), 0.0, 1.0) }
+  inner.alpha(.By(fn() { dclamp((1.0 - shut() - 0.08) / 0.8, 0.0, 1.0) }), loc="src/controls/agent_stats_node.pion@ui")
+  .blur(.By(fn() { fold_blur * shut() }), loc="src/controls/agent_stats_node.pion@ui")
+  .scale(.By(fn() { 1.0 - (1.0 - fold_zoom) * shut() }), about=view::Pivot::At(0.5, 0.0), loc="src/controls/agent_stats_node.pion@ui")
+  .offset(.By(fn() { (0.0, -fold_rise * shut()) }), loc="src/controls/agent_stats_node.pion@ui")
+  |> ignore
+}
+
+///|
+/// What a control folds open and shut under it in `parent` (an accordion's panel, a group's choices, a job's notices):
+/// what `make` makes while `open()`, nothing of it in `parent` while shut (no room kept in a column's gaps). As it is
+/// made open, whole at once; opened later its room opens from none to its height (a Move of fold_far, the same however
+/// tall it is and both ways, cut to the room it has so far) while what it holds comes into focus (fold_look_node), and
+/// it closes the same way back, let go once shut; closing, what it holds takes no press and is read out no more.
+pub fn fold_part_node(parent : view::View, open : () -> Bool, make : (view::View) -> Unit, loc~ : String = "") -> Unit {
+  let share = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+  let closing = signals::signal(false)
+  let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  parent.reacts(at_start=false, open, fn(on) {
+    (stop.v)()
+    stop.v = fn() { }
+    share.go(parent, if on { 1.0 } else { 0.0 }, motion::moved(points=fold_far), loc="src/controls/agent_stats_node.pion@ui")
+    closing.set(!on)
+    if !on {
+      stop.v = parent.at_moment(share.end(), fn() { closing.set(false) }, loc="src/controls/agent_stats_node.pion@ui")
+    }
+  })
+  parent.show(loc=loc, at_once=true, fn() { open() || closing.get() }, fn(slot) {
+    slot.by_room(loc=loc, fn(b, room) {
+      let inner : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let tall = fn() {
+        match inner.v {
+          Some(i) => room.tall(i)
+          Option::None => 0.0
+        }
+      }
+      // (what it holds made first: its room reads how tall that is from its first layout)
+      inner.v = Some(b.box(fn(i) {
+        fold_look_node(i, fn() { share.shown(b) })
+        // (shut at the press that closes it: what it holds on its way out is drawn only, never pressed nor read out,
+        // and is itself again at once where it is opened before it has gone)
+        i.presses(.By(fn() { open() })).hides(.By(fn() { !open() }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+        // (in a box of its own: what `make` says of the node it is given, a room, a way to lay out, stays its own, and
+        // never moves what is cut here)
+        i.box(make, loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      }, loc="src/controls/agent_stats_node.pion@ui"),)
+      b.clips(.Is(true), loc="src/controls/agent_stats_node.pion@ui").height(.By(fn() { Some(tall() * share.shown(b)) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+    })
+    |> ignore
+  })
 }
 
 ///|

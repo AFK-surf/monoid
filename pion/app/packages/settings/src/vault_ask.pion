@@ -828,7 +828,7 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
             }, is_open, toggle_open, side=18.0, icon_size=14.0, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           |> ignore
-          g.show(is_open, fn(list) {
+          sf::fold_part_node(g, is_open, fn(list) {
             sf::style_node(list, fn() { vault_browse_items() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             list.each(fn() { collections::arr_mapi(ws_items, fn(i, _) { i }) }, fn(i) { i }, fn(row, idx) {
               let it = ws_items[idx.untracked()]
