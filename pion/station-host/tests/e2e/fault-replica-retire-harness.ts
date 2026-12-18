@@ -133,7 +133,7 @@ export function setupRetireHarness(): void {
   });
 }
 
-/// Looked at until `look` gives something (real processes: every 50 ms), or failing with `what` after `ms`.
+/// Looked at until `look` gives something (real processes: 5 ms backing off to 50 ms), or failing with `what` after `ms`.
 export async function given<T>(
   what: string,
   look: () => T | null | undefined | false | Promise<T | null | undefined | false>,
@@ -142,6 +142,7 @@ export async function given<T>(
 ): Promise<T> {
   const end = Date.now() + ms;
   let last: unknown = null;
+  let step = 5;
   for (;;) {
     try {
       const v = await look();
@@ -150,7 +151,8 @@ export async function given<T>(
       last = e;
     }
     if (Date.now() > end) throw new Error(`never came: ${what}${last ? ` (${(last as Error).message})` : ""}; ${await detail()}`);
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, step));
+    if (step < 50) step = Math.min(50, step * 2);
   }
 }
 
@@ -180,15 +182,26 @@ export function toldAgent(out: string, re: RegExp): string | null {
   return notices.filter((t) => re.test(t)).at(-1) ?? null;
 }
 
+let resolvedToolsCache: [string, string][] | null = null;
+function resolvedTools(): [string, string][] {
+  if (resolvedToolsCache !== null) return resolvedToolsCache;
+  const search = [...(process.env.PATH ?? "").split(":").filter((d) => d !== ""), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const out: [string, string][] = [];
+  for (const t of TOOLS) {
+    const found = search.map((d) => join(d, t)).find((p) => existsSync(p));
+    if (found !== undefined && !found.includes("node")) out.push([t, found]);
+  }
+  resolvedToolsCache = out;
+  return out;
+}
+
 /// A PATH of the tools a station runs, Node not among them, with a fake Claude Code whose every prompt posts
 /// `<prefix>-<n>` and all_done to the thread it was asked in (n counts a session's prompts across its processes and
 /// stations), keeping a transcript where Claude Code keeps one so the session can be taken up elsewhere.
 export function binOf(prefix: string): string {
   const dir = fresh("path");
-  const search = [...(process.env.PATH ?? "").split(":").filter((d) => d !== ""), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
-  for (const t of TOOLS) {
-    const found = search.map((d) => join(d, t)).find((p) => existsSync(p));
-    if (found !== undefined && !found.includes("node")) symlinkSync(found, join(dir, t));
+  for (const [t, found] of resolvedTools()) {
+    symlinkSync(found, join(dir, t));
   }
   assert.equal(existsSync(join(dir, "node")), false, "no Node on PATH");
   const claude = `#!/bin/sh
@@ -316,10 +329,11 @@ export async function launch(data: string, app: string, env: Record<string, stri
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
     env: {
       HOME: fresh("home"), TMPDIR: tmpdir(),
-      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
       // Hermetic loopback defaults (matching hub_rig/src/main.pion) so fake OAuth creds / update checks never probe live public endpoints.
       STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:1", STILLFAIL_CLAUDE_TOKEN_URL: "http://127.0.0.1:1/v1/oauth/token",
       STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
+      npm_config_registry: "http://127.0.0.1:1",
       ...env,
     },
   });
@@ -330,16 +344,56 @@ export async function launch(data: string, app: string, env: Record<string, stri
   loop.close();
   const said: any[] = [];
   const channel = (child.stdio as readonly unknown[])[5] as Socket;
+  let resolveReady!: () => void;
+  let resolveDoor!: (port: number) => void;
+  const readyP = new Promise<void>((r) => { resolveReady = r; });
+  const doorP = new Promise<number>((r) => { resolveDoor = r; });
   createInterface({ input: channel }).on("line", (line) => {
-    try { said.push(JSON.parse(line)); } catch {}
+    try {
+      const m = JSON.parse(line);
+      said.push(m);
+      if (m.ready === true) resolveReady();
+      if (m.serving === "mcp" && typeof m.port === "number") resolveDoor(m.port);
+    } catch {}
   });
   let err = "";
-  child.stdout!.on("data", (d) => (err += d));
-  child.stderr!.on("data", (d) => (err += d));
+  let cachedMeshPort: number | null = null;
+  let meshLineTail = "";
+  const scanMesh = (chunk: string) => {
+    const window = meshLineTail + chunk;
+    if (window.includes("mesh listening")) {
+      for (const m of window.matchAll(/mesh listening\b[^\n]*?\bsockets=[^\n]*?"127\.0\.0\.1:(\d+)"/g)) {
+        cachedMeshPort = Number(m[1]);
+      }
+    }
+    const lastNl = window.lastIndexOf("\n");
+    meshLineTail = lastNl >= 0 ? window.slice(lastNl + 1) : window.slice(-256);
+  };
+  child.stdout!.on("data", (d) => { const s = String(d); err += s; scanMesh(s); });
+  child.stderr!.on("data", (d) => { const s = String(d); err += s; scanMesh(s); });
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   const tail = () => err.slice(-3000);
-  await given("the station ready", () => said.some((m) => m.ready === true), () => `said=${JSON.stringify(said)}; ${tail()}`);
-  const door = (await given("the agents' door", () => said.find((m) => m.serving === "mcp"), tail)).port as number;
+  const waitChan = async <T>(what: string, p: Promise<T>): Promise<T> => {
+    const sig = AbortSignal.timeout(20_000);
+    let onAbort: (() => void) | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      onAbort = () => reject(new Error(`never came: ${what}; said=${JSON.stringify(said)}; ${tail()}`));
+      sig.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const res = await Promise.race([
+        p.then((v) => ({ ok: true as const, v })),
+        ended.then((code) => ({ ok: false as const, why: `exited (${code})` })),
+        timedOut,
+      ]);
+      if (!res.ok) throw new Error(`never came: ${what} (${res.why}); said=${JSON.stringify(said)}; ${tail()}`);
+      return res.v;
+    } finally {
+      if (onAbort) sig.removeEventListener("abort", onAbort);
+    }
+  };
+  await waitChan("the station ready", readyP);
+  const door = await waitChan("the agents' door", doorP);
   const alive = () => child.exitCode === null && child.signalCode === null;
   const stop = async () => {
     if (!alive()) return;
@@ -351,13 +405,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     child.kill("SIGKILL");
     await ended;
   };
-  const meshPort = () => {
-    let port: number | null = null;
-    for (const m of err.matchAll(/mesh listening\b[^\n]*?\bsockets=[^\n]*?"127\.0\.0\.1:(\d+)"/g)) {
-      port = Number(m[1]);
-    }
-    return port;
-  };
+  const meshPort = () => cachedMeshPort;
   return { child, door, stop, kill, err: tail, said: () => err, alive, meshPort };
 }
 
@@ -463,7 +511,7 @@ export async function pair(names: [string, string], configs: [object, object], e
     const entry = Array.isArray(saved?.peers) ? saved.peers.find((x: any) => x?.id === peerId) : null;
     return Array.isArray(entry?.ips) && entry.ips.includes(ip);
   };
-  const start = async (i: 0 | 1) => {
+  const boot = async (i: 0 | 1) => {
     // Bind UDP port 0 directly so the kernel assigns a free port atomically (no pre-probe TOCTOU against other test workers).
     const launched = await launch(runAs[i], i === 0 ? a.app : b.app, {
       PATH: bins[i]!,
@@ -484,8 +532,12 @@ export async function pair(names: [string, string], configs: [object, object], e
       launched.err,
     );
     if ("dead" in got) throw new Error(`${names[i]} exited before mesh listening:\n${launched.err()}`);
-    const ip = `127.0.0.1:${got.port}`;
-    peers[i].ips = [ip];
+    peers[i].ips = [`127.0.0.1:${got.port}`];
+    return launched;
+  };
+  const start = async (i: 0 | 1) => {
+    const launched = await boot(i);
+    const ip = peers[i].ips[0]!;
     p.push();
     const other = (1 - i) as 0 | 1;
     const otherIp = peers[other].ips[0];
@@ -508,9 +560,16 @@ export async function pair(names: [string, string], configs: [object, object], e
     }
     return launched;
   };
-  const first = await start(0);
-  const second = await start(1);
-  for (const d of [a.data, b.data]) await given("online at the plane", () => readJson(join(d, "run", "presence.json"))?.online === true, () => `${first.err()}\n${second.err()}`);
+  const [first, second] = await Promise.all([boot(0), boot(1)]);
+  p.push();
+  await Promise.all([
+    given(`${names[0]} sees ${names[1]} at ${peers[1].ips[0]}`, () => !first.alive() || hasPeerIp(datas[0], peers[1].id, peers[1].ips[0]!), first.err),
+    given(`${names[1]} sees ${names[0]} at ${peers[0].ips[0]}`, () => !second.alive() || hasPeerIp(datas[1], peers[0].id, peers[0].ips[0]!), second.err),
+    given("online at the plane (0)", () => readJson(join(a.data, "run", "presence.json"))?.online === true, first.err),
+    given("online at the plane (1)", () => readJson(join(b.data, "run", "presence.json"))?.online === true, second.err),
+  ]);
+  if (!first.alive()) throw new Error(`${names[0]} exited before seeing ${names[1]}:\n${first.err()}`);
+  if (!second.alive()) throw new Error(`${names[1]} exited before seeing ${names[0]}:\n${second.err()}`);
   const store = (data: string) => {
     const s = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
     closers.push(() => s.close());
