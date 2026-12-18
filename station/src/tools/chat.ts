@@ -273,7 +273,7 @@ export const CHAT_HISTORY = {
 export const CHAT_LIST = {
   name: "chat_list",
   description:
-    "List chats on this or another/all stations, latest first, with title, agents, project, last message and link. Filter by query/model/created_by/archived/project; paginate with offset; compact for bulk scans.",
+    "List chats on this or another/all stations, latest first, with title, agents, tags, last message and link. Filter by query/model/created_by/archived; paginate with offset; compact for bulk scans.",
   inputSchema: {
     "type": "object",
     "properties": {
@@ -292,10 +292,6 @@ export const CHAT_LIST = {
       "archived": {
         "type": "boolean",
         "description": "false: active; true: archived; omit: both."
-      },
-      "project": {
-        "type": "string",
-        "description": "Project name, or \"\" for unclassified."
       },
       "station": {
         "type": "string",
@@ -495,7 +491,6 @@ export const CHAT_CONFIGURE = {
       preset: { type: "string", description: "Apply a preset's model config from this station by name or id (cannot combine with runtime/model/effort/speed/fast/context)." },
       repick: { type: "boolean", description: "Hand account selection back to the station and repick now." },
       for: { type: "string", enum: ["me", "person"], description: "Change ownership: \"me\" to lead this chat as your sub-chat, \"person\" to hand it back to people." },
-      project: { type: "string", description: "Set chat project name (\"\" for unclassified). Silent; cannot combine with model/for changes." },
       tags: { type: "array", items: { type: "string" }, description: "Replace chat tags (max 3)." },
       tags_add: { type: "array", items: { type: "string" }, description: "Add tags (max 3 total)." },
       tags_remove: { type: "array", items: { type: "string" }, description: "Remove tags." },

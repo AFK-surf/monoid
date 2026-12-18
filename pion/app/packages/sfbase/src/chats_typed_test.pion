@@ -10,7 +10,7 @@ import "core_bus"
 
 ///|
 /// A row saying every field a row may say.
-let ct_row_full : String = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":12,\"title\":\"Full\",\"unread\":true,\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"stationEmoji\":\"M\",\"stationIcon\":\"i\",\"state\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"stateLead\":\"need\",\"stateLeadText\":\"Needs\",\"stateRest\":\"rest\",\"stateAbout\":1700,\"unsent\":true,\"decision\":{\"text\":\"Pick\",\"seq\":4},\"askSeq\":8,\"last\":{\"preview\":\"hi\",\"seq\":30,\"by\":{\"mine\":true}},\"offline\":\"off\",\"updating\":true,\"reconnecting\":\"again\",\"connect\":\"c\",\"originText\":\"Slack\",\"originKind\":\"slack\",\"originThread\":3,\"peopleText\":\"Lin\",\"pending\":true,\"settled\":true,\"swipeArchive\":true,\"watch\":{\"ask\":\"w\"},\"swipeAsk\":\"sa\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12:00\"}},\"agents\":[{\"key\":\"a1\",\"maker\":{\"id\":\"anthropic\"},\"runtime\":\"claude\",\"agentText\":\"Opus\"},{\"key\":\"a2\"}],\"people\":[{\"id\":\"p1\",\"email\":\"lin@example.com\",\"shown\":{\"name\":\"Lin\",\"display\":\"L\",\"picture\":\"pic\",\"mine\":true}},{\"id\":\"p2\"}],\"creator\":{\"id\":\"p1\"},\"pinned\":true,\"kept\":true,\"hidden\":false,\"muted\":true,\"clientKey\":\"ck\",\"opener\":{\"station\":\"ws/st2\",\"session\":\"s0\",\"title\":\"Parent\",\"text\":\"from\",\"archived\":true,\"note\":\"n\",\"led\":true},\"mayShare\":true,\"mayPublish\":true,\"mayMove\":true,\"deletable\":true,\"hasOpened\":true,\"moving\":{\"to\":\"ws/st3\",\"text\":\"Moving\",\"held\":true,\"detail\":\"d\",\"progress\":{\"done\":1,\"total\":4,\"unit\":\"files\",\"text\":\"1/4\"}},\"moveFailed\":{\"to\":\"ws/st4\",\"toName\":\"Box\",\"error\":\"no\",\"at\":99},\"slackUrl\":\"su\",\"slackApp\":\"sa\",\"feishuUrl\":\"fu\",\"commaUrl\":\"cu\",\"commaApp\":\"ca\",\"stage\":\"st\",\"subchats\":\"3\",\"archiveRead\":true,\"project\":\"p\",\"projectLocked\":true,\"tags\":[\"t1\",5,\"t2\"],\"title\":\"Full again\"}"
+let ct_row_full : String = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":12,\"title\":\"Full\",\"unread\":true,\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"stationEmoji\":\"M\",\"stationIcon\":\"i\",\"state\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"stateLead\":\"need\",\"stateLeadText\":\"Needs\",\"stateRest\":\"rest\",\"stateAbout\":1700,\"unsent\":true,\"decision\":{\"text\":\"Pick\",\"seq\":4},\"askSeq\":8,\"last\":{\"preview\":\"hi\",\"seq\":30,\"by\":{\"mine\":true}},\"offline\":\"off\",\"updating\":true,\"reconnecting\":\"again\",\"connect\":\"c\",\"originText\":\"Slack\",\"originKind\":\"slack\",\"originThread\":3,\"peopleText\":\"Lin\",\"pending\":true,\"settled\":true,\"swipeArchive\":true,\"watch\":{\"ask\":\"w\"},\"swipeAsk\":\"sa\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12:00\"}},\"agents\":[{\"key\":\"a1\",\"maker\":{\"id\":\"anthropic\"},\"runtime\":\"claude\",\"agentText\":\"Opus\"},{\"key\":\"a2\"}],\"people\":[{\"id\":\"p1\",\"email\":\"lin@example.com\",\"shown\":{\"name\":\"Lin\",\"display\":\"L\",\"picture\":\"pic\",\"mine\":true}},{\"id\":\"p2\"}],\"creator\":{\"id\":\"p1\"},\"pinned\":true,\"kept\":true,\"hidden\":false,\"muted\":true,\"clientKey\":\"ck\",\"opener\":{\"station\":\"ws/st2\",\"session\":\"s0\",\"title\":\"Parent\",\"text\":\"from\",\"archived\":true,\"note\":\"n\",\"led\":true},\"mayShare\":true,\"mayPublish\":true,\"mayMove\":true,\"deletable\":true,\"hasOpened\":true,\"moving\":{\"to\":\"ws/st3\",\"text\":\"Moving\",\"held\":true,\"detail\":\"d\",\"progress\":{\"done\":1,\"total\":4,\"unit\":\"files\",\"text\":\"1/4\"}},\"moveFailed\":{\"to\":\"ws/st4\",\"toName\":\"Box\",\"error\":\"no\",\"at\":99},\"slackUrl\":\"su\",\"slackApp\":\"sa\",\"feishuUrl\":\"fu\",\"commaUrl\":\"cu\",\"commaApp\":\"ca\",\"stage\":\"st\",\"subchats\":\"3\",\"archiveRead\":true,\"pinFolder\":\"p\",\"projectLocked\":true,\"tags\":[\"t1\",5,\"t2\"],\"title\":\"Full again\"}"
 
 ///|
 /// Rows saying little, or saying it otherwise (a card's seq dismissed, written by someone else, no progress to measure).
@@ -18,7 +18,7 @@ let ct_rows_lean : Array[String] = [
   "{\"id\":\"c2\",\"station\":\"ws/st2\"}",
   "{\"id\":\"c3\",\"station\":\"ws/st1\",\"decision\":{\"seq\":6,\"dismissed\":true},\"last\":{\"seq\":2,\"by\":{\"mine\":false}},\"moving\":{\"to\":\"x\",\"progress\":{\"done\":5,\"total\":4,\"unit\":\"files\"}},\"swipeArchive\":true,\"pinned\":false,\"stateLead\":\"need\"}",
   "{\"id\":\"c4\",\"station\":\"ws/st3\",\"decision\":{\"seq\":7},\"opener\":\"no\",\"moveFailed\":true,\"stateLead\":\"run\",\"stateText\":\"s\",\"swipeArchive\":true,\"swipeAsk\":\"q\"}",
-  "{\"id\":\"c5\",\"station\":\"ws/st5\",\"thread\":null,\"project\":1}",
+  "{\"id\":\"c5\",\"station\":\"ws/st5\",\"thread\":null,\"pinFolder\":1}",
 ]
 
 ///|
@@ -38,14 +38,14 @@ fn ct_rows() -> String {
 ///|
 fn ct_tail() -> String {
   ",\"stations\":" + ct_stations() +
-  ",\"leading\":\"people\",\"note\":{\"reading\":true,\"text\":\"Reading\",\"failing\":[{\"text\":\"st1 failed\"},{}],\"empty\":true},\"syncing\":\"Syncing\",\"interrupted\":[{\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"count\":2,\"chats\":[{\"key\":\"k1\",\"thread\":4,\"title\":\"T\",\"at\":5,\"last\":\"l\",\"led\":true},{\"title\":\"no key\"}]},{\"station\":\"\",\"count\":1},{\"station\":\"ws/st2\",\"count\":0}],\"projects\":true,\"projectsWritable\":true,\"more\":7,\"glyph\":{\"online\":1},\"trouble\":{\"text\":\"t\"}}"
+  ",\"leading\":\"people\",\"note\":{\"reading\":true,\"text\":\"Reading\",\"failing\":[{\"text\":\"st1 failed\"},{}],\"empty\":true},\"syncing\":\"Syncing\",\"interrupted\":[{\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"count\":2,\"chats\":[{\"key\":\"k1\",\"thread\":4,\"title\":\"T\",\"at\":5,\"last\":\"l\",\"led\":true},{\"title\":\"no key\"}]},{\"station\":\"\",\"count\":1},{\"station\":\"ws/st2\",\"count\":0}],\"folders\":true,\"more\":7,\"glyph\":{\"online\":1},\"trouble\":{\"text\":\"t\"}}"
 }
 
 ///|
 fn ct_payloads() -> Array[String] {
   [
     "{\"days\":[{\"label\":\"Today\",\"items\":" + ct_rows() + "},{\"label\":\"Yesterday\",\"items\":[]},{\"items\":[" + ct_rows_lean[0] + "]}]" + ct_tail(),
-    "{\"groups\":[{\"key\":\"g1\",\"label\":\"Project\",\"kind\":\"project\",\"project\":\"p\",\"chatCount\":9,\"runningCount\":1,\"alertCount\":2,\"askingCount\":3,\"unreadCount\":4,\"dayBreaks\":[{\"at\":1,\"label\":\"Today\"},{\"at\":2,\"label\":\"\"}],\"items\":" + ct_rows() + "},{\"label\":\"No key\",\"items\":[" + ct_rows_lean[1] + "]}],\"days\":[{\"label\":\"ignored\",\"items\":[]}]" + ct_tail(),
+    "{\"groups\":[{\"key\":\"g1\",\"label\":\"Project\",\"kind\":\"folder\",\"folder\":\"p\",\"chatCount\":9,\"runningCount\":1,\"alertCount\":2,\"askingCount\":3,\"unreadCount\":4,\"dayBreaks\":[{\"at\":1,\"label\":\"Today\"},{\"at\":2,\"label\":\"\"}],\"items\":" + ct_rows() + "},{\"label\":\"No key\",\"items\":[" + ct_rows_lean[1] + "]}],\"days\":[{\"label\":\"ignored\",\"items\":[]}]" + ct_tail(),
     "{\"days\":[],\"leading\":\"\",\"note\":\"none\"}",
     "{}",
   ]
@@ -77,7 +77,7 @@ fn ct_check_same(json : ChatsView, typed : ChatsView, what : String) -> Unit {
   if !ct_same_note(json.note, typed.note) { panic(what + ": note") }
   if json.syncing != typed.syncing { panic(what + ": syncing") }
   if json.interrupted != typed.interrupted { panic(what + ": interrupted") }
-  if json.projects != typed.projects || json.projects_writable != typed.projects_writable { panic(what + ": projects") }
+  if json.folders != typed.folders { panic(what + ": folders") }
   if json.grouped != typed.grouped { panic(what + ": grouped") }
 }
 

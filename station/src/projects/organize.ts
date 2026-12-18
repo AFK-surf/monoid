@@ -124,7 +124,7 @@ export function sanitizePlan(raw: string, input: OrganizeInput): OrganizePlan | 
 }
 
 /// The body of `POST /projects/organize-plan` checked: a string says why it is refused.
-export function organizeInputOf(body: Record<string, unknown>): OrganizeInput | string {
+export function organizeInputOf(body: Record<string, unknown>, personal = false): OrganizeInput | string {
   const rawFolders = body.folders ?? [];
   const rawChats = body.chats;
   if (!Array.isArray(rawFolders)) return "folders must be an array";
@@ -134,7 +134,7 @@ export function organizeInputOf(body: Record<string, unknown>): OrganizeInput | 
   const folders: OrganizeFolder[] = [];
   for (const f of rawFolders) {
     if (f === null || typeof f !== "object" || Array.isArray(f) || typeof (f as any).name !== "string") return "each folder needs a name";
-    const note = (f as any).note;
+    const note = personal ? undefined : (f as any).note;
     if (note !== undefined && note !== null && typeof note !== "string") return "a folder's note must be a string";
     folders.push({ name: (f as any).name, ...(typeof note === "string" && note !== "" ? { note } : {}) });
   }

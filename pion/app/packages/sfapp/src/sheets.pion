@@ -176,7 +176,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   v.reacts(at_start=false, fn() {
     let h = holds.get()
     let (projects, opener) = match view() {
-      Some(cv) => (cv.projects, cv.opener is Some(_))
+      Some(cv) => (cv.folders, cv.opener is Some(_))
       Option::None => (false, false)
     }
     (
@@ -248,17 +248,26 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
-    let projects_on = fn() {
+    let folders_on = fn() {
       match view() {
-        Some(cv) => cv.projects
+        Some(cv) => cv.folders && !src.read_only && r.session != "" && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }
+    let tags_on = fn() { view() is Some(cv) && cv.projects }
     // divider between header/facts and the first visible section
-    info_rule_node(col, fn() { projects_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
-    // classification section ("项目与标签"), strictly gated on cv.projects
-    col.show(projects_on, at_once=true, fn(p) {
-      sfpages::chat_info_projects_section_node(p, src, r, view, in_sheet=true)
+    info_rule_node(col, fn() { folders_on() || tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
+    // The personal pin uses the same margins and chevron as the other sheet actions.
+    col.show(folders_on, at_once=true, fn(p) {
+      info_section_node(p, fn(k) {
+        info_more_row_node(k, "folder", fn() { sfpages::pin_label(src, r, view) }, fn() { "" }, fn() {
+          if signals::untracked(folders_on) && signals::untracked(view) is Some(cv) { sfpages::open_info_pin_picker(src, r, cv) }
+        }) |> ignore
+      })
+      info_rule_node(p, fn() { tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    col.show(tags_on, at_once=true, fn(p) {
+      sfpages::chat_info_tags_node(p, src, r, view, in_sheet=true)
       info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
     }, loc="src/sfapp/sheets.pion@stillfail")
     // its agents, each a flat row: its mark, its name, how it is and its allowance, a tap to its card

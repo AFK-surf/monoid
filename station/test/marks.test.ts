@@ -176,6 +176,11 @@ test("pin moves preserve time, conditional undo respects later changes, deletion
   const at = store.pins(viewer.email).get("s1");
   assert.deepEqual(await ask("PUT", pin, { folder: "a" }), [200, { session: "s1", pinned: true, folder: "a" }]);
   assert.equal(store.pins(viewer.email).get("s1"), at);
+  const move = (expectPinned?: boolean) => ask("POST", "/sessions/batch-pin", {
+    items: [{ session: "s1", pinned: true, folder: "b", expectPinned, expectFolder: null }],
+  });
+  assert.equal((await move())[1].skipped, 1, "an explicit null only matches a chat outside folders");
+  assert.equal((await move(false))[1].skipped, 1, "a plan cannot overwrite a concurrent drag");
   const undo = (expectFolder: string) => ask("POST", "/sessions/batch-pin", { items: [{ session: "s1", pinned: false, expectFolder, expectPinned: true }] });
   assert.equal((await undo("b"))[1].skipped, 1);
   assert.equal((await undo("a"))[1].applied, 1);

@@ -137,7 +137,7 @@ test "run_subagent_hook reads stdin, writes stdout on deny, and always returns 0
 }
 
 test "parity(subagent-hook): full SPEAKS x agent_type matrix and SLACK_SPOKEN prefix/variant matrix" {
-  let speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"]
+  let speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"]
   let agent_types = ["general-purpose", "Explore", "fork"]
   for tool in speaks {
     let main_p = "{\"session_id\":\"s1\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__stillfail__" + tool + "\",\"tool_input\":{\"text\":\"done\"}}"

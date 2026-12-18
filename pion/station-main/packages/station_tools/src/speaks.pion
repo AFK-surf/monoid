@@ -15,7 +15,6 @@ pub fn outward_tools() -> Array[String] {
     "station_file",
     "station_rescue",
     "peer_forward",
-    "project_manage",
   ]
 }
 
@@ -69,7 +68,7 @@ pub fn hidden_tools() -> Array[String] {
 /// call: its owner's contract has it answer only through the owner's MCP tools (1:1 with `station/src/tools/mcp.ts`
 /// `HOST_CHAT_TOOLS`). It keeps chat_state, chat_create, session_send and the rest.
 pub fn host_chat_tools() -> Array[String] {
-  ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"]
+  ["chat_post", "chat_configure", "chat_leave", "chat_archive"]
 }
 
 /// Tools called on every turn (marked always-loaded for runtimes that defer tool loading).
@@ -87,7 +86,6 @@ pub fn speaks_tools() -> Array[String] {
     "chat_leave",
     "chat_archive",
     "chat_configure",
-    "project_manage",
   ]
 }
 

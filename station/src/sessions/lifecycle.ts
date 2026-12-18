@@ -266,8 +266,8 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
           const folder = hub.store.userFolders(wsKey, sub).folders[pref.folder];
           if (folder && !("gone" in folder)) {
             useFolder(pref.folder);
-            return undefined;
           }
+          return undefined;
         }
         if (pref !== undefined && pref.project !== null) return pref.project;
       } catch {
@@ -1758,8 +1758,8 @@ export async function deleteSessionDbAndCollect(
       }
     }
   }
+  hub.clearTagsTold(key);
   const peerCall = remoteUnbind.length > 0 ? peersOf(hub, key) : null;
-  hub.clearProjectsTold(key);
   const anchor = hub.store.conversationOf(key);
   let removedAttachments: string[];
   await hub.cloudArchive?.cancelConversation(anchor);

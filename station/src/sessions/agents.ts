@@ -60,7 +60,6 @@ import { Places } from "../ops/places.ts";
 import { platform } from "../platform/index.ts";
 import { Computer, computerTools } from "../tools/computer.ts";
 import { chatTools } from "../tools/chat.ts";
-import { projectTools } from "../tools/projects.ts";
 import { type AgentsDoor, type PeerRoute, mcpSocket, openAgentsDoor } from "../tools/http.ts";
 import { jobTools } from "../tools/jobs.ts";
 import { forwardTools } from "../tools/forward.ts";
@@ -863,7 +862,7 @@ export const AgentsLive = (control: Control) =>
       // that keeps tools back until its model searches for them is told which every turn needs (Claude Code).
       const mcp = new McpEndpoint(
         (token) => store.sessionKeyByToken(token) ?? undefined,
-        () => [...tools, ...projectTools(hub), ...parts.allTools(), ...managedMcp.exposed()],
+        () => [...tools, ...parts.allTools(), ...managedMcp.exposed()],
         (session) => (bound() && inItsWorkspace(session) ? undefined : UNBOUND_REFUSAL),
         (session) => {
           const row = store.getSession(session);

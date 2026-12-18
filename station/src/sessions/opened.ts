@@ -28,7 +28,6 @@ import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts"
 import { sameModel } from "./config.ts";
 import { contextAsked } from "./context-cap.ts";
 import { type Preset, type PresetCopy, type PresetModel, type Presets, presetCopyInput } from "./presets.ts";
-import { presetProjectsOf } from "../../../shared/preset-records.ts";
 import { STATION_AUTHOR } from "../store/rows.ts";
 import { markNotice } from "./chat.ts";
 
@@ -128,12 +127,12 @@ function starterOf(hub: Hub, key: string): string {
 async function makeChat(
   hub: Hub,
   o: { runtime: RuntimeName; model: string | null; effort: string | null; inherited: boolean; title: string | null; createdBy: string; createdBySub?: string | null; ws: string | null; bound?: boolean },
-  more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles" | "project">> = {},
+  more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles">> = {},
 ) {
   const usual = o.effort === null && o.bound !== true ? usualEffort(hub, o.createdBy, o.runtime, o.model) : null;
   // Its title is its opener's, an agent's: kept as the name an agent gave it (`autoTitle`), never as one people gave it,
   // which no agent may change after (titles.ts `mayName`).
-  const options: NewChat = { ...more, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: null, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
+  const options: NewChat = { ...more, autoProject: false, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: null, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
   const made = await madeChat(hub, options, usual !== null, o.inherited && (o.model !== null || o.effort !== null));
   const title = o.title?.trim() ?? "";
   if (title !== "") hub.store.nameOpenedChat(made[0], made[1].id, title);
@@ -424,19 +423,6 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       callerSub = preset.owner.trim();
     }
   }
-  const presetProjectPref = (): string | null | undefined => {
-    if (!hub.projectsOn() || preset === null || callerSub === null) return undefined;
-    const wsKey = row.ws ?? hub.homeWorkspace() ?? "";
-    let raw = hub.store.presetProjects(wsKey, callerSub);
-    if (raw === null && (row.ws ?? null) === null && wsKey !== "") raw = hub.store.presetProjects("", callerSub);
-    if (raw === null) return undefined;
-    try {
-      const pref = presetProjectsOf(JSON.parse(raw))[preset.id];
-      return pref !== undefined ? pref.project : undefined;
-    } catch {
-      return undefined;
-    }
-  };
   if (there === null) {
     const bound = preset?.model ? boundHere(hub, row.ws ?? null, preset.model, preset.name) : null;
     const selected = profile === null ? null : profileNamed(hub.profilesIn(row.ws ?? null), profile);
@@ -444,10 +430,8 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       : selected !== null ? { ...choice, runtime: (runtime ?? (selected.runtimes.length === 1 ? selected.runtimes[0]! : row.runtime)) as RuntimeName }
       : runtime === "acp" ? choice
       : model === null ? chosenHere(hub, createdBy, row.ws ?? null, runtime as RuntimeName | null) : choice;
-    const prefProj = presetProjectPref();
     const more = {
       ...(preset !== null ? { preset: preset.id } : {}),
-      ...(prefProj !== undefined ? { project: prefProj } : {}),
       fast,
       ...(speed ? { speed } : {}),
       context,
@@ -455,20 +439,6 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       ...bound?.more,
     };
     const [child, chat] = await makeChat(hub, { ...choice, ...chosen, title, createdBy, ...(callerSub !== null ? { createdBySub: callerSub } : {}), ws: row.ws ?? null }, more);
-    if (preset === null) {
-      let parentThread = hub.store.latestDeliveredThread(key);
-      if (parentThread === null) {
-        try {
-          parentThread = sessionThreadOf(hub, key).thread;
-        } catch {
-          parentThread = hub.store.latestThread(key)?.thread ?? null;
-        }
-      }
-      const parentProject = parentThread?.project;
-      if (parentProject !== undefined) {
-        hub.store.setThreadClassification(chat.id, { project: parentProject, force: true });
-      }
-    }
     const link = hub.link(child) ?? null;
     hub.store.insertOpened({ childStation: "", child, parentStation: "", parent: key, key: k, title, link, openerTitle: from, led });
     const thread: SessionThread = { thread: chat, connect: INTERNAL_CONNECT };
@@ -481,20 +451,6 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   // `choose`: the station it is opened on picks the model (`runtimeGiven`: of that runtime); one from before it runs the
   // runtime's default there.
   // With a preset, its copy (`presetCopy`), whose model configuration, where it names one, the station there runs.
-  let parentProject: string | null | undefined;
-  if (preset === null) {
-    let parentThread = hub.store.latestDeliveredThread(key);
-    if (parentThread === null) {
-      try {
-        parentThread = sessionThreadOf(hub, key).thread;
-      } catch {
-        parentThread = hub.store.latestThread(key)?.thread ?? null;
-      }
-    }
-    parentProject = parentThread?.project;
-  } else {
-    parentProject = presetProjectPref();
-  }
   const request: Json = {
     method: preset?.model?.tui ? CREATE_PRESET_TUI : preset !== null ? (speed !== null || preset.model?.speed ? CREATE_PRESET_SPEED : CREATE_PRESET) : speed !== null ? CREATE_SPEED : CREATE,
     session: key, key: k, title, ...choice, choose: model === null && runtime !== "acp" && profile === null, runtimeGiven: runtime !== null, createdBy,
@@ -504,7 +460,6 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     ...(fast !== null ? { fast } : {}),
     ...(speed !== null ? { speed } : {}),
     ...(context !== null ? { context } : {}),
-    ...(parentProject !== undefined ? { project: parentProject } : {}),
     ...(preset !== null ? { presetCopy: copyFor(hub.presets, preset, hub.station() ?? "", there) } : {}),
   };
   let made: Json;
@@ -563,27 +518,19 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
     : selected !== null ? { runtime: (request.runtimeGiven !== true && selected.runtimes.length === 1 ? selected.runtimes[0]! : runtime) as RuntimeName, model }
     : request?.choose === true && runtime !== "acp" && model === null ? chosenHere(hub, createdBy, ws, request?.runtimeGiven === true ? (runtime as RuntimeName) : null)
     : { runtime: runtime as RuntimeName, model };
-  const reqProject: string | null | undefined =
-    request?.project === null ? null : typeof request?.project === "string" ? request.project : undefined;
   const more = {
     fast: typeof request?.fast === "boolean" ? (request.fast as boolean) : null,
     speed: modelSpeed(request?.speed),
     context: contextAsked(request?.context ?? undefined, stationLang()) ?? null,
     ...(selected !== null ? { profile: selected.id } : {}),
     ...(copy !== null ? { presetCopy: copy } : {}),
-    ...(reqProject !== undefined ? { project: reqProject } : {}),
     ...bound?.more,
   };
-  const [child, childChat] = await makeChat(
+  const [child] = await makeChat(
     hub,
     { effort: given(request, "effort"), ...chosen, inherited: request?.inherited === true, title, createdBy, createdBySub: given(request, "createdBySub"), ws },
     more,
   );
-  if (copy === null && typeof reqProject === "string" && childChat.project === undefined) {
-    try {
-      hub.store.setThreadClassification(childChat.id, { project: reqProject, force: true });
-    } catch {}
-  }
   // What its opener was called (its chat's way back to it says so while that chat is not in the viewer's list).
   const openerTitle = typeof request?.from?.title === "string" && request.from.title !== "" ? (request.from.title as string) : null;
   // (a station from before `for` sends none: told and asked as before it, led)

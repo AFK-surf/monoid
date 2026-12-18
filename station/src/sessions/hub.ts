@@ -44,7 +44,7 @@ import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
-import { formatFolderContextDelta, formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState, sessionFolderInstructions } from "./projects.ts";
+import { hasProposalMarker, workspaceTagsDelta } from "./projects.ts";
 import { endRunner, runnerId } from "../agents/process.ts";
 import type { ModelServers } from "../agents/model-servers.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
@@ -531,6 +531,9 @@ export const STARTER_EMAIL_MISS_TTL_MS = 5 * 60_000;
 const TOOLS_OUT_TOLD_MS = 4 * 60 * 60_000;
 
 export class Hub {
+  private readonly tagsTold = new Map<string, Set<string>>();
+  clearTagsTold(key: string): void { this.tagsTold.delete(key); }
+
   /// The emails platforms said of the people who started chats, by how they are named.
   readonly #emails = new Map<string, string>();
   /// When each chat was last told its agent's processes keep missing the station's tools (`toolsUnreachable`).
@@ -855,29 +858,31 @@ export class Hub {
       if (change.type === "session") {
         const row = this.store.getSession(change.key);
         this.live.running(change.key, row?.running === true);
+        if (row?.archivedAt !== null) this.tagsTold.delete(change.key);
         if (this.interruptedByRestart.has(change.key) && (row === null || row.running || row.archivedAt !== null)) {
           this.interruptedByRestart.delete(change.key);
           this.interruptedHook?.();
         }
-        // Only invalidate localProjectsCache when session membership/archive/ws actually changes (NOT on running/pending heartbeats).
+        // Only invalidate localTagsCache when session membership/archive/ws actually changes (NOT on running/pending heartbeats).
         const sig = row === null ? "" : `${row.ws ?? ""}\0${row.archivedAt ?? ""}`;
         const prevSig = this.sessionProjectSig.get(change.key);
         if (prevSig !== sig) {
           this.sessionProjectSig.set(change.key, sig);
-          this.localProjectsCache.clear();
+          this.localTagsCache.clear();
         }
         this.syncActiveSlots(change.key, row);
       } else if (change.type === "sessionRemoved") {
         this.live.running(change.key, false);
         if (this.interruptedByRestart.delete(change.key)) this.interruptedHook?.();
         this.sessionProjectSig.delete(change.key);
+        this.tagsTold.delete(change.key);
         this.#overageTold.delete(change.key);
         this.#pendingMoveNotice.delete(change.key);
-        this.localProjectsCache.clear();
+        this.localTagsCache.clear();
         this.syncActiveSlots(change.key, null);
       } else if (change.type === "thread" && change.entries.length === 0) {
         // Ordinary message appends (`entries.length > 0`) never alter project/tag classification; keep cache hot!
-        this.localProjectsCache.clear();
+        this.localTagsCache.clear();
       }
     });
     this.deps = this.sessionDeps();
@@ -1020,13 +1025,11 @@ export class Hub {
 
   /// The workspaces whose chats this station hands to another as it is retired from them (replica/retire.ts).
   private readonly quieted = new Set<string>();
-  /// Per-session delivered `<workspace-projects>` state (cleaned up on session delete).
-  private readonly projectsTold = new Map<string, ProjectsToldState>();
   /// Per-workspace cached online peer project names (60s TTL, invalidated on projects event / list / rename / merge).
   private readonly peerProjectsCache = new Map<string, { at: number; names: string[] }>();
-  /// Per-workspace cached local workspace project/tag names + PROJECTS.jsonl stat/names + check timestamp (0-SQL / 0-stat hot path).
-  private readonly localProjectsCache = new Map<string, { projectNames: string[]; tagNames: string[]; infoMtime: number; infoSize: number; infoNames: string[]; infoCheckedAt: number }>();
-  /// Tracks `(ws, archivedAt)` per session key so ordinary running/pending heartbeats never invalidate `localProjectsCache`.
+  /// Active local tags, invalidated on thread changes.
+  private readonly localTagsCache = new Map<string, string[]>();
+  /// Tracks `(ws, archivedAt)` per session key so ordinary running/pending heartbeats never invalidate `localTagsCache`.
   private readonly sessionProjectSig = new Map<string, string>();
   /// Per-workspace deduplicated background peer refresh promises (keeps message delivery hot path non-blocking).
   private readonly peerProjectsRefresh = new Map<string, Promise<void>>();
@@ -1082,29 +1085,27 @@ export class Hub {
     this.options.background?.(work);
   }
 
-  /// Clears a deleted session's `<workspace-projects>` delivery state.
-  clearProjectsTold(key: string): void {
-    this.projectsTold.delete(key);
-  }
-
   /// Invalidates cached peer & local project names for workspace `ws` (or all workspaces when omitted).
   invalidateProjectsCache(ws?: string | null): void {
     if (ws === undefined) {
       this.peerProjectsCache.clear();
-      this.localProjectsCache.clear();
+      this.localTagsCache.clear();
       return;
     }
     const wsKey = ws ?? this.homeWorkspace() ?? "";
     this.peerProjectsCache.delete(wsKey);
-    this.localProjectsCache.delete(wsKey);
+    this.localTagsCache.delete(wsKey);
   }
 
-  getLocalProjectsCache(wsKey: string): { projectNames: string[]; tagNames: string[]; infoMtime: number; infoSize: number; infoNames: string[]; infoCheckedAt: number } | null {
-    return this.localProjectsCache.get(wsKey) ?? null;
-  }
-
-  setLocalProjectsCache(wsKey: string, val: { projectNames: string[]; tagNames: string[]; infoMtime: number; infoSize: number; infoNames: string[]; infoCheckedAt: number }): void {
-    this.localProjectsCache.set(wsKey, val);
+  localTags(ws: string | null): string[] {
+    const home = this.homeWorkspace();
+    const key = ws ?? home ?? "";
+    let tags = this.localTagsCache.get(key);
+    if (!tags) {
+      tags = this.store.workspaceTagNames(ws, home, 40);
+      this.localTagsCache.set(key, tags);
+    }
+    return tags;
   }
 
   /// Notifies connected clients and invalidates peer projects cache after a `PROJECTS.jsonl` mutation.
@@ -4511,15 +4512,14 @@ export class Hub {
       homeWorkspace: () => this.homeWorkspace(),
       starterEmail: (key) => this.#askStarterEmail(key),
       gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
+      untoldTags: async (key) => workspaceTagsDelta(this, key, this.tagsTold),
       autoProject: (key) => this.store.sessionAutoProject(key),
-      untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
       folderInstructions: async (key) => {
         if (this.commaMemory(key) !== null) return "";
         const f = this.store.initialFolder(key, this.homeWorkspace() ?? "");
-        return f ? initialInstructions(f.name, f.prompt, f.refs) : (await sessionFolderInstructions(this, key)).text;
+        return f ? initialInstructions(f.name, f.prompt, f.refs) : "";
       },
-      untoldFolder: (key) => formatFolderContextDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;
         return me === null ? "" : (this.options.stationName?.(me) ?? "");

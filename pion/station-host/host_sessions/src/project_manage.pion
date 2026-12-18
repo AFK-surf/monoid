@@ -8,73 +8,8 @@ import "station_common"
 import "station_store"
 import "station_sys"
 
-// `project_manage` MCP tool (station/src/tools/projects.ts + station/src/sessions/projects.ts `projectManage`):
-// supports all 6 actions (`list`, `propose`, `set_info`, `rename`, `merge`, `reclassify`), enforcing workspace
-// boundaries, known-project checks (agents cannot create projects directly), and cross-station fan-out.
-
 let MAX_RECLASSIFY_BATCH : Int = 500
 let PROPOSAL_REMINDER : String = "A project proposal is NOT a blocking question — do not end your turn with need_human for it."
-
-struct ProjectManageJob {
-  data : String
-  session : String
-  workspace : Option[String]
-  // (the sessions actor's mailbox: what a reclassify changed is told there, never on this pool's thread)
-  box : host_runtime::Mailbox[Request]
-  plane : Option[host_mesh::PlaneInbox]
-  comma_bridge : host_connects::CommaBridge
-  group_bridge : host_connects::GroupBridge
-  rename_locks : KeyedLocks
-  propose_locks : KeyedLocks
-  id : String
-  args : String
-  done : host_http::Pending
-}
-
-fn ProjectManageJob::run(self : ProjectManageJob, w : World, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
-  // (what it tells kept for the sessions actor, handed there once done and every lock let go: never told here)
-  let later = EventsLater::new()
-  let out = run_project_manage(w,self,stop=stop,later=Some(later))
-  later.hand(self.box)
-  answer(self.id,out,self.done)
-}
-
-fn run_project_manage(w : World, job : ProjectManageJob, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), later~ : Option[EventsLater] = None) -> Result[String,String] {
-  if is_rig_station(w,job.data) {
-    return Err("this station cannot run project actions for this chat's workspace (unbound, left workspace, retiring, or rig-only)")
-  }
-  let cloud = disk_json(w,job.data + "/mesh/cloud.json").unwrap_or(base_codec::json_obj([]))
-  let home_ws = field(cloud,"workspace")
-  let self_id = field(cloud,"station")
-  let ws = job.workspace.unwrap_or(home_ws)
-  if ws == "" || ws == "*" {
-    return Err("this station is not bound to a workspace: project actions require an active workspace")
-  }
-  let home_dir = match presets_at(w,job.data,Some(ws)) { Ok(at) => at.home; Err(_) => "" }
-  let raw = match base_codec::json_parse(job.args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-  let action = field(raw,"action").trim()
-  let args = match prop(raw,"args") { Obj(_) => prop(raw,"args"); _ => base_codec::json_obj([]) }
-  let db = match sql_db::Db::attach(job.data + "/stillfail.db",wait_ms=2000) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
-  }
-  let now = clock_now_ms(w)
-  let out = match action {
-    "list" => pm_list(db,home_dir,home_ws,job.plane,ws,self_id)
-    "propose" => pm_propose_core(db,None,job.propose_locks,host_upkeep::config_lang(w,job.data),cloud,ws,job.session,args,now,fn(surf : String, conn : String, ch : String, tts : String, txt : String) -> ExternalSendOutcome {
-      send_external_proposal_live(w,job.data,home_ws,ws,job.session,job.comma_bridge,job.group_bridge,surf,conn,ch,tts,txt,stop=stop)
-    },fn(surf : String, conn : String, ch : String, tts : String, pid : String, since : Int64, cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
-      find_external_proposal_history_live(w,job.data,home_ws,ws,job.plane,cloud,job.group_bridge,surf,conn,ch,tts,pid,since,cur)
-    },later~)
-    "set_info" => pm_set_info(db,None,home_dir,home_ws,job.plane,ws,self_id,args,now,later~)
-    "rename" | "merge" => pm_rename_or_merge(db,None,job.rename_locks,home_dir,home_ws,job.plane,ws,self_id,action,args,now,later~)
-    "reclassify" => pm_reclassify(db,None,home_dir,home_ws,cloud,job.plane,ws,self_id,job.session,args,told=Some(fn(rows : Array[base_codec::Json]) -> Unit { rows_to_actor(Some(job.box),rows) }))
-    "create" => Err("creating a project directly is not allowed: use action \"propose\" to post a confirmation bar for a member")
-    _ => Err("unknown action " + js_stringify(base_codec::json_str(action)) + ": expected list, propose, set_info, rename, merge, or reclassify")
-  }
-  db.close()
-  out
-}
 
 fn pm_list(db : sql_db::Db, home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String) -> Result[String,String] {
   let proj_counts : Map[String,Int] = Map::new()

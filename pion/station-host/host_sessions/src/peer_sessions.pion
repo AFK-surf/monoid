@@ -315,15 +315,14 @@ fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args :
   let model = field(args,"model").trim()
   let creator = field(args,"created_by").trim()
   let archived = prop(args,"archived")
-  let project = prop(args,"project")
-  let filter = model != "" || (creator != "" && station_common::ascii_lower(creator) != "me") || archived is Bool(_) || project is Str(_)
+  let filter = model != "" || (creator != "" && station_common::ascii_lower(creator) != "me") || archived is Bool(_)
   let routed = base_codec::json_obj([
     ("ws",base_codec::json_str(ws)),
     ("home",base_codec::json_str(field(cloud,"workspace"))),
     ("query",base_codec::json_str(jscase::lower(query))),
     ("model",base_codec::json_str(model)),
     ("createdBy",base_codec::json_str(if station_common::ascii_lower(creator) == "me" { "" } else { creator })),
-    ("archived",archived),("project",project),("offset",base_codec::json_int(offset)),("limit",base_codec::json_int(limit)),
+    ("archived",archived),("offset",base_codec::json_int(offset)),("limit",base_codec::json_int(limit)),
   ])
   let found = match readops_chats::search_chat_list(db,routed) { Ok(v) => v; Err(e) => return Err(readops_core::read_error_message(e)) }
   let sessions : Map[String,base_codec::Json] = Map::new()
@@ -363,8 +362,6 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
   let addr = field(thread,"channel")+"/"+field(thread,"threadTs")
   let members = values(prop(row,"sessions"))
   let last = prop(row,"lastMessage")
-  let project = field(thread,"project")
-  let tags = string_items(prop(thread,"tags"))
   let mut title = optional(field(thread,"title")).unwrap_or(optional(field(thread,"autoTitle")).unwrap_or(field(row,"firstText")))
   let mut creator = field(thread,"createdBy")
   let agents : Array[String] = []
@@ -388,15 +385,10 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
     }
   }
   let title = peer_list_line(optional(title).unwrap_or("(untitled)"),80)
+  let tags = string_items(prop(thread,"tags"))
   if compact {
-    let meta = [optional(project).unwrap_or("unclassified")]
-    if tags.length() > 0 {
-      let labels : Array[String] = []
-      for tag in tags { labels.push("#"+tag) }
-      meta.push(labels.join(" "))
-    }
-    if prop(thread,"projectLocked") is Bool(true) { meta.push("locked") }
-    return "- "+addr+" \""+title+"\" ["+meta.join(" | ")+"]"
+    let suffix = if tags.length() == 0 { "" } else { " [#" + tags.join(" #") + "]" }
+    return "- "+addr+" \""+title+"\"" + suffix
   }
   let place = if field(thread,"surface")=="chat" { "still.fail chat" } else if field(thread,"surface").starts_with("plugin:") { "plugin connect thread" } else { "Slack thread" }
   let at = match prop(last,"createdAt") { Num(n,_) => js_json::format_iso_ms(n.to_int64()); _ => match prop(thread,"createdAt") { Num(n,_) => js_json::format_iso_ms(n.to_int64()); _ => "" } }
@@ -407,7 +399,6 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
   let details : Array[String] = []
   if models.length() > 0 { details.push("model: "+models.join(", ")) }
   if creator != "" { details.push("by: "+creator) }
-  if project != "" { details.push("project: "+project) }
   if tags.length() > 0 { details.push("tags: "+tags.join(", ")) }
   if details.length() > 0 { line = line+"\n  "+details.join("; ") }
   let link = peer_chat_link(cloud,ws,optional(owner).unwrap_or(first))

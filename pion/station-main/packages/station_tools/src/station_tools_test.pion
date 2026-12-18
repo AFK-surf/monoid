@@ -651,7 +651,6 @@ test "dispatch: domain routing, upfront validation, and local door peer helpers"
     device: fn(_s, t, _a) { calls.push("device:" + t); text_reply("ok") },
     screen: fn(_s, t, _a) { calls.push("screen:" + t); text_reply("ok") },
     browser: fn(_s, t, _a) { calls.push("browser:" + t); text_reply("ok") },
-    project: fn(_s, t, _a) { calls.push("project:" + t); text_reply("ok") },
     search: fn(_s, t, _a) { calls.push("search:" + t); text_reply("ok") },
     managed_mcp: fn(_s, t, _a) { calls.push("mcp:" + t); text_reply("ok") },
     system: fn(_s, t, _a) { calls.push("sys:" + t); text_reply("ok") },
@@ -681,10 +680,9 @@ test "dispatch: domain routing, upfront validation, and local door peer helpers"
   assert_true(!dispatch_tool(handlers, "s1", "device_list", base_codec::json_obj([])).is_error, "device_list ok")
   assert_true(!dispatch_tool(handlers, "s1", "screen", base_codec::json_obj([])).is_error, "screen ok")
   assert_true(!dispatch_tool(handlers, "s1", "browser", base_codec::json_obj([])).is_error, "browser ok")
-  assert_true(!dispatch_tool(handlers, "s1", "project_manage", base_codec::json_obj([("action", base_codec::json_str("list"))])).is_error, "project_manage ok")
   assert_true(!dispatch_tool(handlers, "s1", "search", base_codec::json_obj([("query", base_codec::json_str("hello"))])).is_error, "search ok")
   assert_true(!dispatch_tool(handlers, "s1", "mcp_servers", base_codec::json_obj([("action", base_codec::json_str("list"))])).is_error, "mcp_servers ok")
-  assert_eq_int(calls.length(), 10, "all 10 domain routes hit")
+  assert_eq_int(calls.length(), 9, "all 9 domain routes hit")
   // Local door origin checks
   assert_true(check_local_origin(Some("127.0.0.1:4750"), None, [4750]).is_none(), "loopback allowed")
   assert_true(check_local_origin(Some("127.0.0.1:4750"), Some("null"), [4750]).is_some(), "Origin refused")
@@ -1403,7 +1401,7 @@ test "a deferred tool reached through station_tool is marked for its door, and i
 }
 
 test "host isolation: an isolated session is declared none of host_chat_tools and cannot call them; others keep them" {
-  let names = ["chat_post", "chat_state", "chat_create", "session_send", "chat_configure", "project_manage", "chat_leave", "chat_archive", "skill_read"]
+  let names = ["chat_post", "chat_state", "chat_create", "session_send", "chat_configure", "chat_leave", "chat_archive", "skill_read"]
   let decls : Array[ToolDecl] = []
   for i in 0..<names.length() {
     decls.push(ToolDecl::{

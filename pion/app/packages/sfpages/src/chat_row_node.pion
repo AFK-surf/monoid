@@ -48,7 +48,7 @@ fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
 /// before it, in a row as high as that line and room round it (sf's list_row_compact_h): nothing under it, nothing at
 /// its end but 归档 pointed at. `in_folder`: whether it is under a folder's heading (a list grouped by folder): its words
 /// one step past the folder's name. A top pin reserves the mark column without that step.
-pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, row_width~ : () -> Double = fn() { 0.0 }, top_pin? : () -> Bool, order_from? : () -> (String) -> Unit) -> view::View {
+pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, row_width~ : () -> Double = fn() { 0.0 }, top_pin? : () -> Bool, order_from? : () -> (String) -> Unit) -> view::View {
   let arc = top_pin is Some(_)
   let compact = match compact { Some(c) => signals::untracked(c), None => false }
   let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
@@ -363,7 +363,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           // (under a folder's heading: out before its words, in the reserved mark column, taking none of the line)
           sf::style_node(m, fn() { if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
-          chat_mark_node(m, tone, echoed~, touch_row=finger, task_icon=true)
+          chat_mark_in(m, tone, echoed~, touch_row=finger, task_icon=true)
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
       }
       h.pick(renaming, fn(n, editing) {
@@ -495,9 +495,6 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             _ => item().decision_text
           }
         }
-        if show_project is Some(_) {
-          m.fits(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-        }
         // (its state or its last message: the one in the other's place at once, the row's line no way of its own)
         let text = fn() { state().unwrap_or("") }
         let state_lead = fn() { if moving() is Some(_) { "" } else { sfbase::row_lead(item()) } }
@@ -505,14 +502,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         m.switch_by(fn() {
           if state() is Some(_) { Some(state_line_kind(text, state_lead, prefix)) } else { Option::None }
         }, fn(s, kind) {
-          // (its project's name beside it only while it keeps 140 of the line (a basis of its own would cap that);
-          // gone, it comes to what is left, the line never under what stands in the row's corner)
-          if show_project is Some(_) {
-            s.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").fit_keeps(.By(fn() { Some(sf::node_sp(row, 140.0)) }), loc="src/sfpages/chat_row_node.pion@stillfail")
-            |> ignore
-          } else {
-            s.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          }
+          s.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           match kind {
             Some(which) => {
               state_at.v = Some(s)
@@ -521,25 +511,6 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             Option::None => sf::styled_words(s, fn() { item().last.unwrap_or("") }, fn() { t().chat_list.last }) |> ignore
           }
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
-        // Featherweight project micro-badge (ONLY added when workspace has projects enabled; 0 nodes/bindings when off).
-        match show_project {
-          Some(sp) =>
-          m.show(fn() {
-            sp() &&
-            !shows_time() &&
-            (match item().project {
-              Some(p) if p != "" => true
-              _ => false
-            })
-          }, along_row=true, fn(pb) {
-            pb.max_width(view::Live::By(fn() { Some(sf::node_sp(row, 84.0)) }), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(view::Live::Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").drops(view::Live::Is(1), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-            sf::words_node(pb, fn() { item().project.unwrap_or("") }, fn() { row_time }, loc="src/sfpages/chat_row_node.pion@stillfail")
-            .cuts(view::Live::Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
-            .allow_ellipsis(view::Live::Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/chat_row_node.pion@stillfail")
-          Option::None => ()
-        }
         // (its day and time while pointed at, held or its menu open; else, across the whole screen, who is in it)
         m.pick(fn() { if shows_time() { 1 } else if at == .Whole { 2 } else { 0 } }, fn(e, which) {
           match which {

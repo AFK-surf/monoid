@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "hostapi"
 import "motion"
+import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -496,8 +497,8 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             Option::None => "chats"
           }
         }
-        let projects_on = fn() {
-          collections::opt_map(workspace(), fn(w) { sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
+        let folders_on = fn() {
+          collections::opt_map(workspace(), fn(w) { w.id != "" && (settings::flag(sfbase::chats_topic(src, w.id).value, "folders") || sfbase::workspace_projects_on(src, w.id)) }).unwrap_or(false)
         }
         let archive_panel_on = fn() {
           shown() == "archive"
@@ -511,7 +512,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sidebar_glass_node(k, "sidebar/filter", fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -520,7 +521,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
             Option::None => sf::t("web-main.filter.chats.named", args=[("named", filter_named(shown()))])
           }
-        }, "filter", fn() { if projects_on() || archive_panel_on() { [] } else { filter_glass_rows(shown(), mine_only=collections::opt_map(workspace(), fn(w) { sfbase::workspace_chats_mine_only(w.id) }).unwrap_or(false)) } }, dot=narrowed)
+        }, "filter", fn() { if folders_on() || archive_panel_on() { [] } else { filter_glass_rows(shown(), mine_only=collections::opt_map(workspace(), fn(w) { sfbase::workspace_chats_mine_only(w.id) }).unwrap_or(false)) } }, dot=narrowed)
       }, loc="src/sfdesk/side_node.pion@stillfail")
       if signals::untracked(sf::comma_look_now) {
         line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
@@ -550,7 +551,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         let tip_text = fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -565,7 +566,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sf::action_box_node(k, fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -620,7 +621,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
     // (combined under one `band.show` so zero extra nodes exist when both are inactive).
     let todo_on = fn() { collections::opt_map(workspace(), fn(w) { todo_shown(src, w) }).unwrap_or(false) }
     let filter_bar_on = fn() {
-      collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) && sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false) &&
+      collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) }).unwrap_or(false) &&
       side_place() != "archive"
     }
     band.show(at_once=true, fn() { todo_on() || filter_bar_on() }, fn(extra) {

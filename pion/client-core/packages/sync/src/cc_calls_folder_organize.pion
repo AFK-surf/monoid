@@ -12,7 +12,8 @@ struct FolderBatch {
   stations : Array[String]
   items : Map[String,Array[b::Json]]
   undo : Array[b::Json]
-  mut failed : Int
+  originals : Map[String,Array[b::Json]]
+  failed_moves : Array[b::Json]
   mut skipped : Int
 }
 
@@ -22,13 +23,16 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
     return
   }
   if i >= run.stations.length() {
-    let answer = b::json_obj([("applied",b::json_int(run.undo.length())),("failed",b::json_int(run.failed)),("skipped",b::json_int(run.skipped)),("undo",b::json_arr(run.undo))])
+    let answer = b::json_obj([("applied",b::json_int(run.undo.length())),("failed",b::json_int(run.failed_moves.length())),("failedMoves",b::json_arr(run.failed_moves)),("skipped",b::json_int(run.skipped)),("undo",b::json_arr(run.undo))])
     self.reply_later(protocol::CoreEvent::Ok(run.id,answer,None))
     return
   }
   let st = run.stations[i]
   let items = run.items.get(st).unwrap_or([])
-  let failed = fn() { run.failed += items.length(); self.folder_batch_step(run,i+1) }
+  let failed = fn() {
+    for original in run.originals.get(st).unwrap_or([]) { run.failed_moves.push(original) }
+    self.folder_batch_step(run,i+1)
+  }
   let sent = self.station_send_k(st,"POST","/sessions/batch-pin",b::json_obj([("items",b::json_arr(items))]),"folder-batch",fn(got) {
     guard got is StationGot::Answered(200,result) && b::json_get(result,"previous") is Some(Arr(previous)) && previous.length() == items.length() else { failed(); return }
     for n in 0..<items.length() {
@@ -68,7 +72,7 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
   let undoing = name == "folders.organizeUndo"
   let moves = present::cj_arr(p,if undoing && j_has(p,"undo") { "undo" } else { "moves" })
   if moves.length() > ORGANIZE_CHATS_MOST { return Some(protocol::CoreEvent::Err(id,invalid_params("moves"))) }
-  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],failed:0,skipped:0}
+  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0}
   let added : Array[(String,b::Json)] = []
   if !undoing {
     for f in present::cj_arr(p,"newFolders") {
@@ -82,13 +86,13 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
   }
   for m in moves {
     let st = j_str(m,"station")
-    if choose_scope_of(st) != ws || !self.can_read_station(st) || !self.folders_enabled(st) { run.failed += 1; continue }
+    if choose_scope_of(st) != ws || !self.can_read_station(st) || !self.folders_enabled(st) { run.failed_moves.push(m); continue }
     let item = if undoing {
-      if !j_has(m,"expectFolder") || !j_has(m,"expectPinned") { run.failed += 1; continue }
+      if !j_has(m,"expectFolder") || !j_has(m,"expectPinned") { run.failed_moves.push(m); continue }
       present::cj_without(m,"station")
     } else {
       let fid = names.get(j_str(m,"project")).unwrap_or(j_str(m,"folder"))
-      if !live_folder(doc,fid) && names.get(j_str(m,"project")) != Some(fid) { run.failed += 1; continue }
+      if !live_folder(doc,fid) && names.get(j_str(m,"project")) != Some(fid) { run.failed_moves.push(m); continue }
       let key = match j_opt_int64(m,"thread") {
         Some(t) => match store::get_chat_by_thread(self.db,st,t.to_int()) {
           sql::SqlResult::Ok(Some(row)) => row.id
@@ -96,11 +100,12 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
         }
         None => j_str(m,"session")
       }
-      if key == "" { run.failed += 1; continue }
-      b::json_obj([("session",b::json_str(key)),("folder",b::json_str(fid)),("pinned",b::json_bool(true)),("expectPinned",b::json_bool(false))])
+      if key == "" { run.failed_moves.push(m); continue }
+      b::json_obj([("session",b::json_str(key)),("folder",b::json_str(fid)),("pinned",b::json_bool(true)),("expectPinned",b::json_bool(false)),("expectFolder",b::json_null())])
     }
-    if !run.items.contains(st) { run.items.set(st,[]); run.stations.push(st) }
+    if !run.items.contains(st) { run.items.set(st,[]); run.originals.set(st,[]); run.stations.push(st) }
     run.items.get(st).unwrap_or([]).push(item)
+    run.originals.get(st).unwrap_or([]).push(m)
   }
   if added.length() > 0 {
     if self.folder_take(ws,b::json_obj([("folders",b::json_obj(added))])).is_none() { return Some(protocol::CoreEvent::Err(id,invalid_params("newFolders"))) }

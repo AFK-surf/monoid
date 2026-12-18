@@ -19,13 +19,13 @@ fn is_folder_order_call(name : String) -> Bool {
 
 /// A folder's chats in no order of workspace `ws`, in its natural order (`folderNatural`: by creation time, then thread, newest first, none
 /// last; then id, last first; then station), as `station/id`: of its first `FOLDER_FILL_READ`.
-fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String) -> Array[String] {
+fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String, personal~ : Bool = false) -> Array[String] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
     match base_codec::json_get(st, "id") { Some(base_codec::Json::Str(id)) => stations.push(ws + "/" + id); _ => () }
   }
   if stations.length() == 0 { return [] }
-  let rows = match store::query_chat_folder_fill(self.db, folder, stations, views::FOLDER_FILL_READ) {
+  let rows = match store::query_chat_folder_fill(self.db, folder, stations, views::FOLDER_FILL_READ, personal~) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) => return []
   }

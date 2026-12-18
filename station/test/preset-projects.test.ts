@@ -88,14 +88,14 @@ test("GET and PUT /preset-projects validate, merge, persist, and notify only on 
       routes,
       makeReq("PUT", "/preset-projects", {
         presetProjects: {
-          "p-1": { project: "monoid", folder: "mine", rev: 1, at: 100 },
+          "p-1": { project: null, folder: "mine", rev: 1, at: 100 },
           "p-2": { project: "", rev: 1, at: 100 },
         },
       }),
     );
     assert.equal(p1.status, 200);
     const p1Map = JSON.parse(p1.body.toString("utf8")).presetProjects;
-    assert.deepEqual(p1Map["p-1"], { project: "monoid", folder: "mine", rev: 1, at: 100 });
+    assert.deepEqual(p1Map["p-1"], { project: null, folder: "mine", rev: 1, at: 100 });
     assert.deepEqual(p1Map["p-2"], { project: "", rev: 1, at: 100 });
     assert.deepEqual(told, [["ws-1", "u1"]]);
 
@@ -103,7 +103,7 @@ test("GET and PUT /preset-projects validate, merge, persist, and notify only on 
     const p2 = await dispatch(
       routes,
       makeReq("PUT", "/preset-projects", {
-        presetProjects: { "p-1": { project: "monoid", folder: "mine", rev: 1, at: 100 } },
+        presetProjects: { "p-1": { project: null, folder: "mine", rev: 1, at: 100 } },
       }),
     );
     assert.equal(p2.status, 200);
@@ -155,7 +155,7 @@ test("newSession applies carried preset_projects preference when projects featur
       folders: { [id]: { id, name: "A", rev: 1, updatedAt: 100 } }, migratedFromProjects: { rev: 1, at: 100 },
     });
     const kept = JSON.parse(f.hub.store.presetProjects(ws, sub)!);
-    f.hub.store.putPresetProjects(ws, sub, JSON.stringify({ ...kept, [personal.id]: { project: "A", folder: id, rev: 1, at: 100 } }));
+    f.hub.store.putPresetProjects(ws, sub, JSON.stringify({ ...kept, [personal.id]: { project: null, folder: id, rev: 1, at: 100 } }));
     const [personalKey, personalThread] = await newSession(f.hub, {
       runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", createdBySub: sub, ws, preset: personal.id,
     });
@@ -399,7 +399,7 @@ test("R4 Node Station regressions: shared preset callerSub (Bob), offline peer 5
     const openedRec = f.hub.store.openedWith("", bobParentKey, "bob-child", "");
     assert.ok(openedRec, "opened record must exist for bob-child");
     const childThread = f.hub.store.homeChat(openedRec.child);
-    assert.equal(childThread?.project, "BobProject", "shared preset must use caller Bob's preset_projects, never Alice's");
+    assert.equal(childThread?.project, undefined, "agent children never inherit private preset bindings");
 
     // 2. Item 8a & 8b: Offline peer blocks rename with 503 (local untouched); partial peer failure returns 200+noCache and retry continues; other->to still 409
     const [, tSrc] = await newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws, project: "srcProj" });
@@ -590,7 +590,7 @@ test("R5 Node Station regressions: offline peer classify 404 vs rename 503, #tx 
     assert.equal(f.hub.store.sessionCreatorSub(kAliceLeg), null);
     await chatCreate(f.hub, kAliceLeg, { key: "alice-leg-child", for: "person", preset: alicePreset.id, text: "hi" });
     const aliceChild = f.hub.store.openedWith("", kAliceLeg, "alice-leg-child", "")!;
-    assert.equal(f.hub.store.homeChat(aliceChild.child)?.project, "Mine", "legacy Alice session must recover own preset.owner preference");
+    assert.equal(f.hub.store.homeChat(aliceChild.child)?.project, undefined, "even an owned preset cannot classify an agent child");
 
     // 4b. Bob's pre-upgrade session (created_by_sub = NULL) using Alice's shared preset:
     //     - Before Bob has any session with created_by_sub: unresolvable -> stays undefined (NEVER leaks Alice's "Mine"!)
@@ -604,7 +604,7 @@ test("R5 Node Station regressions: offline peer classify 404 vs rename 503, #tx 
     await newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "bob-leg@example.com", createdBySub: "u-bob-leg", ws });
     await chatCreate(f.hub, kBobLeg1, { key: "bob-leg-res", for: "person", preset: alicePreset.id, text: "hi" });
     const bobChildRes = f.hub.store.openedWith("", kBobLeg1, "bob-leg-res", "")!;
-    assert.equal(f.hub.store.homeChat(bobChildRes.child)?.project, "BobOwn", "legacy Bob with unique email->sub must get BobOwn");
+    assert.equal(f.hub.store.homeChat(bobChildRes.child)?.project, undefined, "agent creation never resolves private preset bindings");
 
     assert.equal(typeof renameOrMergeProject, "function");
   } finally {

@@ -1827,8 +1827,8 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
 
 ///|
 /// On 小屏 a child mark lines up with the project name. The child title starts one column later.
-test "home grouped by project: group headers line up with their chat rows" {
-  let src = fixture_app("projects-grouped")
+test "home grouped by folder: group headers line up with their chat rows" {
+  let src = fixture_app("projects-arc")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1867:11-1867:100@stillfail")
   t.run_for(ui::move_most_ms)
   let words = t.words()
@@ -1837,9 +1837,9 @@ test "home grouped by project: group headers line up with their chat rows" {
   let title = at("和 Ana 一起看新版的引导页")
   if !(head.1 == sf::phone_row_in.px() + 18.0 + 4.0) { panic("its name past its mark: \{head.1}") }
   if !(title.1 == head.1 + 20.0) { panic("expected a 20pt indent: \{head.1} vs \{title.1}") }
-  // (the unclassified's chats at the list's start, under no folder)
+  // A top-level pin lines up with the folder name.
   let loose = at("盯着 CI，绿了告诉我")
-  if !(loose.1 == sf::phone_row_in.px()) { panic("the unclassified's at the start: \{loose.1}") }
+  if !(loose.1 == head.1) { panic("top-level pin: \{loose.1}") }
   // (open: no count at its end, its chats there to see)
   if collections::arr_iter(words).any(fn(w) { w.0 == "2" && ((w.2 + w.4 / 2.0) - (head.2 + head.4 / 2.0)).abs() <= 3.0 }) { panic("no count while it is open") }
   if !(t.audit() == []) { panic("assert_eq failed at home_wbtest.mbt:1878") }
@@ -2328,12 +2328,12 @@ test "sidebar hover: right-click pin and unpin move the row immediately while po
 }
 
 ///|
-test "sidebar hover: a project set from a row's menu moves the row to its group while the pointer stays over the sidebar" {
+test "sidebar hover: a folder set from a row's menu moves the row to its group while the pointer stays over the sidebar" {
   new_run()
   sffixture::fx_projects_reset()
   sffixture::fx_projects_on.v = true
-  sffixture::fx_set_list_group("ws1", "project")
-  let base = sffixture::fixture("projects-grouped")
+  sffixture::fx_folders_mode("projects-arc")
+  let base = sffixture::fixture("projects-arc")
   // the list as it was last read, and the project asked held till the pointer is back on the sidebar (a station
   // answers later than the press)
   let seen : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
@@ -2348,7 +2348,7 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
       got
     },
     call: fn(name, params, cb) {
-      if name == "chat.classify" {
+      if name == "chat.pin" {
         asked.v = Some(fn() { (base.call)(name, params, cb) })
       } else {
         (base.call)(name, params, cb)
@@ -2366,7 +2366,7 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
     let label = settings::text(Some(g), "label")
     labels.push(label)
     let items = settings::items(Some(g), "items")
-    if settings::text(Some(g), "kind") != "project" || utf16::len(label) > 16 {
+    if settings::text(Some(g), "kind") != "folder" || utf16::len(label) > 16 {
       continue
     }
     if title == "" && !items.is_empty() {
@@ -2374,7 +2374,7 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
       from = label
       let row = Some(items[0])
       let params = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(row, "station"))), ("session", codec::Json::String(settings::text(row, "session")))])
-      if settings::text(base.topic("chatRow", params).get().value, "project") != from { panic("the picker and the list disagree about the initial project") }
+      if settings::text(base.topic("chatRow", params).get().value, "pinFolder") != from { panic("the picker and the list disagree about the initial project") }
     } else if to == "" && label != from {
       to = label
     }
@@ -2403,8 +2403,8 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
   if t.find("分类") is None { panic("no 分类 in \{title}'s menu: " + words()) }
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
-  if t.find("移至项目…") is None { panic("no 移至项目… under 分类: " + words()) }
-  t.tap_text("移至项目…")
+  if t.find("移至文件夹…") is None { panic("no 移至文件夹… under 分类: " + words()) }
+  t.tap_text("移至文件夹…")
   t.run_for(ui::move_most_ms)
   let (px, py) = match t.find_last(to) {
     Some(p) => p

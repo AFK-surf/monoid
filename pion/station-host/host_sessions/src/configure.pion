@@ -134,11 +134,9 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
   let station = text_column(row,"parent_station")
   fields.push(("leader",if led { base_codec::json_str(if station == "" { parent } else { station + "/" + parent }) } else { base_codec::json_null() }))
   fields.push(("archived",base_codec::json_bool(!matches_null(sql_db::row_val(row,"archived_at")))))
-  // (its chat's project and tags, as describeRow says them: the thread it is at home in, else its latest)
+  // (its chat's tags, as describeRow says them: the thread it is at home in, else its latest)
   let key_str = match key { Str(s) => s; _ => "" }
   let thread_opt = match station_store::session_thread_of(db, key_str) { Ok((t, _)) => Some(t); Err(_) => None }
-  let project = match thread_opt { Some(t) => match t.project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }; None => base_codec::json_null() }
-  let locked = match thread_opt { Some(t) => t.project_locked; None => false }
   let tags = match thread_opt {
     Some(t) => {
       let arr : Array[base_codec::Json] = []
@@ -147,8 +145,6 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
     }
     None => base_codec::json_arr([])
   }
-  fields.push(("project",match project { Str(_) => project; _ => base_codec::json_null() }))
-  fields.push(("project_locked",base_codec::json_bool(locked)))
   fields.push(("tags",tags))
   Ok(base_codec::json_obj(fields))
 }
@@ -572,7 +568,7 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   if is_external_plugin_session(db,caller) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let cloud = remoting.cloud_state()
   if has_classification(args) && has_chat_settings(args) {
-    return Err(reject("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately"))
+    return Err(reject("tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately"))
   }
   if has_classification(args) { return classified_here(w,db,owner,cloud,workspace,caller,args) }
   let now = clock_now_ms(w)

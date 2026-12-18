@@ -49,8 +49,13 @@ pub fn sql_chat_folder_fill() -> String {
 }
 
 /// `sql_chat_folder_fill`'s rows: each one's station, id, creation time and thread (none: None).
-pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int) -> sql::SqlResult[Array[(String, String, Int64, Option[Int])]] {
-  match db.all(sql_chat_folder_fill(), params=[base_codec::json_str(project), base_codec::json_str(in_order(stations)), base_codec::json_int(limit)]) {
+pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int, personal~ : Bool = false) -> sql::SqlResult[Array[(String, String, Int64, Option[Int])]] {
+  let query = if personal {
+    let (folder, created) = personal_folder_columns(db)
+    "SELECT station, archived, id, " + created + ", thread FROM chat WHERE " + folder + " = ?1 AND archived = 0 AND coalesce(led, 0) = 0" +
+    " AND instr(?2, char(1) || station || char(1)) > 0 ORDER BY coalesce(" + created + ", 0) DESC, coalesce(thread, -1) DESC, id DESC, station ASC LIMIT ?3"
+  } else { sql_chat_folder_fill() }
+  match db.all(query, params=[base_codec::json_str(project), base_codec::json_str(in_order(stations)), base_codec::json_int(limit)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[(String, String, Int64, Option[Int])] = []
@@ -60,5 +65,14 @@ pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[
       }
       sql::SqlResult::Ok(out)
     }
+  }
+}
+
+// Before the deferred upgrade has filled the two columns, read their source.
+pub fn personal_folder_columns(db : sql::Sql) -> (String, String) {
+  if db.indexes_later.contains("chat_pin_folder") {
+    (chat_column_of("pin_folder", "json"), chat_column_of("created_at", "json"))
+  } else {
+    ("pin_folder", "created_at")
   }
 }

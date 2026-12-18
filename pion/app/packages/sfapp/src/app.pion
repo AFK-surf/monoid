@@ -1309,18 +1309,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
         let filter = sfbase::filter_of(src, w.id)
-        let raw_group = sfbase::list_group_by(src, w.id)
-        if raw_group == "" {
-          Some((w.id, filter, ""))
-        } else {
-          let cap = sfbase::projects_cap(src, w.id)
-          if cap is .Unknown {
-            None
-          } else {
-            let group_by = if cap == .On { raw_group } else { "" }
-            Some((w.id, filter, group_by))
-          }
-        }
+        Some((w.id, filter, if sfbase::arc_sidebar_on(src) { "arc" } else { "" }))
       }
       Option::None => None
     }

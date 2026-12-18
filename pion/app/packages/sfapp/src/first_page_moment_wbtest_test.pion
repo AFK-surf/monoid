@@ -572,19 +572,19 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   // 1) Parsing & allowlist validation
   fresh_app()
   sfbase::cached_list_query.v = "ws1|mine|"
-  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: sfbase::ProjectFilter::All, tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") }
+  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") }
   if !(sfbase::cached_list_query_for("ws2") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:611: expected true") }
-  sfbase::cached_list_query.v = "ws1|all|project"
-  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: sfbase::ProjectFilter::All, tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") }
+  sfbase::cached_list_query.v = "ws1|all|arc"
+  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "all", group_by: "arc", tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") }
   sfbase::cached_list_query.v = "ws1|all|"
   if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:615: expected true") }
-  sfbase::cached_list_query.v = "ws1|invalid|project"
+  sfbase::cached_list_query.v = "ws1|invalid|arc"
   if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:617: expected true") }
 
   // 2) Frame-0 parallel pre-subscription matches `chats_params_query(ws, active_list_query)` and prefs=None never overwrites cache
   new_run()
   sfbase::cached_workspace.v = "ws1"
-  sfbase::cached_list_query.v = "ws1|mine|project"
+  sfbase::cached_list_query.v = "ws1|mine|arc"
   let saved_lq : Array[String] = []
   sfbase::on_list_query_pref.v = Some(fn(q) { saved_lq.push(q) })
   let prefs_ready = signals::signal(false)
@@ -597,12 +597,12 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
     }
     base.topic(name, params).get().snapshot()
   } }
-  let expected_params = codec::Json::Object(sfbase::chats_params_query("ws1", sfbase::ListQuery::{ filter: "mine", group_by: "project", project: sfbase::ProjectFilter::All, tag: Option::None, unread: false })).stringify()
+  let expected_params = codec::Json::Object(sfbase::chats_params_query("ws1", sfbase::ListQuery::{ filter: "mine", group_by: "arc", tag: None, unread: false })).stringify()
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:641:11-641:100@stillfail")
   if !(reads.contains("chats:" + expected_params)) { panic("assertion failed at first_page_moment_wbtest.mbt:642: frame-0 pre-sub params must match chats_params_query exactly: want \{expected_params}, got \{repr_array(collections::arr_map(reads, fn(x) { utf16::debug_quote(x) }))}") }
   if collections::arr_iter(reads).any(fn(s) { s.starts_with("longJobs:") }) { panic("assertion failed at first_page_moment_wbtest.mbt:646: D2: frame-0 pre-sub must not subscribe longJobs") }
   if !(saved_lq == []) { panic("assert_eq failed at first_page_moment_wbtest.mbt:650: prefs=None must never overwrite persisted list query") }
-  if !(sfbase::cached_list_query.v == "ws1|mine|project") { panic("assert_eq failed at first_page_moment_wbtest.mbt:651: cached_list_query stays intact while prefs=None") }
+  if !(sfbase::cached_list_query.v == "ws1|mine|arc") { panic("assert_eq failed at first_page_moment_wbtest.mbt:651: cached_list_query stays intact while prefs=None") }
   // Once prefs answers with default "all" + "", host is told "" to clear
   prefs_ready.set(true)
   t.frame()
@@ -625,7 +625,6 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   } }
   let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:675:12-675:103@stillfail")
   t2.frame()
-  if !(sfbase::projects_cap(src2, "ws1") == .Off) { panic("assertion failed at first_page_moment_wbtest.mbt:677: home fixture has projects_cap Off") }
   if !(sfbase::cached_list_query.v == "ws1|mine|") { panic("assert_eq failed at first_page_moment_wbtest.mbt:678: projects_cap != On must not persist group_by=project") }
   if !(saved_cap == ["ws1|mine|"]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679: host persisted mine without project grouping") }
   signed_out.set(true)

@@ -7444,7 +7444,7 @@ export class Store {
   }
 
   /// Sets a thread's `project`, `project_locked` and/or `tags` in one BEGIN IMMEDIATE transaction.
-  /// When `force` is false (agent call) and `project_locked = 1`, changing `project` or `tags` throws.
+  /// When `force` is false (agent call) and `project_locked = 1`, only changing `project` throws.
   setThreadClassification(
     threadId: number,
     change: { project?: string | null; tags?: readonly string[] | null; lock?: boolean; force?: boolean },
@@ -7472,9 +7472,6 @@ export class Store {
         }
         const nextTagsJson = nextTags.length > 0 ? JSON.stringify(nextTags) : null;
         const curTagsJson = curTags.length > 0 ? JSON.stringify(curTags) : null;
-        if (!change.force && curLocked && change.tags !== undefined && nextTagsJson !== curTagsJson) {
-          throw new Error("this chat's classification is locked by a member: agents cannot overwrite tags");
-        }
 
         const changed = nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTagsJson !== curTagsJson;
         if (changed) {
@@ -8022,6 +8019,29 @@ export class Store {
     return false;
   }
 
+  /// Match the Pion station's UTF-8 ordering without counting every thread under each tag.
+  workspaceTagNames(ws: string | null, home: string | null, cap: number): string[] {
+    return [...this.#activeTags(this.#wsValues(ws, home), cap)]
+      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).slice(0, cap);
+  }
+
+  #activeTags(wsVals: string[], cap: number): Set<string> {
+    const tagSet = new Set<string>();
+    for (const w of wsVals) {
+      let cursor = "";
+      for (let step = 0; step < cap; step++) {
+        const next = this.#one(
+          "SELECT tag FROM active_thread_tags WHERE ws = ? AND tag > ? ORDER BY tag LIMIT 1",
+          w, cursor,
+        );
+        if (next == null || typeof next.tag !== "string") break;
+        cursor = next.tag;
+        tagSet.add(cursor);
+      }
+    }
+    return tagSet;
+  }
+
   /// Bounded O(log N)-per-item aggregation of active project names and tags in workspace `ws` via derived tables
   /// `active_thread_index_project` and `active_thread_tags` (exact counts up to 10,000; capped with `countCapped: true` above).
   workspaceProjectNames(
@@ -8065,19 +8085,7 @@ export class Store {
       else if (raw > 0) projects.push({ name, count: raw });
     }
 
-    const tagSet = new Set<string>();
-    for (const w of wsVals) {
-      let cursor = "";
-      for (let step = 0; step < cap; step++) {
-        const next = this.#one(
-          "SELECT tag FROM active_thread_tags WHERE ws = ? AND tag > ? ORDER BY tag LIMIT 1",
-          w, cursor,
-        );
-        if (next == null || typeof next.tag !== "string") break;
-        cursor = next.tag;
-        tagSet.add(cursor);
-      }
-    }
+    const tagSet = this.#activeTags(wsVals, cap);
     const tags: { name: string; count: number; countCapped?: boolean }[] = [];
     for (const tag of tagSet) {
       const cntRow = this.#one(

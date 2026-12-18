@@ -922,23 +922,12 @@ fn deliver_pending_with(
       Err(_) => ()
     }
     let isolated = cmft_host_isolated(db, key)
-    let comma_managed = owner.data != "" && host_connects::comma_memory_by_session(owner.data + "/comma-tasks.json", key).is_some()
     let home_ws_res = home_workspace_from_disk(owner.data)
-    let (projects_prefix, proj_names, proj_tags) = if !comma_managed && !isolated {
-      match format_workspace_projects_delta(db, owner, key, row_ws, home_ws_res) {
-        Some((hdr, ns, ts)) => (hdr + "\n\n", ns, ts)
-        None => ("", [], [])
-      }
-    } else {
-      ("", [], [])
-    }
-    // (its folder's prompt where it changed, after the workspace's projects: projects_folder.pion)
-    let (folder_said, folder_now) = if !comma_managed && !isolated {
-      format_folder_context_delta(db, owner, key, row_ws, home_ws_res)
-    } else {
-      ("", [])
-    }
-    let folder_prefix = if folder_said == "" { "" } else { folder_said + "\n\n" }
+    let comma_managed = owner.data != "" && host_connects::comma_memory_by_session(owner.data + "/comma-tasks.json", key).is_some()
+    let (header, tags) = if !comma_managed && !isolated && session_auto_project(db, key) {
+      workspace_tags_delta(db, owner, key, row_ws, home_ws_res)
+    } else { ("", []) }
+    let tags_prefix = if header == "" { "" } else { header + "\n\n" }
     // (the station's notes are said as a turn begins, never into a turn under way: actor.ts `prepareTurn`)
     let (notes_text, next_told) = if running.is_some() { ("", None) } else {
       match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
@@ -959,15 +948,14 @@ fn deliver_pending_with(
     let after_moved = choices_prefix + body_text + widget_suffix
     let moved = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
-    let prompt = user_line(notes_prefix + projects_prefix + folder_prefix + moved_prefix + after_moved)
+    let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
         if r.steer(prompt, now_ms) {
-          mark_workspace_projects_told(owner, key, proj_names, proj_tags)
-          mark_folder_told(owner, key, folder_now)
           r.pending = Some(pending)
+          mark_tags_told(owner, key, tags)
           r.mark_unread_deliveries(batch.deliveries)
         }
       }
@@ -977,9 +965,8 @@ fn deliver_pending_with(
         if on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)? {
           // (this turn holds its messages: a start held for a model not reached is not made again besides)
           net_redeliver_drop(owner, key)
+          mark_tags_told(owner, key, tags)
           commit_turn_notes(db, key, next_told)
-          mark_workspace_projects_told(owner, key, proj_names, proj_tags)
-          mark_folder_told(owner, key, folder_now)
         }
       }
     }

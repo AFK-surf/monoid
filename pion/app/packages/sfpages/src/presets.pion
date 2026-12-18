@@ -1205,8 +1205,8 @@ struct PresetEditing {
   clone_busy : signals::Signal[Bool]
   then : signals::Signal[String]
   mut depth : Int
-  project : signals::Signal[Option[String]]
-  initial_project : signals::Ref[Option[String]]
+  folder : signals::Signal[Option[String]]
+  initial_folder : signals::Ref[Option[String]]
   created_id : signals::Signal[String]
 }
 
@@ -1247,8 +1247,8 @@ fn preset_dialog(src : sfbase::Source, w : sfbase::Workspace, address : String, 
     clone_busy: signals::signal(false, same=fn(a, b) { a == b }),
     then: signals::signal(then, same=fn(a, b) { a == b }),
     depth: 1,
-    project: signals::signal(Option::None, same=fn(a, b) { a == b }),
-    initial_project: signals::ref_new(Option::None),
+    folder: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    initial_folder: signals::ref_new(Option::None),
     created_id: signals::signal("", same=fn(a, b) { a == b }),
   }
   let title = if id == "" { sf::t("web-main.preset.new") } else { sf::t("web-main.preset.edit") }
@@ -1319,12 +1319,12 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
     e.station.set(settings::text(Some(p), "station"))
     e.stations.set(collections::arr_filter_map(settings::items(Some(p), "stations"), fn(s) { if s is codec::Json::String(str) && str != "" { Some(str) } else { Option::None } }))
     e.initial_model.set(settings::field(Some(p), "model"))
-    let init_proj : Option[String] = match settings::field(Some(p), "project") {
+    let init_proj : Option[String] = match settings::field(Some(p), "folder") {
       Some(codec::Json::String(pr)) => Some(pr)
       _ => Option::None
     }
-    e.initial_project.v = init_proj
-    e.project.set(init_proj)
+    e.initial_folder.v = init_proj
+    e.folder.set(init_proj)
   })
   // its name: the first folder's until one is typed
   v.reacts(fn() {
@@ -1368,7 +1368,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
     sf::style_node(col, fn() { preset_form() }, loc="src/sfpages/presets.pion@stillfail")
     let step1_locked = fn() { id == "" && e.created_id.get() != "" }
     sf::field_node(col, fn() { sf::t("web-main.preset.name") }, fn(b) {
-      let f = sf::input_node(b, e.name, placeholder=sf::t("web-main.preset.namePlaceholder"), disabled=step1_locked)
+      let f = sf::input_node(b, e.name, placeholder=signals::untracked(fn() { sf::t("web-main.preset.namePlaceholder") }), disabled=step1_locked)
       if id == "" {
         sf::panel_search_at_hand_node(f)
       }
@@ -1378,9 +1378,8 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
       preset_capsules_node(cb, src, address, stations, e)
     }, loc="src/sfpages/presets.pion@stillfail")
     |> ignore
-    // Linear 极简单行默认项目选择器（仅 projects_on 时显示；1:1 沿用上方 preset_capsule_pill 原生胶囊样式）
-    col.show(fn() { sfbase::workspace_projects_on(src, scope_) }, fn(pbox) {
-      let writable = fn() { sfbase::workspace_projects_writable(src, scope_) }
+    col.show(fn() { scope_ != "" }, fn(pbox) {
+      let writable = fn() { !src.read_only }
       sf::field_node(pbox, fn() { sf::t("web-main.projects.preset_default_project") }, hint=fn() {
         if !writable() {
           sf::t("web-main.projects.read_only_hint")
@@ -1388,15 +1387,16 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
           ""
         }
       }, fn(slot) {
+        let selected_name = fn(p : String) { settings::text(sfbase::folder_record(src, scope_, p), "name") }
         let has_proj = fn() {
-          match e.project.get() {
-            Some(p) if p != "" => true
+          match e.folder.get() {
+            Some(p) if p != "" => selected_name(p) != ""
             _ => false
           }
         }
         let label = fn() {
-          match e.project.get() {
-            Some(p) if p != "" => p
+          match e.folder.get() {
+            Some(p) if p != "" && selected_name(p) != "" => selected_name(p)
             _ => sf::t("web-main.projects.preset_auto")
           }
         }
@@ -1411,13 +1411,13 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
               return
             }
             sf::panel_nodes(sf::t("web-main.projects.preset_default_project"), from=.Node(btn), tall=preset_steps_tall, fn(pv, pclose) {
-              let chain = sfbase::ProjectListChain::new(scope_)
+              let chain = sfbase::FolderListChain::new(scope_)
               chain.bind(pv, src)
               let snap = fn() { chain.read(src) }
               let keys = fn() {
                 let out = ["auto", "sep"]
                 for r in snap().items {
-                  out.push("p/" + r.name)
+                  out.push("p/" + r.id)
                 }
                 if snap().has_more {
                   out.push("more")
@@ -1426,9 +1426,9 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
               }
               sf::panel_list_node(pv, keys, est=44.0, fills=true, fn(r, k) {
                 if k == "auto" {
-                  let chosen = fn() { e.project.get() is Option::None || e.project.get() == Some("") }
+                  let chosen = fn() { !has_proj() }
                   sf::action_box_node(r, fn() { sf::t("web-main.projects.preset_auto") }, fn(_) {
-                    e.project.set(Option::None)
+                    e.folder.set(Option::None)
                     pclose()
                   }, fn(row) {
                     row.row(.Is(true), loc="src/sfpages/presets.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/presets.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -1450,13 +1450,13 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
                   |> ignore
                 } else if k.starts_with("p/") {
                   let pname = utf16::exact_view(k, start=2)
-                  let chosen = fn() { e.project.get() == Some(pname) }
-                  sf::action_box_node(r, fn() { pname }, fn(_) {
-                    e.project.set(Some(pname))
+                  let chosen = fn() { e.folder.get() == Some(pname) }
+                  sf::action_box_node(r, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(f) { f.id == pname }), "", fn(f) { f.name }) }, fn(_) {
+                    e.folder.set(Some(pname))
                     pclose()
                   }, fn(row) {
                     row.row(.Is(true), loc="src/sfpages/presets.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/presets.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/presets.pion@stillfail") |> ignore
-                    sf::words_node(row, fn() { pname }, fn() { proj_row_name }, loc="src/sfpages/presets.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").cuts(.Is(true), loc="src/sfpages/presets.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/presets.pion@stillfail") |> ignore
+                    sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(f) { f.id == pname }), "", fn(f) { f.name }) }, fn() { proj_row_name }, loc="src/sfpages/presets.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").cuts(.Is(true), loc="src/sfpages/presets.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/presets.pion@stillfail") |> ignore
                     row.show(chosen, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/presets.pion@stillfail") |> ignore }, loc="src/sfpages/presets.pion@stillfail")
                   }, loc="src/sfpages/presets.pion@stillfail")
                   |> ignore
@@ -1466,7 +1466,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
             })
           }, fn() { sf::t("web-main.projects.preset_clear_project") }, fn() {
             if signals::untracked(writable) && !e.saving.untracked() {
-              e.project.set(Option::None)
+              e.folder.set(Option::None)
             }
           })
         }, loc="src/sfpages/presets.pion@stillfail")
@@ -1478,7 +1478,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
     sf::field_node(col, fn() { sf::t("web-main.preset.instructionsTitle") }, hint=fn() { sf::t("web-main.preset.instructionsHint") }, error=fn() {
       e.error.get()
     }, fn(b) {
-      sf::textarea_node(b, e.instructions, rows=4, most=10, placeholder=sf::t("web-main.preset.instructionsPlaceholder"), disabled=step1_locked) |> ignore
+      sf::textarea_node(b, e.instructions, rows=4, most=10, placeholder=signals::untracked(fn() { sf::t("web-main.preset.instructionsPlaceholder") }), disabled=step1_locked) |> ignore
     }, loc="src/sfpages/presets.pion@stillfail")
     sf::field_node(col, fn() { sf::t("web-main.preset.dirs") }, hint=fn() {
       if e.dirs.get().length() == 0 && e.clones.get().length() == 0 {
@@ -1874,16 +1874,11 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
       params.set("model", codec::Json::Object(pm))
     }
     let save_project_step = fn(target_id : String) {
-      let proj = e.project.untracked()
-      let need_set = if id == "" { proj is Some(_) } else { proj != e.initial_project.v }
+      let proj = e.folder.untracked()
+      let need_set = if id == "" { proj is Some(_) } else { proj != e.initial_folder.v }
       if !need_set {
         e.saving.set(false)
         close()
-        return
-      }
-      if !signals::untracked(fn() { sfbase::workspace_projects_on(src, w.id) }) {
-        e.saving.set(false)
-        e.error.set(sf::t("web-main.projects.preset_project_unsaved", args=[("detail", sf::t("web-main.projects.read_only_hint"))]))
         return
       }
       sfbase::preset_set_project(src, w.id, target_id, proj, on_done=fn(res) {
@@ -2006,7 +2001,7 @@ fn open_station_dir_picker(src : sfbase::Source, ws : String, on_pick : (String,
     }
     v.box(fn(fb) {
       sf::style_node(fb, fn() { preset_search_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/presets.pion@stillfail")
-      sf::input_node(fb, q_field, placeholder=sf::t("web-main.preset.search"), small=true, lead=fn(l) { sf::icon_node(l, "search", preset_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore })
+      sf::input_node(fb, q_field, placeholder=signals::untracked(fn() { sf::t("web-main.preset.search") }), small=true, lead=fn(l) { sf::icon_node(l, "search", preset_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore })
       |> sf::panel_search_at_hand_node
     }, loc="src/sfpages/presets.pion@stillfail")
     |> ignore
@@ -2105,7 +2100,7 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
   }
   v.box(fn(fb) {
     sf::style_node(fb, fn() { preset_search_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/presets.pion@stillfail")
-    sf::input_node(fb, e.q, placeholder=sf::t("web-main.preset.search"), small=true, lead=fn(l) { sf::icon_node(l, "search", preset_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore })
+    sf::input_node(fb, e.q, placeholder=signals::untracked(fn() { sf::t("web-main.preset.search") }), small=true, lead=fn(l) { sf::icon_node(l, "search", preset_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore })
     // (a search over what the panel lists: the keys as it opens with keys and a mouse, never an input method raised
     // over the folders)
     |> sf::panel_search_at_hand_node
@@ -2225,7 +2220,7 @@ fn preset_clone_open(src : sfbase::Source, address : String, stations : Array[co
     v.box(fn(col) {
       sf::style_node(col, fn() { preset_form() }, loc="src/sfpages/presets.pion@stillfail")
       sf::field_node(col, fn() { sf::t("web-main.preset.cloneUrl") }, error=fn() { e.clone_error.get() }, fn(b) {
-        let f = sf::input_node(b, e.url, placeholder=sf::t("web-main.preset.clonePlaceholder"), submitted=fn(_) { go() })
+        let f = sf::input_node(b, e.url, placeholder=signals::untracked(fn() { sf::t("web-main.preset.clonePlaceholder") }), submitted=fn(_) { go() })
         sf::panel_opens_in_node(f)
       }, loc="src/sfpages/presets.pion@stillfail")
     }, loc="src/sfpages/presets.pion@stillfail")

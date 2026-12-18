@@ -71,13 +71,13 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
     if checks.length() != 1 || checks[0].y < r.1 || checks[0].y + checks[0].h > r.1 + r.3 { panic("expected one check beside " + name) }
   }
   root()
-  for label in ["范围, 全部会话", "项目, 全部", "标签, 全部", "显示模式, 简洁", "全部收起", "等我处理", "已归档"] {
+  if t.query(.Button, label="项目, 全部") is Some(_) { panic("project offered") }
+  for label in ["范围, 全部会话", "标签, 全部", "显示模式, 简洁", "全部收起", "等我处理", "已归档"] {
     let r = button(label)
     if r.2 < 44.0 || r.3 < 48.0 || r.1 + r.3 > 800.0 { panic(label) }
   }
   arc_filter_alignment(t, "范围", "全部会话")
   arc_filter_alignment(t, "显示模式", "简洁")
-  arc_filter_alignment(t, "项目", "全部")
   arc_filter_alignment(t, "标签", "全部")
   arc_filter_alignment(t, "等我处理", "")
   arc_filter_alignment(t, "已归档", "")
@@ -98,7 +98,7 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
   if !sfbase::list_compact(src) || first != button("范围, 我参与的") { panic("compact") }
   choose("全部收起")
   choose("全部展开")
-  for pair in [("项目", "Breeze"), ("标签", "#dev")] {
+  for pair in [("标签", "#dev")] {
     choose(pair.0 + ", 全部")
     if sf::panel_depth() != 2 || subs.length() != 1 { panic(pair.0) }
     let before = button(pair.1)
@@ -111,30 +111,14 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
     back()
     root()
   }
-  if sfbase::project_filter_of("ws1") != .Named("Breeze") || sfbase::tag_filter_of("ws1") != Some("dev") { panic("both filters") }
-  if t.query(.Button, label="全部收起") is Some(_) { panic("collapse remains accessible") }
-  arc_filter_alignment(t, "项目", "Breeze", clear=true)
+  if sfbase::tag_filter_of("ws1") != Some("dev") { panic("tag filter") }
+  if t.query(.Button, label="全部收起") is None { panic("tag filtering lost folder controls") }
   arc_filter_alignment(t, "标签", "#dev", clear=true)
-  let cross = button("清除项目筛选")
-  let y = cross.1 + cross.3 / 2.0
-  t.tap(cross.0 - 1.0, y)
-  t.run_for(ui::move_most_ms)
-  check_one("Breeze")
-  back()
-  t.tap(cross.0 + 1.0, y)
-  t.frame()
-  if sfbase::project_filter_of("ws1") != .All || sfbase::tag_filter_of("ws1") != Some("dev") || sf::panel_depth() != 1 { panic("clear hit the link") }
-  let r = button("项目, 全部")
-  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
-  t.run_for(ui::move_most_ms)
-  choose("未归类")
-  root()
-  if sfbase::project_filter_of("ws1") != .Unclassified { panic("unclassified") }
   let tag = button("清除标签筛选")
   t.tap(tag.0 + tag.2 - 1.0, tag.1 + tag.3 / 2.0)
   t.run_for(ui::move_most_ms)
   root()
-  if sfbase::tag_filter_of("ws1").is_some() || sfbase::project_filter_of("ws1") != .Unclassified { panic("tag clear") }
+  if sfbase::tag_filter_of("ws1").is_some() { panic("tag clear") }
   choose("标签, 全部")
   choose("#dev")
   let sw = t.get(.Switch, label="仅看未读").rect
@@ -207,7 +191,7 @@ test "Arc filter values keep the full accessible name on a dark narrow phone at 
   t.run_for(ui::move_most_ms)
   arc_filter_alignment(t, "显示模式", "简洁")
   arc_filter_alignment(t, "范围", "全部会话")
-  for pair in [("项目", long_name), ("标签", "#" + long_name)] {
+  for pair in [("标签", "#" + long_name)] {
     t.click(.Button, label=pair.0 + ", 全部")
     t.run_for(ui::move_most_ms)
     t.click(.Button, label=pair.1)

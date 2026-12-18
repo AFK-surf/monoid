@@ -24,13 +24,12 @@ import "view"
 
 ///|
 /// Whether the last slice of a multi-slice agent message carries trailing files,
-/// decision/approval asks, or a project proposal (otherwise its DOM matches a middle slice).
-fn agent_piece_needs_tail(m : sfbase::Message, projects_on : Bool) -> Bool {
+/// or decision/approval asks (otherwise its DOM matches a middle slice).
+fn agent_piece_needs_tail(m : sfbase::Message) -> Bool {
   !m.attachments.is_empty() ||
   m.card is Some(_) ||
   m.options is Some(_) ||
-  m.asked ||
-  (projects_on && m.proposal is Some(_))
+  m.asked
 }
 
 ///|
@@ -105,7 +104,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let piece = signals::untracked(piece_by)
   match piece {
     Some(pc) if pc.from > 0 || (pc.rows is Some((r, _)) && r > 0) => {
-      let tail = pc.last && signals::untracked(fn() { agent_piece_needs_tail(m(), (here.view)().projects) })
+      let tail = pc.last && signals::untracked(fn() { agent_piece_needs_tail(m()) })
       let row = message_row_frame_node(v, key, side, top, fn(r) {
         // Each slice offers the same menu across the full row.
         match share {
@@ -240,25 +239,13 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
       _ => true
     }
   }
-  let projects_on = here_projects_on(b, here)
-  let has_proposal = fn() {
-    m().proposal is Some(_) && projects_on()
-  }
   b.show(fn() {
     guard only_while() else { return false }
-    has_ask() || has_proposal()
+    has_ask()
   }, fn(d) {
-    if signals::untracked(projects_on) {
-      d.show(has_ask, at_once=true, fn(ad) {
-        ad.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
-        message_decision_node(ad, src, here, m, core=core)
-      }, loc="src/sfpages/message_agent_node.pion@stillfail")
-      agent_proposal_node(d, src, here, m)
-    } else {
-      // (the bell gone to it: it, whole, what the go-to brings before the eyes (View::sought), not the post's top)
-      d.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
-      message_decision_node(d, src, here, m, core=core)
-    }
+    // (the bell gone to it: it, whole, what the go-to brings before the eyes (View::sought), not the post's top)
+    d.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
+    message_decision_node(d, src, here, m, core=core)
   }, loc="src/sfpages/message_agent_node.pion@stillfail")
 }
 

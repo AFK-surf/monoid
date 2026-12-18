@@ -322,7 +322,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/projects_organize.pion",
             "pion/station-host/host_sessions/src/projects_organize_job.pion",
         ],
-        "reason": "PROJECTS.jsonl info/watermarks, /projects/* and classification/proposal routes (one and many chats), the folder plan, folders' prompts said to agents, rename/merge fan-out, and project_manage MCP tool implemented in host_sessions.",
+        "reason": "PROJECTS.jsonl info/watermarks, /projects/* and classification/proposal routes (one and many chats), personal folder organization and launch-only prompts implemented in host_sessions.",
     },
     "read": {
         "counterparts": [

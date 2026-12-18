@@ -1186,17 +1186,36 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
 
 /// `newChat.create` once its station stands (cc_choose_place.pion): asked of `station` with `ask` by `key` (the topic's
 /// `next`, else one made now), looked at again where it waited (`write_refused`).
-/// `project`: the folder it is opened in (choose-calls.ts): asked beside what was picked, kept from agents there, before a
-/// preset's default project; never in what is remembered of the picks (`choose_used`).
 fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None) -> protocol::CoreEvent {
-  let ask = if folder is Some(fid) { j_set_field(picked,"folder",base_codec::json_str(fid)) } else { match project {
-    Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
-    _ => match self.current_prefs_doc() {
-      sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
-      j_set_field(picked, "autoProject", base_codec::json_bool(false))
-      _ => picked
+  let ws = choose_scope_of(station)
+  let pid = j_str(shared_field(picked, "presetCopy"), "id")
+  let personal = self.folder_scopes.contains(ws) || folder.is_some()
+  let ask = if personal {
+    let base = j_set_field(picked, "autoProject", base_codec::json_bool(false))
+    let target = match folder {
+      Some(fid) => fid
+      None if pid != "" => match self.choose_preset_binding(ws, pid) {
+        Some(pref) => j_str(pref, "folder")
+        None => ""
+      }
+      _ => ""
     }
-  } }
+    if target != "" && live_folder(self.folder_doc(ws), target) {
+      j_set_field(base, "folder", base_codec::json_str(target))
+    } else if folder.is_some() && target != "" {
+      return protocol::CoreEvent::Err(id, invalid_params("folder"))
+    } else { base }
+  } else {
+    // Keep clients that have not yet subscribed to personal folders working during migration.
+    match project {
+      Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
+      _ => match self.current_prefs_doc() {
+        sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
+        j_set_field(picked, "autoProject", base_codec::json_bool(false))
+        _ => picked
+      }
+    }
+  }
   match self.write_refused(station) {
     Some(e) => return protocol::CoreEvent::Err(id, e)
     None => ()

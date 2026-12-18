@@ -72,7 +72,7 @@ struct BoardOwn {
   items_by : signals::KeyedList[String, sfbase::ChatItem]
   items : () -> Array[sfbase::ChatItem]
   drafts_by : () -> collections::OrderedMap[String, sfbase::BoardDraft]
-  /// The drafts a project's or a tag's filter keeps out of 待派发 (a draft has neither), said in its place.
+  /// The drafts a tag's filter keeps out of 待派发 (a draft has neither), said in its place.
   drafts_hidden : () -> Int
   stations_by : signals::KeyedList[String, sfbase::StationChoice]
   me : () -> String
@@ -134,7 +134,6 @@ fn board_words(key : String) -> String {
     "by-state" => sf::t("web-main.board.by_state")
     "by-station" => sf::t("web-main.board.by_station")
     "by-person" => sf::t("web-main.board.by_person")
-    "by-project" => sf::t("web-main.board.by_project")
     "display" => sf::t("web-main.board.display")
     "group-by" => sf::t("web-main.board.group_by")
     "show-empty" => sf::t("web-main.board.show_empty")
@@ -236,47 +235,6 @@ fn board_columns(own : BoardOwn, items : Array[sfbase::ChatItem], drafts : Array
       }
       cols
     }
-    "project" => {
-      let cols : Array[(String, String)] = []
-      let ws = (own.ws)()
-      let unclass = sf::t("web-main.projects.unclassified")
-      match sfbase::project_filter_of(ws) {
-        .Named(p) => cols.push(("project:" + p, p))
-        .Unclassified => cols.push(("project:", unclass))
-        sfbase::ProjectFilter::All => {
-          cols.push(("project:", unclass))
-          let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-          for i in items {
-            match i.project {
-              Some(p) if p != "" => present.set(p, true)
-              _ => ()
-            }
-          }
-          let emitted : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-          for p in sfbase::board_project_order(own.src, ws) {
-            if collections::ordered_map_contains_mapkey(present, p) && !collections::ordered_map_contains_mapkey(emitted, p) {
-              emitted.set(p, true)
-              cols.push(("project:" + p, p))
-            }
-          }
-          let extra : Array[String] = []
-          for i in items {
-            match i.project {
-              Some(p) if p != "" && !collections::ordered_map_contains_mapkey(emitted, p) && !extra.contains(p) => extra.push(p)
-              _ => ()
-            }
-          }
-          collections::arr_sort_by(extra, fn(a, b) {
-            let c = utf16::compare_utf16(utf16::to_lower(a), utf16::to_lower(b))
-            if c != 0 { c } else { utf16::compare_utf16(a, b) }
-          })
-          for p in extra {
-            cols.push(("project:" + p, p))
-          }
-        }
-      }
-      cols
-    }
     _ => collections::arr_map(sfbase::board_lanes, fn(l) { (l, sfbase::board_lane_words(l)) })
   }
 }
@@ -292,16 +250,6 @@ fn board_holds(col : String, i : sfbase::ChatItem, me : () -> String) -> Bool {
     i.station == utf16::exact_view(col, start=8)
   } else if col.starts_with("person:") {
     sfbase::board_people_of(i, me()).contains(utf16::exact_view(col, start=7))
-  } else if col == "project:" {
-    match i.project {
-      Some(p) => p == ""
-      Option::None => true
-    }
-  } else if col.starts_with("project:") {
-    match i.project {
-      Some(p) => p == utf16::exact_view(col, start=8)
-      Option::None => false
-    }
   } else {
     sfbase::board_lane_of(i) == col
   }
@@ -329,33 +277,29 @@ fn board_cards(col : String, items : Array[sfbase::ChatItem], drafts : Array[sfb
         out.push(.DraftKey(d.id))
       }
     }
-  } else if col == "project:" {
-    for d in drafts {
-      out.push(.DraftKey(d.id))
-    }
   }
   let chats = collections::arr_filter(items, fn(i) { board_holds(col, i, me) })
   for i in chats {
-    if i.pinned == Some(true) {
+    if sfbase::pinned_any(i) {
       out.push(.ChatKey(sfbase::row_name(i)))
     }
   }
   let fresh = fn(i : sfbase::ChatItem) { i.unread }
   if col == "done" {
     for i in chats {
-      if i.pinned != Some(true) && fresh(i) {
+      if !sfbase::pinned_any(i) && fresh(i) {
         out.push(.ChatKey(sfbase::row_name(i)))
       }
     }
     for i in chats {
-      if i.pinned != Some(true) && !fresh(i) {
+      if !sfbase::pinned_any(i) && !fresh(i) {
         out.push(.ChatKey(sfbase::row_name(i)))
       }
     }
     return out
   }
   for i in chats {
-    if i.pinned != Some(true) {
+    if !sfbase::pinned_any(i) {
       out.push(.ChatKey(sfbase::row_name(i)))
     }
   }
@@ -426,7 +370,7 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
   let items = fn() { items_now.get() }
   let drafts_filtered = fn() {
     let w = ws()
-    sfbase::workspace_projects_on(src, w) && (sfbase::project_filter_of(w) is .Named(_) || sfbase::tag_filter_of(w) is Some(_))
+    sfbase::workspace_projects_on(src, w) && sfbase::tag_filter_of(w) is Some(_)
   }
   let drafts_now = signals::computed(fn(_) {
     if drafts_filtered() {
@@ -971,7 +915,6 @@ fn board_display_key(bar : view::View, own : BoardOwn) -> Unit {
       match (own.group)() {
         "station" => board_words("by-station")
         "person" => board_words("by-person")
-        "project" => board_words("by-project")
         _ => board_words("display")
       }
     }, fn(btn) { board_display(own, btn) }, tone=if quiet { .Ghost } else { .Plain }, icon="sliders", loc="src/sfpages/board_node.pion@stillfail")
@@ -983,7 +926,6 @@ fn board_display_key(bar : view::View, own : BoardOwn) -> Unit {
 /// 显示's panel beside it (Linear's Display): how the board is grouped, whether its empty columns show. Each changes the
 /// board behind it at once, the panel left open.
 fn board_display(own : BoardOwn, btn : view::View) -> Unit {
-  let projects_on = fn() { sfbase::workspace_projects_on(own.src, (own.ws)()) }
   sf::panel_nodes(board_words("display"), fn(held, _close) {
     // Wrap in an inner column so we preserve panel_node's own `held_in()` 6pt side padding on `held`.
     let in_pop = sf::in_small_panel_node(held)
@@ -996,36 +938,30 @@ fn board_display(own : BoardOwn, btn : view::View) -> Unit {
         let panel_r = sf::look_corner(sf::r_menu)
         sf::corner_card_node(col, fn() { panel_r }, inset=fn() { sf::panel_pad + 7.0 })
       }
-      // how it is grouped: 3 options in a segmented bar; 4 options (with projects) in a 2×2 grid matching
-      // chats_view_panel's scope picker so the panel stays compact at 288pt
       col.box(fn(g) {
         g.row(.Is(false), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
         g.box(fn(t) {
           sf::words_node(t, fn() { board_words("group-by") }, fn() { display_head_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
-        g.pick(projects_on, at_once=true, fn(sg, has_proj) {
+        g.box(fn(sg) {
           sg.row(.Is(false), loc="src/sfpages/board_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          if has_proj {
-            board_group_grid_node(sg, own)
-          } else {
-            sf::seg_fill_node(sg, fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] }, fn() {
-              match (own.group)() {
-                "station" => 1
-                "person" => 2
-                _ => 0
-              }
-            }, fn(i) {
-              sfbase::board_pick.set(Option::None)
-              (own.to_start)()
-              sfbase::set_board_group(own.src, signals::untracked(own.ws), match i {
-                1 => "station"
-                2 => "person"
-                _ => "state"
-              })
-            }, said=board_words("group-by"), loc="src/sfpages/board_node.pion@stillfail")
-            |> ignore
-          }
+          sf::seg_fill_node(sg, fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] }, fn() {
+            match (own.group)() {
+              "station" => 1
+              "person" => 2
+              _ => 0
+            }
+          }, fn(i) {
+            sfbase::board_pick.set(Option::None)
+            (own.to_start)()
+            sfbase::set_board_group(own.src, signals::untracked(own.ws), match i {
+              1 => "station"
+              2 => "person"
+              _ => "state"
+            })
+          }, said=signals::untracked(fn() { board_words("group-by") }), loc="src/sfpages/board_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/board_node.pion@stillfail")
       }, loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
@@ -1043,21 +979,6 @@ fn board_display(own : BoardOwn, btn : view::View) -> Unit {
     }, loc="src/sfpages/board_node.pion@stillfail")
     |> ignore
   }, from=.Node(btn), w=board_display_w, heads_itself=true, side=.Bottom, along=.End)
-}
-
-///|
-/// 2×2 grouping choice grid when project grouping is available (shares `radio_chip_grid_node` with `chats_view_panel`).
-fn board_group_grid_node(parent : view::View, own : BoardOwn) -> Unit {
-  radio_chip_grid_node(parent, fn() { board_words("group-by") }, [[("state", fn() { board_words("by-state") }), ("station", fn() { board_words("by-station") })], [("person", fn() { board_words("by-person") }), ("project", fn() { board_words("by-project") })]], fn() {
-    match (own.group)() {
-      k if (match k { "station" | "person" | "project" => true, _ => false }) => k
-      _ => "state"
-    }
-  }, fn(key) {
-    sfbase::board_pick.set(Option::None)
-    (own.to_start)()
-    sfbase::set_board_group(own.src, signals::untracked(own.ws), key)
-  }, round=fn(chip) { chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/board_node.pion@stillfail") |> ignore })
 }
 
 ///|
@@ -2853,7 +2774,7 @@ fn card_head_of(i : Option[sfbase::ChatItem]) -> CardHead {
     title: sfbase::board_title_of(i),
     unread: i.unread,
     done: sfbase::board_lane_of(i) == "done",
-    pinned: i.pinned == Some(true),
+    pinned: sfbase::pinned_any(i),
     gone: if away == "" { 0 } else if i.updating { 2 } else { 1 },
     away: away,
     opener: i.opener is Some(_),

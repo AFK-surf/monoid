@@ -972,7 +972,7 @@ test "finder search scope clicks and workspace and station filters change the vi
   if sfpages::finder_kind() != "" { panic("All did not reset the category") }
 }
 
-test "finder search filters archived chats and messages of projects independently of the sidebar" {
+test "finder search filters archived chats and messages independently of the sidebar" {
   let t = screen_in("projects-grouped", ("wide", 1280.0, 800.0, 0, ""), "zh", loc="src/sfapp/finder_wbtest.pion@stillfail")
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
@@ -995,13 +995,9 @@ test "finder search filters archived chats and messages of projects independentl
   if t.find("签名证书续期") is Some(_) { panic("Archive toggle ineffective") }
   finder_clear_filter(t, "不含已归档")
   finder_funnel(t)
-  tap("项目")
-  tap("monoid")
+  if t.find("项目") is Some(_) || t.find("标签") is Some(_) { panic("legacy search filter") }
   finder_dismiss(t)
-  if t.find("签名证书续期") is None || t.find("安装包的签名对上了") is Some(_) { panic("Wrong project results") }
-  if sfbase::project_filter_of("ws1") != sfbase::ProjectFilter::All { panic("Sidebar changed") }
-  finder_clear_filter(t, "项目 monoid")
-  if t.find("安装包的签名对上了") is None { panic("Project clear failed") }
+  if t.find("签名证书续期") is None || t.find("安装包的签名对上了") is None { panic("clearing archive filter failed") }
   t.type_text("证书")
   if sfpages::finder_field().text() != "签名证书" { panic("Project panel took the field focus") }
 }
@@ -1193,7 +1189,7 @@ test "finder search empty state clears filters and returns focus to the field" {
   if sfpages::finder_field().text() != "xyzmissing123a" { panic("Empty state stole focus: " + sfpages::finder_field().text()) }
 }
 
-test "finder search filter anchor is stationary and project back restores the field" {
+test "finder search filter anchor is stationary and dismissal restores the field" {
   for look in ["comma", "default"] {
     for dark in [false, true] {
       let t = screen_in("projects-grouped", ("wide", 1280.0, 800.0, 0, ""), "zh", comma=look == "comma", dark=dark, loc="src/sfapp/finder_wbtest.pion@stillfail")
@@ -1221,10 +1217,7 @@ test "finder search filter anchor is stationary and project back restores the fi
       let station = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "Maple" && w.1 > 580.0 && w.1 < 730.0 }))
       t.tap(station.1 + station.3 / 2.0, station.2 + station.4 / 2.0)
       settle()
-      t.tap_text("项目")
-      settle()
-      finder_dismiss(t)
-      if t.find("项目") is None || t.find("不含已归档") is None { panic("Project back lost parent") }
+      if t.find("项目") is Some(_) || t.find("不含已归档") is None { panic("unexpected search filters") }
       finder_dismiss(t)
       t.type_text("签名")
       settle()

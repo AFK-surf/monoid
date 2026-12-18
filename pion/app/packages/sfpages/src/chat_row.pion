@@ -339,23 +339,17 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }
   }
   // Only the actions the station supports. A lone Archive stays a list row.
-  match item.pinned {
-    Some(p) =>
+  let p = sfbase::pinned_any(item)
+  if p || item.pinned.is_some() {
     items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
       ui::haptic(ui::Haptic::Confirm)
-      // (the Arc sidebar: pinned, it goes to the top at once, unpinned back to its folder, the list's lines making their
-      // way there: folder_flip's)
+      // Removing either kind of pin returns the chat to the timeline.
       if sfbase::arc_sidebar_on(src) {
         flip_arm_pin(item, !p)
       }
-      let acted = sfbase::acted_here_row("pin", r, fn(x) { (x.pinned == Some(true)) == !p }, absent=p)
-      sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])), ok=fn(_) {
-        sfbase::acted_here_done(acted, true)
-      }, failed=fn() {
-        sfbase::acted_here_done(acted, false)
-      })
+      let acted = sfbase::acted_here_row("pin", r, fn(x) { if p { !sfbase::pinned_any(x) } else { x.pinned == Some(true) } }, absent=p)
+      sfbase::chat_pin(src, item, !p, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
     }),))
-    Option::None => ()
   }
   match (item.thread, item.muted) {
     (Some(thread), Some(muted)) =>
@@ -389,7 +383,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }
   }
   match item.thread {
-    Some(th) if item.pinned != Some(true) =>
+    Some(th) if !p =>
     items.push(Some(sf::menu_item_of(sf::t(if item.kept { "web-main.chat.unkeep" } else { "web-main.chat.keep" }), icon="shield-check", fn() {
       sfbase::act(src, sf::t(if item.kept { "web-main.chat.unkeep.what" } else { "web-main.chat.keep.what" }), "", "chat.keep", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("kept", (if (!item.kept) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if item.kept { "web-main.chat.unkeep.done" } else { "web-main.chat.keep.done" }), at_once=true)
     }),))
@@ -435,21 +429,32 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   } else {
     group("web-main.chat.title", "edit", titles)
   }
-  // its project and tags, set from its row (the pickers its page's ⓘ has), where its workspace keeps them
-  if item.thread is Some(_) && !src.read_only && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station)) {
+  let can_file = !src.read_only && item.session != "" && signals::untracked(fn() {
+    let chats = sfbase::chats_topic(src, settings::workspace_of(item.station)).value
+    collections::arr_iter(settings::items(chats, "stations")).find_first(fn(s) {
+      settings::text(Some(s), "station") == item.station && settings::flag(Some(s), "folders")
+    }).is_some()
+  })
+  let can_tag = !src.read_only && item.thread is Some(_) && signals::untracked(fn() {
+    sfbase::workspace_projects_writable(src, settings::workspace_of(item.station))
+  })
+  if can_file || can_tag {
     let anchor = fn() -> sf::Anchor {
       match share_from() {
         .Node(v) => sf::Anchor::Node(v)
         .At(x, y, w, h) => sf::Anchor::At(x, y, w, h)
       }
     }
-    let organize : Array[Option[sf::MenuItem]] = [
-      Some(sf::menu_item_of(sf::t("web-main.folders.move_to"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_project_picker(body, close, src, item) }, fn() { open_row_project_picker(src, item, from=anchor()) })),
-      Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })),
-    ]
+    let organize : Array[Option[sf::MenuItem]] = []
+    if can_file {
+      organize.push(Some(sf::menu_item_of(sf::t("web-main.folders.move_to"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_pin_picker(body, close, src, item) }, fn() { open_row_pin_picker(src, item, from=anchor()) })))
+    }
+    if can_tag {
+      organize.push(Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })))
+    }
     // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: up, down, as it stands)
-    if !sf::pointer_rests() && signals::untracked(fn() {
-      if item.project.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
+    if can_file && !sf::pointer_rests() && signals::untracked(fn() {
+      if item.pin_folder.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
       else { folder_place_of(src, item).1.length() > 1 }
     }) {
       if sfbase::arc_sidebar_on(src) {

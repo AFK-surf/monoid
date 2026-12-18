@@ -4,7 +4,7 @@
 // None once asked (the answer goes on `done`), else what refuses it at once.
 fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Option[String], caller : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
   if is_external_plugin_session(self.db,caller) { return Some(text_result(PLUGIN_EXTERNAL_REFUSAL,true)) }
-  if has_classification(args) || has_chat_settings(args) { return Some(text_result("title cannot be combined with other changes; call chat_configure separately",true)) }
+  if has_chat_settings(args) { return Some(text_result("title cannot be combined with other changes; call chat_configure separately",true)) }
   let given = match prop(args,"title") { Str(t) => t; _ => return Some(text_result("title must be a string",true)) }
   let title = match led_title(given) { Ok(t) => t; Err(e) => return Some(text_result(e.message,true)) }
   let cloud = self.cloud_state()

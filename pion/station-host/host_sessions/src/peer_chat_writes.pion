@@ -3,7 +3,6 @@ import "host_mesh"
 import "sql_db"
 import "station_drivers"
 import "station_common"
-import "station_store"
 import "station_sys"
 
 // A login of workspace `ws` (the one `named`, if any) that runs `model` on `runtime`, judged as the pool reads it
@@ -161,13 +160,6 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let _ = db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,opener_title,created_at,led) VALUES('',?1,?2,?3,?4,?5,?6,?7,?8,?9)",[
       child_j,args[0],args[1],args[2],nullable_text(title),link,nullable_text(field(prop(ask,"from"),"title")),base_codec::json_int64(now),led,
     ])?
-    match prop(ask,"project") {
-      Str(project) => match station_store::normalize_project(project) {
-        Ok(value) => { let _ = db.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
-        Err(e) => return Err(reject(e))
-      }
-      _ => ()
-    }
     if !(copy is Null) {
       let row = db.first("SELECT workspace FROM sessions WHERE key=?1",[child_j])?.unwrap_or(Map::new())
       let root = text_column(row,"workspace")

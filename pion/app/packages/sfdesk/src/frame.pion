@@ -118,11 +118,8 @@ pub enum TapePane {
 pub struct ArchiveSide {
   pub mut q : signals::Signal[String]
   pub mut limit : signals::Signal[Int]
-  /// The project ("" the unclassified), the tag, and whether led sub-chats are included (the funnel's filter).
-  pub mut project : signals::Signal[Option[String]]
   pub mut tag : signals::Signal[Option[String]]
   pub mut include_subchats : signals::Signal[Bool]
-  /// The workspace `project`, `tag` and `limit` belong to: switching to another clears them; returning to the same keeps them.
   pub mut filter_ws : String
   pub mut last : Option[codec::Json]
   pub mut last_ws : String
@@ -144,7 +141,6 @@ fn wide_reset() -> Unit {
   wide.settings_origin = None
   archive_side.q.set("")
   archive_side.limit.set(archive_side_page)
-  archive_side.project.set(Option::None)
   archive_side.tag.set(Option::None)
   archive_side.include_subchats.set(false)
   archive_side.filter_ws = ""

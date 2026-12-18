@@ -51,6 +51,7 @@ fn resolve_initial_project(
         use_folder(fid)
         return Ok(None)
       }
+      if item.1.folder.is_some() { return Ok(None) }
       return Ok(item.1.project)
     }
   }

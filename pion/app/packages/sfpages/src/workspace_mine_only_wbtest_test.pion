@@ -28,16 +28,16 @@ fn mo_set(on : Bool) -> Unit {
 }
 
 ///|
-fn mo_source(projects : Bool) -> sfbase::Source {
+fn mo_source(folders : Bool) -> sfbase::Source {
   let base = sffixture::fixture("home")
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "chats" {
-      let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", if projects { codec::Json::True } else { codec::Json::False }), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))]))
+      let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("folders", if folders { codec::Json::True } else { codec::Json::False }), ("days", codec::Json::Array([]))]))
       sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
     } else if name == "prefs" {
       sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
-    } else if name == "projects" || name == "tags" {
-      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([])), ("total", codec::Json::Number(0.0, Option::None))]))), error: Option::None, version: 1 }
+    } else if name == "projects" {
+      panic("unexpected legacy filter subscription: " + name)
     } else {
       (base.topic_read)(name, params)
     }
@@ -120,8 +120,8 @@ test "a workspace's lists the person's own alone: no 全部会话 in the filter'
   let watching = sf::t("web-main.filter.watching")
   let hidden = sf::t("web-main.filter.hidden")
   let scope_word = sf::t("web-main.projects.scope")
-  for projects in [false, true] {
-    let src = mo_source(projects)
+  for folders in [false, true] {
+    let src = mo_source(folders)
     for on in [false, true] {
       mo_set(on)
       let t = ui::Tester::new(fn(_) { }, tree=mo_tree(fn(root) {
@@ -135,7 +135,7 @@ test "a workspace's lists the person's own alone: no 全部会话 in the filter'
         |> ignore
       }), w=800.0, h=700.0, loc="src/sfpages/workspace_mine_only_wbtest_test.pion:1@stillfail")
       t.run_for(ui::move_most_ms)
-      let what = (if projects { "panel" } else { "menu" }) + (if on { ", mine only" } else { "" })
+      let what = (if folders { "panel" } else { "menu" }) + (if on { ", mine only" } else { "" })
       t.click(.Button, label="open-list")
       t.run_for(ui::move_most_ms)
       mo_must(mo_has(t, all) == !on, what + ": 全部会话 offered only where every chat may be listed")
@@ -146,7 +146,7 @@ test "a workspace's lists the person's own alone: no 全部会话 in the filter'
       t.click(.Button, label="open-board")
       t.run_for(ui::move_most_ms)
       mo_must(mo_has(t, all) == !on && mo_has(t, mine) == !on, what + ": the board's scope only where it has one to pick")
-      if projects {
+      if folders {
         mo_must(mo_has(t, scope_word) == !on, what + ": the board's panel has no scope section")
       }
       mo_must(mo_has(t, hidden), what + ": the board's hidden list as ever")

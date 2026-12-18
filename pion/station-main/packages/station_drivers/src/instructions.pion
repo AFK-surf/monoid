@@ -20,9 +20,9 @@ pub let LONG_CHAT : Int = 20
 
 pub let MOVE_LINE : String = " To move chats, or a whole station, to another station, skill stillfail-move."
 
-pub let PROJECTS_BLOCK : String = "\n- A project is any conceptual ongoing workstream or area of work (e.g. office CI, ops, a client, a product, research — not limited to GitHub repos or folders). Once the chat's topic is clear, silently classify it with chat_configure into an existing project (or \"\" to leave unclassified); wait if the opening is vague. Tags (0–3) are optional: prefer existing workspace tags, and when unsure leave tags empty instead of inventing ad-hoc tags.\n- To create a new project (even if a person asks), call project_manage with action=\"propose\" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects."
+pub let TAGS_BLOCK : String = "\n- Tags (0–3) are optional: once the chat's topic is clear, you may silently tag it with chat_configure (prefer existing workspace tags; when unsure leave tags empty instead of inventing ad-hoc tags)."
 
-pub let PROJECTS_MANUAL_BLOCK : String = "\n- Do not automatically assign this chat to a project or add tags. Use chat_configure to set its project or tags only when the user explicitly asks.\n- To create a new project (even if a person asks), call project_manage with action=\"propose\" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects."
+pub let TAGS_MANUAL_BLOCK : String = "\n- Do not automatically add tags. Use chat_configure to set or edit tags only when the user explicitly asks."
 
 pub let NUDGE : String = "Your turn ended without a state, so nobody knows where the chat stands. Only a real unresolved need requires need_human. A factual answer alone does not need a follow-up question; do not invent one. If you still need something after answering a clarification, visibly ask for it; need alone is only a status summary. If you ask a person to choose or confirm, post the question with a card. Do not reopen a decision the user already made. Decide whether anything in it is still unfinished, then end the turn with exactly one:\n- all_done: nothing in the chat is left unfinished at all. Post the result with chat_post kind \"all_done\" (or chat_state \"all_done\" if you already posted it), with done: why nothing is left, naming the evidence (a commit, a release, a person's confirmation, the answer given).\n- need_human: a person has to give, do, decide, confirm or verify something (a card you posted included), or answer a question you asked: kind \"need_human\" with need, what they have to give, do or decide (to verify: where, how and what to look at). If work you started is pending too, mention it after the ask in need.\n- waiting: only work you started that will bring you back on its own (a background command or agent, a job, a loop watching CI), with nothing asked of anyone, and nothing else you can do meanwhile: \"waiting\" (chat_post, or chat_state if you already posted) with seconds, your estimate of how long until it does, and for, what you wait for. Waiting on a person is need_human.\n- Otherwise: continue the work."
 
@@ -653,7 +653,7 @@ pub fn session_instructions(
     "this file, of the person this session is for,"
   }
   let move_clause = if move_on { MOVE_LINE } else { "" }
-  let proj_clause = if !projects_on || comma_managed { "" } else if auto_project { PROJECTS_BLOCK } else { PROJECTS_MANUAL_BLOCK }
+  let tags_clause = if !projects_on || comma_managed { "" } else if auto_project { TAGS_BLOCK } else { TAGS_MANUAL_BLOCK }
   let memory_section = if comma_managed {
     COMMA_MEMORY_BLOCK
   } else {
@@ -682,7 +682,7 @@ pub fn session_instructions(
   "- Only chat_post reaches people; your ordinary output reaches nobody. chat_post to=<the message's thread>.\n" +
   "- A subagent you start says nothing itself: it hands its result back to you, and you post what people need. Never have one post to the chat, end the turn, write to another chat's agent or write to Slack.\n" +
   "- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on." +
-  proj_clause +
+  tags_clause +
   "\n- Post the answer, results and questions; when a request or change will take more than a couple of minutes, reply briefly first with the cause and plan rather than staying silent until the end, and post brief progress updates during long multi-step waits.\n" +
   "- Ask only when a real choice blocks the work. When people would answer by picking or confirming, attach an options card (card.assignee: the deciding person's email, from their message's from; an email your runtime calls its user's is the account you run on, not a person here; mark recommended options with recommended: true rather than only writing it in label, and set multiple: true when non-exclusive choices may be picked together); when they must type a value, a text card. Do not ask about what is already decided or authorized.\n" +
   "- Where people gave a principle, decide by it yourself: do not bring them the steps or small choices; ask only what it does not settle and cannot be undone, or only they can decide. Anything that makes someone wait is a decision: ask it plainly.\n" +

@@ -568,16 +568,14 @@ test "who is in a chat stands in the middle of its second line, beside its proje
           sfbase::reset()
           reset()
           sf::set_words(sfbase::fill)
-          let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Project row", project: project_said, people_text: "People", creator: "b", people: [sfbase::Person::{ id: "a", email: "", name: "Ada", display: "Ada", picture: "", mine: false }, sfbase::Person::{ id: "b", email: "", name: "Bo", display: "Bo", picture: "", mine: false }], agents: [sfbase::RowAgent::{ key: "a", maker: "anthropic", runtime: "claude", text: "Anthropic" }] }
+          let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Project row", pin_folder: project_said, people_text: "People", creator: "b", people: [sfbase::Person::{ id: "a", email: "", name: "Ada", display: "Ada", picture: "", mine: false }, sfbase::Person::{ id: "b", email: "", name: "Bo", display: "Bo", picture: "", mine: false }], agents: [sfbase::RowAgent::{ key: "a", maker: "anthropic", runtime: "claude", text: "Anthropic" }] }
           let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=200.0, platform=platform, loc="src/sfpages/chat_row_alignment_wbtest.mbt:541:19-541:92@stillfail")
           t.set_font_scale(scale)
           ui::set_view_app(fn(root) {
             ui::set_tree_theme(sf::ui_theme_now)
             let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest.mbt:545:42-545:58@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest.mbt:545:25-545:71@stillfail")
             let tips = sf::TipLayer::new(fn() { Some(popup) })
-            chat_row_node(root, sfbase::sample_source, tips, fn() { item }, lead, fn() { false }, .Side, fn() { 0 }, show_project=fn() {
-              true
-            })
+            chat_row_node(root, sfbase::sample_source, tips, fn() { item }, lead, fn() { false }, .Side, fn() { 0 })
             |> ignore
           })
           t.run_for(ui::move_most_ms)
@@ -591,9 +589,6 @@ test "who is in a chat stands in the middle of its second line, beside its proje
               if !((mid(agents) - mid(last)).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:558: \{said}: agents \{dmath::format_double_shortest(mid(agents))}, last \{dmath::format_double_shortest(mid(last))}") }
               if !((mid(faces) - mid(last)).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:559: \{said}: faces \{dmath::format_double_shortest(mid(faces))}, last \{dmath::format_double_shortest(mid(last))}") }
               let project = t.rect_of("monoid")
-              if w == 320.0 && platform == 0 && scale == 1.0 && project_said is Some(_) {
-                if !(project is Some(_)) { panic("assertion failed at chat_row_alignment_wbtest.mbt:562: \{said}: the project's name has the room") }
-              }
               let line_end = match project {
                 Some(p) => {
                   if !((mid(p) - mid(last)).abs() < 0.5) { panic("assertion failed at chat_row_alignment_wbtest.mbt:566: \{said}: project \{dmath::format_double_shortest(mid(p))}, last \{dmath::format_double_shortest(mid(last))}") }
@@ -626,19 +621,19 @@ test "status rows keep room for their text before the project name" {
       let rest = "A long status that uses all the space left in the second line"
       let prefix = if lead == "decision" { "Review " } else { "" }
       let item = sfbase::ChatItem::{
-        ..sample_chat(0), title: "Project row", project: Some("monoid"),
+        ..sample_chat(0), title: "Project row", pin_folder: Some("monoid"),
         state_lead: lead, state_text: Some(prefix + rest), state_lead_text: prefix, state_rest: rest,
       }
       let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=200.0, platform=2, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:1@stillfail")
       ui::set_view_app(fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
         let tips = sf::TipLayer::new(fn() { Some(root) })
-        chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }, show_project=fn() { true }) |> ignore
+        chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
       })
       t.run_for(ui::move_most_ms)
       let project = t.rect_of("monoid")
       if t.rect_of(rest) is None { panic("missing status words for \{lead}") }
-      if (project is Some(_)) != (w == 320.0) { panic("project visibility for \{lead} at \{w}") }
+      if project is Some(_) { panic("project visibility for \{lead} at \{w}") }
       t.dispose()
     }
   }

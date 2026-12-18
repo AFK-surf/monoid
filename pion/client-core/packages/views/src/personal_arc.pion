@@ -10,18 +10,13 @@ pub fn live_pin_row(row : b::Json,folders : b::Json) -> b::Json {
 
 fn personal_bucket(items : Array[DayRow],manual : Array[b::Json]) -> GroupBucket {
   let bucket = GroupBucket::{items:[],breaks:[]}
-  let by : Map[String,DayRow] = Map::new()
-  for item in items { by.set(j_str(item.row,"station") + "/" + j_str(item.row,"id"),item) }
-  for key in manual {
-    if key is Str(k) && by.get(k) is Some(item) { bucket_push(bucket,item); by.remove(k) }
-  }
-  for item in items {
-    if by.contains(j_str(item.row,"station") + "/" + j_str(item.row,"id")) { bucket_push(bucket,item) }
-  }
+  let keys : Array[String] = []
+  for entry in manual { if entry is Str(k) { keys.push(k) } }
+  for item in folder_ordered(items,keys,arc=true) { bucket.items.push(item) }
   bucket
 }
 
-pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,empty : Bool) -> b::Json {
+pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,empty : Bool,window : Int,created : Map[String,Int64]) -> b::Json {
   let folders = b::json_get(doc,"folders").unwrap_or(b::json_obj([]))
   let order = b::json_get(doc,"order").unwrap_or(b::json_obj([]))
   let manual = b::json_get(order,"byFolder").unwrap_or(b::json_obj([]))
@@ -35,7 +30,7 @@ pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,
   for day in j_arr(body,"days") {
     for raw in j_arr(day,"items") {
       let row = live_pin_row(raw,folders)
-      let item = DayRow::{label:j_str(day,"label"),row,created_at:j_opt_int64(row,"createdAt").unwrap_or(0L),last_active:j_opt_int64(row,"lastActiveAt").unwrap_or(0L)}
+      let item = DayRow::{label:j_str(day,"label"),row,created_at:created.get(j_str(row,"station") + "/" + j_str(row,"id")).unwrap_or(j_opt_int64(row,"createdAt").unwrap_or(0L)),last_active:j_opt_int64(row,"lastActiveAt").unwrap_or(0L)}
       if j_bool(row,"pinned") { pins.push(row) }
       else if j_opt_str(row,"pinFolder") is Some(fid) {
         if !by.contains(fid) { by.set(fid,[]) }
@@ -44,12 +39,18 @@ pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,
     }
   }
   let groups : Array[b::Json] = []
+  let mut focused : Option[(String,b::Json)] = None
   if folders is Obj(rows) {
     for pair in rows {
       let (fid,f) = pair
       if j_bool(f,"gone") || (!empty && !by.contains(fid)) { continue }
       let key = "folder:" + fid
       let bucket = personal_bucket(by.get(fid).unwrap_or([]),j_arr(manual,fid))
+      if pg.has_open() {
+        for item in bucket.items {
+          if pg.is_open(item.row) { focused = Some((key,item.row)); break }
+        }
+      }
       let collapsed = pg.collapsed(key)
       let shown = if collapsed { GroupBucket::{items:[],breaks:[]} } else { bucket }
       let mut group = make_group(key,"folder",j_str(f,"name"),None,bucket,Map::new(),lang,shown=shown,collapsed~)
@@ -60,5 +61,39 @@ pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,
   }
   if loose.items.length() > 0 { groups.push(make_group("unclassified","unclassified","",None,loose,Map::new(),lang)) }
   let out = cl_with(body,"days",b::json_arr([]))
-  cl_with(out,"groups",b::json_arr(arc_groups(pins,groups,top)))
+  let ordered = arc_groups(pins,groups,top)
+  let mut remaining = window
+  let mut extra = 0
+  for group in ordered {
+    let n = j_arr(group,"items").length()
+    if j_str(group,"kind") == "folder" && pg.opened(j_str(group,"key")) {
+      if remaining >= 0 { extra += n }
+    } else { remaining -= n }
+  }
+  pg.first_made = window + (if extra > GROUP_OPEN_BONUS_MAX { GROUP_OPEN_BONUS_MAX } else { extra })
+  let (shown,past) = arc_paged(ordered,pg.first_made,j_opt_int(body,"more").unwrap_or(0))
+  // A focused row in an emitted folder takes no space from its normal page.
+  let mut injected = false
+  if focused is Some((key,row)) {
+    for i in 0..<shown.length() {
+      if j_str(shown[i],"key") != key { continue }
+      let items = j_arr(shown[i],"items")
+      let mut visible = false
+      for item in items { if pg.is_open(item) { visible = true; break } }
+      if !visible {
+        let kept : Array[b::Json] = []
+        for item in items { kept.push(item) }
+        kept.push(row)
+        shown[i] = cl_with(shown[i],"items",b::json_arr(kept))
+        injected = true
+      }
+      break
+    }
+  }
+  if pg.reads is Some(list) {
+    list.open_take(Some(pg))
+    list.open_injected = injected
+  }
+  let result = cl_with(out,"groups",b::json_arr(shown))
+  if past > 0 { cl_with(result,"more",b::json_int(past)) } else { srn_without(result,"more") }
 }
