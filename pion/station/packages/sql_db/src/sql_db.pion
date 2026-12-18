@@ -280,6 +280,15 @@ pub struct Db {
   /// The opened chats view's generation as a read snapshot (`read_snapshot_err`, `read_snapshot_within`) began on it,
   /// none once anything was written in it or it ended (`opened_view_cache_gen`).
   mut read_snap_opened_gen : Option[Int]
+  mut pending_usage_15m_hist_write : Bool
+  /// A commit that may change past usage groups is under way on this connection (table_gen.pion
+  /// `begin_usage_15m_commit`): the process's `usage_15m_committing` held up till it ends.
+  mut committing_usage_15m : Bool
+  /// Past usage groups' generation as a read snapshot began on it, none once anything was written in it or it ended
+  /// (`usage_15m_cache_gen`).
+  mut read_snap_usage_gen : Option[Int]
+  /// The statement running is a call added or grown (`run_usage_monotonic`): it moves no past usage groups' generation.
+  mut usage_monotonic : Bool
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
 }
@@ -728,6 +737,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_opened_view_write: false,
     committing_opened_view: false,
     read_snap_opened_gen: None,
+    pending_usage_15m_hist_write: false,
+    committing_usage_15m: false,
+    read_snap_usage_gen: None,
+    usage_monotonic: false,
     table_gens: Map::new(),
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
@@ -799,6 +812,10 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_opened_view_write: false,
     committing_opened_view: false,
     read_snap_opened_gen: None,
+    pending_usage_15m_hist_write: false,
+    committing_usage_15m: false,
+    read_snap_usage_gen: None,
+    usage_monotonic: false,
     table_gens: Map::new(),
   }
 }
@@ -831,6 +848,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.publish_shared_writes()
   self.end_opened_view_commit()
   self.read_snap_opened_gen = None
+  self.end_usage_15m_commit()
+  self.read_snap_usage_gen = None
 }
 
 /// The opened chats view's generation (`opened_view_write_gen`) a cache of it may be read or kept under on this
@@ -846,6 +865,21 @@ pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_opened_gen {
     Some(g) => if !opened_view_committing() && opened_view_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// Past usage groups' generation (`usage_15m_hist_gen`) a cache of them may be read or kept under on this connection
+/// now, none as for `opened_view_cache_gen`.
+pub fn Db::usage_15m_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_usage_15m_gen()
+  }
+  match self.read_snap_usage_gen {
+    Some(g) => if !usage_15m_committing() && usage_15m_hist_gen() == g { Some(g) } else { None }
     None => None
   }
 }
@@ -1029,8 +1063,14 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if touches { self.begin_opened_view_commit() }
-  } else if !was_auto && self.pending_opened_view_write && is_commit_word(sql) {
-    self.begin_opened_view_commit()
+    let hist = match sql_write_target_table(sql) {
+      Some(tbl) => usage_15m_hist_touches(tbl, sql)
+      None => true
+    }
+    if hist { self.begin_usage_15m_commit() }
+  } else if !was_auto && is_commit_word(sql) {
+    if self.pending_opened_view_write { self.begin_opened_view_commit() }
+    if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
   }
   // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
   let ms0 = self.meter_start()
@@ -1364,6 +1404,19 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
   let failed = match outcome { Ok(_) => None; Err(e) => Some(e.message) }
   self.timing_finish("run", sql, t0, -1, failed)
   outcome
+}
+
+/// `Db::run` of a call added to `usage` or grown there (its calls, tokens or timing only up, its day and group as they
+/// were): what it changes of a past day moves `usage_15m`'s totals, which the past usage groups' cache reads, so it
+/// moves no `usage_15m_hist_gen`. Any other statement runs as `Db::run` runs it.
+pub fn Db::run_usage_monotonic(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
+  if !is_usage_monotonic_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.usage_monotonic = true
+  let out = self.run(sql, params)
+  self.usage_monotonic = false
+  out
 }
 
 /// Execute a query and return all rows keyed by column name (later duplicate column overwrites earlier).
@@ -1817,13 +1870,16 @@ pub fn Db::read_snapshot_err[T, E](
   f : () -> Result[T, E],
 ) -> Result[T, E] {
   let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
+  let usage_gen = if self.raw.autocommit() { capture_usage_15m_gen() } else { None }
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
   self.read_snap_opened_gen = snap_gen
+  self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
+  self.read_snap_usage_gen = None
   match self.exec("COMMIT") {
     Ok(_) => ()
     Err(_) => {
@@ -2072,14 +2128,17 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   }
   let t0 = clock_monotonic_us()
   let snap_gen = capture_opened_view_gen()
+  let usage_gen = capture_usage_15m_gen()
   self.arm(b)
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return self.begin_failed(e, t0)
   }
   self.read_snap_opened_gen = snap_gen
+  self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
+  self.read_snap_usage_gen = None
   let by = self.raw.budget_by()
   let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }
   // (let go of before the snapshot is ended, which the spent budget would stop again)

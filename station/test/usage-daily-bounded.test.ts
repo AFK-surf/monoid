@@ -167,7 +167,8 @@ test("GET /usage daily gives the full rollup before any blocks and reads only th
   const sparse = (await request(blocks + "2024-02-29.0,2024-03-02.0")).value;
   const meters = await readers.meterAll({ take: true }) as { entries: { text: string; calls: number }[] }[];
   const queries = meters.flatMap((r) => r.entries).filter((s) => s.text.includes("FROM usage_15m c"));
-  assert.equal(queries.reduce((sum, s) => sum + s.calls, 0), 2);
+  // 2024-02-29, a whole past day `ahead` read, is kept by the reader: only 2024-03-02 reads usage_15m.
+  assert.equal(queries.reduce((sum, s) => sum + s.calls, 0), 1);
   assert.deepEqual(sparse.blocks.map((b: { body: string }) => hash(b.body)), [ahead.blocks[0].sha256, ahead.blocks[2].sha256]);
   const remote = window().replace("remoteRuns=0", "remoteRuns=1&remoteFrom=" + today);
   const withRemote = (await request(remote + "&daily=index")).value;

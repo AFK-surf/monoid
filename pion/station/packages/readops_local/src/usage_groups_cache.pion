@@ -1,0 +1,398 @@
+// The usage groups of whole past days (`usage_groups`), kept for the process by the store's file, whose they are
+// (every workspace, one with the home one's, or one alone) and the offset they were read at, and filled as asked: a
+// day read is kept with what it gave (`[]` too), so a later ask of the same days reads only what is past them and one
+// of more reads only the days not read yet. What is past the day of the newest quarter of `usage_15m` (today, as calls
+// come) and what is before a read's first whole day are always read. What is kept stands while
+// `sql_db::usage_15m_hist_gen` stays (this process's commits that may change past days move it, before and after they
+// land: all but a call added or grown, `Db::run_usage_monotonic`) and while the calls and tokens of every quarter
+// before today's (the scope's totals less today's quarters'), with `usage_15m_meta`'s `since`, are as they were: any
+// call added, grown, taken away or moved of a past day, by this process or another, moves them. Nothing is kept or
+// read from here where `sql_db::Db::usage_15m_cache_gen` says none: within a transaction but a read snapshot with
+// nothing written, of a store with no file of its own, or while a commit that may change past days is under way.
+import "base_codec"
+import "readops_core"
+import "sql_db"
+
+let USAGE_KEPT_MAX_ENTRIES : Int = 16
+
+let USAGE_KEPT_MAX_DAYS : Int = 64
+
+let USAGE_KEPT_MAX_ROWS : Int = 16384
+
+/// 9999-12-31, the last day SQLite's `strftime` dates: no day from it on is kept.
+let USAGE_KEPT_LAST_DAY : Int64 = 2932896L
+
+/// A group of a past day as kept.
+struct KeptGroup {
+  day : String
+  session : String
+  thread : Int64
+  person : String
+  profile : String
+  runtime : String
+  model : String
+  fast : Bool
+  calls : Int64
+  input : Int64
+  cache_read : Int64
+  cache_write : Int64
+  cache_write_long : Int64
+  output : Int64
+}
+
+/// What says the past days are as they were: the quarter today begins with, the calls and tokens of every quarter
+/// before it, and `usage_15m_meta`'s `since`.
+struct HistSig {
+  tail_q0 : Int64
+  calls : Int64
+  tokens : Int64
+  since : Option[Int64]
+}
+
+struct UsageKept {
+  gen : Int
+  sig : HistSig
+  /// By local day read, its groups in `usage_order` (`[]`: none).
+  days : Map[Int64, Array[KeptGroup]]
+  rows : Int
+  /// When it was kept or last used, against the others (the oldest let go first once `USAGE_KEPT_MAX_ENTRIES` are).
+  seq : Int
+}
+
+let USAGE_KEPT : Mutex[Map[String, UsageKept]] = Mutex::new(Map::new())
+
+let USAGE_KEPT_SEQ : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_OFF : AtomicInt = AtomicInt::new(0)
+
+// What the cache did, for tests and measures: scans to fill, days filled, asks answered with no past day read.
+let USAGE_KEPT_FILLS : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_FILLED_DAYS : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_HITS : AtomicInt = AtomicInt::new(0)
+
+/// Lets go of everything kept (tests).
+pub fn clear_usage_groups_cache() -> Unit {
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { m.clear() })
+}
+
+/// Turns keeping off (true) or on: off, every ask reads the store as before (measures).
+pub fn set_usage_groups_cache_off(off : Bool) -> Unit {
+  let now = USAGE_KEPT_OFF.load()
+  let _ = USAGE_KEPT_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// (scans to fill, days filled, asks answered with no past day read) since the process began.
+pub fn usage_groups_cache_counts() -> (Int, Int, Int) {
+  (USAGE_KEPT_FILLS.load(), USAGE_KEPT_FILLED_DAYS.load(), USAGE_KEPT_HITS.load())
+}
+
+/// How many (store, whose, offset) are kept (tests).
+pub fn usage_groups_kept_entries() -> Int {
+  let mut n = 0
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { n = m.length() })
+  n
+}
+
+fn kept_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn kept_key(path : String, viewer : Option[Viewer], offset : Int64) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(path.length().to_string())
+  sb.write_byte(58 as Byte)
+  sb.write_string(path)
+  match viewer {
+    None => sb.write_byte(78 as Byte)
+    Some(v) => {
+      sb.write_byte(if v.home { 72 as Byte } else { 87 as Byte })
+      sb.write_string(v.workspace.length().to_string())
+      sb.write_byte(58 as Byte)
+      sb.write_string(v.workspace)
+    }
+  }
+  sb.write_string(offset.to_string())
+  sb.to_string()
+}
+
+fn sig_same(a : HistSig, b : HistSig) -> Bool {
+  a.tail_q0 == b.tail_q0 && a.calls == b.calls && a.tokens == b.tokens &&
+  (match (a.since, b.since) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  })
+}
+
+/// The newest quarter of `usage_15m` the viewer sees (none: no call).
+fn newest_quarter(conn : sql_db::Db, viewer : Option[Viewer]) -> Result[Option[Int64], sql_db::SqlError] {
+  let (sql, params) = match viewer {
+    None => ("SELECT MAX(quarter) FROM usage_15m INDEXED BY usage_15m_quarter", [])
+    Some(v) =>
+    if v.home {
+      (
+        "SELECT MAX(q) FROM (SELECT MAX(quarter) AS q FROM usage_15m WHERE scope = ?1 UNION ALL SELECT MAX(quarter) AS q FROM usage_15m WHERE scope = '')",
+        [base_codec::json_str(v.workspace)],
+      )
+    } else {
+      ("SELECT MAX(quarter) FROM usage_15m WHERE scope = ?1", [base_codec::json_str(v.workspace)])
+    }
+  }
+  let mut out : Option[Int64] = None
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out = cur.opt_i64(0) })?
+  Ok(out)
+}
+
+/// The viewer's calls and tokens of every quarter before `tail_q0`, and `since` (`HistSig`).
+fn hist_sig(conn : sql_db::Db, viewer : Option[Viewer], tail_q0 : Int64) -> Result[HistSig, sql_db::SqlError] {
+  let q0 = i64_json(tail_q0)
+  let (scopes, quarters, params) = match viewer {
+    None =>
+    // (each scope's quarters by the primary key, scopes first: usage_quarter_totals has no index of its quarters alone)
+    ("", "FROM usage_scope_totals s CROSS JOIN usage_quarter_totals t ON t.scope = s.scope AND t.quarter >= ?1", [q0])
+    Some(v) =>
+    if v.home {
+      (" WHERE scope IN (?1, '')", "FROM usage_quarter_totals t WHERE t.scope IN (?1, '') AND t.quarter >= ?2", [base_codec::json_str(v.workspace), q0])
+    } else {
+      (" WHERE scope = ?1", "FROM usage_quarter_totals t WHERE t.scope = ?1 AND t.quarter >= ?2", [base_codec::json_str(v.workspace), q0])
+    }
+  }
+  let sql = "SELECT a.c, a.t, b.c, b.t, (SELECT since FROM usage_15m_meta WHERE id = 1) FROM " +
+  "(SELECT COALESCE(SUM(calls), 0) AS c, COALESCE(SUM(tokens), 0) AS t FROM usage_scope_totals" +
+  scopes +
+  ") a, (SELECT COALESCE(SUM(t.calls), 0) AS c, COALESCE(SUM(t.tokens), 0) AS t " +
+  quarters +
+  ") b"
+  let mut sig = HistSig::{ tail_q0: tail_q0, calls: 0L, tokens: 0L, since: None }
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+    sig = HistSig::{
+      tail_q0: tail_q0,
+      calls: cur.raw_i64(0) - cur.raw_i64(2),
+      tokens: cur.raw_i64(1) - cur.raw_i64(3),
+      since: cur.opt_i64(4),
+    }
+  })?
+  Ok(sig)
+}
+
+fn kept_of(t : UsageTotal) -> KeptGroup {
+  KeptGroup::{
+    day: kept_str(t.day),
+    session: kept_str(t.session),
+    thread: t.thread,
+    person: kept_str(t.person),
+    profile: kept_str(t.profile),
+    runtime: kept_str(t.runtime),
+    model: kept_str(t.model),
+    fast: t.fast,
+    calls: t.calls,
+    input: t.input,
+    cache_read: t.cache_read,
+    cache_write: t.cache_write,
+    cache_write_long: t.cache_write_long,
+    output: t.output,
+  }
+}
+
+fn kept_group(k : KeptGroup) -> Group {
+  Group::{ day: k.day, session: base_codec::json_str(k.session),
+    thread: if k.thread == 0L { base_codec::json_null() } else { sql_db::int64_to_json(k.thread) },
+    person: usage_text(k.person), profile: usage_text(k.profile), runtime: base_codec::json_str(k.runtime),
+    model: usage_text(k.model), fast: k.fast, calls: k.calls.to_double(), input: k.input.to_double(),
+    cache_read: k.cache_read.to_double(), cache_write: k.cache_write.to_double(),
+    cache_write_long: k.cache_write_long.to_double(), output: k.output.to_double() }
+}
+
+/// The start of local day `d` at `off_q` quarters east, in ms.
+fn day_ms(d : Int64, off_q : Int64) -> Int64 {
+  (d * 96L - off_q) * quarter_ms()
+}
+
+/// What an ask read within its snapshot: the groups, and what to keep of it (none: nothing new).
+struct KeptRead {
+  out : Array[Group]
+  keep : Option[UsageKept]
+}
+
+/// `usage_groups` with its whole past days from what is kept where it stands; none where nothing may be kept for this
+/// ask (no whole local day in it, an offset not of whole quarters, a span before the epoch, a connection
+/// `usage_15m_cache_gen` says none of) or any statement failed: the caller reads it all.
+fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]) -> Option[Array[Group]] {
+  if USAGE_KEPT_OFF.load() != 0 || from >= to || from < 0L || offset % 15L != 0L || offset < -1440L || offset > 1440L {
+    return None
+  }
+  let qms = quarter_ms()
+  let off_q = offset / 15L
+  let first = ceil_div(from, qms)
+  let last = if to == i64_top() { floor_div(i64_top(), qms) + 1L } else { floor_div(to, qms) }
+  let d_lo = if ceil_div(first + off_q, 96L) < 0L { 0L } else { ceil_div(first + off_q, 96L) }
+  let d_hi_req = if floor_div(last + off_q, 96L) > USAGE_KEPT_LAST_DAY { USAGE_KEPT_LAST_DAY } else { floor_div(last + off_q, 96L) }
+  if d_lo >= d_hi_req {
+    return None
+  }
+  let gen0 = match db.usage_15m_cache_gen() {
+    Some(g) => g
+    None => return None
+  }
+  let own_snapshot = db.autocommit()
+  let path = db.path()
+  let key = kept_key(path, viewer, offset)
+  let whole = fn(conn : sql_db::Db) -> Result[KeptRead, sql_db::SqlError] {
+    let rows = usage_totals_span(conn, from, to, offset, viewer)?
+    let out : Array[Group] = []
+    for t in rows { out.push(group_of(t)) }
+    Ok(KeptRead::{ out: out, keep: None })
+  }
+  let body = fn(conn : sql_db::Db) -> Result[KeptRead, sql_db::SqlError] {
+    let max_q = match newest_quarter(conn, viewer)? {
+      Some(q) => q
+      None => return whole(conn)
+    }
+    // (the snapshot begun with the read above: no commit of this process that may change past days since `gen0`)
+    if sql_db::usage_15m_committing() || sql_db::usage_15m_hist_gen() != gen0 || (!own_snapshot && conn.usage_15m_cache_gen() != Some(gen0)) {
+      return whole(conn)
+    }
+    let tail_day = floor_div(max_q + off_q, 96L)
+    let d_hi = if tail_day < d_hi_req { tail_day } else { d_hi_req }
+    if d_lo >= d_hi {
+      return whole(conn)
+    }
+    let sig = hist_sig(conn, viewer, day_ms(tail_day, off_q) / qms)?
+    let mut was : Option[UsageKept] = None
+    USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { was = m.get(key) })
+    // What is kept stands as it was, or (a day later) for the days before the day it was kept up to.
+    let base : Option[UsageKept] = match was {
+      Some(k) if k.gen == gen0 && sig_same(k.sig, sig) => Some(k)
+      Some(k) if k.gen == gen0 && k.sig.tail_q0 < sig.tail_q0 =>
+      if sig_same(hist_sig(conn, viewer, k.sig.tail_q0)?, k.sig) { Some(k) } else { None }
+      _ => None
+    }
+    let days : Map[Int64, Array[KeptGroup]] = Map::new()
+    let mut total = 0
+    match base {
+      Some(k) => {
+        for d in k.days.keys() {
+          days.set(d, k.days[d])
+        }
+        total = k.rows
+      }
+      None => ()
+    }
+    // Each run of days not kept, read in one scan.
+    let mut filled = 0
+    let mut d = d_lo
+    while d < d_hi {
+      if days.contains(d) {
+        d = d + 1L
+        continue
+      }
+      let m_lo = d
+      while d < d_hi && !days.contains(d) {
+        d = d + 1L
+      }
+      let _ = USAGE_KEPT_FILLS.fetch_add(1)
+      let got = usage_totals_span(conn, day_ms(m_lo, off_q), day_ms(d, off_q), offset, viewer)?
+      let by_day : Map[Int64, Array[KeptGroup]] = Map::new()
+      for t in got {
+        match by_day.get(t.day_num) {
+          Some(arr) => arr.push(kept_of(t))
+          None => by_day.set(t.day_num, [kept_of(t)])
+        }
+      }
+      for x in m_lo..<d {
+        let arr = match by_day.get(x) {
+          Some(a) => a
+          None => []
+        }
+        days.set(x, arr)
+        total = total + arr.length()
+        filled = filled + 1
+      }
+    }
+    let lo_ms = day_ms(d_lo, off_q)
+    let hi_ms = day_ms(d_hi, off_q)
+    let leading = if from < lo_ms { usage_totals_span(conn, from, lo_ms, offset, viewer)? } else { [] }
+    let trailing = if hi_ms < to { usage_totals_span(conn, hi_ms, to, offset, viewer)? } else { [] }
+    // Days past SQLite's dates are "" and sort first: only the trailing span holds any.
+    let out : Array[Group] = []
+    for t in trailing {
+      if t.day == "" { out.push(group_of(t)) }
+    }
+    for t in leading { out.push(group_of(t)) }
+    let mut x = d_lo
+    while x < d_hi {
+      for k in days[x] { out.push(kept_group(k)) }
+      x = x + 1L
+    }
+    for t in trailing {
+      if t.day != "" { out.push(group_of(t)) }
+    }
+    if filled == 0 {
+      let _ = USAGE_KEPT_HITS.fetch_add(1)
+    } else {
+      let _ = USAGE_KEPT_FILLED_DAYS.fetch_add(filled)
+    }
+    // Past the bounds, only the days of this ask are kept, or none.
+    let keep_days = if days.length() <= USAGE_KEPT_MAX_DAYS && total <= USAGE_KEPT_MAX_ROWS {
+      Some((days, total))
+    } else {
+      let mine : Map[Int64, Array[KeptGroup]] = Map::new()
+      let mut n = 0
+      let mut y = d_lo
+      while y < d_hi {
+        mine.set(y, days[y])
+        n = n + days[y].length()
+        y = y + 1L
+      }
+      if mine.length() <= USAGE_KEPT_MAX_DAYS && n <= USAGE_KEPT_MAX_ROWS { Some((mine, n)) } else { None }
+    }
+    let keep = match keep_days {
+      Some((kd, n)) => Some(UsageKept::{ gen: gen0, sig: sig, days: kd, rows: n, seq: USAGE_KEPT_SEQ.fetch_add(1) })
+      None => None
+    }
+    Ok(KeptRead::{ out: out, keep: keep })
+  }
+  let read = if own_snapshot {
+    db.savepoint_err("usage_groups", body, fn(e : sql_db::SqlError) { e })
+  } else {
+    body(db)
+  }
+  match read {
+    Err(_) => None
+    Ok(r) => {
+      match r.keep {
+        // (kept only if no commit that may change past days began since `gen0`, the snapshot read since then)
+        Some(k) => if db.usage_15m_cache_gen() == Some(gen0) { usage_kept_put(key, k) }
+        None => ()
+      }
+      Some(r.out)
+    }
+  }
+}
+
+/// Keeps `k` for `key`, in place of what was kept of it (or, if none, the oldest once `USAGE_KEPT_MAX_ENTRIES` are).
+fn usage_kept_put(key : String, k : UsageKept) -> Unit {
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit {
+    if !m.contains(key) && m.length() >= USAGE_KEPT_MAX_ENTRIES {
+      let mut oldest : Option[(String, Int)] = None
+      for name in m.keys() {
+        let seq = m[name].seq
+        match oldest {
+          Some((_, s)) if s <= seq => ()
+          _ => oldest = Some((name, seq))
+        }
+      }
+      match oldest {
+        Some((name, _)) => {
+          let _ = m.remove(name)
+        }
+        None => ()
+      }
+    }
+    m.set(key, k)
+  })
+}
