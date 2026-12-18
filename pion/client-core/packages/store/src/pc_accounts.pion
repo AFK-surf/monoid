@@ -20,7 +20,7 @@ import "sql"
 
 /// What is kept here is made thus: a change to what is kept, or how, is a new making, and every database of an older
 /// one has all of it made again.
-pub let PC_MAKING : String = "11"
+pub let PC_MAKING : String = "12"
 
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
@@ -29,8 +29,8 @@ pub let PC_PAGE_MOST : Int = 200
 /// reads beside the key), as SQLite keeps their statements. One of an older database (its two columns alone) stands,
 /// read through `pc_profile` as before, till the register's `log.index` makes it again (`maint_log_index`): an open
 /// neither reads nor makes it.
-pub let PC_PROFILE_SHARE_INDEX : String = "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, at, sum, share_host) WHERE share_id IS NOT NULL"
-pub let PC_PROFILE_HOST_INDEX : String = "CREATE INDEX pc_profile_host ON pc_profile (ws, share_host, share_id, at, sum) WHERE share_host IS NOT NULL"
+pub let PC_PROFILE_SHARE_INDEX : String = "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, at, sum, share_host, address, pid) WHERE share_id IS NOT NULL"
+pub let PC_PROFILE_HOST_INDEX : String = "CREATE INDEX pc_profile_host ON pc_profile (ws, share_host, share_id, at, sum, address, pid) WHERE share_host IS NOT NULL"
 
 /// This core's statement of `pc_profile_share` or `pc_profile_host` (`PC_PROFILE_SHARE_INDEX`), or "" for another name.
 pub fn pc_profile_index(name : String) -> String {
@@ -49,18 +49,19 @@ fn pc_schema_sql() -> String {
   "CREATE TABLE IF NOT EXISTS pc_view_gen (ws TEXT PRIMARY KEY, gen INTEGER NOT NULL, roster TEXT NOT NULL, accounts INTEGER NOT NULL, looks INTEGER NOT NULL) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL, console_only INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_station_head_console_only ON pc_station_head (ws, address) WHERE console_only = 1;\n" +
-  "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, raw TEXT NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, raw TEXT NOT NULL, PRIMARY KEY (address, pid));\n" +
+  "CREATE INDEX IF NOT EXISTS pc_profile_station ON pc_profile (address, pid, at, sum, share_id, share_host);\n" +
   "CREATE TABLE IF NOT EXISTS pc_share_allow (address TEXT NOT NULL, pid TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (address, pid, station)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_SHARE_INDEX.slice(13, PC_PROFILE_SHARE_INDEX.length()) + ";\n" +
   "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_HOST_INDEX.slice(13, PC_PROFILE_HOST_INDEX.length()) + ";\n" +
-  "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid)) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid));\n" +
   "CREATE TABLE IF NOT EXISTS pc_account_member (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, owns INTEGER NOT NULL, twin INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_member_key ON pc_account_member (ws, key, ord, address, pid);\n" +
   "CREATE TABLE IF NOT EXISTS pc_account_rank (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, rank INTEGER NOT NULL, ord INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_rank_key ON pc_account_rank (ws, key, rank DESC, ord, address, pid);\n" +
   "CREATE TABLE IF NOT EXISTS pc_account (ws TEXT NOT NULL, key TEXT NOT NULL, members INTEGER NOT NULL, owners INTEGER NOT NULL, rep_address TEXT NOT NULL, rep_pid TEXT NOT NULL, host_address TEXT, host_pid TEXT, grp_rank INTEGER NOT NULL, mid REAL NOT NULL, title16 TEXT NOT NULL, first INTEGER NOT NULL, look INTEGER NOT NULL, seed TEXT NOT NULL, PRIMARY KEY (ws, key)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_order ON pc_account (ws, grp_rank, mid, title16, first, key);\n" +
-  "CREATE TABLE IF NOT EXISTS pc_machine_login (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL, logins TEXT NOT NULL) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS pc_machine_login (address TEXT NOT NULL PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL, logins TEXT NOT NULL);\n" +
   "CREATE INDEX IF NOT EXISTS pc_machine_login_ord ON pc_machine_login (ws, ord, address);\n" +
   "CREATE TABLE IF NOT EXISTS pc_unread (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_unread_ord ON pc_unread (ws, ord, address);\n" +
@@ -72,7 +73,7 @@ fn pc_schema_sql() -> String {
 /// What `ensure_pc_accounts` makes, each by its name.
 pub fn pc_schema_names() -> Array[String] {
   [
-    "pc_dirty", "pc_view_gen", "pc_station_head", "pc_station_head_console_only", "pc_profile", "pc_share_allow", "pc_profile_share", "pc_profile_host", "pc_connect",
+    "pc_dirty", "pc_view_gen", "pc_station_head", "pc_station_head_console_only", "pc_profile", "pc_profile_station", "pc_share_allow", "pc_profile_share", "pc_profile_host", "pc_connect",
     "pc_account_member", "pc_account_member_key", "pc_account_rank", "pc_account_rank_key", "pc_account", "pc_account_order", "pc_machine_login", "pc_machine_login_ord", "pc_unread", "pc_unread_ord", "pc_dirty_put", "pc_dirty_set", "pc_dirty_drop",
   ]
 }
@@ -92,13 +93,9 @@ fn ensure_pc_accounts(db : sql::Sql, names : Map[String, Bool], making : Option[
     return sql::SqlResult::Ok(())
   }
   sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.exec(pc_schema_sql()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
     // (a table of an older making whose columns are not this one's made again; the rest let go of)
     // (a trigger's statement takes the conflict rule of the write that fires it: it is written to meet none)
-    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DROP TABLE IF EXISTS pc_station_head; DELETE FROM pc_connect; DELETE FROM pc_account_member;") {
+    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DROP TABLE IF EXISTS pc_station_head; DROP TABLE IF EXISTS pc_connect; DROP TABLE IF EXISTS pc_account_member;") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -110,7 +107,7 @@ fn ensure_pc_accounts(db : sql::Sql, names : Map[String, Bool], making : Option[
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES ('kept pc_accounts', ?)", params=[sql::SqlParam::Text(PC_MAKING)]) {
+    match b.run_typed(sql_meta_put(), params=[sql::SqlParam::Text("kept pc_accounts"), sql::SqlParam::Text(PC_MAKING)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(())
     }
@@ -542,31 +539,44 @@ pub fn pc_profiles_hosted_by(db : sql::Sql, ws : String, host : String) -> sql::
 /// Flush the last rows before reading the table. Without a batch, each put runs immediately.
 pub struct PcBatch {
   mut head : String
+  mut tail : String
   values : Array[String]
   mut params : Array[sql::SqlParam]
 }
 
+let PC_PROFILE_PUT : (String, String) = sql_guarded_upsert_parts("pc_profile", ["address", "pid"], ["ws", "at", "sum", "share_id", "share_host", "raw"])
+let PC_STATION_HEAD_PUT : String = sql_guarded_upsert("pc_station_head", ["address"], ["ws", "head", "console_only"])
+let PC_MACHINE_LOGIN_PUT : String = sql_guarded_upsert("pc_machine_login", ["address"], ["ws", "ord", "logins"])
+let PC_UNREAD_PUT : String = sql_guarded_upsert("pc_unread", ["address"], ["ws", "ord"])
+let PC_CONNECT_PUT : String = sql_guarded_upsert("pc_connect", ["address", "cid"], ["row"])
+let PC_ACCOUNT_MEMBER_PUT : (String, String) = sql_guarded_upsert_parts("pc_account_member", ["address", "pid"], ["ws", "key", "ord", "owns", "twin"])
+let PC_ACCOUNT_RANK_PUT : (String, String) = sql_guarded_upsert_parts("pc_account_rank", ["address", "pid"], ["ws", "key", "rank", "ord"])
+let PC_ACCOUNT_PUT : (String, String) = sql_guarded_upsert_parts("pc_account", ["ws", "key"], ["members", "owners", "rep_address", "rep_pid", "host_address", "host_pid", "grp_rank", "mid", "title16", "first", "look", "seed"])
+let PC_VIEW_PARTS : (String, String) = sql_guarded_upsert_parts("pc_view_gen", ["ws"], ["gen", "roster", "accounts", "looks"])
+let PC_VIEW_GEN_PUT : String = PC_VIEW_PARTS.0 + "(?1, ?2, ?3, (SELECT count(*) FROM pc_account WHERE ws = ?1), (SELECT count(*) FROM pc_account WHERE ws = ?1 AND look = 1))" + PC_VIEW_PARTS.1
+
 pub fn PcBatch::new() -> PcBatch {
-  PcBatch::{ head: "", values: [], params: [] }
+  PcBatch::{ head: "", tail: "", values: [], params: [] }
 }
 
 pub fn PcBatch::flush(self : PcBatch, b : sql::Burst) -> sql::SqlResult[Int] {
   if self.values.length() == 0 { return sql::SqlResult::Ok(0) }
-  let result = b.run_typed(self.head + self.values.join(", "), params=self.params)
+  let result = b.run_typed(self.head + self.values.join(", ") + self.tail, params=self.params)
   self.values.clear()
   self.params = []
   result
 }
 
 /// Return the number written by this call, zero while the rows wait for the next flush.
-fn pc_insert(b : sql::Burst, batch : Option[PcBatch], head : String, row : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+fn pc_insert(b : sql::Burst, batch : Option[PcBatch], head : String, tail : String, row : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
   let pending = match batch {
-    None => return b.run_typed(head + row, params=params)
+    None => return b.run_typed(head + row + tail, params=params)
     Some(x) => x
   }
   if pending.values.length() == 0 {
     pending.head = head
-  } else if pending.head != head {
+    pending.tail = tail
+  } else if pending.head != head || pending.tail != tail {
     return sql::SqlResult::Err(shell::ShellError::{ message: "mixed account index writes" })
   }
   pending.values.push(row)
@@ -582,10 +592,9 @@ pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow, raw : Str
       None => sql::SqlParam::Null
     }
   }
-  let insert_head = "INSERT OR REPLACE INTO pc_profile (address, pid, ws, at, raw, sum, share_id, share_host) VALUES "
   pc_insert(b, batch,
-    insert_head, "(?, ?, ?, ?, ?, ?, ?, ?)",
-    [sql::SqlParam::Text(row.address), sql::SqlParam::Text(row.pid), sql::SqlParam::Text(ws), sql::SqlParam::Int(row.at), sql::SqlParam::Text(raw), sql::SqlParam::Text(row.sum), opt(row.share_id), opt(row.share_host)],
+    PC_PROFILE_PUT.0, PC_PROFILE_PUT.1, "(?, ?, ?, ?, ?, ?, ?, ?)",
+    [sql::SqlParam::Text(row.address), sql::SqlParam::Text(row.pid), sql::SqlParam::Text(ws), sql::SqlParam::Int(row.at), sql::SqlParam::Text(row.sum), opt(row.share_id), opt(row.share_host), sql::SqlParam::Text(raw)],
   )
 }
 
@@ -621,7 +630,7 @@ pub fn pc_allows(db : sql::Sql, address : String, pid : String, station : String
 }
 
 pub fn pc_put_head(b : sql::Burst, ws : String, address : String, head : String, console_only : Bool = false) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR REPLACE INTO pc_station_head (address, ws, head, console_only) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Text(head), sql::SqlParam::Int(if console_only { 1 } else { 0 })])
+  b.run_typed(PC_STATION_HEAD_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Text(head), sql::SqlParam::Int(if console_only { 1 } else { 0 })])
 }
 
 /// Addresses of stations in workspace `ws` whose kept overview has `profileMode == "console_only"`.
@@ -647,7 +656,7 @@ pub fn pc_drop_head(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
 /// profiles, `present::logins_offered`, as JSON), kept at its place in the workspace's roster: none kept where it
 /// offers none.
 pub fn pc_put_machine_login(b : sql::Burst, ws : String, address : String, ord : Int, logins : String) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR REPLACE INTO pc_machine_login (address, ws, ord, logins) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Int(ord), sql::SqlParam::Text(logins)])
+  b.run_typed(PC_MACHINE_LOGIN_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Int(ord), sql::SqlParam::Text(logins)])
 }
 
 pub fn pc_drop_machine_login(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
@@ -675,7 +684,7 @@ pub fn pc_machine_logins(db : sql::Sql, ws : String, after : Option[(Int, String
 /// A station of the roster whose overview is not read (`unread`, at its place in it), or no more so.
 pub fn pc_put_unread(b : sql::Burst, ws : String, address : String, ord : Int, unread : Bool) -> sql::SqlResult[Int] {
   if unread {
-    b.run_typed("INSERT OR REPLACE INTO pc_unread (address, ws, ord) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Int(ord)])
+    b.run_typed(PC_UNREAD_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Int(ord)])
   } else {
     b.run_typed("DELETE FROM pc_unread WHERE address = ?", params=[sql::SqlParam::Text(address)])
   }
@@ -700,7 +709,7 @@ pub fn pc_connects_of(db : sql::Sql, address : String) -> sql::SqlResult[Map[Str
 }
 
 pub fn pc_put_connect(b : sql::Burst, address : String, cid : String, row : String) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR REPLACE INTO pc_connect (address, cid, row) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(cid), sql::SqlParam::Text(row)])
+  b.run_typed(PC_CONNECT_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(cid), sql::SqlParam::Text(row)])
 }
 
 pub fn pc_drop_connect(b : sql::Burst, address : String, cid : String) -> sql::SqlResult[Int] {
@@ -708,9 +717,8 @@ pub fn pc_drop_connect(b : sql::Burst, address : String, cid : String) -> sql::S
 }
 
 pub fn pc_put_member(b : sql::Burst, ws : String, key : String, m : PcMember, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
-  let insert_head = "INSERT OR REPLACE INTO pc_account_member (address, pid, ws, key, ord, owns, twin) VALUES "
   pc_insert(b, batch,
-    insert_head, "(?, ?, ?, ?, ?, ?, ?)",
+    PC_ACCOUNT_MEMBER_PUT.0, PC_ACCOUNT_MEMBER_PUT.1, "(?, ?, ?, ?, ?, ?, ?)",
     [sql::SqlParam::Text(m.address), sql::SqlParam::Text(m.pid), sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(m.ord), sql::SqlParam::Int(if m.owns { 1 } else { 0 }), sql::SqlParam::Int(m.twin)],
   )
 }
@@ -783,9 +791,8 @@ pub fn pc_ranks_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql
 pub let PC_RANKS_OF_KEYS : String = "SELECT key, address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key IN (SELECT value FROM json_each(?))"
 
 pub fn pc_put_rank(b : sql::Burst, ws : String, key : String, address : String, pid : String, rank : Int, ord : Int, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
-  let insert_head = "INSERT OR REPLACE INTO pc_account_rank (address, pid, ws, key, rank, ord) VALUES "
   pc_insert(b, batch,
-    insert_head, "(?, ?, ?, ?, ?, ?)",
+    PC_ACCOUNT_RANK_PUT.0, PC_ACCOUNT_RANK_PUT.1, "(?, ?, ?, ?, ?, ?)",
     [sql::SqlParam::Text(address), sql::SqlParam::Text(pid), sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(rank), sql::SqlParam::Int(ord)],
   )
 }
@@ -803,9 +810,8 @@ pub fn pc_put_account(b : sql::Burst, ws : String, a : PcAccount, batch : Option
     Some((x, y)) => (sql::SqlParam::Text(x), sql::SqlParam::Text(y))
     None => (sql::SqlParam::Null, sql::SqlParam::Null)
   }
-  let insert_head = "INSERT OR REPLACE INTO pc_account (ws, key, members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look, seed) VALUES "
   pc_insert(b, batch,
-    insert_head, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    PC_ACCOUNT_PUT.0, PC_ACCOUNT_PUT.1, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       sql::SqlParam::Text(ws), sql::SqlParam::Text(a.key), sql::SqlParam::Int(a.members), sql::SqlParam::Int(a.owners), sql::SqlParam::Text(a.rep_address), sql::SqlParam::Text(a.rep_pid), ha, hp,
       sql::SqlParam::Int(a.order.rank), sql::SqlParam::Double(a.order.mid), sql::SqlParam::Text(a.order.title16), sql::SqlParam::Int(a.order.first), sql::SqlParam::Int(if a.look { 1 } else { 0 }), sql::SqlParam::Text(a.seed),
@@ -834,7 +840,7 @@ pub fn pc_mark_dirty(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
 /// need a look (once, as it is written, never as it is read).
 pub fn pc_put_view(b : sql::Burst, ws : String, gen : Int64, roster : String) -> sql::SqlResult[Int] {
   b.run_typed(
-    "INSERT OR REPLACE INTO pc_view_gen (ws, gen, roster, accounts, looks) VALUES (?1, ?2, ?3, (SELECT count(*) FROM pc_account WHERE ws = ?1), (SELECT count(*) FROM pc_account WHERE ws = ?1 AND look = 1))",
+    PC_VIEW_GEN_PUT,
     params=[sql::SqlParam::Text(ws), sql::SqlParam::Int64(gen), sql::SqlParam::Text(roster)])
 }
 

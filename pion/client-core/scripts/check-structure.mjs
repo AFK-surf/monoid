@@ -295,16 +295,6 @@ const R20_REPLACE_MOST = {
   "packages/store/src/md_batch.pion#md_kept": 4,
   "packages/store/src/moved.pion#moved": 1,
   "packages/store/src/overview_profiles.pion#station_profile": 1,
-  "packages/store/src/pc_accounts.pion#meta": 1,
-  "packages/store/src/pc_accounts.pion#pc_account": 1,
-  "packages/store/src/pc_accounts.pion#pc_account_member": 1,
-  "packages/store/src/pc_accounts.pion#pc_account_rank": 1,
-  "packages/store/src/pc_accounts.pion#pc_connect": 1,
-  "packages/store/src/pc_accounts.pion#pc_machine_login": 1,
-  "packages/store/src/pc_accounts.pion#pc_profile": 1,
-  "packages/store/src/pc_accounts.pion#pc_station_head": 1,
-  "packages/store/src/pc_accounts.pion#pc_unread": 1,
-  "packages/store/src/pc_accounts.pion#pc_view_gen": 1,
   "packages/store/src/profile_pace.pion#profile_pace": 2,
   "packages/store/src/profile_pace.pion#profile_pace_part": 1,
   "packages/store/src/slack_said.pion#meta": 10,
@@ -337,7 +327,7 @@ const R20_REPLACE_MOST = {
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
   "chat_linked_meta", "chat_marks_row", "chat_marks_sum", "chat_opened", "chat_opened_named", "chat_opened_pack",
-  "entry", "entry_media", "entry_preview", "letter", "pc_connect", "pc_machine_login", "pc_profile",
+  "entry", "entry_media", "entry_preview", "letter",
   "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
   "station_profile", "transcript",
 ]);
