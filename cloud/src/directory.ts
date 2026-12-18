@@ -25,7 +25,7 @@ import { activityPushes, dropActivity, saveActivity, type LiveChange, type LiveP
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceUiConfig, WorkspaceView } from "./types";
-import { DirectoryAdmin } from "./directory/admin";
+import { DirectoryAdmin, type AdminCreatedWorkspace, type AdminCreateWorkspaceInput } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
@@ -739,8 +739,8 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminDeleteWorkspace(id, actor);
   }
 
-  adminCreateWorkspace(by: string, input: { name?: unknown; owners?: unknown; members?: unknown; stations?: unknown }): { id: string; joined: string[]; added: string[] } {
-    return this.#admin.adminCreateWorkspace(by, input);
+  adminCreateWorkspace(by: string, input: AdminCreateWorkspaceInput, auditBy?: string): Promise<AdminCreatedWorkspace> {
+    return this.#admin.adminCreateWorkspace(by, input, auditBy);
   }
 
   adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {

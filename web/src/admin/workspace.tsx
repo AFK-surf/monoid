@@ -158,7 +158,10 @@ function LimitFields({ members, setMembers, stations, setStations, submit }: { m
   );
 }
 
-/** Makes a workspace for a company: its name, its owners by email, its limits; opens its page. */
+/**
+ * Makes a workspace for a company: its name, its owners by email, its limits, and (when asked, off by default) its
+ * first provisioning key; opens its page. A key made is shown here once, the dialog kept open until it is closed.
+ */
 export function NewWorkspaceDialog({ account, search, onClose }: { account: Account; search: string; onClose(): void }) {
   const toast = useToast();
   const [, navigate] = useLocation();
@@ -166,16 +169,30 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
   const [owners, setOwners] = useState("");
   const [members, setMembers] = useState("20");
   const [stations, setStations] = useState(String(STATIONS_PER_WORKSPACE));
+  const [issueKey, setIssueKey] = useState(false);
   const emails = emailsIn(owners);
   const cap = limit(members, MAX.members);
   const stationCap = limit(stations, MAX.stations);
-  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap! }), (made) => {
-    toast(t("web-pages.admin.ws.created"));
-    navigate(`${PATH.workspaces}/${encodeURIComponent(made.id)}${search}`);
+  const open = (id: string) => {
+    navigate(`${PATH.workspaces}/${encodeURIComponent(id)}${search}`);
     onClose();
+  };
+  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap!, ...(issueKey ? { provision_key: true } : {}) }), (made) => {
+    toast(t("web-pages.admin.ws.created"));
+    if (!made.provision_key) open(made.id);
   });
+  const made = create.result?.provision_key ? { id: create.result.id, key: create.result.provision_key.key } : null;
   const ready = name.trim() !== "" && emails.length > 0 && cap !== null && stationCap !== null && !create.busy;
   const submit = () => { if (ready) create.run(); };
+  if (made) {
+    const done = () => open(made.id);
+    return (
+      <Dialog open onClose={done} wide title={t("web-pages.admin.ws.created")} description={t("web-pages.admin.ws.provisionKeyOnceLead")}
+        footer={<Button variant="primary" onClick={done}>{t("common.done")}</Button>}>
+        <Field label={t("web-pages.settings.provisionKeys.secret")}><div className={css.command}><CopyCommand text={made.key} /></div></Field>
+      </Dialog>
+    );
+  }
   return (
     <Dialog open onClose={onClose} title={t("web-pages.admin.ws.new")} description={t("web-pages.admin.ws.newLead", { rigs: RIGS_PER_WORKSPACE })}
       footer={<>
@@ -191,6 +208,8 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) submit(); }} />
       </Field>
       <LimitFields members={members} setMembers={setMembers} stations={stations} setStations={setStations} submit={submit} />
+      <SwitchRow compact title={t("web-pages.admin.ws.issueProvisionKey")} description={t("web-pages.admin.ws.issueProvisionKeyHint")} label={t("web-pages.admin.ws.issueProvisionKey")}
+        checked={issueKey} disabled={create.busy} onChange={setIssueKey} />
       {create.error && <ErrorLine>{create.error.message}</ErrorLine>}
     </Dialog>
   );

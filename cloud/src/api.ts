@@ -15,7 +15,7 @@ import { guestOf, guests } from "./guests";
 import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
 import { DirectoryError, EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Directory, type Role } from "./directory";
-import { PROVISION_KEY_PREFIX } from "./directory/stations";
+import { PROVISION_KEY_PREFIX, provisionKeyNote } from "./directory/stations";
 import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
@@ -1268,10 +1268,12 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // One workspace's page, read alone.
   const wsItem = RE_WS_ITEM.exec(path);
   if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
-  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }.
+  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }, and with
+  // `provision_key: true` (`provision_key_name`, `provision_key_days`) its first provisioning key, made in the same
+  // transaction and noted there as `workspace.provision_key_create` is (the key itself in this answer alone).
   if (path === "/v1/admin/workspaces" && method === "POST") {
     const owners = Array.isArray(input.owners) ? input.owners.map(String).join(", ") : "";
-    return audited(env, by, "workspace.create", text(input.name).trim(), owners, () => directory(() => dir.adminCreateWorkspace(actor.sub, input)));
+    return audited(env, by, "workspace.create", text(input.name).trim(), owners, () => directory(() => dir.adminCreateWorkspace(actor.sub, input, by)));
   }
   // Its limits: { members, stations }; { reset: true } back to its creator's plan.
   const limits = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/limits$/.exec(path);
@@ -1304,7 +1306,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone).
   if (provisionKeys && method === "POST") {
     let made: { id: string; prefix: string; name: string; expires_at: number | null; created_at: number } | undefined;
-    const detail = () => (made ? [made.prefix, made.id, made.expires_at === null ? "never" : `days=${Math.round((made.expires_at - made.created_at) / 86_400)}`, made.name].join(" · ") : null);
+    const detail = () => (made ? provisionKeyNote(made) : null);
     return logIfDenied(await audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(async () => (made = await dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true)))));
   }
   // Noted as `<prefix> · <id> · <name>`, once, in the same SQLite transaction as `UPDATE revoked_at`.
