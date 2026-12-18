@@ -552,6 +552,7 @@ test("only the app path hints all critical boot files and never waits for a link
     { tag: "link", rel: "modulepreload", href: appFile("pion_wasm_rt_web.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pion_host_bridge.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pion_mbcore_bridge.mjs") },
+    { tag: "link", rel: "modulepreload", href: appFile("pion_gpu_webgl2.mjs") },
     { tag: "link", rel: "modulepreload", href: appFile("pdf_provider.mjs") },
   ]);
   doc.head.appendChild = () => { throw new Error("no resource hints"); };
@@ -1683,6 +1684,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   writeFileSync(join(dir, "pion_host_bridge.mjs"), `export function attachHostBridge() { return { enter(fn) { fn(); }, dead() { return null; } }; }\n`);
   writeFileSync(join(dir, "pion_mbcore_bridge.mjs"), `export function attachMbcoreBridge() {} export function carryAssets() {}\n`);
   writeFileSync(join(dir, "pdf_provider.mjs"), `export function createPdfProvider() { return {}; }\n`);
+  writeFileSync(join(dir, "pion_gpu_webgl2.mjs"), `export function attachGpuBridge() { return { dispose() {} }; }\n`);
   const mod = await import(pathToFileURL(join(dir, "stillfail_web.mjs")).href) as {
     bootStillfail: (opts: Record<string, unknown>) => Promise<{ instance: WebAssembly.Instance }>;
   };

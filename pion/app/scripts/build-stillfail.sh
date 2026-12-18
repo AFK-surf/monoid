@@ -359,6 +359,31 @@ case "$PLATFORM" in
     for f in pion_mbcore_bridge.mjs stillfail_web.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
       put_js "$APP_DIR/web/$f" "$OUT/$f"
     done
+    # ThreeP's device on the page (the Christmas recap's scene): pion-native's WebGL2 bridge of the `gpu` the lock pins,
+    # whose `pion_gpu_*` imports stillfail_web.mjs attaches (GPU_WEB_DIR another checkout's packages/gpu/web).
+    if [ -z "${GPU_WEB_DIR:-}" ]; then
+      GPU_REV="$(awk '/^name = "gpu"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
+      if [ -z "$GPU_REV" ]; then
+        echo "build-stillfail.sh: gpu revision not found in $APP_DIR/pion.lock" >&2
+        exit 1
+      fi
+      PION_GIT_CACHE="${PION_CACHE_DIR:-$HOME/.cache/pion}/git"
+      GPU_WEB_DIR="$PION_GIT_CACHE/checkouts/$GPU_REV/packages/gpu/web"
+      if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ] && [ -f "$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web/pion_gpu_webgl2.mjs" ]; then
+        GPU_WEB_DIR="$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web"
+      fi
+      if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ]; then
+        "$PIONC_BIN" fetch "$APP_DIR" > /dev/null
+        if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ] && [ -f "$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web/pion_gpu_webgl2.mjs" ]; then
+          GPU_WEB_DIR="$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web"
+        fi
+      fi
+    fi
+    if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ]; then
+      echo "build-stillfail.sh: $GPU_WEB_DIR/pion_gpu_webgl2.mjs not found (set GPU_WEB_DIR to the pinned pion-native checkout's packages/gpu/web)" >&2
+      exit 1
+    fi
+    put_js "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" "$OUT/pion_gpu_webgl2.mjs"
     if [ -n "${PDF_WASM_DIR:-}" ] && [ -f "$PDF_WASM_DIR/pdf-worker.wasm" ]; then
       cp -f "$PDF_WASM_DIR/pdf-worker.wasm" "$OUT/pdf-worker.wasm"
       chmod u+w "$OUT/pdf-worker.wasm"
@@ -443,7 +468,7 @@ case "$PLATFORM" in
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
     CORE_WASM_MSG=""
     [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || CORE_WASM_MSG="core.wasm + pion_wasm_rt.mjs + "
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/host_webgpu.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/host_webgpu.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pion_gpu_webgl2.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

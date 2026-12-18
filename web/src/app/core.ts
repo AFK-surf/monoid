@@ -310,28 +310,6 @@ const fetchCarried = async (name: string, url = appFile(`assets/${name}`), timeo
   assets[name] = bytes;
   return true;
 };
-let recapAssetLoaded = false;
-let recapAssetInFlight = false;
-(globalThis as { __mbrequestAsset?: (name: string) => void }).__mbrequestAsset = (name: string) => {
-  if (name !== "christmas_recap_2026.html.gz" || recapAssetLoaded || recapAssetInFlight) return;
-  recapAssetInFlight = true;
-  void fetchCarried(name, undefined, 20_000)
-    .then((ok) => {
-      if (ok) {
-        recapAssetLoaded = true;
-        const bytes = assets[name];
-        if (bytes && bytes.length > 0) {
-          host()?.post(`asset:${name}`, "{}", bytes);
-        }
-      } else {
-        host()?.post("asset:christmas_recap_failed", "{}");
-      }
-      (host() as { requestFrame?(): void } | undefined)?.requestFrame?.();
-    })
-    .finally(() => {
-      recapAssetInFlight = false;
-    });
-};
 const starting = fetchCarried("inter.woff2", interLatin);
 await load(appFile("host.js"));
 backendTracker.seedFromHost(host() as HostBackendLike | undefined);

@@ -1,7 +1,7 @@
-// The native 3D player hook of the 2026 Christmas recap: `sfnoel` stays pure Pion (it is built
-// for wasm32 too), so the GPU scene lives in a native package (`sfnoel_threep`) that the native
-// hosts register at start. With none registered (wasm32, `ui::Tester`) the recap keeps its page
-// and summary-card paths.
+// The 3D player hook of the 2026 Christmas recap: `sfnoel` stays free of the GPU, so the scene lives in
+// `sfnoel_threep` (ThreeP), which every host registers at start (`stillfail_host` on a worker thread,
+// `stillfail_web` over the page's WebGL2, `sffilm`). With none registered (`ui::Tester`) the recap shows
+// its summary card.
 
 ///| One frame's options, the page's `draw(t, options)`.
 pub struct Recap3dFrame {
@@ -22,9 +22,9 @@ pub enum Recap3dStep {
   Ready(Int, Int, Bytes)
   ///| Worker is still preparing (cold compile or rendering in flight): keep waiting without failing.
   Pending
-  ///| Native 3D backend is unavailable on this host (no GPU / unsupported): fall back to HTML page (`"native"`).
+  ///| The 3D backend is unavailable on this host (no GPU / unsupported): fall back to the summary card (`"native"`).
   Unavailable
-  ///| Rendering or GPU upload failed after startup: fall back to static card (`"webgl"`).
+  ///| Rendering or GPU upload failed after startup: fall back to the summary card (`"webgl"`).
   Failed
 }
 
@@ -44,7 +44,7 @@ pub struct Recap3dPlayer {
 
 let recap_players : Array[Recap3dPlayer] = []
 
-///| Registers the native recap player (native hosts, at start).
+///| Registers the recap's player (every host, at start).
 pub fn recap_register_3d_player(p : Recap3dPlayer) -> Unit {
   recap_players.clear()
   recap_players.push(p)

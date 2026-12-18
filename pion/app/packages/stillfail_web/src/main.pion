@@ -6,7 +6,9 @@
 //      (`web/src/app/core.ts`'s `__mbassets`: JetBrains Mono, the formulas' outlines, the share card's faces), each
 //      posted by `pion/app/web/pion_mbcore_bridge.mjs` on Invar's queue channel `asset:<name>` as it arrives and the
 //      page drawn again (Inter's WOFF2 through `sfbase::register_inter_face_raw`, given to the host's UI face).
-//   3. `stillfail::run_app()` starts the core through `core`'s wasm32 bridge (`globalThis.__mbcore`, whose answers
+//   3. `sfnoel_threep` registers the Christmas recap's 3D player with `sfnoel` (ThreeP on the page's WebGL2 through
+//      `pion_gpu_webgl2.mjs`, the `pion_gpu_*` imports `stillfail_web.mjs` attaches).
+//   4. `stillfail::run_app()` starts the core through `core`'s wasm32 bridge (`globalThis.__mbcore`, whose answers
 //      come back on the channel "core") and runs the app, its frames driven by `host_web`'s `web_frame` export.
 
 import "host_web"
@@ -16,16 +18,15 @@ import "sf_assets_data"
 import "sf_assets_native"
 import "sf_assets_web"
 import "sfbase"
+import "sfnoel"
+import "sfnoel_threep"
 import "stillfail"
 import "ui"
-
-extern "C" fn web_request_asset(name : Ptr, name_len : Int64) -> Unit = "mb_stillfail_web_request_asset"
 
 struct CarriedFaces {
   mut inter : Bytes
   mut regular : Bytes
   mut semibold : Bytes
-  mut recap : Bytes
 }
 
 /// The share card's files as the page has them, both weights always listed (`sfbase/share_face_js.mbt`):
@@ -56,7 +57,7 @@ fn install_web_assets() -> Unit {
       None => ()
     }
   })
-  let carried = CarriedFaces::{ inter: "".to_bytes(), regular: "".to_bytes(), semibold: "".to_bytes(), recap: "".to_bytes() }
+  let carried = CarriedFaces::{ inter: "".to_bytes(), regular: "".to_bytes(), semibold: "".to_bytes() }
   sfbase::register_share_files(fn() { share_files_of(carried) })
   // (the web's own Inter, WOFF2 as the page fetched it: sfbase gives it to the host's UI face the frame it comes)
   ui::on_message("asset:inter.woff2", fn(_, b) {
@@ -99,29 +100,14 @@ fn install_web_assets() -> Unit {
     sfbase::mark_share_files_failed()
     hostapi::request_frame()
   })
-  sfbase::register_christmas_recap_request(fn() {
-    let name = "christmas_recap_2026.html.gz"
-    web_request_asset(str_data_ptr(name), name.length().to_int64())
-  })
-  ui::on_message("asset:christmas_recap_2026.html.gz", fn(_, b) {
-    match b {
-      Some(bytes) => {
-        carried.recap = bytes
-        sfbase::register_christmas_recap_html(fn() { carried.recap })
-        hostapi::request_frame()
-      }
-      None => ()
-    }
-  })
-  ui::on_message("asset:christmas_recap_failed", fn(_, _) {
-    sfbase::mark_christmas_recap_failed()
-    hostapi::request_frame()
-  })
 }
 
 fn main() -> Unit {
   host_web::install()
   install_web_assets()
+  // (the Christmas recap's scene on ThreeP over the page's WebGL2, `pion_gpu_webgl2.mjs`: one thread, drawn as it is
+  // asked, as `sffilm` draws it)
+  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_player())
   stillfail::set_core_kind("pion")
   stillfail::run_app()
 }

@@ -8,12 +8,12 @@ import "sfbase"
 import "utf16"
 import "words"
 
-// Real-data aggregation for the 2026 Christmas Recap overlay (`window.__MONOID_RECAP_DATA__`).
+// Real-data aggregation for the 2026 Christmas Recap overlay.
 // Reads existing client-core topics (`me`, `stations`, 30-day `usage`, 30-day `usageWorkload`,
 // `chats`, `archive`) without introducing new network calls or hardcoded accounts, and never
 // extrapolates viewport chat rows into annual totals.
-// When the workspace has no real activity yet, returns `is_example: true` so the HTML falls back
-// cleanly to its built-in example data.
+// When the workspace has no real activity yet, returns `is_example: true` so the scene and the card
+// show their built-in example data.
 
 ///|
 pub struct RecapSummary {
@@ -511,50 +511,6 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     has_usage: has_usage,
     is_example: false,
     json: json,
-  }
-}
-
-///|
-/// Escapes `</` inside inline JSON so it can never terminate a `<script>` element prematurely.
-fn recap_escape_script_json(raw : String) -> String {
-  let sb = StringBuilder::new()
-  let n = utf16::len(raw)
-  let mut i = 0
-  while i < n {
-    let c = utf16::code_unit_at(raw, i).to_int()
-    if c == 60 && i + 1 < n && utf16::code_unit_at(raw, i + 1).to_int() == 47 {
-      sb.write_string("<\\/")
-      i += 2
-    } else {
-      sb.write_string(utf16::clamped_view(raw, start=i, end=i + 1))
-      i += 1
-    }
-  }
-  sb.to_string()
-}
-
-///|
-/// Injects host flags, localized skip label, and real/example recap data into `base_html` before the main `<script>`.
-pub fn recap_inject_html(base_html : String, summary : RecapSummary) -> String {
-  let skip_json = recap_escape_script_json(codec::Json::String(sf::t("web-main.recap.skip")).stringify())
-  let prelude = if !summary.is_example && summary.json != "" {
-    "<script>window.__MONOID_RECAP_HOST__=true;window.__MONOID_RECAP_IS_EXAMPLE__=false;window.__MONOID_RECAP_SKIP_LABEL__=" +
-    skip_json +
-    ";window.__MONOID_RECAP_DATA__=" +
-    recap_escape_script_json(summary.json) +
-    ";</script>"
-  } else {
-    "<script>window.__MONOID_RECAP_HOST__=true;window.__MONOID_RECAP_IS_EXAMPLE__=true;window.__MONOID_RECAP_SKIP_LABEL__=" +
-    skip_json +
-    ";</script>"
-  }
-  let idx = base_html.index_of("<script>")
-  if idx >= 0 {
-    // `index_of` counts UTF-8 bytes: split by the same count (a UTF-16 view of it lands past the
-    // tag once CJK text comes before, cutting the bundle's script in two).
-    base_html.slice(0, idx) + prelude + base_html.slice(idx, base_html.length())
-  } else {
-    prelude + base_html
   }
 }
 
