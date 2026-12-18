@@ -33,7 +33,7 @@ fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app 
         }
       }
       Err(why) => {
-        io_eprintln(w, "updates: the station's latest release not read (" + why + ")")
+        host_upkeep::station_log_warn(w, "updates", "the station's latest release not read", [("channel", base_codec::json_str(channel)), ("error", base_codec::json_str(why))])
         result = StationFeed::Failed
       }
     }
@@ -89,7 +89,7 @@ fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep:
     let _ = fs_remove(w, dir)
     match got { Ok(_) => Ok(text); Err(e) => Err(e) }
   })
-  if out is None { io_eprintln(w, "updates: the station's included manifest not read") }
+  if out is None { host_upkeep::station_log_warn(w, "updates", "the station's included manifest not read", [("file", base_codec::json_str(inc.file))]) }
   out
 }
 
@@ -285,7 +285,7 @@ fn start_installer_windows(w : World, data : String, app : String, script : Stri
     let _ = fs_remove(w, run_dir + "\\update.started")
     return Err(said("station.updates.couldNotStart", []))
   }
-  io_eprintln(w, "updates: updating the station to " + version)
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version))])
   Ok(StartedUpdate::{ version: version, from: from, at: at })
 }
 
@@ -297,7 +297,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
   let from = station_version_in(w, app)
   let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])
   if !station_sys::write_file_atomic(run_dir + "/update.started", base_codec::json_stringify(started).to_bytes()) {
-    io_eprintln(w, "updates: update.started not written; a handover or restart will not say how the update went")
+    host_upkeep::station_log_warn(w, "updates", "update.started not written; a handover or restart will not say how the update went", [])
   }
   let copy = run_dir + "/install.sh"
   let bytes = match station_sys::read_file_strict(script) { Ok(b) => b; Err(_) => { let _ = fs_remove(w, run_dir + "/update.started"); return Err(said("station.updates.couldNotStart", [])) } }
@@ -319,7 +319,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
     for kv in given { if kv.0 == "STILLFAIL_ARCHIVE" { let _ = host_upkeep::run_output(w, stop, ["rm", "-rf", nodepath_dirname(kv.1)], 30000) } }
     return Err(said("station.updates.couldNotStart", []))
   }
-  io_eprintln(w, "updates: updating the station to " + version)
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version))])
   Ok(StartedUpdate::{ version: version, from: from, at: at })
 }
 
@@ -343,7 +343,7 @@ fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[Star
         // (a plan refused is the asker's to see, the station not left updating)
         Some(r) => { let _ = r.send(Err((400, why.say(words), why.code()))); self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.percent = None }) }
         None => {
-          io_eprintln(w, "updates: the station's installer not started: " + why.say(words))
+          host_upkeep::station_log_warn(w, "updates", "the station's installer not started", [("error", base_codec::json_str(why.say(words)))])
           self.set(w, "station", fn(i : Item) -> Unit { if i.updating == Some(at) { i.updating = None; i.step = None; i.percent = None; i.done = None; i.failed = Some(why) } })
         }
       }
@@ -364,7 +364,7 @@ fn Updates::follow_started(self : Updates, w : World) -> Unit {
     let _ = fs_remove(w, dir + "/update.step")
     return
   }
-  io_eprintln(w, "updates: following the station's update started before this process")
+  host_upkeep::station_log_info(w, "updates", "following the station's update started before this process", [])
   self.follow(w, StartedUpdate::{ version: "", from: from, at: at })
 }
 
@@ -409,7 +409,11 @@ fn Updates::look_follow(self : Updates, w : World) -> Unit {
   self.follow_at = -1L
   let _ = fs_remove(w, dir + "/update.started")
   let _ = fs_remove(w, dir + "/update.step")
-  io_eprintln(w, "updates: the station's update ended" + (if failed is Some(_) { " (failed)" } else { "" }))
+  let end_fields = match failed {
+    Some(why) => [("failed", base_codec::json_bool(true)), ("why", base_codec::json_str(why.say(config_lang(w, self.data))))]
+    None => [("failed", base_codec::json_bool(false))]
+  }
+  host_upkeep::station_log_info(w, "updates", "the station's update ended", end_fields)
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.progress = None; i.percent = None; i.failed = failed; i.done = done })
   self.on_follow_finished(now, code, failed, done)
 }

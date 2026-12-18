@@ -267,13 +267,17 @@ fn Updates::apply_station_read(self : Updates, w : World, seen : StationSeen) ->
             included = seen.included
             persist_latest_release(w, self.data, seen.channel, r)
           }
-          Err(why) => io_eprintln(w, "updates: the station's latest release does not verify: not offered (" + why + ")")
+          Err(why) => host_upkeep::station_log_warn(w, "updates", "the station's latest release does not verify: not offered", [("channel", base_codec::json_str(seen.channel)), ("why", base_codec::json_str(why))])
         }
         let (before, why) = station_cli::earlier_in(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature))
-        if why.length() > 0 { io_eprintln(w, "updates: releases before the latest do not verify: not offered") }
+        if why.length() > 0 {
+          let why_json : Array[base_codec::Json] = []
+          for reason in why { why_json.push(base_codec::json_str(reason)) }
+          host_upkeep::station_log_warn(w, "updates", "releases before the latest do not verify: not offered", [("channel", base_codec::json_str(seen.channel)), ("why", base_codec::json_arr(why_json))])
+        }
         read.earlier = before
       }
-      Err(_) => io_eprintln(w, "updates: the station's latest release is not JSON")
+      Err(_) => host_upkeep::station_log_warn(w, "updates", "the station's latest release is not JSON", [("channel", base_codec::json_str(seen.channel))])
     }
     Failed => match self.items.get("station") {
       Some(prev) if prev.channel == read.channel => {
@@ -481,8 +485,8 @@ fn Updates::runtime_updating(self : Updates) -> Option[String] {
 fn Updates::auto_update(self : Updates, w : World, s : Scope, why : String) -> Unit {
   match self.to_update_to(w) {
     Some(to) => {
-      io_eprintln(w, "updates: " + why + ": the station updates itself to " + to)
-      match self.update_station(w, s, None, config_lang(w, self.data)) { Err((_, e, _)) => io_eprintln(w, "updates: the station not updated by itself: " + e); Ok(_) => () }
+      host_upkeep::station_log_info(w, "updates", why + ": the station updates itself", [("to", base_codec::json_str(to))])
+      match self.update_station(w, s, None, config_lang(w, self.data)) { Err((_, e, _)) => host_upkeep::station_log_warn(w, "updates", "the station not updated by itself", [("error", base_codec::json_str(e))]); Ok(_) => () }
     }
     None => ()
   }
@@ -516,7 +520,7 @@ fn Updates::resume_auto(self : Updates, w : World) -> Unit {
   match (build_of(item.latest), build_of(Some(after))) {
     (Some(latest), Some(left)) if latest > left => {
       let _ = self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)); drop_field(fs, "autoUpdateAfter") })
-      io_eprintln(w, "updates: a release newer than the one gone back from is out: the station updates itself again")
+      host_upkeep::station_log_info(w, "updates", "a release newer than the one gone back from is out: the station updates itself again", [])
     }
     _ => ()
   }
@@ -529,7 +533,7 @@ fn Updates::reconcile_override_wait(self : Updates, w : World) -> Bool {
   if !self.wait_settled(when, clock_now_ms(w)) { return false }
   let restore = when.restore_auto
   let _ = self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { drop_field(fs, "autoUpdateWhen"); if restore { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)) } })
-  io_eprintln(w, "updates: auto-update wait settled on official release (restoredAuto " + restore.to_string() + ")")
+  host_upkeep::station_log_info(w, "updates", "auto-update wait settled on official release", [("restoredAuto", base_codec::json_bool(restore))])
   true
 }
 
@@ -549,7 +553,7 @@ fn Updates::save(self : Updates, w : World, change : (Array[(String, base_codec:
       Ok(())
     }
     Err(e) => {
-      io_eprintln(w, "updates: config.json not written: " + e)
+      host_upkeep::station_log_warn(w, "updates", "config.json not written", [("error", base_codec::json_str(e))])
       Err(e)
     }
   }

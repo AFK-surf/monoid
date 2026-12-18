@@ -261,7 +261,7 @@ fn say_not_sent(h : LogExportHandle, at : Int64, err : String) -> Unit {
   }
 }
 
-fn drain_handle_with(
+pub fn drain_handle_with(
   h : LogExportHandle,
   now_ms : () -> Int64,
   mono_deadline_ms : Int64,
@@ -348,7 +348,7 @@ fn drain_handle_with(
   true
 }
 
-fn new_log_export_handle(
+pub fn new_log_export_handle(
   data : String,
   version : String,
   home : String,

@@ -652,7 +652,7 @@ fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, f
       }
     }
   }
-  match why { Some(_) => io_eprintln(w, "updates: the runtime not " + (if removal { "uninstalled" } else { "updated" }) + ": " + kind); None => () }
+  match why { Some(_) => host_upkeep::station_log_warn(w, "updates", if removal { "the runtime not uninstalled" } else { "the runtime not updated" }, [("runtime", base_codec::json_str(kind))]); None => () }
   r.failed = why
   r.updating = None
   self.items.set(kind, r)

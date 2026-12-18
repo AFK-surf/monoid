@@ -1,3 +1,4 @@
+import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_runtime"
@@ -319,7 +320,7 @@ fn install_own_node(
     },
   )
   match res {
-    Ok(_) => io_eprintln(w, "updates: Node installed for npm: " + node.at)
+    Ok(_) => host_upkeep::station_log_info(w, "updates", "Node installed for npm", [("at", base_codec::json_str(node.at))])
     Err(_) => ()
   }
   res
