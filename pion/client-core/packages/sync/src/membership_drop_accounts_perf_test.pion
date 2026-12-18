@@ -272,10 +272,10 @@ test "N02+N04 PcState: forget_parsed evicts only target workspace caches and PcT
     pc.note_cached_station("ws2", a2)
   }
   let pmap1 : Map[String, PcParsed] = Map::new()
-  pmap1.set("ws1/st0\np1", PcParsed::{ sum: "s1", p: base_codec::Json::Null, lang: "", row: None })
+  pmap1.set("ws1/st0\np1", PcParsed::{ sum: "s1", seen: 0L, p: base_codec::Json::Null, lang: "", row: None })
   pc.parsed.set("ws1", pmap1)
   let pmap2 : Map[String, PcParsed] = Map::new()
-  pmap2.set("ws2/st0\np2", PcParsed::{ sum: "s2", p: base_codec::Json::Null, lang: "", row: None })
+  pmap2.set("ws2/st0\np2", PcParsed::{ sum: "s2", seen: 0L, p: base_codec::Json::Null, lang: "", row: None })
   pc.parsed.set("ws2", pmap2)
 
   pc.forget_parsed("ws1")
