@@ -1287,6 +1287,25 @@ test "org tree trailing slot right edge has zero shift across all rows, selected
   if (all_r - plus_r).abs() > 2.0 || (unsel_r - plus_r).abs() > 2.0 || (menu_r - plus_r).abs() > 2.0 {
     panic("right edge shift: plus=" + plus_r.to_string() + " all=" + all_r.to_string() + " unsel=" + unsel_r.to_string() + " menu=" + menu_r.to_string())
   }
+  // (the counts share one centre line with the plus and the actions buttons, and every name starts where 全部成员's does)
+  let axis = px + pw / 2.0
+  if (mx + mw / 2.0 - axis).abs() > 1.0 { panic("menu centre " + (mx + mw / 2.0).to_string() + " plus " + axis.to_string()) }
+  let tree = match ui::view_tree() { Some(v) => v, None => panic("no tree") }
+  let mut counts = 0
+  let mut all_x = -1.0
+  let mut staff_x = -1.0
+  for d in tree.drawn() {
+    if d.x > 460.0 && d.x < 512.0 && (d.words == "10" || d.words == "8" || d.words == "3" || d.words == "2") {
+      counts += 1
+      if (d.x + d.w / 2.0 - axis).abs() > 1.0 { panic("count " + d.words + " centre " + (d.x + d.w / 2.0).to_string() + " plus " + axis.to_string()) }
+    }
+    if d.x > 250.0 && d.x < 520.0 {
+      if d.words == tr(a, "allMembers") { all_x = d.x }
+      if d.words == "正式员工" { staff_x = d.x }
+    }
+  }
+  if counts == 0 { panic("no counts in the tree's right column") }
+  if all_x < 0.0 || staff_x < 0.0 || (all_x - staff_x).abs() > 1.0 { panic("names start at all=" + all_x.to_string() + " staff=" + staff_x.to_string()) }
   t.dispose()
 }
 

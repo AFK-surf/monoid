@@ -118,7 +118,7 @@ fn team_tree(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     }
   })
   n.box(fn(list){
-    list.rigid().gap(2.0).margin((0.0,4.0,0.0,0.0))
+    list.rigid().margin((0.0,4.0,0.0,0.0))
     for t in a.teams {
       if team_hidden(a,t) {continue}
       tree_row(list,a,layer,t,str(t,"name"),members_in(a,str(t,"id")),depth_of(t)+1)
@@ -165,14 +165,14 @@ fn tree_row(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,name 
       }
     }
     let b=comma_ui::plain_button_node(slot,fn(){name},fn(){pick_team(a,id)},fn(r){
-      r.row(true).lines_up(view::Along::Middle).gap(if level==0 {8.0} else {4.0}).height(row_h).padding((if level==0 {0.0} else {4.0},0.0,if show_menu {4.0} else {0.0},0.0)).radius(comma_tokens::radius_md)
+      r.row(true).lines_up(view::Along::Middle).gap(if level==0 {8.0} else {4.0}).height(row_h).padding((if level==0 {0.0} else {8.0},0.0,if show_menu {4.0} else {0.0},0.0)).radius(comma_tokens::radius_md)
       if level==0 {
         comma_ui::icon_node(r,comma_icons::outlined_layout_grid_2,16.0,fn(){if chosen {c.text_primary} else {c.text_tertiary}}) |> ignore
       }
       r.box(fn(l){l.fill().min_width(0.0);single(l,name,if chosen {c.text_primary} else {c.text_secondary},strong=chosen)})
       if !show_menu {
         r.box(fn(tail){
-          tail.width(24.0).rigid().row(true).lies_along(view::Lies::End).lines_up(view::Along::Middle)
+          tail.width(24.0).rigid().row(true).lies_along(view::Lies::Middle).lines_up(view::Along::Middle)
           single(tail,count.to_string(),c.text_tertiary,small=true)
         })
       }

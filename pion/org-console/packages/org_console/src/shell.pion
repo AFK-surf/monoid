@@ -349,10 +349,10 @@ let page_inset : Double = 28.0
 fn page_width(a : App) -> (Double, Double, Double) {
   // (the side padding is the top bar's own 28pt, so the page's left edge is its title's)
   // (a workspace's members and access as wide as the directory: the org tree beside who is let in)
-  if a.subview == "ws" && (a.sub_tab == "" || a.sub_tab == "access") { (1160.0, page_inset, 24.0) }
+  if a.subview == "ws" && (a.sub_tab == "" || a.sub_tab == "access") { (1280.0, page_inset, 24.0) }
   else if a.subview != "" || a.page == "overview" || a.page == "policies" { (1000.0, page_inset, 24.0) }
   else if a.page == "settings" { (880.0, page_inset, 28.0) }
-  else { (1160.0, page_inset, 16.0) }
+  else { (1280.0, page_inset, 16.0) }
 }
 
 // From a workspace's or station's page back to its list (the breadcrumb, Back and Escape alike).
