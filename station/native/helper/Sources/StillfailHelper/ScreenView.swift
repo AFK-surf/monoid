@@ -225,6 +225,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     super.init()
     input.area = { [weak self] in self?.area() ?? CGDisplayBounds(CGMainDisplayID()) }
     input.moved = { [weak self] in self?.pointerLock.moved() }
+    input.relativeMoved = { [weak self] in self?.pointerLock.relativeMoved() }
   }
 
   /// The window shown alone and its frame as last looked at (none: the whole display).

@@ -1427,9 +1427,9 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
     screen_lock_give(u.mouse)
   })
   |> ignore
-  // (the pointer held for an app there: let go of as soon as it holds it no more, the view is no longer driven, or the
-  // stage goes; the secondary and middle buttons held let go of with driving)
-  stage.reacts(fn() { s.said.get() |> ignore; screen_lock_wanted(s) }, fn(wanted) {
+  // (the pointer held for an app there: let go of as soon as it holds it no more, the view is no longer driven,
+  // covered, out of focus, or the stage goes; the secondary and middle buttons held let go of with driving)
+  stage.reacts(fn() { s.said.get() |> ignore; screen_lock_wanted(s, u) }, fn(wanted) {
     if !wanted {
       screen_lock_give(u.mouse)
     }
@@ -2227,7 +2227,7 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
               m.mods = screen_remap_mods(s, mods_of_held(ui::mods_held()))
               mods_round(send, m.mods, "down")
             }
-            screen_lock_take(s, m)
+            screen_lock_take(s, u)
             m.at = Some(at)
             m.sent_down = true
             send(pointer_held("down", m, at, m.held()))

@@ -1194,6 +1194,7 @@ fn screen_leases_schedule_settle() -> Unit {
 fn screen_lease_apply_hidden(src : sfbase::Source, key : String) -> Unit {
   guard collections::ordered_map_get_mapkey(screen_uis, key) is Some(u) else { return }
   u.covered.set(true)
+  screen_lock_give(u.mouse)
   match collections::ordered_map_get_mapkey(screens_open, key) {
     Some(s) => s.pause(src)
     Option::None => ()
@@ -1387,6 +1388,7 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
     match collections::ordered_map_get_mapkey(screen_uis, key) {
       Some(u) => {
         u.covered.set(true)
+        screen_lock_give(u.mouse)
         match u.catcher {
           Some(k) => ui::key_catcher_focus_set(k, false)
           Option::None => ()
@@ -1524,6 +1526,7 @@ fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
   }
   match collections::ordered_map_get_mapkey(screen_uis, key) {
     Some(u) => {
+      screen_lock_give(u.mouse)
       screen_panels_close(u)
       if u.fulled && ui::full_screen() {
         hostapi::set_full_screen(false)
