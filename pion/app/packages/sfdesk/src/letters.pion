@@ -58,10 +58,10 @@ enum LettersState {
 
 ///|
 fn letters_state(v : Option[codec::Json]) -> LettersState {
-  let chats = sfbase::letters_chats_of(v)
-  if !(v is Some(codec::Json::Object(_))) || (chats.length() == 0 && !settings::flag(v, "whole")) {
+  let count = sfbase::letters_count_of(v)
+  if !(v is Some(codec::Json::Object(_))) || (count == 0 && !settings::flag(v, "whole")) {
     .LettersWaiting
-  } else if chats.length() == 0 {
+  } else if count == 0 {
     .LettersNone
   } else {
     .LettersShown
@@ -119,7 +119,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // that cause, the sheet going on from as tall as it is seen then, @sf.panel_reshaped_node; made before what it shows,
   // so it is said before that is made anew)
   if panel {
-    v.reacts(at_start=false, fn() { (letters_state(value()), sfbase::letters_chats_of(value()).length(), letters_opened.get(key)) }, fn(_) {
+    v.reacts(at_start=false, fn() { (letters_state(value()), sfbase::letters_count_of(value()), letters_opened.get(key)) }, fn(_) {
       sf::panel_reshaped_node(v)
     })
     |> ignore

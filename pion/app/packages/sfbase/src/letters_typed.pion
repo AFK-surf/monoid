@@ -93,3 +93,8 @@ pub fn letters_chats_of(v : Option[codec::Json]) -> Array[LetterChat] {
     }
   })
 }
+
+pub fn letters_count_of(v : Option[codec::Json]) -> Int {
+  if v is Some(head) && letters_typed_of(head) is Some(snap) { return snap.chats.length() }
+  settings::items(v, "chats").length()
+}

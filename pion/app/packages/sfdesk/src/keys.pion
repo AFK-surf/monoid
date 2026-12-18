@@ -203,16 +203,11 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     _ => return
   }
   if side_place() == "archive" {
-    let rows : Array[codec::Json] = []
-    for day in settings::items(archive_side.last, "days") {
-      rows.extend(settings::items(Some(day), "items"))
-
-    }
+    let rows : Array[sfbase::ArchiveItem] = []
+    for day in archive_side.last_days.1 { rows.extend(day.items) }
     let mut at : Option[Int] = Option::None
     for i, item in rows {
-      let row = Some(item)
-      if settings::text(row, "station") == open.station &&
-      (settings::text(row, "session") == open.session || settings::text(row, "id") == open.session) {
+      if item.station == open.station && (item.session == open.session || item.id == open.session) {
         at = Some(i)
         break
       }

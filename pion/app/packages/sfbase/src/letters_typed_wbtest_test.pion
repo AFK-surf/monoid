@@ -33,6 +33,7 @@ test "a chat's letters read typed agree with JSON field for field, each letter r
   let typed = letters_chats_of(Some(head))
   let read = chat_typed_decoded.v - decoded0
   let plain = letters_chats_of(Some(tt_codec(text)))
+  if letters_count_of(Some(head)) != typed.length() || letters_count_of(Some(tt_codec(text))) != plain.length() || letters_count_of(Option::None) != 0 { panic("count") }
   if !found || read != 0 { panic("typed lookup, read: " + read.to_string()) }
   if typed.length() != 5 || plain.length() != 5 { panic("chats") }
   for i in 0..<typed.length() {

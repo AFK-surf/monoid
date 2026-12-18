@@ -46,6 +46,8 @@ test "chat letters read every field as the app reads them, letters kept as said,
   if !same(text) { panic("same") }
   // what no page shows: the chat's lastActiveAt, its time's at, full, until, past
   if !same(tcl_text("hi", "1m", "200", "10/7", "a")) { panic("hidden fields") }
+  if !same(text.replace("\"until\":\"1m\"", "\"until\":\"2m\"")) { panic("until") }
+  if !same(text.replace("\"past\":true", "\"past\":false")) { panic("past") }
   if same(tcl_text("ho", "1m", "100", "10/6", "a")) { panic("last") }
   if same(tcl_text("hi", "2m", "100", "10/6", "a")) { panic("ago") }
   if same(tcl_text("hi", "1m", "100", "10/6", "c")) { panic("a letter") }
