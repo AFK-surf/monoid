@@ -597,7 +597,7 @@ jobs:
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ matrix.parts }}" }
-      - if: contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')
+      - if: (contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: |
@@ -607,7 +607,17 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-client-
             check-rust-ubuntu-24.04-client-
-      - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:')
+      - if: (contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-client-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-client-
+            check-rust-ubuntu-24.04-client-
+      - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: |
@@ -617,7 +627,17 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-mesh-
             check-rust-ubuntu-24.04-mesh-
-      - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:')
+      - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-mesh-
+            check-rust-ubuntu-24.04-mesh-
+      - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: |
@@ -627,8 +647,26 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-rescue-
             check-rust-ubuntu-24.04-rescue-
-      - if: (contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+      - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-rescue-
+            check-rust-ubuntu-24.04-rescue-
+      - if: ((contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v2-other-
+      - if: ((contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -639,7 +677,7 @@ jobs:
       # CRT + C/C++ stubs), removing 12 duplicate mesh/rescue/default/other copies (~266 MB on main). Executable- and
       # dylib-linking slots (`default`, `other`, `mesh`, `rescue`) restore `reader` first because `shell` staticlib
       # builds do not populate target link CRT/compiler_rt/libunwind stubs.
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell'
+      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
@@ -647,8 +685,26 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))
+      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v1-${{ matrix.target }}-shell-
+            native-zig-cache-v1-${{ matrix.target }}-
+      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v1-${{ matrix.target }}-reader-
+            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+            native-zig-cache-v1-${{ matrix.target }}-shell-
+            native-zig-cache-v1-${{ matrix.target }}-
+      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
@@ -690,8 +746,14 @@ jobs:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
           key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock') }}
           restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - if: contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
+      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
@@ -734,7 +796,7 @@ jobs:
         timeout-minutes: 1
         with: { mode: save, slot: "natives-${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
       - id: cargo-save-budget
-        if: always() && !cancelled() && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        if: always() && !cancelled() && github.event_name != 'merge_group' && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         run: |
           left=$((JOB_END - $(date +%s)))
           if [ "$left" -ge 35 ]; then
@@ -752,7 +814,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           done
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+      - if: always() && !cancelled() && github.event_name != 'merge_group' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         uses: actions/cache/save@v6
         with:
@@ -769,7 +831,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+      - if: always() && !cancelled() && github.event_name != 'merge_group' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         uses: actions/cache/save@v6
         with:
@@ -784,7 +846,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+      - if: always() && !cancelled() && github.event_name != 'merge_group' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         uses: actions/cache/save@v6
         with:
@@ -855,8 +917,14 @@ jobs:
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
-      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
+      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
@@ -865,7 +933,14 @@ jobs:
         if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ env.TARGET }}" }
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
@@ -1215,8 +1290,16 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
+      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v2-client-mac-
+      - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -1937,7 +2020,18 @@ jobs:
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - uses: ./.github/actions/node
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
+          restore-keys: |
+            native-cargo-reg-v2-${{ matrix.crate }}-
+            check-rust-ubuntu-24.04-${{ matrix.crate }}-
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -3687,10 +3781,12 @@ jobs:
           shell_x64=$(node scripts/native.ts fetch shell-station linux-x64)
           shell_arm64=$(node scripts/native.ts fetch shell-station linux-arm64)
           MONOID_TUI_SHELL_LIB="$shell_x64/libstillfail_shell.a" \
+            ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global-linux-x64" ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local-linux-x64" \
             sh pion/tui/scripts/build-monoid-tui.sh linux-x64 "$RUNNER_TEMP/linux-x64/monoid-tui" \
             >"$RUNNER_TEMP/tui-build-linux-x64.log" 2>&1 &
           pid_x64=$!
           MONOID_TUI_SHELL_LIB="$shell_arm64/libstillfail_shell.a" \
+            ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global-linux-arm64" ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local-linux-arm64" \
             sh pion/tui/scripts/build-monoid-tui.sh linux-arm64 "$RUNNER_TEMP/linux-arm64/monoid-tui" \
             >"$RUNNER_TEMP/tui-build-linux-arm64.log" 2>&1 &
           pid_arm64=$!
