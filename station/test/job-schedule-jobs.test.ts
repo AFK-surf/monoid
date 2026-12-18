@@ -29,8 +29,11 @@ function rig() {
   const clock: Clock.Clock = testClock;
   const store = Store.open(":memory:", null, clock);
   store.db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running) VALUES('s1','ember','s1','claude','local',?,'t1',0,0,0)").run(dir);
+  let offset = 0;
+  store.now = () => clock.currentTimeMillisUnsafe() + offset;
+  const jump = (ms: number) => { offset += ms; };
   const told: { session: string; text: string; run?: string }[] = [];
-  const jobs = new Jobs({ store, data: dir, notify: (session, text, run) => void told.push({ session, text, run }), link: () => null, clock });
+  const jobs = new Jobs({ store, monoNow: () => clock.currentTimeMillisUnsafe(), data: dir, notify: (session, text, run) => void told.push({ session, text, run }), link: () => null, clock });
   cleanups.push(async () => {
     await jobs.shutdown().catch(() => undefined);
     store.close();
@@ -45,7 +48,7 @@ function rig() {
   };
   const runs = (job: string) => store.db.prepare("SELECT id, trigger_kind, outcome, summary, exit_code FROM job_runs WHERE job_id = ? ORDER BY started_at, rowid").all(job) as { id: string; trigger_kind: string; outcome: string; summary: string; exit_code: number | null }[];
   const row = (job: string) => store.db.prepare("SELECT state, watch, paused, next_run_at, last_slot, kind FROM jobs WHERE id = ?").get(job) as { state: string; watch: number; paused: number; next_run_at: number | null; last_slot: string | null; kind: string };
-  return { dir, store, jobs, told, adjust, runs, row, clock };
+  return { dir, store, jobs, told, adjust, jump, runs, row, clock };
 }
 
 /// What `check` says once it holds: looked at as the store says a job changed (a real command's end) and as its agent is
@@ -321,4 +324,48 @@ test("32 due whose fire cannot be written before a healthy one: the next look fi
   assert.ok(r.told.some((t) => t.text.includes("p32")), `the healthy one fired: ${r.told.map((t) => t.text).join(" | ")}`);
   assert.equal(r.told.length, 1);
   assert.equal(r.row(ids[32]).next_run_at, 2 * HOUR);
+});
+
+function overnight() {
+  const r = rig();
+  r.jump(23 * HOUR);
+  const { id } = r.jobs.startSchedule("s1", "morning", "", r.dir, "0 9 * * *", "UTC", "Daily review");
+  assert.equal(r.row(id).next_run_at, 33 * HOUR);
+  return { ...r, id };
+}
+
+test("waking past 09:00 fires the missed slot once even with the timer clock stopped", async () => {
+  const r = overnight();
+  await r.adjust(0);
+  r.jump(11.25 * HOUR);
+  r.jobs.checkSchedulesWallClock();
+  await r.adjust(0);
+  assert.equal(r.told.length, 1);
+  assert.equal(r.row(r.id).next_run_at, 57 * HOUR);
+  await r.adjust(10 * HOUR);
+  assert.equal(r.runs(r.id).length, 1);
+});
+
+test("waking at 07:00 shortens the wait to two hours", async () => {
+  const r = overnight();
+  await r.adjust(0);
+  r.jump(8 * HOUR);
+  r.jobs.checkSchedulesWallClock();
+  await r.adjust(2 * HOUR - 1);
+  assert.equal(r.told.length, 0);
+  await r.adjust(1);
+  assert.equal(r.told.length, 1);
+});
+
+test("a matching timer clock leaves the original wait alone without reading the due index", async () => {
+  const r = overnight();
+  const next = r.store.scheduleNextDue.bind(r.store);
+  let reads = 0;
+  r.store.scheduleNextDue = () => { reads++; return next(); };
+  await r.adjust(HOUR);
+  r.jobs.checkSchedulesWallClock();
+  assert.equal(reads, 0);
+  assert.equal(r.told.length, 0);
+  await r.adjust(9 * HOUR);
+  assert.equal(r.told.length, 1);
 });

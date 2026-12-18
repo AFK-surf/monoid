@@ -31,6 +31,7 @@ available to workspace members through its returned link.
 
 For an explicitly requested ongoing watch (CI, deployment, metrics, review queue) that outlives your own work, set `watch: true` and loop,
 notifying on changes. The chat appears under 监控中, does not auto-archive, and asks before manual archiving.
+In a custom watch loop, use `stillfail-job report "<summary>"` or `job_manage(action="report")` after a clean check so people can tell it ran even when nothing changed.
 End `waiting` with `watch: true` when the watch is all you wait on: people see the chat as watching, and its timeout will not
 wake you; a notice, completion or user message will. Waiting on anything else meanwhile (a build, a CI loop), leave
 `watch` out: people see what you wait for, and the timeout asks you again as usual.

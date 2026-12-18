@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AUTO_ARCHIVE_CONTINUE_MS, AUTO_ARCHIVE_PER_PASS, autoArchive, startAutoArchiveTimer } from "../src/sessions/lifecycle.ts";
 import { installSessionUpJobs, sessionUpJobsReady, sessionUpJobsStep } from "./reference/backfill/session-up-jobs.ts";
-import { Store } from "../src/store/store.ts";
+import { SESSION_PAUSED_SCHEDULE_SQL } from "../src/store/job-runs.ts";
+import { archiveFactsOf, archiveLookOf, Store } from "../src/store/store.ts";
 import { Rig, testClock } from "./hub-fakes.ts";
 
 function job(store: Store, id: string, session: string, state: "running" | "exited", port: number | null) {
@@ -229,4 +230,34 @@ test("startAutoArchiveTimer paces large backlogs across passes and returns to th
     assert.equal(afterSecond, total);
     assert.equal(currentTimer()?.ms, 600_000);
   } finally { stop(); await r.close(); }
+});
+
+test("a paused schedule alone protects an idle chat until stopped, with or without an archive look", async () => {
+  for (const reader of [false, true]) {
+    const r = new Rig();
+    try {
+      const { store } = r;
+      const now = 5 * 86_400_000;
+      const look = () => archiveLookOf(store.db, now, 86_400_000, 0);
+      const pass = (snapshot = reader ? look() : undefined) =>
+        autoArchive(r.hub, now, undefined, undefined, undefined, undefined, undefined, snapshot);
+      session(store, "mine");
+      job(store, "morning", "mine", "running", null);
+      store.setJobSchedule("morning", "{}", "Daily review", now);
+      assert.ok(store.pauseSchedule("morning"));
+      const plan = store.db.prepare("EXPLAIN QUERY PLAN " + SESSION_PAUSED_SCHEDULE_SQL).all("mine");
+      assert.ok(plan.some((p) => String(p.detail).includes("jobs_schedule_paused")));
+      const up = () => archiveFactsOf(store.db, ["mine"]).mine!.upJob;
+      assert.equal(up(), true);
+      pass();
+      assert.equal(store.getSession("mine")?.archivedAt, null);
+      assert.equal(store.getJob("morning")?.state, "paused");
+      assert.ok(store.resumeSchedule("morning", now + 60_000));
+      assert.ok(store.pauseSchedule("morning"));
+      assert.ok(store.stopSchedule("morning"));
+      assert.equal(up(), false);
+      pass();
+      assert.ok(store.getSession("mine")?.archivedAt);
+    } finally { await r.close(); }
+  }
 });

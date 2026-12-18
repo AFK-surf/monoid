@@ -100,6 +100,7 @@ export type JobsOptions = {
   link: Link;
   /// The clock its timers run on (a TestClock in tests).
   clock?: Clock.Clock;
+  monoNow?: () => number;
   /// What the queue measures (the machine's own by default).
   machine?: Machine;
   /// The program the hub's actors run in (sessions/hub.ts `program`): the jobs' too. None: one of their own.
@@ -244,8 +245,27 @@ export class Jobs {
   private colabJobIds = new Set<string>();
   private running = new Map<string, Running>();
   private closing = false;
+  // A sleep can stop the timer's clock while the schedule's wall clock advances.
+  // The existing heartbeat checks their remaining times without reading the schedule index.
+  checkSchedulesWallClock(): void {
+    if (this.closing || this.scheduleWait === null || this.scheduleTargetAt === null ||
+        this.scheduleArmedDelay === null || this.scheduleArmedMono === null) return;
+    const remWall = this.scheduleTargetAt - this.store.now();
+    const remMono = this.scheduleArmedDelay - (this.monoNow() - this.scheduleArmedMono);
+    if (remWall <= 0 || Math.abs(remMono - remWall) > 15_000) this.rearmSchedules();
+  }
+
+  private clearScheduleWait(): void {
+    this.scheduleWait = null;
+    this.scheduleTargetAt = this.scheduleArmedDelay = this.scheduleArmedMono = null;
+  }
+
   /// The one wait for the next schedule due (store/job-schedule.ts), armed again as schedules change and fire.
   private scheduleWait: Fiber.Fiber<void> | null = null;
+  private scheduleTargetAt: number | null = null;
+  private scheduleArmedDelay: number | null = null;
+  private scheduleArmedMono: number | null = null;
+  private readonly monoNow: () => number;
   private clock: Clock.Clock | undefined;
   /// The schedules whose command runs now (by job): its group and run, one at a time each.
   private scheduled = new Map<string, { pgid: number; runId: string; aborted?: boolean }>();
@@ -312,6 +332,7 @@ export class Jobs {
     this.run = Effect.runSync(options.clock ? runtime.pipe(Effect.provideService(Clock.Clock, options.clock)) : runtime);
     const clock = options.clock;
     this.clock = clock;
+    this.monoNow = options.monoNow ?? (() => performance.now());
     this.timed = (effect) => Effect.runPromise(clock ? effect.pipe(Effect.provideService(Clock.Clock, clock)) : effect);
     this.endGroupFn = options.endGroup ?? endGroup;
     this.groupAliveFn = options.groupAlive ?? groupAlive;
@@ -1133,17 +1154,22 @@ export class Jobs {
   /// (a look left it due: its write failed, so it is never looked at again at once).
   rearmSchedules(retry = 0): void {
     const old = this.scheduleWait;
-    this.scheduleWait = null;
+    this.clearScheduleWait();
     if (old !== null) Effect.runFork(Fiber.interrupt(old));
     if (this.closing) return;
     const at = this.store.scheduleNextDue();
     if (at === null) return;
-    const wait = Effect.sleep(Math.max(at <= this.store.now() ? retry : 0, at - this.store.now())).pipe(Effect.andThen(Effect.sync(() => this.fireDue()))); // timer: next scheduled job wall-clock trigger
+    const now = this.store.now();
+    const delay = at <= now ? retry : at - now;
+    this.scheduleTargetAt = now + delay;
+    this.scheduleArmedDelay = delay;
+    this.scheduleArmedMono = this.monoNow();
+    const wait = Effect.sleep(delay).pipe(Effect.andThen(Effect.sync(() => this.fireDue()))); // timer: next scheduled job wall-clock trigger
     this.scheduleWait = Effect.runFork(this.clock ? wait.pipe(Effect.provideService(Clock.Clock, this.clock)) : wait);
   }
 
   private fireDue(): void {
-    this.scheduleWait = null;
+    this.clearScheduleWait();
     if (this.closing) return;
     let full = false;
     try {

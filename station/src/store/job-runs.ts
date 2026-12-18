@@ -338,6 +338,22 @@ export const JOBS_HELD_MOST = 20;
 
 /// How many paused schedules session `session` has, counted at most JOBS_HELD_MOST (`schedules_paused_of`): what a
 /// chat's jobs up count beside its running ones (store.ts `jobsHeldFull`), a pause making no room.
+export const SESSION_PAUSED_SCHEDULE_SQL = "SELECT 1 FROM jobs INDEXED BY jobs_schedule_paused WHERE session_key = ?1 AND kind = 'schedule' AND state = 'paused' LIMIT 1";
+
+export function preparePausedSchedule(db: DatabaseSync) {
+  try {
+    return db.prepare(SESSION_PAUSED_SCHEDULE_SQL);
+  } catch (error) {
+    // A reader can still be on the schema from before schedules.
+    if (error instanceof Error && /no such index: jobs_schedule_paused|no such column: kind/.test(error.message)) return null;
+    throw error;
+  }
+}
+
+export function sessionHasPausedSchedule(db: DatabaseSync, session: string): boolean {
+  return preparePausedSchedule(db)?.get(session) !== undefined;
+}
+
 export function schedulesPausedOf(db: DatabaseSync, session: string): number {
   const r = db.prepare(SCHEDULES_PAUSED_SQL).get(session, JOBS_HELD_MOST) as { n: number };
   return Number(r.n);

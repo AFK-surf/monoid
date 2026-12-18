@@ -1,6 +1,9 @@
 import "base_codec"
 import "builders_core"
 import "builders_index"
+import "job_runs"
+import "readops_chats"
+import "readops_core"
 import "sql_db"
 import "station_jobs"
 import "station_ops"
@@ -591,4 +594,44 @@ test "R7 parity: archive_pin_change/archive_keep_change retain row on UPDATE SET
   debug_assert(hold_calls == 1, "unheld active machine must not spam hold() 100 times/sec: got " + hold_calls.to_string())
   let _ = h_unheld.sync_with_clocks(10025000L, 25000L, 1, check_jobs, failing_hold, noop_rel)
   debug_assert(hold_calls == 2, "unheld active machine retries hold() after 20s monotonic interval")
+}
+
+test "a paused schedule protects an idle chat in the archive reader, pass and commit until stopped" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("archive-paused-schedule")
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('idle','ember','idle','codex','p','/w','t',0,1,1)").is_ok(), "idle session")
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch,kind,paused) VALUES('daily','idle','review','','/','j','paused',1,'/dev/null',0,'schedule',1)").is_ok(), "paused")
+  let now = 5L * 86400000L
+  let args = base_codec::json_obj([("now", base_codec::json_int64(now)), ("after", base_codec::json_int64(2L * 86400000L)), ("keep", base_codec::json_num(0.0))])
+  let look = fn() -> String {
+    match readops_chats::archive_look(db, args) {
+      Ok(v) => base_codec::json_stringify(v)
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+  }
+  let plan = aaa_explain(db, readops_chats::ARCHIVE_PAUSED_SCHEDULES_SQL, [base_codec::json_str("[\"idle\"]")])
+  debug_assert(plan.contains("jobs_schedule_paused"), plan)
+  let facts = look()
+  debug_assert(facts.contains("\"upJob\":true"), facts)
+  match db.tx(fn(t : sql_db::Db) { autoarchive_commit_tx(t, "idle", ["idle"], 3L * 86400000L, now) }) {
+    Ok(None) => ()
+    _ => panic("a pause between selection and commit must block archive")
+  }
+  autoarchive_pass_with_days(db, jobs, owner, 2.0, now)
+  debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='idle' AND archived_at IS NULL") == 1L, "kept")
+  debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='daily' AND state='paused'") == 1L, "still paused")
+  match db.tx(fn(t : sql_db::Db) { job_runs::schedule_stop_in_tx(t, "daily", now) }) {
+    Ok(true) => ()
+    _ => panic("stop")
+  }
+  let stopped = look()
+  debug_assert(stopped.contains("\"upJob\":false"), stopped)
+  autoarchive_pass_with_days(db, jobs, owner, 2.0, now)
+  debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='idle' AND archived_by='auto'") == 1L, "archived after stop")
+  db.close()
 }

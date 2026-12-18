@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { type AddressInfo, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { PerformanceObserver, monitorEventLoopDelay } from "node:perf_hooks";
 import { join } from "node:path";
-import { Effect, Fiber, Layer, SubscriptionRef } from "effect";
+import { Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
 import { enroll, id, isRig, joinWorkspace, lockCommand, staysIn, status } from "./cli.ts";
 import { readState } from "./cloud/state.ts";
 import { loadKey } from "./cloud/key.ts";
@@ -333,6 +333,19 @@ function run() {
     const up = yield* Up;
     yield* SubscriptionRef.set(up, true);
     const stationParts = yield* Parts;
+    // A task-only rig has no agents side. Look up the current jobs at each wake.
+    const agents = yield* Effect.serviceOption(AgentsSide);
+    const checkSchedules = () => {
+      if (agents._tag === "Some") agents.value.current?.jobs.checkSchedulesWallClock();
+    };
+    const darkWake = yield* DarkWake;
+    let wasPaused = SubscriptionRef.getUnsafe(darkWake);
+    yield* Effect.forkScoped(SubscriptionRef.changes(darkWake).pipe(
+      Stream.runForEach((paused) => Effect.sync(() => {
+        if (wasPaused && !paused) checkSchedules();
+        wasPaused = paused;
+      })),
+    ));
     const plane = yield* ControlPlane;
     retire = (handover) => plane.retirePresence(handover);
     const meshSide = yield* MeshSide;
@@ -521,6 +534,7 @@ function run() {
     timers.push(wall.every(HELD_EVERY_MS, () => { // timer: a sample of this thread
       // Its loop runs: said to the launcher, which ends a process that says nothing for long (lifecycle.rs heartbeat).
       control.heartbeat();
+      checkSchedules();
       const now = wall.now();
       const ms = held.max > 0 ? held.max / 1e6 : 0;
       heldMs = ms;
@@ -602,7 +616,7 @@ function run() {
     timers.push(wall.every(telemetryMs, () => telemetryFlusher.onTick(rssNow))); // timer: a sample of this machine (reader engine telemetry summary)
     return yield* Effect.never;
   });
-  const main = asRig ? running.pipe(Effect.provide(rigStation)) : running.pipe(Effect.provide(station));
+  const main = asRig ? running.pipe(Effect.scoped, Effect.provide(rigStation)) : running.pipe(Effect.scoped, Effect.provide(station));
   const fiber = Effect.runFork(main);
 
   let stopping = false;
