@@ -39,18 +39,6 @@ pub fn log_numbers() -> Array[(String, String)] {
   out
 }
 
-/// Makes the logs' numbers' indexes where they are missing (`ensureLogNumbers`).
-pub fn ensure_log_numbers(db : sql::Sql) -> sql::SqlResult[Unit] {
-  let made = log_numbers()
-  for i in 0..<made.length() {
-    match db.exec(made[i].1) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
 fn log_number_table_empty(db : sql::Sql, name : String) -> Bool {
   let q = if name == "entry_n" {
     "SELECT 1 FROM entry WHERE station >= '' LIMIT 1"

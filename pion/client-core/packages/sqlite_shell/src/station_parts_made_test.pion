@@ -113,3 +113,16 @@ test "station_part made whole at once reads as one made before and given its col
   must(seen[0] == seen[1], "the same rows kept:\n" + seen[0] + "\n--\n" + seen[1])
   s.dispose()
 }
+
+test "overview profiles must contain one JSON value per slot" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = spm_open(sh, "overview-slots")
+  spm_run(db, "INSERT INTO station(address,kind,made,json) VALUES ('a','overview',2,'{\"profiles\":2}'),('b','overview',2,'{\"profiles\":0}')", [])
+  // The separator would join these two fragments into one valid object.
+  spm_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('a',0,'{\"a\":1'),('a',1,'\"b\":2}')", [])
+  let q = "SELECT " + store::overview_profiles_sql(db) + " FROM station s ORDER BY s.address"
+  must(spm_rows(db, q) == "[[null],[\"[]\"]]", "reject fragments and keep empty arrays")
+  spm_run(db, "UPDATE station_profile SET json=CAST(ord AS TEXT)", [])
+  must(spm_rows(db, q) == "[[\"[0,1]\"],[\"[]\"]]", "keep valid slots in order")
+  sh.dispose()
+}

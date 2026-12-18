@@ -66,13 +66,6 @@ fn ss_str(s : String) -> base_codec::Json {
   base_codec::json_str(s)
 }
 
-fn ss_opt(s : Option[String]) -> base_codec::Json {
-  match s {
-    Some(v) => base_codec::json_str(v)
-    None => base_codec::Json::Null
-  }
-}
-
 /// A time as SQLite keeps it: a whole number as an integer.
 pub fn ss_at(at : Double) -> base_codec::Json {
   if at == at.floor() && at >= -9007199254740991.0 && at <= 9007199254740991.0 {
@@ -1459,31 +1452,6 @@ pub fn read_slack_names(db : sql::Sql, st : String, who_made : Bool) -> sql::Sql
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   sql::SqlResult::Ok(out)
-}
-
-/// `forgetStation`'s part: a station's rows of both go; the sessions whose rows went, to be told.
-pub fn forget_station_slack(b : sql::Burst, st : String, who_made : Bool) -> sql::SqlResult[Array[String]] {
-  let sessions : Array[String] = []
-  let rows = match rows_typed(b.db, "SELECT DISTINCT session FROM slack_said WHERE station = ?", [ss_t(st)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  match b.run_typed("DELETE FROM slack_said WHERE station = ?", params=[ss_t(st)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) =>
-    if n > 0 {
-      for r in rows {
-        sessions.push(r)
-      }
-    }
-  }
-  if who_made {
-    match b.run_typed("DELETE FROM slack_who WHERE station = ?", params=[ss_t(st)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
-  sql::SqlResult::Ok(sessions)
 }
 
 /// Whether the `slack_said` `bot` backfill is left to do (`meta`'s cursor not `done`): `slack.bot` registered at open.

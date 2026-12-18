@@ -1040,14 +1040,6 @@ fn read_overview_fit_db(db : sql::Sql, station : String) -> Option[Bool] {
   }
 }
 
-/// Read persisted `station_fit.readable` before an overview write (the station UPDATE trigger deletes the row).
-fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool]) -> Option[Bool] {
-  match cached {
-    Some(b) => Some(b)
-    None => read_overview_fit_db(db, station)
-  }
-}
-
 let PATCH_EMPTY_ARR_FIT_FIELDS : Array[String] = [
   "connects", "processes", "updates", "slackUsers", "slackTeams", "slackApps", "logins", "agentEnv", "mcpServers", "features",
 ]
