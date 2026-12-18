@@ -1175,6 +1175,7 @@ test("static: the browser's iroh and the app's page only for the web app or the 
 
 test("monoid-static: wasm32 natives and the app's page only when the web app goes out", () => {
   const block = jobBlock(pipeline, "monoid-static");
+  assert.ok(needsOf(block).includes("static"), "monoid-static must wait for static to save the Brotli cache");
   const natives = nativesSteps(block);
   assert.equal(natives.length, 1);
   assert.match(natives[0]!, /targets: wasm32, manifests: "\$\{\{ needs\.plan\.outputs\.branch_manifests \}\}"/);
@@ -1236,12 +1237,16 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
 
 test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
-  assert.deepEqual(needsOf(block), ["plan", "app-web"]);
+  assert.deepEqual(needsOf(block), ["plan", "app-web", "static"]);
   assert.match(block, /^    continue-on-error: true$/m);
   assert.match(block, /^    timeout-minutes: 5$/m);
   assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
   assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
+  assert.equal(evalJob("deltas-web", { static: "skipped" }, { outputs: { web_beta: "true" } }), true);
+  for (const result of ["failure", "cancelled"]) {
+    assert.equal(evalJob("deltas-web", { static: result }, { outputs: { web_beta: "true" } }), false);
+  }
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
   assert.equal(evalJob("deltas-web", { "app-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
   assert.equal(evalJob("deltas-web", {}, { ...pr, outputs: { web_beta: "true" } }), false);
@@ -1546,4 +1551,29 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
   assert.doesNotMatch(plan, /branch_manifests\+=\(natives-mac\)/);
   assert.match(jobBlock(mainNatives, "plan"), /mac_matrix: \$\{\{ steps\.plan\.outputs\.mac_matrix \}\}/);
   assert.match(jobBlock(mainNatives, "publish-mac-reader"), /needs: \[plan, publish-mac\]/);
+});
+
+test("only main's static web deployment saves the shared Brotli cache", () => {
+  for (const [workflow, job] of [["pipeline", "static"], ["pipeline", "monoid-static"], ["pipeline", "deltas-web"], ["stable", "deltas-web"]] as const) {
+    const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
+    const caches = steps.filter(step => step.with?.path === "${{ runner.temp }}/stillfail-web-br");
+    const [restore, save] = caches;
+    assert.equal(caches.length, job === "static" ? 2 : 1);
+    assert.equal(restore?.uses, "actions/cache/restore@v6");
+    assert.equal(restore?.with?.key, "web-br-q11-v1-${{ github.sha }}");
+    assert.equal(restore?.with?.["restore-keys"], "web-br-q11-v1-");
+    if (job === "static") {
+      assert.equal(save?.uses, "actions/cache/save@v6");
+      assert.equal(save?.with?.key, restore?.with?.key);
+      assert.equal(save?.if, "github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && steps.web-br-cache.outputs.cache-hit != 'true'");
+      assert.equal(stepRuns(restore?.if, {}), false);
+      assert.equal(stepRuns(restore?.if, { release_smoke: "true" }), true);
+      assert.equal(stepRuns(restore?.if, { web_beta: "true" }), true);
+    }
+    if (job === "monoid-static") {
+      assert.equal(stepRuns(restore?.if, { web_beta: "true" }), false);
+      assert.equal(stepRuns(restore?.if, {}, { "parts.outputs.parts": "admin" }), false);
+      assert.equal(stepRuns(restore?.if, { web_beta: "true" }, { "parts.outputs.parts": "web-beta" }), true);
+    }
+  }
 });

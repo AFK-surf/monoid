@@ -755,10 +755,9 @@ pub fn parse_caches(lines : Array[String]) -> Array[Cache] {
   dedup_caches(raw)
 }
 
-/// How many of a kind are kept on a ref, the newest first: one, but for the scale gate's corpus (scale-corpus.yml), of
-/// which main keeps two: a branch made before main's newest still finds the one of its own key.
+/// Keep a previous corpus for older branches and a previous web cache for overlapping releases.
 pub fn kept_of(kind : String) -> Int {
-  if kind == "pion-scale-corpus-v1" {
+  if kind == "pion-scale-corpus-v1" || kind == "web-br-q11-v1" {
     2
   } else {
     1

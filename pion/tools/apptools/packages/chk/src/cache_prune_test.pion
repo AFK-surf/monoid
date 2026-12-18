@@ -689,6 +689,22 @@ test "the scale gate's corpus keeps main's two newest, every other kind its newe
   cache_prune_must(kept_of("pion-scale-corpus-v1") == 2 && kept_of("mbui-linux-moon-arm64") == 1, "kept_of")
 }
 
+test "main keeps the two newest web Brotli caches" {
+  let key = "web-br-q11-v1-f501856fe53df7d8a9a54575e4bce9453eef596a"
+  cache_prune_must(kind_str(kind_of(key)) == "Some(web-br-q11-v1)", "web cache kind")
+  let heads = heads_of(["refs/heads/main"])
+  let t = iso_s("2026-12-10T20:00:00Z")
+  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 30000000L, created: t, accessed: t }
+  let caches = [
+    Cache::{ ..c, id: "br-1", key: "web-br-q11-v1-aaaaaaaaaaaaaaaa111111111111111111111111", created: t - 900.0, accessed: t - 900.0 },
+    Cache::{ ..c, id: "br-2", key: "web-br-q11-v1-aaaaaaaaaaaaaaaa222222222222222222222222", created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "br-3", key: "web-br-q11-v1-aaaaaaaaaaaaaaaa333333333333333333333333", created: t, accessed: t },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([br-1])", ids_opt(gone))
+  cache_prune_must(kept_of("web-br-q11-v1") == 2, "keep the two newest web caches")
+}
+
 test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfile and toolchain changes" {
   let sha1 = "b48602f7ae6f199883e42c732efb1fad2bb82a0b"
   let sha2 = "5ae7ac92ee606101a8dbb419a6a653334b9ed7ee"
