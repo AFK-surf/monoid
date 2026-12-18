@@ -22,7 +22,7 @@ struct RemoteJobsEndsJob {
 
 // An ended job's end, and with it its newest notices, is kept in memory once read: `#remote` asks for the same
 // thousands of ended tasks again and again, and only a row deleted or a notice added later changes what it reads
-// (`station_store` `job_cache_gens.pion`), each dropping what was kept. Bounded: cleared whole once full.
+// (`station_store` `job_cache_gens.pion`), each dropping what was kept of that job. Bounded: cleared whole once full.
 let TERMINAL_ENDS_MOST : Int = 16384
 let TERMINAL_NOTICES_MOST : Int = 8192
 // (what the notices kept count as `jobs_ends_notice_units` counts them: their text in UTF-8 bytes, as Pion's
@@ -309,25 +309,39 @@ fn jobs_ends_notice_units(entry : base_codec::Json) -> Int {
   units
 }
 
-// Drops what was kept once a job row was deleted or a notice added since (`station_store` `job_cache_gens.pion`).
+// Drops what was kept of jobs whose row was deleted or that were given a notice since (`station_store`
+// `job_cache_gens.pion`): those alone where the store names them, else all it kept (or all notices).
 fn RemoteJobsEndsDesk::settle_gens(self : RemoteJobsEndsDesk) -> Unit {
-  let del = station_store::jobs_deleted_gen()
-  if del != self.del_gen {
-    self.terminal_ends.clear()
-    self.terminal_notices.clear()
-    self.notice_units = 0
-    self.del_gen = del
+  if station_store::jobs_deleted_gen() != self.del_gen {
+    match station_store::jobs_deleted_since(self.del_gen) {
+      Some((cur, ids)) => {
+        for id in ids { self.forget_kept(id) }
+        self.del_gen = cur
+      }
+      None => {
+        self.terminal_ends.clear()
+        self.terminal_notices.clear()
+        self.notice_units = 0
+        self.del_gen = station_store::jobs_deleted_gen()
+      }
+    }
   }
-  let noticed = station_store::job_notices_gen()
-  if noticed != self.notices_gen {
-    self.terminal_notices.clear()
-    self.notice_units = 0
-    self.notices_gen = noticed
+  if station_store::job_notices_gen() != self.notices_gen {
+    match station_store::job_notices_since(self.notices_gen) {
+      Some((cur, ids)) => {
+        for id in ids { self.forget_notices(id) }
+        self.notices_gen = cur
+      }
+      None => {
+        self.terminal_notices.clear()
+        self.notice_units = 0
+        self.notices_gen = station_store::job_notices_gen()
+      }
+    }
   }
 }
 
-fn RemoteJobsEndsDesk::forget_kept(self : RemoteJobsEndsDesk, id : String) -> Unit {
-  self.terminal_ends.remove(id)
+fn RemoteJobsEndsDesk::forget_notices(self : RemoteJobsEndsDesk, id : String) -> Unit {
   match self.terminal_notices.get(id) {
     Some(prev) => {
       self.notice_units = if self.notice_units > prev.units { self.notice_units - prev.units } else { 0 }
@@ -335,6 +349,11 @@ fn RemoteJobsEndsDesk::forget_kept(self : RemoteJobsEndsDesk, id : String) -> Un
     }
     None => ()
   }
+}
+
+fn RemoteJobsEndsDesk::forget_kept(self : RemoteJobsEndsDesk, id : String) -> Unit {
+  self.terminal_ends.remove(id)
+  self.forget_notices(id)
 }
 
 // How many ends and ends with notices are kept, and their notices' units (`stillfail heap`).
@@ -387,8 +406,9 @@ fn RemoteJobsEndsDesk::kept(
   }
 }
 
-// Keeps the ends of jobs that ended from a read of the store, unless a job row was deleted (or, for notices, a notice
-// added) since the read began: what it read may already be gone.
+// Keeps the ends of jobs that ended from a read of the store, but of a job whose row was deleted (or, for notices,
+// that was given a notice) since the read began: what it read of that one may already be gone. Where the store cannot
+// name them all, nothing (or no notices) is kept.
 fn RemoteJobsEndsDesk::keep_ended(
   self : RemoteJobsEndsDesk,
   jobs : station_jobs::JobManager,
@@ -396,14 +416,31 @@ fn RemoteJobsEndsDesk::keep_ended(
   db_json : base_codec::Json,
 ) -> Unit {
   self.settle_gens()
-  if self.del_gen != w.del_gen { return }
-  let notices_fresh = w.with_notices && self.notices_gen == w.notices_gen
   let pairs = match db_json {
     base_codec::Json::Obj(ps) => ps
     _ => return
   }
+  let gone : Map[String, Bool] = Map::new()
+  if self.del_gen != w.del_gen {
+    match station_store::jobs_deleted_since(w.del_gen) {
+      Some((_, ids)) => { for id in ids { gone.set(id, true) } }
+      None => return
+    }
+  }
+  let mut notices_fresh = w.with_notices
+  let noticed : Map[String, Bool] = Map::new()
+  if notices_fresh && self.notices_gen != w.notices_gen {
+    match station_store::job_notices_since(w.notices_gen) {
+      Some((_, ids)) => { for id in ids { noticed.set(id, true) } }
+      None => notices_fresh = false
+    }
+  }
   for pair in pairs {
     let (id, entry) = pair
+    if gone.contains(id) {
+      self.forget_kept(id)
+      continue
+    }
     let live_ended = match jobs.get(id) {
       Some(j) => job_state_ended(j.state) && j.ended_at.is_some()
       None => true
@@ -419,16 +456,12 @@ fn RemoteJobsEndsDesk::keep_ended(
       self.terminal_ends.clear()
     }
     self.terminal_ends.set(id, end)
-    if notices_fresh {
+    if noticed.contains(id) {
+      self.forget_notices(id)
+    } else if notices_fresh {
       let next = terminal_job_notices(end, entry)
       // (what was kept of it before is counted no more: kept again in its place, or let go)
-      match self.terminal_notices.get(id) {
-        Some(prev) => {
-          self.notice_units = if self.notice_units > prev.units { self.notice_units - prev.units } else { 0 }
-          self.terminal_notices.remove(id)
-        }
-        None => ()
-      }
+      self.forget_notices(id)
       if next.units > TERMINAL_NOTICE_UNITS_MOST { continue }
       if self.terminal_notices.length() >= TERMINAL_NOTICES_MOST || self.notice_units + next.units > TERMINAL_NOTICE_UNITS_MOST {
         self.terminal_notices.clear()
