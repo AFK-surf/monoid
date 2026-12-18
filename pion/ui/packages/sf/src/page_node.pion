@@ -1623,8 +1623,9 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
 // moved to 00_init_order.pion: value_wrapped
 
 ///|
-/// What follows what a row says on its first line (link_row's `tail`: a spinner, a mark), across its middle, while
-/// `shown` says: none of its room else.
+/// What follows what a row says on its first line (link_row's `tail`: a spinner, a mark, an age beside a ghost
+/// action), laid out in a row with an 8 pt default gap across its middle so adjacent text and button hover grounds
+/// stay clear of each other (callers may override `e.gap(...)`), while `shown` says: none of its room else.
 fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown : () -> Bool, tall? : () -> Option[Double]) -> Unit {
   let tall = match tall { Some(v) => v, None => fn() { Option::None } }
 
@@ -1632,7 +1633,7 @@ fn row_tail_node(first : view::View, tail : Option[(view::View) -> Unit], shown 
     Some(f) =>
     first.show(shown, fn(e) {
       // (`tall`: as tall as its line at least, where it stands on the first of two)
-      e.row(.Is(true), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui").min_height(.By(tall), loc="src/controls/page_node.pion@ui") |> ignore
+      e.row(.Is(true), loc="src/controls/page_node.pion@ui").gap(.Is(8.0), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui").min_height(.By(tall), loc="src/controls/page_node.pion@ui") |> ignore
       f(e)
     }, loc="src/controls/page_node.pion@ui")
     Option::None => ()
