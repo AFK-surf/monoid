@@ -355,7 +355,7 @@ fn noel_caption_shown(t : Double) -> String {
 /// Defers creating the overlay `show` node until `noel_session` first opens so idle windows pay zero nodes.
 pub fn noel_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
   let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   let mount = fn() {
     root.show(at_once=true, fn() {
       guard noel_session.get() is Some(_) else { return false }

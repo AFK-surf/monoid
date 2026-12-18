@@ -625,7 +625,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let sim_wide = fn() { pg.sim_wide(p) }
   let middle_shown = fn() { tabs_shown() || sim_wide() }
   let ink = fn() { sf::page_viewer_ink() }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   p.box(fn(room) {
     room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::viewer_bar_node(room, // (alone in a window of its own, nowhere to go back to: its window's close and 控制中心's 断开 close it)

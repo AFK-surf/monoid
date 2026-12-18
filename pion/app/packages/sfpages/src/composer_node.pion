@@ -2103,7 +2103,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   // under a modal/covering layer, or while a field, key catcher, or space-taking control holds focus); else what to
   // write, a new chat's its own as its spec says it)
   let written = placeholder.unwrap_or(fn() { sf::t("web-main.composer.placeholder") })
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // (nothing at all where it says nothing: a new chat's while it is away)
   let hint = fn() {
     let said = written()
@@ -3428,7 +3428,8 @@ fn composer_sent_parts_kept(key : String, v : view::View) -> Unit {
   composer_sent_parts.set(key, v)
   v.owns(fn() {
     match collections::ordered_map_get_mapkey(composer_sent_parts, key) {
-      Some(k) if k.id() == v.id() => composer_sent_parts.remove(key)
+      // (the same node of the same tree alone: a node of another window's tree may carry the same id)
+      Some(k) if k.tree_id() == v.tree_id() && k.id() == v.id() => composer_sent_parts.remove(key)
       _ => ()
     }
   })

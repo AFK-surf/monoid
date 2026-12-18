@@ -266,7 +266,7 @@ fn elsewhere_route_node(v : view::View, s : () -> sfbase::Elsewhere) -> Unit {
     |> ignore
     let failed_shown = signals::signal(signals::untracked(fn() { s().failed }))
     r.reacts(fn() { s().failed }, at_start=false, fn(on) {
-      if view::answering_now() || !signals::untracked(ui::app_visible) {
+      if view::answering_now() || !signals::untracked(ui::this_window_visible) {
         failed_shown.set(on)
       } else {
         view::transition(within=r.transitions_root(), fn() { failed_shown.set(on) })

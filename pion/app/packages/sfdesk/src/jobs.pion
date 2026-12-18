@@ -50,7 +50,7 @@ fn jobs_own_for(wid : Int) -> JobsOwn {
 }
 
 fn jobs_own_here() -> JobsOwn {
-  jobs_own_for(ui::current_window_id())
+  jobs_own_for(ui::reactive_window_id())
 }
 
 ///|

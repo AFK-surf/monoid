@@ -1175,7 +1175,7 @@ pub fn service_window_back(p : sfbase::Page) -> Unit {
 /// to where it was, the window closed: sfbase's window_take_back).
 pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page, top : () -> Double) -> Unit {
   let back = fn() { service_window_back(p) }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   match p {
     .Service(station, job) => {
       // (its title the job's name, as the core says it)
@@ -1213,7 +1213,7 @@ fn service_visible(wid : Int, key : String) -> Bool {
 ///|
 fn service_shown_by(n : view::View, p : sfbase::ServicePage, site : ui::NativeView, fixed~ : Bool = false) -> Unit {
   guard ui::platform() == 0 || ui::platform() == 3 || ui::platform() == 5 else { return }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   let key = sfbase::service_key(p.station, p.job)
   let layer = fn() -> Option[sfbase::SurfaceLayer] {
     guard sfbase::service_pages.get(key) is Some(current) && current.site is Some(v) && physical_equal(v, site) else { return None }

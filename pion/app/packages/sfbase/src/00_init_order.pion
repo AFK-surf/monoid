@@ -37071,6 +37071,13 @@ pub let chat_window_closed_left : signals::Ref[(ChatRef) -> Unit] = signals::ref
 // and the source it told it by, till it closes: focus_window_closed)
 let window_attention : collections::OrderedMap[Int, (Bool, Bool, String)] = collections::ordered_map_new()
 let focus_windows : collections::OrderedMap[Int, Source] = collections::ordered_map_new()
+// (window_chat.pion's: a chat handed to a window, by that window's id, till a page there draws it, it leaves there
+// before, or the window closes: chat_focus_handed, chat_focus_handoff_taken, chat_focus_handoff_cancel)
+let chat_focus_pending_handoffs : collections::OrderedMap[Int, (Source, ChatRef, ChatView)] = collections::ordered_map_new()
+// (window_chat.pion's: a chat's place held in a board beside its Home while a window of its own shows it, by the chat:
+// chat_held_beside)
+let chat_held_beside_places : collections::OrderedMap[String, (Int, Int, Source, () -> Option[ChatView])] = collections::ordered_map_new()
+let chat_held_beside_next : signals::Ref[Int] = signals::ref_new(0)
 
 // window_shell.pion: what each shell keeps apart, the shell in place, the windows' shells
 let navigation : ShellState = ShellState::new()

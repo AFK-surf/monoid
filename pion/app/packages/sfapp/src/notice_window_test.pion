@@ -612,6 +612,133 @@ fn notice_board_window(left : Array[String]) -> (ui::Tester, sfbase::Source, sfb
   (t, src, r, wid)
 }
 
+///|
+/// The board's chat (its card picked beside Home) sent to a window of its own by its notice, every call to the core in
+/// `calls`, frames `fps` a second: the tester, its source, the chat and its window.
+fn notice_board_window_told(calls : Array[Made], fps : Double) -> (ui::Tester, sfbase::Source, sfbase::ChatRef, Int, Int) {
+  new_run()
+  let base = notice_window_on(sffixture::fixture("board"))
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  } }
+  open_fixture_over("board", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true, loc="src/sfapp/notice_window_test.pion@stillfail")
+  t.set_frame_period(1000.0 / fps)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="整理发布清单")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::board_pick.get() is Some(r) && cw_composers(t, 0) == 1 else { panic("\{fps} fps: no board chat") }
+  let from = calls.length()
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  (t, src, r, wid, from)
+}
+
+///|
+test "desktop notice window from the board: the chat selected beside Home goes to its window told there first, the board's `left` after, some window showing it all along" {
+  for fps in [60.0, 120.0] {
+    let calls : Array[Made] = []
+    let (_, _, r, wid, from) = notice_board_window_told(calls, fps)
+    let told = cw_focus(calls, from)
+    let to = cw_index(told, fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"chat\"") && m.contains(r.session) })
+    let left = cw_index(told, fn(m) { !m.contains("\"window\"") && m.contains("\"left\"") && m.contains(r.session) })
+    match (to, left) {
+      (Some(a), Some(b)) if a < b => if cw_says_drawn(told[a]) { panic("\{fps} fps: its end said before its page drew it: \{told[a]}") }
+      _ => panic("\{fps} fps: the window it went to not told before the board's left: \{cw_listed(told)}")
+    }
+    match cw_gap(calls, from, r.station, r.session) {
+      Some(gap) => panic("\{fps} fps: \{gap}")
+      None => ()
+    }
+    if !cw_window_shows(calls, r.station, r.session, wid) { panic("\{fps} fps: its window does not show it: \{cw_listed(told)}") }
+  }
+}
+
+///|
+test "desktop notice window from the board: its window closed by its own button, the board's place told the core it shows the chat before the window's `closed`, some window showing it all along" {
+  for fps in [60.0, 120.0] {
+    let calls : Array[Made] = []
+    let (t, _, r, wid, _) = notice_board_window_told(calls, fps)
+    let from = calls.length()
+    t.close_window_beside(wid)
+    let closing = cw_focus(calls, from)
+    let first = cw_index(closing, fn(m) { !m.contains("\"window\"") && m.contains("\"chat\"") && m.contains(r.session) })
+    let shut = cw_index(closing, fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"closed\"") })
+    match (first, shut) {
+      (Some(a), Some(b)) if a < b => if cw_says_drawn(closing[a]) { panic("\{fps} fps: its end said before its page drew it: \{closing[a]}") }
+      _ => panic("\{fps} fps: the board not told before the window's closed: \{cw_listed(closing)}")
+    }
+    t.run_for(ui::move_most_ms)
+    match cw_gap(calls, from, r.station, r.session) {
+      Some(gap) => panic("\{fps} fps: \{gap}")
+      None => ()
+    }
+    if !cw_window_shows(calls, r.station, r.session, 0) { panic("\{fps} fps: the board does not show it: \{cw_listed(cw_focus(calls, from))}") }
+  }
+}
+
+///|
+test "desktop notice window from the board: the board narrowed and widened while its window shows the chat (its place made again), then the window closed by its own button: the board told the core it shows the chat before the window's `closed`, some window showing it all along" {
+  for fps in [60.0, 120.0] {
+    let calls : Array[Made] = []
+    let (t, _, r, wid, _) = notice_board_window_told(calls, fps)
+    t.resize(1000.0, 900.0)
+    t.run_for(ui::move_most_ms)
+    t.resize(1440.0, 900.0)
+    t.run_for(ui::move_most_ms)
+    if !cw_held_here(t) { panic("\{fps} fps: setup: the board's place not made again") }
+    let from = calls.length()
+    t.close_window_beside(wid)
+    let closing = cw_focus(calls, from)
+    let first = cw_index(closing, fn(m) { !m.contains("\"window\"") && m.contains("\"chat\"") && m.contains(r.session) })
+    let shut = cw_index(closing, fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"closed\"") })
+    match (first, shut) {
+      (Some(a), Some(b)) if a < b => if cw_says_drawn(closing[a]) { panic("\{fps} fps: its end said before its page drew it: \{closing[a]}") }
+      _ => panic("\{fps} fps: the board not told before the window's closed: \{cw_listed(closing)}")
+    }
+    t.run_for(ui::move_most_ms)
+    match cw_gap(calls, from, r.station, r.session) {
+      Some(gap) => panic("\{fps} fps: \{gap}")
+      None => ()
+    }
+    if !cw_window_shows(calls, r.station, r.session, 0) { panic("\{fps} fps: the board does not show it: \{cw_listed(cw_focus(calls, from))}") }
+  }
+}
+
+///|
+test "desktop notice window from the board: taken back (移回此处) and its card closed or another picked before a frame drew it there: the first window told it shows the chat no more, the other kept, nothing said of the closed window" {
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" }
+  for fps in [60.0, 120.0] {
+    for to_other in [false, true] {
+      let at = "\{fps} fps, then \{if to_other { "another card" } else { "the card closed" }}"
+      let calls : Array[Made] = []
+      let (t, _, r, wid, _) = notice_board_window_told(calls, fps)
+      let from = calls.length()
+      t.in_window(0, fn() {
+        collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+          if !sfbase::window_take_back(.Chat(r)) { panic("\{at}: not taken back") }
+          sfbase::board_pick.set(if to_other { Some(other) } else { None })
+        })
+      })
+      t.run_for(ui::move_most_ms)
+      if t.windows_beside() != [] { panic("\{at}: the window still open") }
+      let told = cw_focus(calls, from)
+      if cw_window_shows(calls, r.station, r.session, 0) { panic("\{at}: the first window still shows the chat it left: \{cw_listed(told)}") }
+      if to_other && !cw_window_shows(calls, other.station, other.session, 0) { panic("\{at}: the other chat not shown: \{cw_listed(told)}") }
+      match cw_index(told, fn(m) { m.contains("\"window\":\{wid}") && m.contains("\"closed\"") }) {
+        Some(c) => {
+          for i in (c + 1)..<told.length() {
+            if told[i].contains("\"window\":\{wid}") { panic("\{at}: told of its window after it closed: \{cw_listed(told)}") }
+          }
+        }
+        None => panic("\{at}: its window never said closed: \{cw_listed(told)}")
+      }
+    }
+  }
+}
+
 fn notice_board_close(t : ui::Tester, wid : Int, r : sfbase::ChatRef, mounted : Bool, place? : String) -> Unit {
   let events : Array[String] = []
   let release = sfbase::chat_window_closed_left.v

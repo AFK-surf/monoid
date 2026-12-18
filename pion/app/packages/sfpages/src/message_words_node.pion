@@ -1511,7 +1511,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             if (now == MineUnsent || before == .MineUnsent) &&
             now != before &&
             !view::answering_now() &&
-            signals::untracked(ui::app_visible) {
+            signals::untracked(ui::this_window_visible) {
               view::transition(within=n.transitions_root(), fn() { })
             }
           })

@@ -719,7 +719,7 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
       summary.shrink(.Is(1.0), loc="src/sfpages/accounts.pion:summary-shrink").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion:summary-minw") |> ignore
       if !busy {
         summary.reacts(summary_key, at_start=false, fn(_) {
-          if view::answering_now() || !signals::untracked(ui::app_visible) {
+          if view::answering_now() || !signals::untracked(ui::this_window_visible) {
             summary.resizes(across=true, uncut=true) |> ignore
           } else {
             view::transition(within=summary.transitions_root(), fn() {

@@ -615,7 +615,8 @@ fn fold_drawn_at(n : view::View) -> Double {
 pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -> Bool, most~ : Double) -> Unit {
   wide.tape.set(false)
   // (the window's buttons, a Mac's, on the look's line off the tape: made again as the look changes, so put back then)
-  hostapi::window_buttons_down(window_buttons_base(), ui::move_ms(bar_in_now()))
+  // (said of the window this frame is made in by its id: a workspace's own window's never the first's)
+  ui::window_buttons_down_for(ui::reactive_window_id(), window_buttons_base(), ui::move_ms(bar_in_now()))
   board_frame_src.v = Some(src)
   // (its tips over all of the window, as the old frame's are: none cut by the pane, the sidebar's edge's and its pages')
   let tips = sf::TipLayer::new(fn() { Some(v) })

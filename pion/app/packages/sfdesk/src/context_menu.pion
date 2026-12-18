@@ -235,7 +235,7 @@ pub fn context_node(v : view::View) -> Unit {
 /// to it as it is offered. 复制图片's image read, its pixels put on the clipboard as a picture (Electron's copyImage:
 /// the picture decoded, as PNG).
 pub fn context_menu_node(v : view::View) -> Unit {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // (a field of this window right clicked, tree or old view: its editing menu at once, in every shell and modal)
   ui::on_field_menu(v, fn(id, x, y, can) { context_field_at(id, x, y, can) })
   // (told as it is offered, another at another place too, the one before not let go)

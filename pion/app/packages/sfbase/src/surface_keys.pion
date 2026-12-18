@@ -28,7 +28,7 @@ let surfaces : Array[SurfaceEntry] = []
 
 ///|
 pub fn surface_register(n : view::View, layer : () -> Option[SurfaceLayer], sole : () -> Bool, act : (String) -> Bool, priority? : Int) -> Unit {
-  let entry = SurfaceEntry::{ wid: ui::current_window_id(), layer: layer, sole: sole, act: act, priority: priority.unwrap_or(0) }
+  let entry = SurfaceEntry::{ wid: ui::reactive_window_id(), layer: layer, sole: sole, act: act, priority: priority.unwrap_or(0) }
   let mut at = 0
   while at < surfaces.length() && surfaces[at].priority > entry.priority {
     at += 1
@@ -48,7 +48,7 @@ pub fn surface_register(n : view::View, layer : () -> Option[SurfaceLayer], sole
 /// Snapshot before dispatch since closing a page may dispose its registrations.
 /// Resolve occlusion before filtering for shortcuts a chat keeps for itself.
 fn surface_top(sole_only : Bool) -> Array[SurfaceEntry] {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   let top : Array[SurfaceEntry] = []
   let mut highest = 0
   for entry in surfaces {
@@ -88,7 +88,7 @@ pub fn surface_shown(sole_only? : Bool) -> Bool {
 ///|
 /// A modal is the highest layer. It keeps unused find keys away from the chat.
 pub fn surface_modal_shown() -> Bool {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   signals::untracked(fn() {
     collections::arr_any(surfaces, fn(entry) { entry.wid == wid && (entry.layer)() == Some(.ModalOverlay) })
   })
