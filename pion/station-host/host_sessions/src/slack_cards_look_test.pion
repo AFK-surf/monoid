@@ -13,7 +13,8 @@ fn scl_open(path : String, wait_ms~ : Int = 5000) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic("open: " + e.message)
   }
-  match station_store::init_schema(db) {
+  // (the store's settings keep the connection's own busy wait: a test holding a lock elsewhere sees SQLITE_BUSY at once)
+  match station_store::init_schema(db, wait_ms=wait_ms) {
     Ok(_) => ()
     Err(e) => panic("init_schema: " + e.message)
   }
