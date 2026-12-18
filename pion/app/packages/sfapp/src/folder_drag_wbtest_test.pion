@@ -624,3 +624,73 @@ test "folders: the held row stays faded by its key as the list scrolls its line 
   if (after.5 - rest).abs() > 0.01 { panic("held row left faded at \{after.5}") }
   t.dispose()
 }
+
+///|
+/// The lifted card of what is held (its words drawn whole away from the faded row at `x`): its words and its card.
+fn lifted_card(t : ui::Tester, held : String, x : Double) -> ((String, Double, Double, Double, Double, Double), (Double, Double, Double, Double, Int64)) {
+  let words = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == held && w.5 > 0.99 && w.1 > x + 100.0 }))
+  let card = collections::opt_unwrap(collections::arr_iter(t.drawn_rects()).find_first(fn(r) {
+    r.4 == sf::theme().p.raised && r.3 <= 60.0 && r.0 <= words.1 && r.0 + r.2 >= words.1 + words.3 - 1.0 && r.1 <= words.2 && r.1 + r.3 >= words.2 + words.4 - 1.0
+  }))
+  (words, card)
+}
+
+///|
+test "folders: lifting a chat or a folder moves no line of the list and lifts a card a one-line row high" {
+  for mode in ["projects-arc", "projects-arc-compact"] {
+    for scale in [1.0, 1.3] {
+      for held in ["周报的模板", "monoid"] {
+        new_run()
+        let src = fixture_app(mode)
+        let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1100.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:645@stillfail")
+        t.set_font_scale(scale)
+        t.run_for(first_page_ms + ui::move_most_ms)
+        let at = "\{mode} at \{scale} holding \{held}"
+        let (x, y) = collections::opt_unwrap(t.find(held))
+        let (_, loose_y) = collections::opt_unwrap(t.find("未归类"))
+        let below = fn() {
+          let links = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Link && s.rect.0 < x + 100.0 && s.rect.1 > loose_y })
+          collections::arr_sort_by(links, fn(a, b) { a.rect.1.compare(b.rect.1) })
+          collections::opt_unwrap(collections::arr_get(links, 0))
+        }
+        let first = below()
+        let (_, first_y, _, first_h) = first.rect
+        let words_of = fn(s : String) { collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == s && w.5 > 0.99 && w.1 < x + 100.0 })) }
+        let heads = ["未归类", "已固定", "board", "design-review", "release-qa"]
+        let heads_before = collections::arr_map(heads, fn(s) { let w = words_of(s); (w.2, w.4) })
+        t.hold_drag(x, y, x + 40.0, y, steps=8)
+        t.run_for(ui::move_most_ms)
+        if !sfpages::fdrag_active() { panic("no drag: \{at}") }
+        let (_, now_y, _, now_h) = t.get(.Link, label=first.label).rect
+        if (now_y - first_y).abs() > 0.1 || (now_h - first_h).abs() > 0.1 { panic("\{first.label} under 未归类 moved \{first_y},\{first_h} -> \{now_y},\{now_h}: \{at}") }
+        for i in 0..<heads.length() {
+          let w = words_of(heads[i])
+          if (w.2 - heads_before[i].0).abs() > 0.1 || (w.4 - heads_before[i].1).abs() > 0.1 { panic("\{heads[i]} heading moved \{heads_before[i].0} -> \{w.2}: \{at}") }
+        }
+        let (_, card) = lifted_card(t, held, x)
+        let row_h = sf::list_row_compact_h(collections::opt_unwrap(ui::view_tree()).root())
+        if (card.3 - row_h).abs() > 0.1 { panic("card \{card.3} high, a one-line row \{row_h}: \{at}") }
+        t.touch(3, x, y)
+        t.set_font_scale(1.0)
+      }
+    }
+  }
+}
+
+///|
+test "folders: a lifted folder's card names it as the list does, not by its id" {
+  for mode in ["projects-arc", "projects-arc-compact"] {
+    new_run()
+    let src = fixture_app(mode)
+    sffixture::fx_arc_labels.set("monoid", "工作区")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:686@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find("工作区"))
+    t.hold_drag(x, y, x + 40.0, y, steps=8)
+    t.run_for(ui::move_most_ms)
+    if !sfpages::fdrag_active() { panic("no drag in \{mode}") }
+    if collections::arr_iter(t.words()).any(fn(w) { w.0 == "monoid" && w.5 > 0.0 }) { panic("card names the folder's id in \{mode}") }
+    lifted_card(t, "工作区", x) |> ignore
+    t.touch(3, x, y)
+  }
+}

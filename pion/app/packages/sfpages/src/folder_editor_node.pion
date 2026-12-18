@@ -307,3 +307,10 @@ fn folder_label(src : sfbase::Source, ws : String, id : String) -> String {
     None => ""
   }
 }
+
+///|
+/// The name a folder of `id` is shown by (its label; its id while the list has none of it).
+fn folder_shown(src : sfbase::Source, ws : String, id : String) -> String {
+  let label = folder_label(src, ws, id)
+  if label == "" { id } else { label }
+}
