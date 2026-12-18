@@ -25,8 +25,11 @@ let nr_merry : Double = 46.6
 let nr_fails_max : Int = 3
 
 ///| How much of the picture's drift from the sound heard is taken back each frame, and the drift past which the two
-///| are not one run (a seek on its way): the picture follows the sound gently, never jumps to it.
+///| are not one run (a seek on its way): the picture follows the sound gently, never jumps to it, and never takes back
+///| more than `nr_sync_step` of a frame's own time, so it never stands still or goes back.
 let nr_sync_gain : Double = 0.1
+
+let nr_sync_step : Double = 0.5
 
 let nr_sync_min : Double = 0.02
 
@@ -286,7 +289,7 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
 }
 
 ///| The track heard now and where in it (the page's `An.start` / `pause` / `stop` follow the mode).
-fn RecapNative::pump_audio(self : RecapNative) -> Unit {
+fn RecapNative::pump_audio(self : RecapNative, dt : Double) -> Unit {
   let m = self.mode.untracked()
   let (track, at) = match m {
     "opening" | "playing" => ("film", self.current())
@@ -301,7 +304,8 @@ fn RecapNative::pump_audio(self : RecapNative) -> Unit {
       Some(h) => {
         let drift = at - h
         if drift.abs() > nr_sync_min && drift.abs() < nr_sync_max {
-          self.play_from = self.play_from - drift * nr_sync_gain
+          let cap = dt.max(0.0) * nr_sync_step
+          self.play_from = self.play_from - (drift * nr_sync_gain).min(cap).max(-cap)
         }
       }
       None => ()
@@ -464,7 +468,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       return
     }
     let f = nat.step(dt)
-    nat.pump_audio()
+    nat.pump_audio(dt)
     if nat.draw(p, w, h, slot.pixel_scale().max(1.0), f) {
       nat.fails = 0
       if !nat.ready.untracked() {

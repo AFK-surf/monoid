@@ -525,3 +525,50 @@ test "recap: a recap opened in a window with no room yet makes no scene, and one
   recap_unregister_3d_player()
   recap_reset()
 }
+
+test "recap: a film whose sound stops being counted plays on to its end on the clock, never going back" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 536)
+  t.set_stream_audio(true)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => nat
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  nat.play(0.0)
+  t.frames(2)
+  // (the host counts 0.1 s played, then never more: a stalled or unplugged device)
+  t.set_stream_audio_clock(nat.audio.stream.id(), 4800.0, 0.0)
+  let mut last = nat.current()
+  for _ in 0..<3300 {
+    if nat.mode.untracked() == "finished" {
+      break
+    }
+    t.frames(1)
+    let now = nat.current()
+    if nat.mode.untracked() == "playing" && now < last {
+      panic("the film went back from \{last} to \{now}")
+    }
+    last = now
+  }
+  if nat.mode.untracked() != "finished" {
+    panic("the film should play on to its end, mode \{nat.mode.untracked()} at \{nat.current()}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}

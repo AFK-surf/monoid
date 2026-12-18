@@ -108,6 +108,9 @@ struct RecapAudio {
   ///| samples (`Stream::audio_played`).
   mut base_at : Double
   mut base_played : Double
+  ///| The host's count at the last time it said more was heard: a count that stops (a device stalled, unplugged)
+  ///| says nothing more, so the picture keeps its clock rather than being held to where the sound stopped.
+  mut last_played : Double
   mut volume : Double
   mut closed : Bool
 }
@@ -121,6 +124,7 @@ fn recap_audio_new() -> RecapAudio {
     last_at: 0.0,
     base_at: 0.0,
     base_played: 0.0,
+    last_played: 0.0,
     volume: -1.0,
     closed: false,
   }
@@ -162,18 +166,20 @@ fn RecapAudio::restart(self : RecapAudio, track : String, at : Double) -> Unit {
   self.next = at
   self.base_at = at
   self.base_played = self.stream.audio_played()
+  self.last_played = self.base_played
 }
 
-///| The time in the track heard now by the host's count of what it played, or `None` where it counts none (or has
-///| not begun playing what was queued last).
+///| The time in the track heard now by the host's count of what it played, or `None` where it counts none, has not
+///| begun playing what was queued last, or has played nothing more since it last said.
 fn RecapAudio::heard(self : RecapAudio) -> Option[Double] {
   if self.closed || self.track == "" {
     return None
   }
   let played = self.stream.audio_played()
-  if played <= self.base_played {
+  if played <= self.base_played || played <= self.last_played {
     return None
   }
+  self.last_played = played
   Some(self.base_at + (played - self.base_played) / ra_rate)
 }
 

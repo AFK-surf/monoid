@@ -145,3 +145,21 @@ test "recap audio: what is heard is where the host's count of samples played say
   a.close()
   t.dispose()
 }
+
+test "recap audio: a count of samples played that stops says nothing more is heard" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.tracks.set("film", ra_track_of(10.0))
+  a.pump("film", 0.0, false)
+  t.set_stream_audio_clock(a.stream.id(), 4800.0, 0.0)
+  ra_check(a.heard() is Some(_), "the count moved: what is heard")
+  ra_check(a.heard() is None, "the same count again: nothing more heard, the picture keeps its clock")
+  t.set_stream_audio_clock(a.stream.id(), 9600.0, 0.0)
+  match a.heard() {
+    Some(h) => ra_check((h - 0.2).abs() < 1.0e-9, "0.2 s played from 0, got \{h}")
+    None => panic("recap audio: the count moved on again")
+  }
+  a.close()
+  t.dispose()
+}
