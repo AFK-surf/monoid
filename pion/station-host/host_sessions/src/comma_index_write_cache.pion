@@ -15,8 +15,8 @@ import "station_sys"
 // Idle trims keep it (the builder's next build comes before the next idle); it goes with its connection.
 
 // At most this many digests a table, and rows of all its scopes together.
-let INDEX_DIGEST_MAX_ROWS : Int = 16384
-let INDEX_SCOPE_MAX_TOTAL_ROWS : Int = 16384
+let INDEX_DIGEST_MAX_ROWS : Int = 131072
+let INDEX_SCOPE_MAX_TOTAL_ROWS : Int = 131072
 
 // At most this many scopes a table (a usage build's days and stations each one), the one used longest ago let go.
 let INDEX_MAX_SCOPES : Int = 8
@@ -49,6 +49,7 @@ fn CachedScope::needs(self : CachedScope, age : (Int, String, String)) -> Bool {
 struct TableWriteCache {
   digests : Map[String, BodyDigest]
   scopes : Map[String, CachedScope]
+  overflow_scopes : Map[String, Bool]
   mut rows : Int
   mut tick : Int64
   digest_most : Int
@@ -60,13 +61,25 @@ struct TableWriteCache {
 }
 
 fn TableWriteCache::new(digest_most : Int, rows_most : Int, scopes_most : Int, seed1 : Int64, seed2 : Int64) -> TableWriteCache {
-  TableWriteCache::{ digests: Map::new(), scopes: Map::new(), rows: 0, tick: 0L, digest_most, rows_most, scopes_most, seed1, seed2 }
+  TableWriteCache::{ digests: Map::new(), scopes: Map::new(), overflow_scopes: Map::new(), rows: 0, tick: 0L, digest_most, rows_most, scopes_most, seed1, seed2 }
 }
 
 fn TableWriteCache::clear(self : TableWriteCache) -> Unit {
   self.digests.clear()
   self.scopes.clear()
+  self.overflow_scopes.clear()
   self.rows = 0
+}
+
+fn TableWriteCache::is_overflow_scope(self : TableWriteCache, key : String) -> Bool {
+  self.overflow_scopes.contains(key)
+}
+
+fn TableWriteCache::mark_overflow_scope(self : TableWriteCache, key : String) -> Unit {
+  if self.overflow_scopes.contains(key) { return }
+  let cap = if self.scopes_most * 4 > 32 { self.scopes_most * 4 } else { 32 }
+  if self.overflow_scopes.length() >= cap { self.overflow_scopes.clear() }
+  self.overflow_scopes.set(key, true)
 }
 
 // A body as the cache compares it: two 64-bit lanes over its bytes, each seeded and mixed apart, and its exact length.
@@ -189,7 +202,11 @@ fn TableWriteCache::load_scope(
     max_rowid = cur.i64(0, 0L)
     self.keep_digest(hex, self.digest_of(cur.str(2)))
   }))?
-  if n > most { return Ok(false) }
+  if n > most {
+    self.mark_overflow_scope(key)
+    return Ok(false)
+  }
+  let _ = self.overflow_scopes.remove(key)
   Ok(self.add_scope(key, CachedScope::{ all_rows: all_rows, stations: stations, day_key: day_key, order: order, set: set, max_rowid: max_rowid, used: 0L }))
 }
 
@@ -257,6 +274,7 @@ fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String
 // The rows of keys `hexes` were tombstoned: no longer kept anywhere.
 fn TableWriteCache::removed(self : TableWriteCache, hexes : Array[String]) -> Unit {
   if hexes.length() == 0 { return }
+  self.overflow_scopes.clear()
   let out : Map[String, Bool] = Map::new()
   for h in hexes { out.set(h, true); let _ = self.digests.remove(h) }
   for k in self.scopes.keys() {
