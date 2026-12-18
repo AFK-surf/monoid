@@ -329,7 +329,8 @@ test "search prefilter: long threads use indexed first and next pages and retain
     let plan = spd_plan(db, sql, params)
     debug_assert(sql.contains(if i < 3 { "at AS created_at" } else { "FROM merged" }) && sql.contains("n > ?2") == (i % 3 != 0), sql)
     debug_assert(plan.contains("SEARCH") && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), plan)
-    debug_assert(plan.contains("entries_said") && plan.contains("entries_letters"), plan)
+    // No letter in the store: each page reads `entries_said` alone, with no merge.
+    debug_assert(plan.contains("entries_said") && !plan.contains("entries_letters") && !plan.contains("MERGE"), plan)
   }
   db.close()
   host_native::release_shell()
@@ -396,7 +397,7 @@ test "search prefilter: pages of misses yield after 256 source messages and canc
     let keys = [0]
     let steps = [0]
     db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
-      if sql.contains("SELECT MAX(n), COUNT(*)") {
+      if sql.contains(" LIMIT 1 OFFSET ") {
         keys[0] += 1
         steps[0] += vm
       }
