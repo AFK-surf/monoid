@@ -33,6 +33,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     answers: host_mesh::ReplyQueue::new(4),
     state: empty_state(),
     rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-b\"]}]}")),
+    rosters_unreadable: false,
     asks: Map::new(),
     next: 0L,
     passing: false,

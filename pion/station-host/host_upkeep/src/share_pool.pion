@@ -1196,6 +1196,10 @@ pub fn register_pool_routes(routes : host_http::Routes, share : ShareHandle) -> 
 }
 
 fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String], done : host_http::Pending) -> Unit {
+  if self.rosters_unreadable {
+    let _ = done.send(reply_json(503, base_codec::json_obj([("error", base_codec::json_str("the station is starting; ask again"))])))
+    return
+  }
   match config {
     None => { let _ = done.send(reply_json(200, self.pool_state(w))) }
     Some(text) => match base_codec::json_parse(text) {
