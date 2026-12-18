@@ -471,6 +471,7 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         core_bus::TypedView::Chats(snap) => (bus_json_sized(snap.head, n), None)
         // (a job's output: its lines found by it, sfbase's job_output_of)
         core_bus::TypedView::JobLog(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::VaultUses(snap) => (bus_json_sized(snap.head, n), None)
         // (a chat's messages read into JSON only as they show: what they would have been counted, as the core says)
         core_bus::TypedView::Chat(snap) => {
           let h = chat_head_sized(frame, id, snap.head, n)
