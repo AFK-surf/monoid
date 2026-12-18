@@ -25,10 +25,11 @@ fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String, p
     match base_codec::json_get(st, "id") { Some(base_codec::Json::Str(id)) => stations.push(ws + "/" + id); _ => () }
   }
   if stations.length() == 0 { return [] }
-  let rows = match store::query_chat_folder_fill(self.db, folder, stations, views::FOLDER_FILL_READ, personal~) {
+  let kept = match store::query_chat_folder_fill(self.db, folder, stations, views::FOLDER_FILL_READ, personal~) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) => return []
   }
+  let rows = if personal { self.folder_natural_asked(folder, stations, kept) } else { kept }
   for i in 1..<rows.length() {
     let cur = rows[i]
     let mut j = i - 1
@@ -40,6 +41,67 @@ fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String, p
   }
   let out : Array[String] = []
   for r in rows { out.push(r.0 + "/" + r.1) }
+  out
+}
+
+/// What is asked here of a chat and not yet said by its station (`changing`), as a list shows it: whether it puts the
+/// chat in personal folder `folder` (filed there, not archived), takes it out (archived, pinned to the top or filed
+/// elsewhere), or says nothing of it (None).
+fn personal_folder_asked(o : views::ChatChangeOverlay, folder : String) -> Option[Bool] {
+  if o.archive_override == Some(true) { return Some(false) }
+  if o.pin_override.is_none() { return None }
+  Some(o.pin_folder == Some(folder))
+}
+
+/// A personal folder's chats as SQLite keeps them (`rows`, of `stations`), with what is asked here over them
+/// (`views::collect_changing_overlays`, as the list projects them): those it takes out let go of, those it files in
+/// `folder` put in. Each station's rows of `changing` read once, each chat they name read by its key.
+fn ClientCore::folder_natural_asked(
+  self : ClientCore,
+  folder : String,
+  stations : Array[String],
+  rows : Array[(String, String, Int64, Option[Int])],
+) -> Array[(String, String, Int64, Option[Int])] {
+  let out : Array[(String, String, Int64, Option[Int])] = []
+  for st in stations {
+    let changing = match store::changing_for_chat_row(self.db, st) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(_) => [] }
+    let (by_id, by_thread) = views::collect_changing_overlays(changing)
+    let asked = fn(id : String, thread : Option[Int]) -> Option[Bool] {
+      match by_id.get(id) {
+        Some(o) => personal_folder_asked(o, folder)
+        None => match thread { Some(t) => match by_thread.get(t) { Some(o) => personal_folder_asked(o, folder); None => None }; None => None }
+      }
+    }
+    let have : Array[String] = []
+    for r in rows {
+      if r.0 != st || asked(r.1, r.3) == Some(false) { continue }
+      out.push(r)
+      have.push(r.1)
+    }
+    if changing.length() == 0 { continue }
+    let named : Array[String] = []
+    for th in by_thread.keys() {
+      if by_thread.get(th) is Some(o) && personal_folder_asked(o, folder) == Some(true) {
+        if store::get_chat_id_by_thread(self.db, st, th) is sql::SqlResult::Ok(Some(id)) { named.push(id) }
+      }
+    }
+    for k in by_id.keys() {
+      if by_id.get(k) is Some(o) && personal_folder_asked(o, folder) == Some(true) {
+        match store::get_chat_by_key(self.db, st, 0, k) {
+          sql::SqlResult::Ok(Some(r)) => named.push(r.id)
+          _ => match store::get_chat_by_session(self.db, st, k) { sql::SqlResult::Ok(Some(r)) => named.push(r.id); _ => () }
+        }
+      }
+    }
+    for id in named {
+      if have.contains(id) { continue }
+      have.push(id)
+      match store::query_chat_folder_one(self.db, st, id) {
+        sql::SqlResult::Ok(Some((created, thread))) => if asked(id, thread) == Some(true) { out.push((st, id, created, thread)) }
+        _ => ()
+      }
+    }
+  }
   out
 }
 
