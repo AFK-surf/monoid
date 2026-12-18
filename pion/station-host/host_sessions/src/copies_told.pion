@@ -173,6 +173,20 @@ fn shared_thread_event(t : Int64) -> base_codec::Json {
   base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(t)),("entries",base_codec::json_arr([]))])
 }
 
+// A chat handed here brings its people's pins and folders as rows, written with no member asking: each is told its
+// own, or a device keeps the chat out of its folder until it reads this station's marks whole again.
+fn handoff_pin_events(db : sql_db::Db, key : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  guard db.all("SELECT viewer,session,at,folder FROM pins WHERE session=?1 ORDER BY viewer", [base_codec::json_str(key)]) is Ok(rows) else { return out }
+  for row in rows {
+    out.push(base_codec::json_obj([
+      ("type", base_codec::json_str("pins")), ("viewer", sql_db::row_val(row, "viewer")), ("session", sql_db::row_val(row, "session")),
+      ("at", sql_db::row_val(row, "at")), ("folder", sql_db::row_val(row, "folder")),
+    ]))
+  }
+  out
+}
+
 fn tell_removed_events_to(f : (Array[base_codec::Json]) -> Unit, db : sql_db::Db, key : String, gone : RemovedChat) -> Unit {
   let ws = match gone.ws {
     Some(w) => w

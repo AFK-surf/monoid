@@ -157,6 +157,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
                 evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(target_key))]))
               }
               if target_tid > 0L { evs.push(shared_thread_event(target_tid)) }
+              if target_key != "" { for pin in handoff_pin_events(self.db, target_key) { evs.push(pin) } }
               if evs.length() > 0 { self.events.changed(evs) }
               self.notified = true
               match deliver_pending(w, s, engine, self.db, owner, only_keys=if target_key != "" { Some([target_key]) } else { None }) {

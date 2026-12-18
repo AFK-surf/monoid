@@ -168,6 +168,9 @@ test "cross_station_handoff_chat: E2E native chat handoff preserves key, LONG_CH
   debug_assert(handoff_handle_chat_activate(Some(w), db_b, owner_b, dir_b, "station-a", "ws-1", act_req).is_ok(), "B activate ok")
   // Idempotent second activate succeeds without error.
   debug_assert(handoff_handle_chat_activate(Some(w), db_b, owner_b, dir_b, "station-a", "ws-1", act_req).is_ok(), "B activate idempotent")
+  // The pin and its folder came as rows no member asked for: B tells them as it shows the chat.
+  let told_pins = handoff_pin_events(db_b, key)
+  guard told_pins.length() == 1 && field(told_pins[0], "type") == "pins" && field(told_pins[0], "viewer") == "lin@example.com" && field(told_pins[0], "session") == key && field(told_pins[0], "folder") == "blue" && prop(told_pins[0], "at") is Num(_, _) else { panic("handoff told no pin folder") }
   let b_ws_after = match db_b.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "ws")
     _ => panic("missing session on B after activate")
