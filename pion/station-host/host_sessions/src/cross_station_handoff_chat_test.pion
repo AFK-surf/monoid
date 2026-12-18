@@ -607,7 +607,10 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   let _ = db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m2','agent','agent','reply',1002)", [sql_db::int64_to_json(tid_b)])
   // Simulate B self-activating (`state: "active"`, `activatedByOrigin: false`), telling moved_notes, then re-handing to C (`handed_over`).
   let meta0 = match handoff_read_json(handoff_in_path(dir_b, key)) { Some(m) => m; None => panic("missing meta") }
-  debug_assert(handoff_chat_activate_db(db_b, "ws-1", key, tid_b, "ws-1", meta0, [], []).is_ok(), "self-activate db ok")
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta0, [], []).is_ok(), "self-activate db ok")
+  // The home workspace is said by its id, as every session made here says it: a NULL one matched none of theirs.
+  let ws_typed = match db_b.first("SELECT typeof(ws) AS t, ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "t") + ":" + text_column(r, "ws"); _ => "" }
+  debug_assert(ws_typed == "text:ws-1", "activated into the home workspace by its id, got " + ws_typed)
   // P2-1 check: answered person message must NOT be queued in deliveries.
   let del_cnt = match db_b.first("SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(del_cnt == 0L, "P2-1: answered person message must not be replayed")
