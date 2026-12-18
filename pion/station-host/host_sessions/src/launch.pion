@@ -862,7 +862,22 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
     let mem = station_drivers::read_memory(mp, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
     (mp, mem)
   }
-  let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, auto_project=session_auto_project(db, key), comma_memory=comma)
+  let garden_hint : Option[String] = if is_external_plugin_session(db, key) {
+    None
+  } else {
+    let target_ws = match workspace { Some(w) => Some(w); None => home }
+    match host_native::cloud_snapshot(data) {
+      Ok(b) => match station_cloud::parse_cloud_state(b.raw) {
+        Ok(st) => match st.garden_for(target_ws) {
+          Some(g) => Some(station_cloud::garden_prompt_line(g.origin, g.tenant_slug, g.handle))
+          None => None
+        }
+        Err(_) => None
+      }
+      Err(_) => None
+    }
+  }
+  let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, auto_project=session_auto_project(db, key), comma_memory=comma, garden_hint=garden_hint)
   let preset = if project.is_none() {
     match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => "" }
   } else { "" }
@@ -900,12 +915,13 @@ fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> Strin
   if station_drivers::person_tag(candidate) == "" { "" } else { jscase::lower(candidate) }
 }
 
-// The Git commit identity the session's member set for its workspace (ops/git-identity.ts
-// `resolveSessionGitIdentity`), told its runtime's processes through GIT_CONFIG_* (the drivers' `apply_git_identity_env`).
+// The Git commit identity the session's member set for its workspace plus unconditional workspace Garden `include.path`
+// (ops/git-identity.ts `resolveSessionGitEnv`), told its runtime's processes through GIT_CONFIG_*.
 fn session_git_identity(data : String, db : sql_db::Db, row : Map[String, base_codec::Json], home : Option[String]) -> Option[station_drivers::SessionGitIdentity] {
+  if is_external_plugin_session(db, text_column(row, "key")) { return None }
   let ws = match optional(text_column(row, "ws")) { Some(w) => Some(w); None => home }
-  let raw = match station_sys::read_file_strict(git_identities_path(data)) { Ok(b) => b.to_string(); Err(_) => return None }
-  station_drivers::resolve_session_git_identity_from_json(raw, ws, optional(session_person(db, row)))
+  let raw = match station_sys::read_file_strict(git_identities_path(data)) { Ok(b) => b.to_string(); Err(_) => "" }
+  station_drivers::resolve_session_git_env_from_json(data, raw, ws, optional(session_person(db, row)))
 }
 
 // actor.ts openAgent checks the kept runtime history when the current runtime ID was cleared.

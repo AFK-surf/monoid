@@ -1,4 +1,5 @@
 import type { DirectoryCompute } from "./l4es";
+import type { StationGarden } from "./garden";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
@@ -347,6 +348,10 @@ export interface DirectoryHost {
   stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
   /** A workspace's Hub turned on or off in the caller's transaction, told to its stations and members (hub.ts `hubChanged`). */
   hubChanged(workspace: string): void;
+  /** Synchronous read of a workspace's decrypted Garden binding for full-station state frames (directory/garden.ts). */
+  stationGardenFor(workspace: string): StationGarden | null;
+  /** Clears a workspace's in-memory Garden mirror when the workspace is removed (directory/garden.ts). */
+  gardenRemoved(workspace: string): void;
   /** An org's enrollment token redeemed where no workspace's has its hash (directory/orgs.ts `redeemOrgEnrollment`). */
   redeemOrgEnrollment(hash: string, station: string, version: string | null, join: boolean): { into: "workspace"; by: string; org: string; workspace: string; name: string } | { into: "inventory"; org: string; name: string } | null;
   /** A station enrolled into a workspace by an org's token: the org's (directory/orgs.ts `orgEnrolled`). */

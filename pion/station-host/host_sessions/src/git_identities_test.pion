@@ -40,9 +40,10 @@ test "git_identity keeps a member's commit identity in Node's v2 file, by worksp
   match tool(data,db,"mine","{\"all\":true}") { Ok(t) => debug_assert(t.contains("lin@example.com") && !t.contains("ann@example.com"),"its workspace's alone: " + t); Err(e) => panic(e) }
   // A job of the member's chat carries it; one of a chat of nobody's email does not.
   let env = job_git_env(data,db,Some("home-ws"),"mine",["PATH=/bin","GIT_AUTHOR_NAME=someone","GIT_CONFIG_COUNT=1","GIT_CONFIG_KEY_0=core.pager","GIT_CONFIG_VALUE_0=cat"])
-  debug_assert(env.contains("STILLFAIL_GIT_MEMBER=lin@example.com") && env.contains("GIT_CONFIG_COUNT=3") && env.contains("GIT_CONFIG_KEY_1=user.name") && env.contains("GIT_CONFIG_VALUE_2=lin@users.example.com"),env.join(";"))
+  debug_assert(env.contains("STILLFAIL_GIT_MEMBER=lin@example.com") && env.contains("GIT_CONFIG_COUNT=4") && env.contains("GIT_CONFIG_KEY_1=user.name") && env.contains("GIT_CONFIG_VALUE_2=lin@users.example.com") && env.contains("GIT_CONFIG_KEY_3=include.path"),env.join(";"))
   debug_assert(!env.contains("GIT_AUTHOR_NAME=someone") && env.contains("GIT_CONFIG_KEY_0=core.pager"),"its own config kept, the author's let go")
-  debug_assert(job_git_env(data,db,Some("home-ws"),"bot",["PATH=/bin"]).length() == 1,"nobody's")
+  let bot_env = job_git_env(data,db,Some("home-ws"),"bot",["PATH=/bin"])
+  debug_assert(!bot_env.contains("STILLFAIL_GIT_MEMBER=") && bot_env.contains("GIT_CONFIG_KEY_0=include.path"),"bot gets garden include.path only, no member identity")
   debug_assert(job_git_env(data,db,Some("home-ws"),"remote:mine",["PATH=/bin"]).length() == 1,"another station's task: none (jobs.ts)")
   // (what a session's process is started with: launch.pion `session_git_identity`)
   match db.first("SELECT * FROM sessions WHERE key='mine'",[]) {

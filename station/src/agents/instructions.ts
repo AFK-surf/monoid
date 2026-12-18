@@ -10,6 +10,7 @@ import type { InboundFile } from "../sessions/chat.ts";
 import type { BackgroundTask } from "./runtime.ts";
 import { type CardChoice, STILLFAIL_SURFACE } from "../store/rows.ts";
 import { STATION_AUTHOR } from "../store/rows.ts";
+import { type GardenPromptInfo, gardenPromptLine } from "../garden/index.ts";
 
 
 /// What points an agent at moving a station's things, said only where moving is on (move/station.ts `on`).
@@ -30,10 +31,10 @@ export type CommaMemory = { mode: "comma"; content: string };
 /// workspace project classification is on here. `person`: the email of who the session is for
 /// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
 /// layers Comma's intent/business memory (`<comma-memory>`) after the station's read-only host `<memory>`.
-export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = true, person = "", commaMemory: CommaMemory | null = null, autoProject = true): string {
+export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = true, person = "", commaMemory: CommaMemory | null = null, autoProject = true, garden: GardenPromptInfo | null = null): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
   const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null, autoProject);
-  const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);
+  const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`) + (garden === null ? "" : `\n\n${gardenPromptLine(garden)}`);
   const withHost = base + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
   if (commaMemory !== null) {
     const body = commaMemory.content.trim();

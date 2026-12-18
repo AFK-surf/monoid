@@ -781,3 +781,108 @@ test "an admin opening a member whose lock and cloud roles differ: the two said 
   if !(t.find("只有 Owner 可以更改已有成员的角色。需要调整时，请联系 Owner。") is Some(_)) { panic("the owner's alone") }
   sf::presenters_reset()
 }
+
+///|
+test "Monoid Garden workspace settings: connect, pending 202 retry, finish, and disconnect" {
+  let bound_garden = codec::Json::Object(collections::ordered_map_from_array([
+    ("origin", codec::Json::String("https://monoid.garden")),
+    ("tenant_slug", codec::Json::String("spark-lab")),
+    ("handle", codec::Json::String("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+  ]))
+  for case in page_cases {
+    let (width, platform) = case
+    let calls : Array[(String, codec::Json)] = []
+    let finish_n = signals::ref_new(0)
+    let garden_state : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let t = setting_tester(.Workspace, width, platform=platform, h=960.0, over=fn(src) {
+      let wrapped = ws_changing(src, calls, workspace=fn(v) {
+        match garden_state.get() {
+          Some(g) => ws_said(v, "garden", g)
+          Option::None => v
+        }
+      })
+      sfbase::Source::{ ..wrapped, call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "workspace.connectGarden" {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("origin", codec::Json::String("https://monoid.garden")),
+            ("user_code", codec::Json::String("ABCD-EFGH")),
+            ("verification_uri_complete", codec::Json::String("https://monoid.garden/device?user_code=ABCD-EFGH")),
+            ("expires_at", codec::Json::Number(1796544600.0, Option::None)),
+          ]))))
+        } else if name == "workspace.finishGarden" {
+          finish_n.v = finish_n.v + 1
+          if finish_n.v == 1 {
+            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+              ("status", codec::Json::String("pending")),
+            ]))))
+          } else {
+            garden_state.set(Some(bound_garden))
+            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+              ("garden", bound_garden),
+            ]))))
+          }
+        } else if name == "workspace.deleteGarden" {
+          garden_state.set(Option::None)
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("garden", codec::Json::Null),
+            ("revoked", codec::Json::True),
+          ]))))
+        } else {
+          (src.call)(name, params, done)
+        }
+      } }
+    })
+    t.tap_text("Monoid Garden")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("Garden row must open panel") }
+    if !(t.audit() == []) { panic("unbound Garden panel audit must be clean") }
+    ws_press(t, .Button, "连接 Monoid Garden")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("ABCD-EFGH") is Some(_)) { panic("pending verification code must show: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("pending Garden panel audit must be clean") }
+    // First click returns 202 pending: stays in pending state and shows hint.
+    ws_press(t, .Button, "我已批准，完成连接")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("ABCD-EFGH") is Some(_)) { panic("still pending must keep code visible") }
+    if !(t.find("尚未在浏览器完成批准，批准后再点一次。") is Some(_)) { panic("still pending hint must show: " + t.drawn_text()) }
+    // Second click completes connection and transitions to connected view.
+    ws_press(t, .Button, "我已批准，完成连接")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("spark-lab") is Some(_)) { panic("connected tenant_slug must show: " + t.drawn_text()) }
+    if !(t.find("monoid-agent") is Some(_)) { panic("connected handle must show: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("connected Garden panel audit must be clean") }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "Monoid Garden workspace settings: member visibility (hidden when unbound, read-only when bound)" {
+  let bound_garden = codec::Json::Object(collections::ordered_map_from_array([
+    ("origin", codec::Json::String("https://monoid.garden")),
+    ("tenant_slug", codec::Json::String("spark-lab")),
+    ("handle", codec::Json::String("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+  ]))
+  let calls : Array[(String, codec::Json)] = []
+  // Unbound member: row is hidden.
+  let t1 = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+    ws_changing(src, calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) })
+  })
+  if !(t1.find("Monoid Garden") is Option::None) { panic("unbound Garden row must be hidden for non-manager") }
+  sf::presenters_reset()
+  // Bound member: row is visible and panel is read-only (no reconnect/disconnect).
+  let t2 = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+    ws_changing(src, calls, workspace=fn(v) { ws_said(ws_said(v, "role", codec::Json::String("member")), "garden", bound_garden) })
+  })
+  if !(t2.find("Monoid Garden") is Some(_)) { panic("bound Garden row must be visible for member") }
+  if !(t2.find("spark-lab") is Some(_)) { panic("bound Garden slug must show for member") }
+  t2.tap_text("Monoid Garden")
+  t2.run_for(ui::move_most_ms)
+  if !(t2.find("monoid-agent") is Some(_)) { panic("member must see agent handle read-only") }
+  if !(t2.find("断开连接") is Option::None) { panic("member must not see disconnect") }
+  if !(t2.find("重新连接") is Option::None) { panic("member must not see reconnect") }
+  if !(t2.audit() == []) { panic("member Garden panel audit must be clean") }
+  sf::presenters_reset()
+}

@@ -68,6 +68,7 @@ import { nameOf, peerNamed } from "../mesh/peer-http.ts";
 import { stationMarksOf } from "../mesh/station-marks.ts";
 import { type Listing, McpEndpoint, UNBOUND_REFUSAL } from "../tools/mcp.ts";
 import { ManagedMcp } from "../tools/managed-mcp.ts";
+import { GardenSync } from "../garden/index.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../tools/managed-mcp-tool.ts";
 import { Refused } from "../mesh/bus.ts";
 import { STILLFAIL_SURFACE, type InWorkspace } from "../store/rows.ts";
@@ -394,6 +395,7 @@ export const AgentsLive = (control: Control) =>
           const w = ws ?? cloud.home();
           return w !== null && cloud.rigIn(w) !== null;
         },
+        gardenFor: (ws) => cloud.gardenFor(ws),
         onProjectsChanged: (ws) => events.projectsChanged(ws),
         onPresetProjectsChanged: (ws, sub) => events.tell("presetProjects", { workspace: ws }, `presetProjects\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }),
         taking: () => control.taking(),
@@ -822,6 +824,7 @@ export const AgentsLive = (control: Control) =>
         },
         ask: (station, req) => remote.ask(station, req),
       });
+      const gardenSync = new GardenSync(data, managedMcp);
       remote.setMcp((peer, req, workspace) => managedMcp.handlePeer(peer, req as Record<string, unknown>, workspace));
       const mcpAsks = new ManagedMcpAsks({
         managedMcp,
@@ -851,8 +854,8 @@ export const AgentsLive = (control: Control) =>
       parts.tools(mcpServerTools(mcpAsks));
       along.push({
         // Bound startup wait so one slow/unreachable remote MCP server does not stall station recovery.
-        taken: () => Promise.race([managedMcp.start(), wall.sleep(2_000)]), // timer: a timeout or deadline (bound startup wait for managed MCP servers)
-        joined: () => Promise.race([managedMcp.start(), wall.sleep(2_000)]), // timer: a timeout or deadline (bound join wait for managed MCP servers)
+        taken: () => Promise.race([managedMcp.start().then(() => gardenSync.sync(cloud.state)), wall.sleep(2_000)]), // timer: a timeout or deadline (bound startup wait for managed MCP servers)
+        joined: () => Promise.race([managedMcp.start().then(() => gardenSync.sync(cloud.state)), wall.sleep(2_000)]), // timer: a timeout or deadline (bound join wait for managed MCP servers)
         left: () => managedMcp.stop(),
       });
       // The agents' tools, and those the station's parts add as they are made (parts.ts).
@@ -1158,6 +1161,7 @@ export const AgentsLive = (control: Control) =>
         }),
         cloud.listen(() => {
           managedMcp.peersChanged();
+          void gardenSync.sync(cloud.state);
           events.overviewSoon("cloud");
         }),
       ];

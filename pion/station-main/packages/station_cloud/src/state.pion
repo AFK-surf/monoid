@@ -195,6 +195,7 @@ pub struct Joined {
   pub access : String
   pub vault_allow : Bool
   pub rig : Option[RigSelf]
+  pub garden : Option[CloudGarden]
 }
 
 pub struct Membership {
@@ -233,6 +234,7 @@ pub struct CloudState {
   pub mut relay_entry_targets : Map[String, String]
   pub mut mesh_relays : Option[base_codec::Json]
   pub mut hub : Option[base_codec::Json]
+  pub mut garden : Option[CloudGarden]
   pub mut grant_keys : base_codec::Json
   pub mut peers : Array[base_codec::Json]
   pub mut revocations : Array[Revocation]
@@ -655,6 +657,9 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
           let locked = station_common::json_bool_field(item, "locked").unwrap_or(false)
           let rigs_raw = parse_rigs(base_codec::json_get(item, "rigs"))
           let rigs_opt : Option[Array[Rig]] = if rigs_raw.length() > 0 { Some(rigs_raw) } else { None }
+          let j_access = json_str_or(base_codec::json_get(item, "access"), "full")
+          let j_rig = parse_rig_self(base_codec::json_get(item, "rig"))
+          let j_garden = if j_rig.is_none() && j_access != "oneway" { parse_cloud_garden(base_codec::json_get(item, "garden")) } else { None }
           out.push(Joined::{
             workspace: ws,
             workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ws),
@@ -665,10 +670,11 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
             revocations: parse_revocations(base_codec::json_get(item, "revocations")),
             locked: locked,
             rigs: rigs_opt,
-            access: json_str_or(base_codec::json_get(item, "access"), "full"),
+            access: j_access,
             vault_allow: station_common::json_bool_field(item, "vault_allow").unwrap_or(false),
             ways: parse_ways_said(base_codec::json_get(item, "ways")),
-            rig: parse_rig_self(base_codec::json_get(item, "rig")),
+            rig: j_rig,
+            garden: j_garden,
           })
         }
         i = i + 1
@@ -932,9 +938,16 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
       }
     }
   }
+  let home_access = json_str_or(base_codec::json_obj_get(fields, "access"), "full")
+  let home_rig = parse_rig_self(base_codec::json_obj_get(fields, "rig"))
+  let home_garden = if home_rig.is_none() && home_access != "oneway" {
+    parse_cloud_garden(base_codec::json_obj_get(fields, "garden"))
+  } else {
+    None
+  }
   Ok(CloudState::{
     org: parse_org(base_codec::json_obj_get(fields, "org")),
-    access: json_str_or(base_codec::json_obj_get(fields, "access"), "full"),
+    access: home_access,
     vault_allow: match base_codec::json_obj_get(fields, "vault_allow") { Some(base_codec::Json::Bool(b)) => b; _ => false },
     provider: provider,
     origin: json_str_or(base_codec::json_obj_get(fields, "origin"), ""),
@@ -952,6 +965,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     mesh_relays: base_codec::json_obj_get(fields, "mesh_relays"),
     grant_keys: grant_keys,
     hub: cloud_hub_field(base_codec::json_obj_get(fields, "hub")),
+    garden: home_garden,
     peers: peers,
     revocations: parse_revocations(base_codec::json_obj_get(fields, "revocations")),
     gateway_keys: gateway_keys,
@@ -960,7 +974,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     joined: parse_joined(base_codec::json_obj_get(fields, "joined")),
     rigs: parse_rigs(base_codec::json_obj_get(fields, "rigs")),
     ways: parse_ways_said(base_codec::json_obj_get(fields, "ways")),
-    rig: parse_rig_self(base_codec::json_obj_get(fields, "rig")),
+    rig: home_rig,
     rig_pending: rig_pending,
     rig_due: rig_due,
     full_pending: full_pending,
@@ -1073,7 +1087,10 @@ fn joined_to_json(j : Joined) -> base_codec::Json {
   }
   match j.rig {
     Some(r) => fields.push(("rig", rig_self_to_json(r)))
-    None => ()
+    None => match j.garden {
+      Some(g) if j.access != "oneway" => fields.push(("garden", cloud_garden_to_json(g)))
+      _ => ()
+    }
   }
   base_codec::json_obj(fields)
 }
@@ -1105,6 +1122,9 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   fields.push(("relay_urls", str_arr_to_json(s.relay_urls)))
   fields.push(("grant_keys", s.grant_keys))
   match cloud_hub_field(s.hub) { Some(hub) => fields.push(("hub", hub)); None => () }
+  if s.rig.is_none() && s.access != "oneway" {
+    match s.garden { Some(g) => fields.push(("garden", cloud_garden_to_json(g))); None => () }
+  }
   fields.push(("peers", base_codec::json_arr(s.peers)))
   fields.push(("revocations", revocations_to_json(s.revocations)))
   match s.stillfail_relays {
@@ -4931,6 +4951,7 @@ pub fn apply_join_workspace_response(
         },
         ways: now.ways,
         access: now.access, vault_allow: now.vault_allow, rig: now.rig,
+        garden: if now.rig.is_none() && now.access != "oneway" { now.garden } else { None },
       }
       let next_joined : Array[Joined] = [demoted]
       let mut ji = 0
@@ -5031,6 +5052,7 @@ pub fn apply_join_workspace_response(
         rigs: None,
         ways: None,
         access: "full", vault_allow: false, rig: rig_self,
+        garden: None,
       })
       let _ = write_state(data, now, fs, sep=sep)?
     } else {
@@ -5049,6 +5071,7 @@ pub fn apply_join_workspace_response(
             rigs: ex.rigs,
             ways: ex.ways,
             access: "full", vault_allow: false, rig: Some(rs),
+            garden: None,
           }
           let _ = write_state(data, now, fs, sep=sep)?
         }

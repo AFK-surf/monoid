@@ -186,6 +186,7 @@ pub fn enroll_station(
   }
   let state = station_cloud::CloudState::{ org, access: "full", vault_allow: false,
     hub: None,
+    garden: None,
     provider: if is_comma { Some(provider) } else { None },
     origin: origin,
     station: key.id,

@@ -5,6 +5,7 @@ import { publicOrigins } from "../compat";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
 import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
+import { readWorkspaceGarden } from "./garden";
 import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
@@ -136,9 +137,10 @@ export class DirectoryWorkspaces {
     const ownRelays = parseRelays(w.relays);
     const waysOff = parseRelays(w.ways_off);
     const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
+    const garden = readWorkspaceGarden(this.#db, id);
     const managed = managedViews(this.#db, id);
     const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(w.org ? { org: { id: w.org as string, name: w.org_name as string } } : {}), ...uiConfigOf(w.ui_config), rigs: w.org ? [...this.#db.rigViews(id), ...this.#db.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(w.org ? { org: { id: w.org as string, name: w.org_name as string } } : {}), ...uiConfigOf(w.ui_config), rigs: w.org ? [...this.#db.rigViews(id), ...this.#db.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -170,7 +172,7 @@ export class DirectoryWorkspaces {
       now,
       rev,
       change: (manager) => (before === null ? {} : viewTold(before, now, manager)),
-      entry: (role) => ({ id: now.id, ...(alike.org ? { org: alike.org } : {}), name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}), ...entryUi(role) }) as WorkspaceSummary,
+      entry: (role) => ({ id: now.id, ...(alike.org ? { org: alike.org } : {}), name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(now.garden ? { garden: now.garden } : {}), ...entryUi(role) }) as WorkspaceSummary,
     };
   }
 
@@ -436,12 +438,16 @@ export class DirectoryWorkspaces {
     const workspaces = this.#db.rows(`
       SELECT w.id, w.name, m.role, w.created_at,
         (SELECT COUNT(*) FROM station_members s WHERE s.workspace = w.id AND s.rig IS NULL) AS stations,
-        (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.ui_config, o.id AS org_id, o.name AS org_name
-      FROM members m JOIN workspaces w ON w.id = m.workspace LEFT JOIN orgs o ON o.id = w.org WHERE m.sub = ? ORDER BY w.created_at`, sub)
-      .map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, ui_config, org_id, org_name, ...w }) => {
+        (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.ui_config, o.id AS org_id, o.name AS org_name,
+        g.origin AS garden_origin, g.tenant_slug AS garden_tenant_slug, g.handle AS garden_handle, g.updated_at AS garden_updated_at
+      FROM members m JOIN workspaces w ON w.id = m.workspace LEFT JOIN orgs o ON o.id = w.org LEFT JOIN workspace_garden g ON g.workspace = w.id WHERE m.sub = ? ORDER BY w.created_at`, sub)
+      .map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, ui_config, org_id, org_name, garden_origin, garden_tenant_slug, garden_handle, garden_updated_at, ...w }) => {
         const hubUrl = this.#host.hubUrlFor(hub_enabled);
+        const garden = typeof garden_origin === "string" && garden_origin
+          ? { origin: garden_origin, tenant_slug: garden_tenant_slug as string, handle: garden_handle as string, updated_at: garden_updated_at as number }
+          : null;
         // (`org` only for a workspace of one: clients from before orgs know no such field)
-        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(org_id ? { org: { id: org_id as string, name: org_name as string } } : {}), ...uiConfigOf(ui_config, MANAGERS.includes(w.role as Role)) };
+        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(garden ? { garden } : {}), ...(org_id ? { org: { id: org_id as string, name: org_name as string } } : {}), ...uiConfigOf(ui_config, MANAGERS.includes(w.role as Role)) };
       }) as unknown as WorkspaceSummary[];
     return { user: user ?? null, workspaces, ...relays(this.#db.relays(this.#host.meshRelays()), true) };
   }
@@ -692,10 +698,11 @@ export class DirectoryWorkspaces {
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {
-      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (old?.org) this.#host.orgWorkspaceDeletedTx(old.org as string, id, old.name as string, actor);
     });
+    this.#host.gardenRemoved(id);
     if (old?.org) this.#host.orgWorkspaceRemoved(old.org as string);
     this.#host.resetDevicesSeen({ workspace: id });
     this.#host.tell(told, LIST, { type: "workspace", id });

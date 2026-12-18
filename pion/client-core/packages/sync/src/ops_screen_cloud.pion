@@ -327,6 +327,19 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/l4es", None)
   }
+  // Monoid Garden (cloud garden.ts): connecting starts the device-authorization flow; finish polls once on click.
+  if op == "workspace.connectGarden" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/garden/connect", Some(base_codec::json_obj([])))
+  }
+  if op == "workspace.finishGarden" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/garden/finish", Some(base_codec::json_obj([])))
+  }
+  if op == "workspace.deleteGarden" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/garden", None)
+  }
   if op == "workspace.addServerless" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/serverless-stations", Some(p_pick(params, ["size", "system"])))

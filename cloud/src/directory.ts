@@ -34,10 +34,13 @@ import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./dire
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem } from "./directory/l4es";
+import { DirectoryGarden } from "./directory/garden";
 import { seal, unseal } from "./sealed";
 
 /** What the Directory seals a workspace's L4ES token for (sealed.ts). */
 const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
+const GARDEN_TOKEN_PURPOSE = "garden-token";
+const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
 import { DirectoryOrgs, orgOfWorkspace, orgWritable } from "./directory/orgs";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
@@ -66,6 +69,7 @@ export class Directory extends DurableObject<Env> {
   #members: DirectoryMembers;
   #referrals: DirectoryReferrals;
   #compute!: DirectoryCompute;
+  #garden!: DirectoryGarden;
   #admin: DirectoryAdmin;
   #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
@@ -151,6 +155,8 @@ export class Directory extends DurableObject<Env> {
       managedWakeTarget: (workspace, station) => this.#compute.wakeTarget(workspace, station),
       stationHubFor: (rows) => this.#hub.stationHubFor(rows),
       hubChanged: (workspace) => this.#hub.hubChanged(workspace),
+      stationGardenFor: (workspace) => this.#garden.stationGarden(workspace),
+      gardenRemoved: (workspace) => this.#garden.removed(workspace),
       redeemOrgEnrollment: (hash, station, version, join) => this.#orgs.redeemOrgEnrollment(hash, station, version, join),
       orgEnrolled: (org, station, name, by, workspace) => this.#orgs.orgEnrolled(org, station, name, by, workspace),
       joinOrgInvited: (sub, email) => this.#orgs.joinOrgInvited(sub, email),
@@ -171,6 +177,12 @@ export class Directory extends DurableObject<Env> {
       seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
+    this.#garden = new DirectoryGarden(this.#db, host, {
+      sealToken: async (token) => SEALED + (await seal(this.env, GARDEN_TOKEN_PURPOSE, token)),
+      unsealToken: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, GARDEN_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
+      sealGrant: async (code) => SEALED + (await seal(this.env, GARDEN_GRANT_PURPOSE, code)),
+      unsealGrant: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, GARDEN_GRANT_PURPOSE, sealed.slice(SEALED.length)) : null),
+    });
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#pages = new DirectoryAdminPages(this.#db, this.#admin);
     this.#feedback = new DirectoryFeedback(this.#db, host);
@@ -185,6 +197,7 @@ export class Directory extends DurableObject<Env> {
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
     if (this.#db.one(`SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE '${SEALED}%' LIMIT 1`)) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
+    if (this.#db.one("SELECT 1 AS x FROM workspace_garden LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#garden.hydrate());
   }
 
   // ── protected hooks (used by migrations & tests) ────────────────────────
@@ -870,6 +883,30 @@ export class Directory extends DurableObject<Env> {
 
   l4esDisconnect(sub: string, workspace: string) {
     return this.#compute.disconnect(sub, workspace);
+  }
+
+  gardenWorkspaceName(sub: string, workspace: string) {
+    return this.#garden.workspaceName(sub, workspace);
+  }
+
+  gardenBeginGrant(sub: string, workspace: string, input: Parameters<DirectoryGarden["beginGrant"]>[2]) {
+    return this.#garden.beginGrant(sub, workspace, input);
+  }
+
+  gardenReadGrant(sub: string, workspace: string) {
+    return this.#garden.readGrant(sub, workspace);
+  }
+
+  gardenDeleteGrant(workspace: string) {
+    return this.#garden.deleteGrant(workspace);
+  }
+
+  gardenConnect(sub: string, workspace: string, granted: Parameters<DirectoryGarden["connect"]>[2]) {
+    return this.#garden.connect(sub, workspace, granted);
+  }
+
+  gardenDisconnect(sub: string, workspace: string) {
+    return this.#garden.disconnect(sub, workspace);
   }
 
   createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {

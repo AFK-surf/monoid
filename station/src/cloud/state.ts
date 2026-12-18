@@ -21,14 +21,22 @@ import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
+import { parseCloudGarden } from "../garden/index.ts";
 
 export type Revocation = { kind: string; id: string; at: number };
+
+/// Decrypted Monoid Garden binding pushed by still.fail cloud for a full workspace membership.
+export type CloudGarden = { origin: string; tenant_slug: string; handle: string; token: string };
+
+export function cloudGardenOf(raw: unknown): CloudGarden | null {
+  return parseCloudGarden(raw);
+}
 
 /// A workspace the station is in besides its home one: what it is called there, the other
 /// stations there and what that workspace takes back.
 /// `locked`: that workspace is in security mode, as the control plane says (its lock is pinned here before any of its
 /// members is taken).
-export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf };
+export type Joined = { workspace: string; workspace_name: string; workspace_emoji?: string; workspace_icon?: string; name: string; peers: any[]; revocations: Revocation[]; locked?: true; rigs?: Rig[]; ways?: WaysSaid; rig?: RigSelf; garden?: CloudGarden };
 
 /// A workspace's own relays and the ways its members' devices do not take to its stations (`lan`, `tailnet`, `direct`,
 /// a relay's URL), as still.fail cloud kept them before the stations did: what a station takes as its first of them
@@ -116,6 +124,8 @@ export type CloudState = {
   full_pending?: Record<string, { at: number }>;
   /// Monoid Hub endpoint & allowed workspaces pushed by still.fail cloud (admin-managed; absent when off).
   hub?: CloudHub;
+  /// Home workspace's Monoid Garden binding (full stations only; absent on rigs or when disconnected).
+  garden?: CloudGarden;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
@@ -516,6 +526,9 @@ export function readState(data: string): CloudState | null {
   const rig = rigSelfOf(raw.rig);
   if (rig !== null) state.rig = rig;
   else delete state.rig;
+  const garden = state.rig === undefined ? cloudGardenOf(raw.garden) : null;
+  if (garden !== null) state.garden = garden;
+  else delete state.garden;
   const at = (v: any) => Number.isSafeInteger(v?.at);
   const rigPending: Record<string, RigSelf & { at: number }> = {};
   const legacyPending = rigSelfOf(raw.rig_pending);
@@ -601,6 +614,7 @@ function stateText(s: CloudState): string {
   if (s.rig_due !== undefined && s.rig_due.length > 0) out.rig_due = s.rig_due;
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
   if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
+  if (s.garden !== undefined && s.rig === undefined && cloudGardenOf(s.garden) !== null) out.garden = s.garden;
   return JSON.stringify(out, null, 2);
 }
 
@@ -621,6 +635,7 @@ export function joinedOf(raw: unknown): Joined[] {
           ...(Array.isArray(j.rigs) && j.rigs.length > 0 ? { rigs: rigsOf(j.rigs) } : {}),
           ...(waysSaidOf(j.ways) !== null ? { ways: waysSaidOf(j.ways)! } : {}),
           ...(rigSelfOf(j.rig) !== null ? { rig: rigSelfOf(j.rig)! } : {}),
+          ...(rigSelfOf(j.rig) === null && j.access !== "oneway" && cloudGardenOf(j.garden) !== null ? { garden: cloudGardenOf(j.garden)! } : {}),
         }]
       : [],
   );
@@ -1867,6 +1882,16 @@ export class Cloud {
     if (s === null || !s.workspace || this.removed()) return null;
     if (ws === s.workspace) return s.rig ?? null;
     return (s.joined ?? []).find((j) => j.workspace === ws)?.rig ?? null;
+  }
+
+  /// Active Monoid Garden binding for full workspace `ws` (defaults to home); null for rigs or when disconnected.
+  gardenFor(ws?: string | null): CloudGarden | null {
+    const s = this.state;
+    if (s === null || !s.workspace || this.removed()) return null;
+    const target = ws ?? s.workspace;
+    if (target === s.workspace) return s.rig === undefined ? (s.garden ?? null) : null;
+    const j = (s.joined ?? []).find((m) => m.workspace === target);
+    return j !== undefined && j.rig === undefined ? (j.garden ?? null) : null;
   }
 
   /// Whether this machine is in at least one workspace and every workspace it is in is tasks-only (rig).
