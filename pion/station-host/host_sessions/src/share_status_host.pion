@@ -162,6 +162,8 @@ fn ProfileDoor::handle_host_status_ask(
     })
     return false
   }
+  // (a list an hour old is read again behind the answer: accounts/index.ts `lentHealth`)
+  let _ = self.refresh_models_if_due(w_opt, db, profile_id, now_ms)
   let gate = self.tokens.borrowed.lent_gate
   let has_cached = stored_q.is_some()
   let mut asked_at = gate.quota_asked_at.get(profile_id).unwrap_or(0L)

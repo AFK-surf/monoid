@@ -2383,6 +2383,120 @@ test("the profiles are made once until the config or a profile's check changes",
   }
 });
 
+test("an own subscription's models are read again each hour, once, its copies told; a read that fails keeps them", async () => {
+  const time = testClock();
+  const data = temp("models-hourly");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [
+      { id: "ag", runtime: "claude", home: "homes/ag", access: { kind: "subscription" } },
+      { id: "ba", runtime: "claude", home: "homes/ba", access: { kind: "subscription" }, share: { id: "sh-1", borrowed: true, host: "H" } },
+    ],
+    connects: [],
+  }));
+  let listed: string[] | null = ["gemini-4-neon"];
+  let checks = 0;
+  const told: string[] = [];
+  const shared = {
+    status: async () => ({ check: { state: "ok", detail: "host ok", models: ["gemini-4-neon"], checkedAt: 1 }, quota: null }),
+    hostName: () => "Studio",
+    view: () => null,
+    statusUpdated: (id: string) => told.push(id),
+  };
+  const t = await rig({
+    data,
+    clock: time.clock,
+    shared,
+    checkOnStart: true,
+    check: async (o) => {
+      if (o.profile?.id === "ag") checks++;
+      return listed === null ? { state: "failed", detail: "unreachable", models: null, checkedAt: 0 } : { state: "ok", detail: "fake", models: listed, checkedAt: 0 };
+    },
+  });
+  try {
+    await time.adjust(3_000);
+    await settle();
+    assert.equal(checks, 1, "the start's check");
+    // Within the hour the rounds ask nothing (the round at 60:00 is 3 s short of it).
+    for (let i = 0; i < 12; i++) await time.adjust(5 * 60_000);
+    await settle();
+    assert.equal(checks, 1);
+    // The provider begins to offer a model: the round past the hour reads it, once, and the copies are told.
+    listed = ["gemini-4-neon", "gemini-helium"];
+    await time.adjust(5 * 60_000);
+    await settle();
+    assert.equal(checks, 2);
+    assert.deepEqual(t.accounts.health("ag").check?.models, ["gemini-4-neon", "gemini-helium"]);
+    assert.deepEqual(told, ["ag"]);
+    await time.adjust(5 * 60_000);
+    await settle();
+    assert.equal(checks, 2, "not asked again within the hour");
+    // A read that fails keeps what was found, and tells nobody.
+    listed = null;
+    for (let i = 0; i < 12; i++) await time.adjust(5 * 60_000);
+    await settle();
+    assert.equal(checks, 3);
+    assert.deepEqual(t.accounts.health("ag").check?.models, ["gemini-4-neon", "gemini-helium"]);
+    assert.deepEqual(told, ["ag"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("statusUpdated fires when a prior ok check with models: null first reads models or when efforts change", async () => {
+  const time = testClock();
+  const data = temp("models-null-notify");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [
+      { id: "ag", runtime: "claude", home: "homes/ag", access: { kind: "subscription" } },
+    ],
+    connects: [],
+  }));
+  let nextCheck: { state: "ok"; detail: string; models: string[] | null; modelEfforts?: Record<string, Record<string, string[]>>; modelEffortDefaults?: Record<string, Record<string, string>>; checkedAt: number } = {
+    state: "ok",
+    detail: "ok",
+    models: null,
+    checkedAt: 0,
+  };
+  const told: string[] = [];
+  const shared = {
+    status: async () => ({ check: null, quota: null }),
+    hostName: () => "Studio",
+    view: () => null,
+    statusUpdated: (id: string) => told.push(id),
+  };
+  const t = await rig({
+    data,
+    clock: time.clock,
+    shared,
+    checkOnStart: false,
+    check: async () => ({ ...nextCheck }),
+  });
+  try {
+    // First check (before === undefined): does not notify.
+    await t.accounts.check("ag", "en");
+    assert.equal(t.accounts.health("ag").check?.models, null);
+    assert.deepEqual(told, []);
+    // Second check transitions models: null -> ["gemini-helium"]: notifies.
+    nextCheck = { state: "ok", detail: "ok", models: ["gemini-helium"], checkedAt: 0 };
+    await t.accounts.check("ag", "en");
+    assert.deepEqual(t.accounts.health("ag").check?.models, ["gemini-helium"]);
+    assert.deepEqual(told, ["ag"]);
+    // Third check updates modelEfforts/modelEffortDefaults with same models: notifies.
+    nextCheck = {
+      state: "ok",
+      detail: "ok",
+      models: ["gemini-helium"],
+      modelEfforts: { agy: { "gemini-helium": ["low", "medium", "high", "xhigh"] } },
+      modelEffortDefaults: { agy: { "gemini-helium": "medium" } },
+      checkedAt: 0,
+    };
+    await t.accounts.check("ag", "en");
+    assert.deepEqual(told, ["ag", "ag"]);
+  } finally {
+    await t.close();
+  }
+});
+
 test("borrowed subscription keeps previous ok check during transient host outage, resets on recovery, preserves models after grace, and manual check fails immediately", async () => {
   const time = testClock();
   const data = temp("borrowed-grace");
