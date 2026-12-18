@@ -4245,6 +4245,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == views::sql_project_summary() || stmt == views::sql_tag_summary() || stmt == views::sql_tag_counts_station() {
     // (no chat filed under a project or tagged here)
     ()
+  } else if stmt.starts_with("SELECT ") && stmt.contains(" FROM chat") && stmt.contains("pin_folder") && stmt.contains("IS NOT NULL") {
+    // (no chat filed in a personal folder here)
+    ()
   } else if stmt == "PRAGMA user_version" && self.user_version.is_some() {
     rows.push(base_codec::json_arr([base_codec::json_int(self.user_version.unwrap_or(0))]))
   } else {

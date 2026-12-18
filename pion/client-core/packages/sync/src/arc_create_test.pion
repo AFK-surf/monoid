@@ -1,20 +1,17 @@
 import "base_codec" as b
 import "effect"
 
-test "Arc sends autoProject false only for a new chat outside a folder" {
-  for arc in [false, true] {
-    for project in ["", ",\"project\":\"  \"", ",\"project\":\" Ops \""] {
-      let rt = effect::Runtime::new()
-      let st = ChStation::new()
-      let core = ch_core(rt, st)
-      if arc { ignore(ch_ok(core, 1, "prefs.set", "{\"experimental\":{\"arcSidebar\":true}}")) }
-      ignore(ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"" + project + "}"))
-      ignore(rt.run_ready())
-      let body = st.body_of("POST", "/sessions")
-      let folder = project.contains("Ops")
-      ch_must(body != "" && body.contains("\"project\":\"Ops\"") == folder, body)
-      ch_must(if arc && !folder { body.contains("\"autoProject\":false") } else { !body.contains("\"autoProject\"") }, body)
-    }
+test "a new chat outside a folder always sends autoProject false (the Arc sidebar the one list)" {
+  for project in ["", ",\"project\":\"  \"", ",\"project\":\" Ops \""] {
+    let rt = effect::Runtime::new()
+    let st = ChStation::new()
+    let core = ch_core(rt, st)
+    ignore(ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"" + project + "}"))
+    ignore(rt.run_ready())
+    let body = st.body_of("POST", "/sessions")
+    let folder = project.contains("Ops")
+    ch_must(body != "" && body.contains("\"project\":\"Ops\"") == folder, body)
+    ch_must(body.contains("\"autoProject\":false") != folder, body)
   }
 }
 

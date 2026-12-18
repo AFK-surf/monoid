@@ -86,22 +86,6 @@ test "project.reorder's params are refused where they are not of its shape" {
   gp_must(fr_ok(fr_reorder(core, 50, [("move", fr_s("m")), ("removeFrom", fr_s("f"))])) == "{\"ok\":true,\"prev\":{\"inFrom\":false}}", "taken out of none")
 }
 
-test "a chat put before one in no order keeps those before it where they were, the folder put in order or not" {
-  for placed in [false, true] {
-    let rt = effect::Runtime::new()
-    // (natural order, newest thread first: A, B, C, D)
-    let (core, _) = ok_core(rt, [fr_chat("D", "f", 1), fr_chat("C", "f", 2), fr_chat("B", "f", 3), fr_chat("A", "f", 4)])
-    if placed { fo_order(core, 0, OPS_WS, "f", ["A", "B", "C", "D"]) }
-    let res = fr_reorder(core, 10, [("move", fr_s(fr_k("D"))), ("folder", fr_s("f")), ("before", fr_s(fr_k("B")))])
-    gp_must(fr_ok(res) == "{\"ok\":true}", "answered: " + base_codec::json_stringify(res))
-    // (in no order before: those up to B put in order, C left as it was)
-    gp_must(fr_order(core, "f") == (if placed { "A,D,B,C" } else { "A,D,B" }), placed.to_string() + ": " + fr_order(core, "f"))
-    let _ = gp_window(core, 1, "", 30, group=("project:f", 4))
-    let ids = fo_ids(gp_value(core, 4, ""), "project:f").join(",")
-    gp_must(ids == "A,D,B,C", "shown: " + ids)
-  }
-}
-
 test "a chat moved to another folder and back by its place there lands where it was, over what moved meanwhile" {
   let rt = effect::Runtime::new()
   let (core, _) = ok_core(rt, [fr_chat("P", "a", 1), fr_chat("X", "a", 2), fr_chat("Q", "a", 3), fr_chat("Y", "b", 4), fr_chat("Z", "b", 5)])
@@ -227,52 +211,6 @@ test "a chat put by a neighbour past the folder's first 200, or put past them, i
   let back = fr_reorder(other, 12, [("move", fr_s(fr_k("m"))), ("folder", fr_s("g")), ("before", fr_s("gone-1")), ("after", fr_s("gone-2")), ("at", fr_s("first"))])
   gp_must(fr_ok(back) == "{\"ok\":true}", "back: " + base_codec::json_stringify(back))
   gp_must(fr_order(other, "g") == "m,x,y", "first: " + fr_order(other, "g"))
-}
-
-test "a folder's first move by hand keeps only those up to it in order, and takes no more of the list" {
-  let rt = effect::Runtime::new()
-  // (100 chats: the 2 newest running, 98 stopped; another folder after it)
-  let chats : Array[base_codec::Json] = []
-  for i in 0..<100 { chats.push(fr_chat("n" + i.to_string(), "f", 1000 - i, running=i < 2)) }
-  chats.push(fr_chat("z0", "g", 1))
-  let (core, _) = ok_core(rt, chats)
-  let res = fr_reorder(core, 10, [("move", fr_s(fr_k("n1"))), ("folder", fr_s("f")), ("before", fr_s(fr_k("n0")))])
-  gp_must(fr_ok(res) == "{\"ok\":true}", "moved")
-  gp_must(fr_order(core, "f") == "n1,n0", "only those up to it: " + fr_order(core, "f"))
-  fo_list(core, 30)
-  let v = gp_value(core, 4, "")
-  gp_must(fo_ids(v, "project:f").join(",") == "n1,n0", "f takes what it took: " + fo_ids(v, "project:f").join(","))
-  let mut g = false
-  for grp in present::cj_arr(v, "groups") { if present::cj_string(grp, "key") == Some("project:g") { g = true } }
-  gp_must(g, "the folder after it still shown")
-}
-
-test "a chat asked for under its client key and put first by hand stands under its own id once made, first of its folder cut short" {
-  let rt = effect::Runtime::new()
-  let now = 1790000000000L
-  let chats : Array[base_codec::Json] = []
-  for i in 0..<12 { chats.push(gp_chat("h" + i.to_string(), 200 + i, "hot", now - 1000L * i.to_int64(), running=true)) }
-  chats.push(gp_chat("elsewhere", 300, "other", now))
-  let (core, shell) = ok_core(rt, chats)
-  let key = "new:chat-1"
-  fo_order(core, 0, OPS_WS, "hot", [key])
-  core.folder_order_key_moved(DL_ST, key, "made-1")
-  gp_must(fr_order(core, "hot") == "made-1", "under its own id: " + fr_order(core, "hot"))
-  // (made, stopped, another chat open)
-  chats.push(gp_chat("made-1", 100, "hot", now - 9000000L))
-  ok_snapshot(core, chats)
-  let _ = ok_open(core, shell, 5, "elsewhere")
-  fo_list(core, 10)
-  let hot = fo_ids(gp_value(core, 6, ""), "project:hot")
-  gp_must(hot.length() == 10 && hot[0] == "made-1", "first of its folder: " + hot.join(","))
-  // (one never made: taken out)
-  fo_order(core, 0, OPS_WS, "hot", ["new:chat-2", "made-1"])
-  core.folder_order_key_moved(DL_ST, "new:chat-2", "")
-  gp_must(fr_order(core, "hot") == "made-1", "never made: " + fr_order(core, "hot"))
-  // (none put: nothing written)
-  let before = core.chats_folder_order_of(OPS_WS)
-  core.folder_order_key_moved(DL_ST, "new:chat-3", "made-3")
-  gp_must(core.chats_folder_order_of(OPS_WS) == before, "nothing written")
 }
 
 test "a folder order kept as it cannot be read, or that SQLite cannot read, is never written over; none is" {

@@ -14,7 +14,7 @@ test "unclassified days stay in time order across priority changes and window cu
     gp_chat("five", 4, "", now - 5L * day, running=true),
   ])
   core.utc_offset_min = 0
-  for mode in ["project", "arc"] {
+  for mode in ["arc"] {
     let read = fn(id : Int, n : Int) -> base_codec::Json {
       let topic = "\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"" + mode + "\""
       let f = gp_call(core, id, "chats.window", "{" + topic + ",\"group\":\"unclassified\",\"groupRows\":4,\"rows\":" + n.to_string() + "}")

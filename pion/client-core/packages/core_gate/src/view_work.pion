@@ -405,7 +405,7 @@ fn vw_compare(all : Array[base_codec::Json]) -> Result[Unit, String] {
 
 fn view_work(w : World, root : String, dir : String) -> Result[Unit, String] {
   let path = root + "/pion/client-core/test/fixtures/view-work/"
-  let corpus = decoded(fixture_bytes(w, path + "corpus.json.gz")?.to_string())?
+  let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
   let scales = get_arr(corpus, "scales")
   ensure(j_i(corpus, "version") == 1 && scales.length() == 3, "view-work corpus")?
   let all : Array[base_codec::Json] = []

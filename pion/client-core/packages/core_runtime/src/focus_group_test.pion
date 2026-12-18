@@ -131,5 +131,5 @@ fn check_focus_group(mode : String) -> Unit {
 }
 
 test "focus groups: natural rows, injection, stronger changes and binding lifetime" {
-  for mode in ["project", "arc"] { check_focus_group(mode) }
+  check_focus_group("arc")
 }

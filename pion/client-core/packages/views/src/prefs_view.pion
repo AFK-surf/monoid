@@ -405,7 +405,6 @@ fn project_prefs_of(
     ("boardShowEmpty", base_codec::json_obj([])),
     ("boardDrafts", base_codec::json_obj([])),
     ("listFilter", base_codec::json_obj([])),
-    ("listGroups", base_codec::json_obj([])),
     ("groupCollapsed", base_codec::json_obj([])),
     ("appearance", base_codec::json_str(appearance_val)),
     ("rowPicture", base_codec::json_str("auto")),
@@ -515,6 +514,8 @@ fn prefs_view_made(k : String) -> Bool {
   [
     "workspace", "reader", "bars", "barsBy", "badgeKinds", "lang", "device", "typography", "fonts", "faces", "productName", "product",
     "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView", "staleBuild",
+    // (the list grouped by project or not, retired for the Arc sidebar: what an older app kept is let go of here)
+    "listGroups",
   ].contains(k)
 }
 

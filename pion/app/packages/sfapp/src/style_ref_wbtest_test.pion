@@ -185,19 +185,21 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // me-reading theme loses five instances below the 844-point viewport (y = 846 and 873.5).
   // Only kind 11 atlas UV slots 12 and 13 change on the remaining instances. Visible geometry
   // and colors stay the same. All six wide draw lists match byte for byte.
+  // Home's list the Arc sidebar's alone: the sidebar drawn beside the wide pages and Home under the narrow ones show its
+  // folders and their headings in place of the list by time.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 39889:89511d3b
-    #|station narrow 76755:cfac354f
-    #|me-reading narrow 32599:c028244
-    #|settings wide 57516:479c3891
-    #|station wide 85532:e93343fb
-    #|me-reading wide 51290:b456e34f
-    #|settings-dark narrow 39879:7934b77a
-    #|station-dark narrow 76460:1f9506f3
-    #|me-reading-dark narrow 32635:68e779a2
-    #|settings-dark wide 57116:1c25fb8c
-    #|station-dark wide 84959:431210c8
-    #|me-reading-dark wide 51021:b089ee27
+    #|settings narrow 39893:f8f3e336
+    #|station narrow 76753:f6063d32
+    #|me-reading narrow 32599:90552ab4
+    #|settings wide 57510:7ff3ece2
+    #|station wide 85534:a52f7786
+    #|me-reading wide 51283:1858f89a
+    #|settings-dark narrow 39883:b8989f69
+    #|station-dark narrow 76458:73b23146
+    #|me-reading-dark narrow 32635:d59e2792
+    #|settings-dark wide 57110:ade0cdbb
+    #|station-dark wide 84964:61cfa9eb
+    #|me-reading-dark wide 51014:67ede6aa
     #|
 
   ), "style_ref_wbtest.mbt:186")

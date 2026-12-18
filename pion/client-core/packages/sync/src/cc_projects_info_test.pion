@@ -459,7 +459,7 @@ test "two classification writes show independently and a refusal rolls back only
   let prefix = "{\"station\":\"" + ch_st("st1") + "\""
   let _ = ch_call(core, 51, "chat.classify", prefix + ",\"thread\":11,\"project\":\"new-a\",\"tags\":[\"one\"]}")
   let _ = ch_call(core, 52, "chat.classify", prefix + ",\"thread\":12,\"project\":\"new-b\",\"tags\":[\"two\"]}")
-  let list = "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\",\"groupBy\":\"project\"}"
+  let list = "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"
   let shown = base_codec::json_stringify(ch_topic(core, 53, list))
   ch_must(shown.contains("\"project\":\"new-a\"") && shown.contains("\"project\":\"new-b\""), "both overlays visible")
   let _ = rt.run_ready()
@@ -484,41 +484,6 @@ fn pj_chats_snapshot(core : ClientCore, raw : String) -> Unit {
       sql::SqlResult::Err(e) => panic(e.to_string())
     }
     base_codec::JsonParseResult::Err(_) => panic("invalid project chats fixture")
-  }
-}
-
-fn pj_list_topic(topic : String, filters : String) -> String {
-  "{\"topic\":\"" + topic + "\",\"scope\":\"" + CH_WS + "\"" + filters + "}"
-}
-
-fn pj_list_item(core : ClientCore, id : Int, topic : String, filters : String, list : String, key : String, value : String) -> base_codec::Json {
-  let page = ch_topic(core, id, pj_list_topic(topic, filters))
-  for item in present::cj_arr(page, list) {
-    if ch_s(item, key) == value { return item }
-  }
-  panic("missing " + value + ": " + base_codec::json_stringify(page))
-}
-
-test "a pending assigned card keeps its project asking count through pin and rollback for both viewers" {
-  for viewer in ["lin@example.com", "han@example.com"] {
-    let rt = effect::Runtime::new()
-    let station = ChStation::new()
-    let core = ch_core(rt, station)
-    core.set_viewer(viewer, sub="u-alice", role="owner")
-    let mine = if viewer == "lin@example.com" { "true" } else { "false" }
-    pj_chats_snapshot(core, "[{\"id\":\"card\",\"thread\":201,\"session\":\"card\",\"lastActive\":5000,\"mine\":" + mine + ",\"unread\":false,\"project\":\"monoid\",\"tags\":[\"ops\"],\"agents\":[],\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]},\"message\":{\"text\":\"Approve?\"}}}]")
-    let check = fn(id : Int) -> Unit {
-      let group = pj_list_item(core, id, "chats", ",\"filter\":\"all\",\"groupBy\":\"project\"", "groups", "key", "project:monoid")
-      ch_must(ch_s(group, "askingCount") == "1", viewer + ": " + base_codec::json_stringify(group))
-    }
-    check(120)
-    let _ = ch_call(core, 121, "chat.pin", "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"card\",\"pinned\":true}")
-    let _ = rt.run_ready()
-    ch_must(station.count("PUT", "/sessions/card/pin") == 1, "pin is in flight")
-    check(122)
-    station.answer("PUT", "/sessions/card/pin", 403, "{\"error\":\"read only\"}")
-    let _ = rt.run_ready()
-    check(123)
   }
 }
 

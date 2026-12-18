@@ -93,7 +93,7 @@ test "focus reuse: grouped lists take one immutable set of scopes per drain" {
   let pick = match core.take_grouped_chats() { Some(f) => f; None => panic("missing group refresh") }
   core.chats_grouped_said_again("three")
   let grouped = fn(ws : String) -> protocol::Topic {
-    protocol::Topic::{ name: "chats", params: [("groupBy", base_codec::json_str("project")), ("scope", base_codec::json_str(ws))] }
+    protocol::Topic::{ name: "chats", params: [("groupBy", base_codec::json_str("arc")), ("scope", base_codec::json_str(ws))] }
   }
   w7_must(pick(grouped(OPS_WS)) && pick(grouped("two")) && pick(grouped("")) && !pick(grouped("three")) && !pick(w7_list([])), "scopes")
   core.device_touch("chats")

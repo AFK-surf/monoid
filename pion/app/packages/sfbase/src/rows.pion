@@ -71,7 +71,7 @@ fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[Str
 
 ///|
 /// Topic parameters for `chats` with a full `ListQuery`. Default `ListQuery` produces the exact same keys as
-/// `chats_params(scope, filter)` (never emitting `groupBy` unless grouped: `"project"`, or `"arc"`).
+/// `chats_params(scope, filter)` (never emitting `groupBy` unless grouped as the Arc sidebar: `"arc"`).
 pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, codec::Json] {
   let params = chats_params(scope_, q.filter)
   if query_grouped(q) {

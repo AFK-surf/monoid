@@ -404,7 +404,7 @@ test "大屏: Open <-> Peek interpolates smoothly without pinning, and Peek <-> 
 
 ///|
 test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps action band and list rows pinned" {
-  // h=750 also guards against `section_rows` flipping across the 720pt threshold mid-fold
+  // (h=750: past the 720pt a tall sidebar starts at)
   for cfg in [("win-c16-s2-z110", true, 16.0, 2.0, "110"), ("fs-c0-s2-z100", false, 0.0, 2.0, "100")] {
     let (tag, inset, corner, scale, zstr) = cfg
     let (t, src) = fold_steady_tester(inset, corner, scale, zstr, h=750.0)

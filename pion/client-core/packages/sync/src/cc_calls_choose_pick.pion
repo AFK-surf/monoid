@@ -1204,11 +1204,7 @@ fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : Strin
     // Keep clients that have not yet subscribed to personal folders working during migration.
     match project {
       Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
-      _ => match self.current_prefs_doc() {
-        sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
-        j_set_field(picked, "autoProject", base_codec::json_bool(false))
-        _ => picked
-      }
+      _ => j_set_field(picked, "autoProject", base_codec::json_bool(false))
     }
   }
   match self.write_refused(station) {

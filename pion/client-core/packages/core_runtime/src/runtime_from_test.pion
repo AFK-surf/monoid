@@ -54,7 +54,7 @@ test "runtime: chats asked from another chats subscription takes its keyed ops; 
   rf_must(rf_is_from(rf_chats(h, sess, 32, ",\"limit\":40", true, 30), 30), "limit read away, from 30")
   // another view of the chats: whole
   rf_must(rf_is_value(rf_chats(h, sess, 33, ",\"mine\":true", true, 30)), "mine differs")
-  let gb = rf_chats(h, sess, 34, ",\"groupBy\":\"project\"", true, 30)
+  let gb = rf_chats(h, sess, 34, ",\"groupBy\":\"arc\"", true, 30)
   rf_must(rf_is_value(gb), "groupBy differs: " + gb)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":35,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS2 + "\"},\"keyed\":true,\"from\":30}")

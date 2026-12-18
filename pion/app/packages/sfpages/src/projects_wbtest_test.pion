@@ -41,7 +41,6 @@ test "sidebar hover: a collapsed project keeps the active chat visible without r
   sffixture::fixture_reset()
   sf::set_words(sfbase::fill)
   sffixture::fx_projects_on.v = true
-  sffixture::fx_set_list_group("ws1", "folder")
   let src_grp = sffixture::fixture("projects-arc")
   sfbase::app.nav.push(.Chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   sfbase::set_group_collapsed(src_grp, "ws1", "folder:monoid", true)
@@ -63,9 +62,6 @@ test "sidebar hover: a collapsed project keeps the active chat visible without r
       shown: fn() { 0 },
       at: .Side,
       watched: fn() { true },
-      section_rows: fn() { (2, 2) },
-      section_chrome_bottom: fn() { 0.0 },
-      section_chrome_suppress: fn() { false },
     }
     root.box(fn(col) {
       col.grow(.Is(1.0), loc="src/sfpages/projects_wbtest.mbt:1097:9-1097:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest.mbt:1097:9-1097:52@stillfail") |> ignore
@@ -246,7 +242,7 @@ test "PR2 W1: grouped chat list curtain collapse/expand, disclosure header ancho
   let src = proj_test_source(fn(name, params) {
     tick.get() |> ignore
     if name == "prefs" {
-      Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", codec::Json::True)])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([("ws-curtain", codec::Json::String("folder"))])))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([])))
     } else if name == "chats" {
       if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
         Some(grouped_json())
@@ -275,9 +271,6 @@ test "PR2 W1: grouped chat list curtain collapse/expand, disclosure header ancho
       shown: fn() { 0 },
       at: .Side,
       watched: fn() { true },
-      section_rows: fn() { (2, 2) },
-      section_chrome_bottom: fn() { 0.0 },
-      section_chrome_suppress: fn() { false },
     }
     root.box(fn(o) {
       o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest.mbt:1433:9-1433:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest.mbt:1433:9-1433:50@stillfail") |> ignore
@@ -504,7 +497,7 @@ test "grouped list: a collapsed group takes none of the window, a group's 还有
   }
   let base_src = proj_test_source(fn(name, params) {
     if name == "prefs" {
-      Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", codec::Json::True)])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([("ws-load-more-m3", codec::Json::String("folder"))]))), ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([("ws-load-more-m3", codec::Json::String("{\"d\":false,\"x\":[\"folder:beta\"]}"))])))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([("ws-load-more-m3", codec::Json::String("{\"d\":false,\"x\":[\"folder:beta\"]}"))])))])))
     } else if name == "chats" {
       if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
         Some(grouped_json())
@@ -546,9 +539,6 @@ test "grouped list: a collapsed group takes none of the window, a group's 还有
       shown: fn() { 0 },
       at: .Side,
       watched: fn() { true },
-      section_rows: fn() { (2, 2) },
-      section_chrome_bottom: fn() { 0.0 },
-      section_chrome_suppress: fn() { false },
     }
     root.box(fn(o) {
       o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest.mbt:1767:9-1767:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest.mbt:1767:9-1767:50@stillfail") |> ignore
@@ -628,7 +618,6 @@ test "archiving the active chat inside a collapsed project group keeps its undo 
   let src = proj_test_source(fn(name, params) {
     if name == "prefs" {
       Some(codec::Json::Object(collections::ordered_map_from_array([
-        ("features", settings::obj([("arcSidebar", codec::Json::True)])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("folder"))]))),
         ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("{\"d\":false,\"x\":[\"folder:beta\"]}"))]))),
       ])))
     } else if name == "chats" {
@@ -659,9 +648,6 @@ test "archiving the active chat inside a collapsed project group keeps its undo 
       shown: fn() { 0 },
       at: .Side,
       watched: fn() { true },
-      section_rows: fn() { (2, 2) },
-      section_chrome_bottom: fn() { 0.0 },
-      section_chrome_suppress: fn() { false },
     }
     root.box(fn(o) {
       o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest.mbt:1767:9-1767:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest.mbt:1767:9-1767:50@stillfail") |> ignore
@@ -709,7 +695,7 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
     if name == "prefs" {
       let xs = collections::arr_map(core_x.get(), fn(k) { "\"" + k + "\"" }).join(",")
       let raw = "{\"d\":" + (if core_def.get() { "true" } else { "false" }) + ",\"x\":[" + xs + "]}"
-      Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", if arc { codec::Json::True } else { codec::Json::False })])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("folder"))]))), ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String(raw))])))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String(raw))])))])))
     } else if name == "chats" {
       if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String(if arc { "arc" } else { "folder" })) {
         let groups = [hg_group("top", "T", 2, 2, is_closed("folder:top")), hg_group("mid", "M", mid_count + remaining, if arc { mid_count } else { 2 }, is_closed("folder:mid"), kept?=kept), hg_group("low", "L", 2, 2, is_closed("folder:low"))]
@@ -739,9 +725,6 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
       shown: fn() { 0 },
       at: if kept is Some(_) { .Whole } else { .Side },
       watched: fn() { true },
-      section_rows: fn() { (2, 2) },
-      section_chrome_bottom: fn() { 0.0 },
-      section_chrome_suppress: fn() { false },
     }
     root.box(fn(o) {
       o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore

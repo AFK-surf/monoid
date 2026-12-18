@@ -395,7 +395,7 @@ test "runtime: prefs badgeKinds, jobsSeen and failsGone update the bell and the 
 test "window growth: the runtime evaluates only the union of the grown lists and grouped workspaces" {
   let h = Harness::new()
   let sess = rtc_session(h, 90)
-  let params = ["", ",\"mine\":false", ",\"mine\":true", ",\"groupBy\":\"project\"", ",\"unread\":true"]
+  let params = ["", ",\"mine\":false", ",\"mine\":true", ",\"groupBy\":\"arc\"", ",\"unread\":true"]
   for i in 0..<params.length() {
     send(h, sess, "{\"id\":" + (30 + i).to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"" + params[i] + "}}")
   }

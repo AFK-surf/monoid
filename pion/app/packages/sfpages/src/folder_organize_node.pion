@@ -173,7 +173,7 @@ fn organize_press(src : sfbase::Source, ws : String, button : view::View) -> Uni
 ///|
 fn organize_here(src : sfbase::Source, ws : String) -> Bool {
   match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
-    Some(w) => w.id == ws && signals::untracked(fn() { folders_writable(src, ws) && sfbase::arc_sidebar_on(src) })
+    Some(w) => w.id == ws && signals::untracked(fn() { folders_writable(src, ws) })
     None => false
   }
 }

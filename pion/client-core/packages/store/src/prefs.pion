@@ -13,7 +13,7 @@ let FAILS_GONE_KEPT : Int = 200
 let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
-  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" ||
+  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listScope" || f == "groupCollapsed" ||
   f == "listDisplay" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
@@ -50,7 +50,7 @@ fn is_valid_lone_windows(value : base_codec::Json) -> Bool {
 }
 
 fn is_map_pref_field(f : String) -> Bool {
-  f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
+  f == "listFilter" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
@@ -767,13 +767,6 @@ pub fn apply_prefs_patch(
               }
             }
             _ => ()
-          }
-        }
-        // A workspace's list grouping: `project` (none: default `time`).
-        if field == "listGroups" {
-          match entry {
-            base_codec::Json::Str("project") => ()
-            _ => return Err("invalid:listGroups." + sk)
           }
         }
         // A workspace's list filters on this device (none: the whole list deletes its entry).

@@ -411,8 +411,8 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
   if !g.look {
     over.push("not drawn in Comma's look")
   }
-  // (Home's list shown)
-  fp_at_least(over, "Home's titles shown", g.titles_shown, 8)
+  // (Home's Arc sidebar shown: pins and folder headers share the first viewport)
+  fp_at_least(over, "Home's titles shown", g.titles_shown, 5)
   fp_at_most(over, "rest drawn", g.rest_tot, 530)
   fp_at_most(over, "rest off the window's left, right or top", g.off_l + g.off_r + g.off_t, 0)
   fp_at_most(over, "rest below the window", g.off_b, 6)
@@ -507,8 +507,8 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glas
   if side.look {
     over.push("drawn in Comma's look")
   }
-  // (the list beside the chat)
-  fp_at_least(over, "Home's titles shown", side.titles_shown, 8)
+  // (the Arc sidebar beside the chat: pins and folder headers share the first viewport)
+  fp_at_least(over, "Home's titles shown", side.titles_shown, 5)
   fp_at_most(over, "rest drawn", side.rest_tot, 700)
   fp_at_most(over, "rest right of the window", side.off_r, 12)
   fp_at_most(over, "rest glass (k6)", side.k6, 4)

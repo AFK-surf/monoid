@@ -15,7 +15,7 @@ fn folder_top_keys(days : Array[sfbase::ChatDay]) -> Array[String] {
 
 ///|
 fn folder_top_offered(src : sfbase::Source, ws : String, key : String) -> Bool {
-  guard !sf::pointer_rests() && sfbase::arc_sidebar_on(src) && folders_writable(src, ws) else { return false }
+  guard !sf::pointer_rests() && folders_writable(src, ws) else { return false }
   let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   guard view is Some(v) && v.grouped else { return false }
   let keys = folder_top_keys(v.days)
@@ -32,7 +32,7 @@ fn folder_order_sheet(src : sfbase::Source, item : sfbase::ChatItem, begin : () 
 ///|
 /// An empty folder denotes the sidebar's top. The sheet follows the same grouped query in either case.
 fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : String, begin : () -> (String) -> Unit) -> Unit {
-  guard folders_writable(src, ws) && sfbase::arc_sidebar_on(src) else { return }
+  guard folders_writable(src, ws) else { return }
   let top = folder == ""
   let reveal = begin()
   let query = fn() { sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)) }
@@ -81,7 +81,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
   let queued = signals::signal("")
   let waiting = fn() { queued.get() != "" }
   let save = fn(id : String, to : Int, done : (Bool) -> Unit) {
-    guard folders_writable(src, ws) && sfbase::arc_sidebar_on(src) && collections::arr_search(keys(), id) is Some(at) else { return done(false) }
+    guard folders_writable(src, ws) && collections::arr_search(keys(), id) is Some(at) else { return done(false) }
     if top {
       guard to != at && collections::arr_get(keys(), to) is Some(anchor) else { return done(false) }
       sfbase::folder_reorder(src, ws, id, before?=if to < at { Some(anchor) } else { None }, after?=if to > at { Some(anchor) } else { None }, on_done=fn(res) { done(res is Ok(_)) })
@@ -122,7 +122,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
         else if to < 0 { retry.v = true }
         else { save(id, to, fn(_) { }) }
       })
-      let may = fn() { !waiting() && folders_writable(src, ws) && sfbase::arc_sidebar_on(src) }
+      let may = fn() { !waiting() && folders_writable(src, ws) }
       room.reacts(fn() { lifted.get() }, fn(id) { if id != "" { selected.set(id) } })
       room.scrolls_window(scroll, keys, est=pitch, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, holds=fn(_) { false }, reorders=fn(_) { false }, keep_alive=fn() { [selected.get()] }, near_foot=(2.0, fn() { count() > keys().length() }, expand), fn(slot, id) {
         slot.box(fn(line) {

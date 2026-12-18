@@ -214,7 +214,8 @@ pub fn list_end_column(at : ListAt) -> Double {
 /// A row's end padding that puts what stands last in it, `mark` across, centred in its list's end column where the list
 /// stands (`at`: list_end_column).
 pub fn list_end_column_in(mark : Double, at : ListAt) -> ui::Style {
-  let pad = list_end_column(at) - mark / 2.0
+  // (a mark wider than twice the column's room (a finger's 44pt key across a phone's whole list) stands at the edge)
+  let pad = dmax(0.0, list_end_column(at) - mark / 2.0)
   ui::style(pr=room(pad))
 }
 
@@ -227,7 +228,7 @@ pub fn list_end_column_compact(v : view::View, at : ListAt) -> Double {
 
 ///|
 pub fn list_end_column_compact_in(v : view::View, mark : Double, at : ListAt) -> ui::Style {
-  ui::style(pr=room(list_end_column_compact(v, at) - mark / 2.0))
+  ui::style(pr=room(dmax(0.0, list_end_column_compact(v, at) - mark / 2.0)))
 }
 
 ///|

@@ -143,15 +143,25 @@ fn ClientCore::chats_project_arc(
     // Without statistics SQLite can prefer chat_named_id and walk every active chat.
     let (folder_col, created_col) = store::personal_folder_columns(self.db)
     let index = if self.db.indexes_later.contains("chat_pin_folder") { "" } else { " INDEXED BY chat_pin_folder" }
-    for st in brief_addresses(a.briefs) {
-      if !self.can_read_station(st) { continue }
-      match store::rows_typed(self.db,"SELECT " + folder_col + ",coalesce(cast(thread AS text),''),coalesce(session,id),id,coalesce(" + created_col + ",0) FROM chat" + index + " WHERE station=? AND archived=0 AND " + folder_col + " IS NOT NULL",[sql::SqlParam::Text(st)],fn(r : sql::SqlRow) { (r.col_text(0),r.col_text(1),r.col_text(2),r.col_text(3),r.col_int64(4)) }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => { for row in rows {
-          if !live_folder(doc,row.0) { continue }
-          created.set(st + "/" + row.3,row.4)
-          if row.1 != "" { threads.push(st + "\u{1}" + row.1) } else { sessions.push(st + "\u{1}" + row.2) }
-        } }
+    if has_live_folder(doc) {
+      let readable : Map[String, Bool] = Map::new()
+      let mut min_st = ""
+      let mut max_st = ""
+      for st in brief_addresses(a.briefs) {
+        if !self.can_read_station(st) { continue }
+        readable.set(st, true)
+        if min_st == "" || st < min_st { min_st = st }
+        if max_st == "" || st > max_st { max_st = st }
+      }
+      if !readable.is_empty() {
+        match store::rows_typed(self.db,"SELECT station," + folder_col + ",coalesce(cast(thread AS text),''),coalesce(session,id),id,coalesce(" + created_col + ",0) FROM chat" + index + " WHERE station >= ? AND station <= ? AND archived=0 AND " + folder_col + " IS NOT NULL",[sql::SqlParam::Text(min_st),sql::SqlParam::Text(max_st)],fn(r : sql::SqlRow) { (r.col_text(0),r.col_text(1),r.col_text(2),r.col_text(3),r.col_text(4),r.col_int64(5)) }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) => { for row in rows {
+            if !readable.contains(row.0) || !live_folder(doc,row.1) { continue }
+            created.set(row.0 + "/" + row.4,row.5)
+            if row.2 != "" { threads.push(row.0 + "\u{1}" + row.2) } else { sessions.push(row.0 + "\u{1}" + row.3) }
+          } }
+        }
       }
     }
     return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(threads,sessions)) {

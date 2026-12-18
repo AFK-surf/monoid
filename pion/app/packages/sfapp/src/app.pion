@@ -1262,8 +1262,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       let narrow = sf::layout(p.window_w()) is sf::Layout::Small && !sf::native_able()
       p.reacts(fn() {
         own.topic("chats", sfbase::chats_asked(start_ws, "all")).get() |> ignore
-        if sfbase::cached_list_query_for(start_ws) is Some(q) {
-          own.topic("chats", sfbase::chats_params_query(start_ws, q)).get() |> ignore
+        // (the Arc list in view: the filter last shown, else all; asked once where it is the list just asked)
+        let pre_q = sfbase::cached_list_query_for(start_ws).unwrap_or(sfbase::arc_list_query("all"))
+        let pre_p = sfbase::chats_params_query(start_ws, pre_q)
+        if (src.topic_key)("chats", pre_p) != (src.topic_key)("chats", sfbase::chats_asked(start_ws, "all")) {
+          own.topic("chats", pre_p).get() |> ignore
         }
         own.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
         own.topic("doing", collections::ordered_map_new()).get() |> ignore
@@ -1318,8 +1321,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       }
     })
   }
-  // Persist the active list filter/grouping only after `prefs` has answered, matching `active_list_query`
-  // capability rules so cold start never overwrites the cache before prefs arrive or persists an unsupported grouping.
+  // Persist the active list filter only after `prefs` has answered, so cold start never overwrites the cache before
+  // prefs arrive.
   root.reacts(fn() {
     if !first_shown.get() || src.topic("prefs", collections::ordered_map_new()).get().value is Option::None {
       return None
@@ -1327,7 +1330,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
         let filter = sfbase::filter_of(src, w.id)
-        Some((w.id, filter, if sfbase::arc_sidebar_on(src) { "arc" } else { "" }))
+        Some((w.id, filter, "arc"))
       }
       Option::None => None
     }

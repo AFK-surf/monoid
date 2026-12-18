@@ -37,13 +37,10 @@ fn made_kit() -> sfbase::MadeKit {
 
 ///|
 /// The projects a mode starts with (sfapp's fixture_app, before its source is made): on for projects-… and the
-/// board's with them, the list grouped by project for projects-grouped and projects-sticky….
+/// board's with them.
 fn projects_mode(mode : String) -> Unit {
   if mode.starts_with("projects-") || mode == "board-projects" || mode == "board-projects-grouped" || mode == "board-projects-filtered" {
     fx_projects_on.v = true
-    if mode == "projects-grouped" || mode == "projects-sticky" || mode == "projects-sticky-quiet" || (mode.starts_with("projects-arc") && !mode.starts_with("projects-arc-zero")) {
-      fx_set_list_group("ws1", "project")
-    }
     fx_folders_mode(mode)
   }
 }

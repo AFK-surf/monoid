@@ -106,7 +106,7 @@ fn list_control(w : World, p : ListProbe, items : Array[base_codec::Json], ids :
     let value = first_value(cold.wire(subscribe(id, sub))?, id)
     let tag = has(sub, "tag")
     ensure(summaries(gs, if tag { "tagCounts" } else { "counts" }), "control counts")?
-    if has(sub, "groupBy") { ensure(summaries(gs, if tag { "tagGroups" } else { "groups" }), "control groups")? }
+    // (the Arc list's folders read of its counts: no project groups' sums)
     let expected = p.held.get(ids[i]).unwrap_or(base_codec::json_null())
     ensure(!(value is base_codec::Json::Null) && protocol::json_equal(expected, value), "cold list " + id.to_string() + " at " + p.elapsed.to_string())?
   }
@@ -185,7 +185,7 @@ fn list_edges(w : World, p : ListProbe, body : base_codec::Json) -> Result[Unit,
     gs.trace = Some([])
     let begin = s.wire(subscribe(id, sub))?
     p.apply(begin)
-    ensure(summaries(gs, "tagCounts") && summaries(gs, "tagGroups"), "cold tag counts")?
+    ensure(summaries(gs, "tagCounts"), "cold tag counts")?
     ensure(encoded(first_value(begin, id)).contains("other-list-row") != partial, "tag index")?
     let items = [jobj([("subscribe", sub), ("windowRows", base_codec::json_null())])]
     list_control(w, p, items, [id], false)?
@@ -213,8 +213,8 @@ fn list_edges(w : World, p : ListProbe, body : base_codec::Json) -> Result[Unit,
       let grouped = q.starts_with("SELECTg.key,(SELECTjson_group_array(CASEWHENpinned_atISNOTNULLTHENjson_array(station,id,last_active,")
       if (grouped || q.starts_with("SELECTstation,archived,id,pinned_at,last_active,ord")) && t.0.contains("ORDER BY") && t.0.contains("LIMIT") { windows += 1 }
     }
-    // The grouped window refills its priority and stopped rows in addition to the flat list.
-    ensure_eq_int(windows, if inside { 3 } else { 0 }, "refills")?
+    // The Arc list's window refills once, as the flat list's does.
+    ensure_eq_int(windows, if inside { 2 } else { 0 }, "refills")?
     p.visible(id, false, false)?
     list_fresh(w, p)?
   }
@@ -235,7 +235,9 @@ fn list_counts(w : World, path : String, x : base_codec::Json, seed : Bytes, fac
   let p = ListProbe::{ s, scale: x, run, seed, path, held: Map::new(), elapsed: 0 }
   p.apply(rig.first)
   p.apply(rig.tail)
-  ensure(s.ids.length() == 2 && summaries(gs, "counts") && summaries(gs, "groups"), "cold summaries")?
+  // (the Arc list's folders counted of the list's own counts: no project groups' sums to read)
+  ensure(s.ids.length() == 2 && summaries(gs, "counts"), "cold summaries")?
+  // (the Arc list's window, wider, reaches the chat below the list by time's)
   p.visible(j_get(body, "id"), false, true)?
   for process in ["cold", "running", "cold"] {
     base_codec::json_obj_set(fields(get_arr(body, "agents")[0]), "process", js(process))
@@ -245,7 +247,7 @@ fn list_counts(w : World, path : String, x : base_codec::Json, seed : Bytes, fac
     for k in ["counts", "groups", "tagCounts", "tagGroups"] { ensure(!summaries(gs, k), "recomputed " + k)? }
     check_running(gs, st, body, process)?
     let inside = j_i64(body, "lastActiveAt") > j_i64(x, "base")
-    p.visible(j_get(body, "id"), inside, process == "running")?
+    p.visible(j_get(body, "id"), inside, true)?
     ensure(frames_of(fs, 103).length() > 0 && (!inside || frames_of(fs, 101).length() > 0), "window changes")?
     list_fresh(w, p)?
   }
@@ -312,7 +314,9 @@ fn list_render(w : World, path : String, one : base_codec::Json, seed : Bytes, n
     base_codec::json_obj_set(fields(get_arr(body, "agents")[0]), "process", js(process))
     gs.trace = Some([])
     let fs = view_update(s, "stationEvent", event(st, "chat-shared", body))?
-    ensure(frames_of(fs, 103).length() > 0, "group update")?
+    // (a chat past both windows here: nothing either list shows changes, so nothing is told; what its change reads is
+    // held below)
+    let _ = fs
     let rows : Array[base_codec::Json] = []
     for t in gs.trace.unwrap_or([]) {
       ensure(!t.0.starts_with(part), "reread station part")?

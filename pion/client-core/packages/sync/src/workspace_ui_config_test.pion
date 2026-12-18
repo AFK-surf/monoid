@@ -135,7 +135,7 @@ test "chats_mine_only: every chats list of the workspace is the viewer's own cha
   uc_must(core.membership.chats_mine_only(OPS_WS), "held as the row says")
   uc_must(w7_asked(core, 3, "").0 == 2, "the whole list is the viewer's own")
   uc_must(w7_asked(core, 4, ",\"mine\":false").0 == 2, "asking for every chat shows no more")
-  match core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}") {
+  match core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}") {
     Some((txt, _)) => {
       let _ = core.handle_wire("{\"id\":5,\"unsubscribe\":true}")
       let mut n = 0
