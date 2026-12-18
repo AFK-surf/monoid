@@ -208,12 +208,16 @@ test "an overview patch moving none of what the lenders read keeps their project
   }
   let models_runs = core.choose.models_runs
   for i in 1..<9 {
-    let d = match pfd_patch(core, i, "{\"counts\":{\"sessions\":" + i.to_string() + ",\"running\":1,\"warm\":0}}") {
+    // (counts as `SH_Counts` reads them are held, nothing written: no delta at all, `overview_readings.pion`)
+    pfd_must(pfd_patch(core, i, "{\"counts\":{\"sessions\":" + i.to_string() + ",\"running\":1,\"warm\":0}}").is_none(), "counts held: no delta " + i.to_string())
+    pfd_must(pfd_kept(core, pcs_address(i)) == "BMPF", "counts held " + i.to_string() + ": " + pfd_kept(core, pcs_address(i)))
+    // (a field none of them reads, written: a delta of nothing the lenders read)
+    let d = match pfd_patch(core, i, "{\"builtAt\":" + (1000 + i).to_string() + "}") {
       Some(d) => d
       None => panic("a delta told")
     }
-    pfd_must(d.trusted && !d.model_changed && !d.profiled_changed && !d.borrow_changed && !d.fit_changed, "counts alone: " + i.to_string())
-    pfd_must(pfd_kept(core, pcs_address(i)) == "BMPF", "counts kept " + i.to_string() + ": " + pfd_kept(core, pcs_address(i)))
+    pfd_must(d.trusted && !d.model_changed && !d.profiled_changed && !d.borrow_changed && !d.fit_changed, "builtAt alone: " + i.to_string())
+    pfd_must(pfd_kept(core, pcs_address(i)) == "BMPF", "builtAt kept " + i.to_string() + ": " + pfd_kept(core, pcs_address(i)))
   }
   let from = s.ran.length()
   pfd_warm(core)
@@ -272,8 +276,8 @@ test "a write outside the stream before one told again lets go of all: never a p
     }
     // T3: read again as it stands
     pfd_warm(core)
-    // T4: the stream tells V1's counts again
-    let d = match pfd_patch(core, 1, "{\"counts\":{\"sessions\":9,\"running\":0,\"warm\":0}}") { Some(d) => d; None => panic(table + ": a delta told") }
+    // T4: the stream tells a field none of them reads (counts are held, never written: no delta)
+    let d = match pfd_patch(core, 1, "{\"builtAt\":9}") { Some(d) => d; None => panic(table + ": a delta told") }
     pfd_must(!d.trusted, table + ": not trusted")
     pfd_must(pfd_kept(core, st) == "----", table + ": all let go of: " + pfd_kept(core, st))
     // (what is read now is of the rows as they stand)

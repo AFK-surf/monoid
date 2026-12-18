@@ -21,9 +21,9 @@ fn oph_must(cond : Bool, msg : String) -> Unit {
 /// patched (what proves its row as written here split).
 fn oph_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, notes : Int, told : Array[String]) -> (ClientCore, Array[base_codec::Json]) {
   let core = or_core(rt, sh, name)
-  core.events.rd.on_changed = fn(st : String) -> Unit {
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool) -> Unit {
     told.push(st)
-    core.overview_readings_changed(st)
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running)
   }
   let ps : Array[base_codec::Json] = []
   for i in 0..<80 {
