@@ -318,7 +318,7 @@ fn PeerConnectRouteJob::fresh(self : PeerConnectRouteJob, w : World, cache : hos
     return
   }
   // 2. Multi-station allowlist or `autoStation` (`workspace.ts:1131-1198`).
-  let probed = probe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, self.connect_id, pool, self.auto_mode, target_runtime=self.runtime)
+  let probed = probe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, self.connect_id, pool, self.auto_mode, target_runtime=self.runtime, target_model=self.model)
   let cursor = rr_cursor_get(self.connect_id, pool.length())
   self.rank_on(w, rank_station_candidates(probed.candidates, pool.length(), cursor), pool, raw_pool, probed.lacked_runtime, probed.here_lacked_runtime, "")
 }
