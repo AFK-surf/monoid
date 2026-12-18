@@ -367,3 +367,71 @@ test "handoff opened: every table whose rows go as pages is one the target puts 
   db_a.close()
   db_b.close()
 }
+
+/// A `session.handoff.chat.prepare` of chat `key` from station-a, saying `sessionChatHandoffOpened` as `opened` (None: an
+/// origin from before, which says nothing of it).
+fn cso_prep(key : String, hid : String, opened : Option[Bool]) -> base_codec::Json {
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)), ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str(hid)),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a")), ("stationName", base_codec::json_str("A")), ("session", base_codec::json_str(key)), ("link", base_codec::json_str(cso_link("station-a", key)))])),
+    ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6")), ("title", base_codec::json_str("Led chat"))])),
+    ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + key)), ("created_at", sql_db::int64_to_json(1000L))])),
+    ("reason", base_codec::json_str("manual")),
+  ])
+  match opened { Some(b) => with_key(req, HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(b)); None => req }
+}
+
+fn cso_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+}
+
+/// The target's sessions, threads and opened_chats rows, and whether it kept a staging of `key` or `hid` on disk.
+fn cso_target_state(db : sql_db::Db, dir : String, key : String, hid : String) -> (Int64, Int64, Int64, Bool) {
+  (
+    cso_count(db, "SELECT COUNT(*) AS c FROM sessions"), cso_count(db, "SELECT COUNT(*) AS c FROM threads"),
+    cso_count(db, "SELECT COUNT(*) AS c FROM opened_chats"),
+    handoff_read_json(handoff_in_path(dir, key)) is Some(_) || handoff_read_json(handoff_id_path(dir, hid)) is Some(_),
+  )
+}
+
+test "handoff opened: a target refuses a prepare from an origin from before, which would drop a led chat's leader" (w : World) {
+  station_sys::set_world(w)
+  let (dir_b, db_b) = cso_station("old-origin-b")
+  let owner_b = csh_chat_owner(dir_b)
+  let key = "chat:c-old-origin"
+  let before = cso_target_state(db_b, dir_b, key, "hid-old")
+  debug_assert(!before.3, "nothing staged yet")
+  // An origin from before says nothing of the flag; one saying false is refused alike.
+  for opened in [None, Some(false)] {
+    match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", cso_prep(key, "hid-old", opened), 10000L) {
+      Ok(_) => panic("a prepare from an origin from before must be refused")
+      Err(e) => {
+        debug_assert(e.contains("refused") && e.contains(HANDOFF_CHAT_OPENED_FLAG), "refused naming the flag: " + e)
+        debug_assert(!may_have_run_handoff_error(e), "a refusal before any write is no uncertain handoff: " + e)
+      }
+    }
+    debug_assert(cso_target_state(db_b, dir_b, key, "hid-old") == before, "a refused prepare writes no row and no file")
+  }
+  // B handed the chat away before (`handed:ws-1`): a bounce-back from an origin from before is refused, the row kept.
+  let key_bb = "chat:c-old-bounce"
+  let _ = csh_chat_seed_native(db_b, dir_b, key_bb, "ws-1", 2)
+  debug_assert(db_b.run("UPDATE sessions SET ws='handed:ws-1', title='Kept' WHERE key=?1", [base_codec::json_str(key_bb)]).is_ok(), "mark handed")
+  let before_bb = cso_target_state(db_b, dir_b, key_bb, "hid-old-bb")
+  match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", cso_prep(key_bb, "hid-old-bb", None), 10000L) {
+    Ok(_) => panic("a bounce-back from an origin from before must be refused")
+    Err(e) => debug_assert(e.contains("refused") && !may_have_run_handoff_error(e), "bounce-back refused: " + e)
+  }
+  debug_assert(cso_target_state(db_b, dir_b, key_bb, "hid-old-bb") == before_bb, "a refused bounce-back writes no row and no file")
+  match db_b.first("SELECT ws, title FROM sessions WHERE key=?1", [base_codec::json_str(key_bb)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ws") == "handed:ws-1" && text_column(r, "title") == "Kept", "the handed row stays as it was")
+    _ => panic("the handed row is gone")
+  }
+  // The same prepare saying the flag is taken.
+  match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", cso_prep(key, "hid-old", Some(true)), 10000L) {
+    Ok(_) => ()
+    Err(e) => panic("a prepare saying the flag must be taken: " + e)
+  }
+  debug_assert(cso_target_state(db_b, dir_b, key, "hid-old").3, "taken: staged")
+  db_b.close()
+}

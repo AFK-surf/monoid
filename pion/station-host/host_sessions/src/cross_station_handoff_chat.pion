@@ -18,8 +18,10 @@ let HANDOFF_CHAT_STATUS : String = "session.handoff.chat.status"
 let HANDOFF_CHAT_PAGE_LIMIT : Int = 500
 let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 2 * 1024 * 1024
 let HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES : Int = 4 * 1024 * 1024
-/// What a target says (`connect.describe`) once it puts in `opened_chats`, `session_creators` and `shown_chats` rows of a
-/// native chat handed to it; a target from before refuses those tables, so they are not sent to it.
+/// Said both ways once a station hands over the `opened_chats`, `session_creators` and `shown_chats` rows of a native chat:
+/// a target says it in `connect.describe` (it puts them in; one from before refuses those tables, so they are not sent to
+/// it), and an origin in `session.handoff.chat.prepare` (it sends them; a target refuses an origin from before, which
+/// would drop a led chat's leader). A target from before ignores the field.
 let HANDOFF_CHAT_OPENED_FLAG : String = "sessionChatHandoffOpened"
 let HANDOFF_CHAT_OPENED_TABLES : Array[String] = ["opened_chats", "session_creators", "shown_chats"]
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
@@ -680,6 +682,7 @@ fn execute_native_chat_handoff_with(
       ("session", sess_j),
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
+      (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {

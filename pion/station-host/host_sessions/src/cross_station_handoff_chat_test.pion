@@ -295,6 +295,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
     ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6")), ("title", base_codec::json_str("Native Chat"))])),
     ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + key)), ("created_at", sql_db::int64_to_json(1000L))])),
     ("reason", base_codec::json_str("manual")),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
   ])
   debug_assert(handoff_handle_chat_prepare(Some(w), db_a, owner_a, dir_a, cloud_a, "station-a", "A", "station-b", "ws-1", back_prep, 35000L).is_ok(), "bounce-back prepare ok")
   let ws_during = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
@@ -564,6 +565,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6"))])),
     ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + key)), ("created_at", sql_db::int64_to_json(1000L))])),
     ("reason", base_codec::json_str("manual")),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
   ])
   debug_assert(handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "station-b", "B", "station-a", "ws-1", prep, 10000L).is_ok(), "prepare ok")
   let rows_req = base_codec::json_obj([
@@ -596,6 +598,7 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
     ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6"))])),
     ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + key)), ("created_at", sql_db::int64_to_json(1000L))])),
     ("reason", base_codec::json_str("rate_limit")),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
   ])
   let prep_ans = match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "station-b", "B", "station-a", "ws-1", prep, 10000L) { Ok(v) => v; Err(e) => panic(e) }
   let tid_b = handoff_json_i64(prep_ans, "thread", 0L)
@@ -679,6 +682,7 @@ test "cross_station_handoff_chat: R1 P1-3 2MiB byte paging & oversize error, P1-
     ("session", base_codec::json_obj([("key", base_codec::json_str(key_bb)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6")), ("title", base_codec::json_str("New Title"))])),
     ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + key_bb)), ("created_at", sql_db::int64_to_json(1000L))])),
     ("reason", base_codec::json_str("manual")),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
   ])
   debug_assert(handoff_handle_chat_prepare(Some(w), db_bb, owner_bb, dir_bb, cloud_bb, "station-a", "A", "station-b", "ws-1", prep_bb, 10000L).is_ok(), "bb prepare ok")
   let rows_bb = base_codec::json_obj([

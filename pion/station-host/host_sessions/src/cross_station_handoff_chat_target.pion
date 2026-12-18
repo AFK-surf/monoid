@@ -13,10 +13,7 @@ fn handoff_json_opt_val(obj : base_codec::Json, key : String) -> base_codec::Jso
 }
 
 fn handoff_json_i64(obj : base_codec::Json, key : String, fallback : Int64) -> Int64 {
-  match base_codec::json_get(obj, key) {
-    Some(Num(n, _)) => n.to_int64()
-    _ => fallback
-  }
+  match base_codec::json_get(obj, key) { Some(Num(n, _)) => n.to_int64(); _ => fallback }
 }
 
 /// An `opened_chats` row of the chat handed here (`session_key`) from station `from`, staged as store/handover.ts
@@ -186,6 +183,10 @@ fn handoff_handle_chat_prepare(
   if !handoff_is_native_surface(surf) || ch == "" || tts == "" {
     return Err("invalid handoff: native thread metadata required")
   }
+  // Refuse origins from before `sessionChatHandoffOpened` so they cannot drop `opened_chats` and turn a led chat into a person's own.
+  if !(prop(request, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) {
+    return Err("refused: origin station does not support " + HANDOFF_CHAT_OPENED_FLAG)
+  }
   // Idempotent retry check.
   match handoff_read_json(handoff_id_path(data, handoff_id)) {
     Some(idx) if field(idx, "session") == session_key => {
@@ -264,10 +265,7 @@ fn handoff_handle_chat_prepare(
   let created_by = { let cb = field(sess, "created_by"); if cb != "" { cb } else { field(th, "created_by") } }
   let effort = field(sess, "effort")
   let speed = field(sess, "speed")
-  let context_opt : Option[Int64] = match prop(sess, "context") {
-    Num(n, _) => Some(n.to_int64())
-    _ => None
-  }
+  let context_opt : Option[Int64] = match prop(sess, "context") { Num(n, _) => Some(n.to_int64()); _ => None }
   let created_at = handoff_json_i64(th, "created_at", now_ms)
   let began_on = { let b = field(sess, "began_on"); if b != "" { b } else { peer } }
   let src_conn = field(sess, "connect")
