@@ -60,6 +60,7 @@ test "schedule cache: empty and future deadlines survive unrelated writes and se
   other.close()
   js_must(schedule_next_due_cached(other, c, 398L).is_err(), "closed connection")
   db.close()
+  host_native::release_shell()
   occ_rm(dir)
 }
 
@@ -90,6 +91,7 @@ test "schedule cache: a raw WAL commit is visible at 15 seconds or on clock reve
   js_queries(db, same, 1, 2)
   raw.close()
   db.close()
+  host_native::release_shell()
   occ_rm(dir)
 }
 
@@ -118,5 +120,6 @@ test "schedule cache: transactions neither read nor fill the cache and errors re
   js_due(db, c, 0L, None)
   js_must(c.valid, "recovered")
   db.close()
+  host_native::release_shell()
   occ_rm(dir)
 }

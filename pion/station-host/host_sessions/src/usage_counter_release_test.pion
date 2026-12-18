@@ -89,4 +89,5 @@ test "usage counter: positions let go after a pass are read again, and what is c
   freed_told.forget()
   kept_db.close()
   freed_db.close()
+  host_native::release_shell()
 }
