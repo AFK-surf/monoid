@@ -74,15 +74,17 @@ fn rgp_sh(home : String, dir : String, script : String, args : Array[String]) ->
   debug_assert(code == 0, "fixture: " + out)
 }
 
-/// The loose objects of the repository in `.` packed alone, as `rgp_pack_loose` packs them (shell code for `rgp_sh`).
-fn rgp_pack_loose_sh() -> String {
-  "for f in .git/objects/??/*; do [ -f \"$f\" ] || continue; d=${f%/*}; printf '%s%s\\n' \"${d##*/}\" \"${f##*/}\"; done | GIT_NO_LAZY_FETCH=1 git pack-objects -q .git/objects/pack/pack >/dev/null\ngit prune-packed\n"
-}
-
-/// `n` commits of a file each (`<prefix><i>.txt` holding `i`), each packed alone (shell code for `rgp_sh`: `$1` the
-/// prefix, `$2` the count, `$3` the commits' message prefix).
+/// `n` commits of a file each (`<prefix><i>.txt` holding `i`) on `main`, each packed alone, none loose, the index and
+/// work tree at the last (shell code for `rgp_sh`: `$1` the prefix, `$2` the count, `$3` the commits' message prefix,
+/// `$4` the commit the first follows, none for an unborn `main`). One `git fast-import` writes them all, a `checkpoint`
+/// closing each commit's pack (`fastimport.unpackLimit=1`, so none of three objects is unpacked loose): the packs
+/// `git commit` and `rgp_pack_loose` would make one by one, but their `.rev`, without four git processes a commit.
 fn rgp_packed_commits_sh() -> String {
-  "i=0\nwhile [ \"$i\" -lt \"$2\" ]; do\nprintf '%s\\n' \"$i\" > \"$1$i.txt\"\ngit add .\ngit commit -q -m \"$3$i\"\n" + rgp_pack_loose_sh() + "i=$((i + 1))\ndone\n"
+  "[ \"$2\" -gt 0 ] || exit 0\ni=0\nwhile [ \"$i\" -lt \"$2\" ]; do\nprintf '%s\\n' \"$i\" > \"$1$i.txt\"\nm=\"$3$i\"\n" +
+  "printf 'commit refs/heads/main\\ncommitter T <t@example.com> %s +0000\\ndata %s\\n%s\\n' \"$((1700000000 + i))\" \"${#m}\" \"$m\"\n" +
+  "if [ \"$i\" -eq 0 ] && [ -n \"$4\" ]; then printf 'from %s\\n' \"$4\"; fi\n" +
+  "printf 'M 100644 inline %s\\ndata %s\\n%s\\n\\ncheckpoint\\n\\n' \"$1$i.txt\" \"$((${#i} + 1))\" \"$i\"\n" +
+  "i=$((i + 1))\ndone | git -c fastimport.unpackLimit=1 fast-import --quiet && git add .\n"
 }
 
 fn rgp_packs(repo : String) -> Array[String] {
@@ -142,7 +144,7 @@ fn rgp_partial_clone(home : String, promisor_packs : Int, local_packs : Int) -> 
     "i=0\nwhile [ \"$i\" -lt \"$1\" ]; do\nprintf '%s\\n' \"$i\" > \"r$i.txt\"\ngit add .\ngit commit -q -m \"r$i\"\ngit push -q \"$2\" main\ngit -C \"$3\" -c fetch.unpackLimit=1 fetch -q origin\ni=$((i + 1))\ndone\n",
     [promisor_packs.to_string(), remote, repo],
   )
-  rgp_sh(home, repo, rgp_packed_commits_sh(), ["f", local_packs.to_string(), "c"])
+  rgp_sh(home, repo, rgp_packed_commits_sh(), ["f", local_packs.to_string(), "c", "refs/heads/main^0"])
   debug_assert(station_sys::mkdir_p(repo + "/lost") && station_sys::write_file_atomic(repo + "/lost/x.txt", "x\n".to_bytes()), "lost dir")
   let _ = rgp_git(home, repo, ["add", "lost"])
   let _ = rgp_git(home, repo, ["commit", "-q", "-m", "lost"])
@@ -156,7 +158,7 @@ fn rgp_whole_clone(home : String, n : Int) -> String {
   let repo = home + "/data/repos/whole"
   debug_assert(station_sys::mkdir_p(repo), "dir")
   let _ = rgp_git(home, repo, ["init", "-q", "-b", "main"])
-  rgp_sh(home, repo, rgp_packed_commits_sh(), ["w", n.to_string(), "w"])
+  rgp_sh(home, repo, rgp_packed_commits_sh(), ["w", n.to_string(), "w", ""])
   repo
 }
 
