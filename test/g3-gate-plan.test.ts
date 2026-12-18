@@ -289,10 +289,20 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(step.includes("SLOT: ${{ inputs.slot }}"));
   }
   assert.ok(keyStep.includes("SCOPE: ${{ steps.scope.outputs.scope }}"));
-  assert.equal(action.match(/hashFiles\(/g)?.length, 5);
+  assert.equal(action.match(/hashFiles\(/g)?.length, 8);
   const station = "steps.scope.outputs.scope == 'station'";
   const host = "steps.scope.outputs.scope == 'host'";
-  const guards = { TOOLCHAIN: restore, SOURCES: station, GIT_LOCKS: station, HOST_SOURCES: host, HOST_GIT_LOCKS: host };
+  const core = "steps.scope.outputs.scope == 'core'";
+  const guards = {
+    TOOLCHAIN: `${restore} && steps.scope.outputs.scope != 'core'`,
+    CORE_TOOLCHAIN: `${restore} && ${core}`,
+    SOURCES: station,
+    GIT_LOCKS: station,
+    HOST_SOURCES: host,
+    HOST_GIT_LOCKS: host,
+    CORE_SOURCES: core,
+    CORE_GIT_LOCKS: core,
+  };
   for (const [name, guard] of Object.entries(guards)) {
     const line = `        ${name}: \${{ ${guard} && ${casHash(keyStep, name)} || '' }}`;
     assert.ok(keyStep.split("\n").includes(line), `guard ${name} with ${guard}`);
@@ -314,8 +324,8 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       });
       assert.equal(selected.status, 0, selected.stderr);
       assert.equal(readFileSync(ghEnv, "utf8"), "");
-      const scope = /^scope=(host|station)$/.exec(readFileSync(scopeOut, "utf8").trim())?.[1];
-      assert.ok(scope, "scope step selects host or station");
+      const scope = /^scope=(host|station|core)$/.exec(readFileSync(scopeOut, "utf8").trim())?.[1];
+      assert.ok(scope, "scope step selects host, station or core");
       const res = spawnSync("bash", ["-euo", "pipefail", "-c", keyScript], {
         cwd,
         encoding: "utf8",
@@ -324,11 +334,14 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
           GITHUB_OUTPUT: ghOut,
           SCOPE: scope,
           SEED: "",
-          TOOLCHAIN: "a".repeat(64),
+          TOOLCHAIN: scope !== "core" ? "a".repeat(64) : "",
+          CORE_TOOLCHAIN: scope === "core" ? "c".repeat(64) : "",
           SOURCES: scope === "station" ? "1".repeat(64) : "",
           HOST_SOURCES: scope === "host" ? "2".repeat(64) : "",
+          CORE_SOURCES: scope === "core" ? "5".repeat(64) : "",
           GIT_LOCKS: scope === "station" ? "3".repeat(64) : "",
           HOST_GIT_LOCKS: scope === "host" ? "4".repeat(64) : "",
+          CORE_GIT_LOCKS: scope === "core" ? "6".repeat(64) : "",
         },
       });
       assert.equal(res.status, 0, res.stderr);
@@ -377,6 +390,13 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_key, `pion-station-git-v2-${"3".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"1".repeat(64)}`), `${slot} uses SOURCES`);
   }
+
+  const coreOut = runKey("station-host-token");
+  assert.equal(coreOut.git_scope, "core", "station-host-token scope");
+  assert.equal(coreOut.git_prefix, "pion-client-core-git-v2-");
+  assert.equal(coreOut.git_seed_prefix, "");
+  assert.equal(coreOut.git_key, `pion-client-core-git-v2-${"6".repeat(64)}`);
+  assert.equal(coreOut.key, `pion-cas-v2-station-host-token-${"c".repeat(64)}-${"5".repeat(64)}`);
 
   // Divergent host net rev: host scope switches toolchain segment to the 40-hex net rev (still valid is_long_hex for cache_prune).
   const divergeDir = mkdtempSync(join(tmpdir(), "pion-cas-diverge-"));

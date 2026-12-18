@@ -85,6 +85,7 @@ runs:
       run: |
         scope=station
         case "$SLOT" in
+          *station-host-token*) scope=core ;;
           *station-host*|*station-pion*) scope=host ;;
           natives-*)
             case " ${PARTS:-} " in
@@ -101,21 +102,30 @@ runs:
         SCOPE: ${{ steps.scope.outputs.scope }}
         SEED: ${{ inputs.seed }}
         # The runner evaluates env before if, so guard each hashFiles call here.
-        TOOLCHAIN: ${{ inputs.mode == 'restore' && hashFiles('pion/station/TOOLCHAIN') || '' }}
+        TOOLCHAIN: ${{ inputs.mode == 'restore' && steps.scope.outputs.scope != 'core' && hashFiles('pion/station/TOOLCHAIN') || '' }}
+        CORE_TOOLCHAIN: ${{ inputs.mode == 'restore' && steps.scope.outputs.scope == 'core' && hashFiles('pion/app/TOOLCHAIN') || '' }}
         SOURCES: ${{ steps.scope.outputs.scope == 'station' && hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') || '' }}
         HOST_SOURCES: ${{ steps.scope.outputs.scope == 'host' && hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/tools/codecgen/packages/codecgen_rt/**', 'pion/tools/codecgen/pion.toml', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') || '' }}
+        CORE_SOURCES: ${{ steps.scope.outputs.scope == 'core' && hashFiles('pion/client-core/pion.toml', 'pion/client-core/pion.lock', 'pion/client-core/packages/**', 'pion/base/**', 'pion/rules/**') || '' }}
         GIT_LOCKS: ${{ steps.scope.outputs.scope == 'station' && hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') || '' }}
         HOST_GIT_LOCKS: ${{ steps.scope.outputs.scope == 'host' && hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') || '' }}
+        CORE_GIT_LOCKS: ${{ steps.scope.outputs.scope == 'core' && hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') || '' }}
       run: |
         echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
         scope="${SCOPE:-}"
         case "$scope" in
-          host|station) ;;
-          *) echo "::error::Check the pion-cas scope output. Expected host or station."; exit 1 ;;
+          host|station|core) ;;
+          *) echo "::error::Check the pion-cas scope output. Expected host, station or core."; exit 1 ;;
         esac
         tc="$TOOLCHAIN"
         sources="$SOURCES"
-        if [ "$scope" = host ]; then
+        if [ "$scope" = core ]; then
+          tc="$CORE_TOOLCHAIN"
+          sources="$CORE_SOURCES"
+          echo "git_prefix=pion-client-core-git-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-client-core-git-v2-$CORE_GIT_LOCKS" >> "$GITHUB_OUTPUT"
+        elif [ "$scope" = host ]; then
           sources="$HOST_SOURCES"
           if [ -f pion/station-host/pion.lock ] && [ -f pion/station/TOOLCHAIN ]; then
             host_rev=$(awk '
@@ -199,7 +209,13 @@ runs:
           exit 0
         fi
         scope="${PION_CAS_GIT_SCOPE:-station}"
-        if [ "$scope" = host ]; then
+        if [ "$scope" = core ]; then
+          lock_globs=(
+            'pion/client-core/pion.lock' 'pion/client-core/**/pion.lock'
+            'pion/base/pion.lock' 'pion/base/**/pion.lock'
+            'pion/rules/pion.lock' 'pion/rules/**/pion.lock'
+          )
+        elif [ "$scope" = host ]; then
           lock_globs=('pion/station-host/pion.lock' 'pion/station-host/**/pion.lock')
         else
           lock_globs=(

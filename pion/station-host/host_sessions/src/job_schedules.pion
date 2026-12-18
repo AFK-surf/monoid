@@ -637,6 +637,12 @@ fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : St
 // The runs of schedules' commands the process before left under way (none runs here yet): failed, cut off by its
 // restart, as jobs.ts `relaunch` says them (`schedule_runs_cut_off_in_tx`).
 fn schedule_runs_cut_off(db : sql_db::Db, jobs : station_jobs::JobManager, now : Int64) -> Unit {
+  // Fast-path read: avoid taking a SQLite write lock (and stalling up to 5 s during hot handover) when no running schedule command exists.
+  match db.first("SELECT 1 FROM job_runs WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') LIMIT 1", []) {
+    Ok(None) => return
+    Err(_) => return
+    Ok(Some(_)) => ()
+  }
   match db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] { job_runs::schedule_runs_cut_off_in_tx(t, now) }) {
     Ok(ids) => { for id in ids { (jobs.on_notice_committed)(id) } }
     Err(_) => ()
