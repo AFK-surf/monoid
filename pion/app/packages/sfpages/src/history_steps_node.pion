@@ -424,9 +424,15 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       .padding(.Is((0.0, 0.0, 12.0, 12.0)), loc="src/sfpages/history_steps_node.mbt:344:7-349:43@stillfail")
       |> ignore
       fl.show(fn() { away.get() && !gliding.get() }, at_once=true, leave=float_ms, fn(stand) {
+        // (coming and going as the chat's round buttons do: chat_float_stand's)
+        let presence = sf::fold_presence(stand, float_ms, from=0.0)
+        let shut = fn() { 1.0 - sf::dclamp(presence(), 0.0, 1.0) }
         stand
         .points(.Is(false))
-        .alpha(.By(motion::presence_in(stand, motion::tween(float_ms, ease=.Out), from=0.0)), loc="src/sfpages/history_steps_node.mbt:352:9-354:92@stillfail")
+        .alpha(.By(presence), loc="src/sfpages/history_steps_node.mbt:352:9-354:92@stillfail")
+        .blur(.By(fn() { sf::fold_blur * shut() }), loc="src/sfpages/history_steps_node.mbt:352:9-354:92@stillfail")
+        .scale(.By(fn() { 1.0 - (1.0 - sf::fold_zoom) * shut() }), about=view::Pivot::At(0.5, 1.0), loc="src/sfpages/history_steps_node.mbt:352:9-354:92@stillfail")
+        .offset(.By(fn() { (0.0, sf::fold_rise * shut()) }), loc="src/sfpages/history_steps_node.mbt:352:9-354:92@stillfail")
         |> ignore
         sf::float_button_node(stand, "arrow-down", fn() { sf::t("web-main.chat.toLatest") }, fn() {
           steps_own.went.remove(lkey, loc="src/sfpages/history_steps_node.mbt:361:13-361:40@stillfail")
@@ -1021,12 +1027,16 @@ fn StepsReveal::progress(self : StepsReveal) -> Double {
 
 ///|
 /// In a windowed list a show scales and fades the whole block. A keyed row makes the same
-/// way in the column but lets the clip alone reveal the unshrunk contents.
+/// way in the column, the clip revealing what it holds as that comes into focus (sf::fold_look_node).
 fn steps_reveal_node(parent : view::View, open : () -> Bool, reveal : StepsReveal, make : (view::View) -> Unit) -> Unit {
   parent.each(fn() { if open() { [0] } else { [] } }, fn(k) { k }, fn(room, _) {
     room.fills_across(.Is(true)).holds_whole().cuts_softly(.Is(true)) |> ignore
     room.box(fn(body) {
       body.fills_across(.Is(true)).shrink(.Is(0.0)) |> ignore
+      // (what it holds coming into focus as its room opens and going out of it as that closes, as what folds does (the
+      // fold's look by how much of it the room shows); on its way shut, never pressed nor read out)
+      sf::fold_look_node(body, fn() { reveal.progress() })
+      body.presses(.By(fn() { open() })).hides(.By(fn() { !open() })) |> ignore
       reveal.views.set(Some((room, body)))
       signals::on_cleanup(fn() { reveal.views.set(Option::None) })
       make(body)

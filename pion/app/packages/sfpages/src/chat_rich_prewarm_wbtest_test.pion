@@ -245,8 +245,9 @@ test "a chat's history laid out ahead: scrolling into it shapes on the frames' t
   if warm.open.3 > cold.open.3 || ws.3 > cs.3 { panic("no binding run for it: open \{warm.open.3} vs \{cold.open.3}, scroll \{ws.3} vs \{cs.3}") }
   if ws.0 > cs.0 { panic("no node made for it: \{ws.0} vs \{cs.0}") }
   // (peak 89 once the viewer's own words are laid out ahead too (chat_person_prewarm_specs): a row of them found laid
-  // out runs in the frame it comes what it ran in the one after, none more in all (`ws.3 <= cs.3` above); 88 before)
-  if warm.held > 150 || warm.open.3 > 174 || peak > 89 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
+  // out runs in the frame it comes what it ran in the one after, none more in all (`ws.3 <= cs.3` above); 88 before;
+  // the way back to the newest coming into focus as it comes in, its blur, zoom and rise: chat_history_scroll_cost's)
+  if warm.held > 150 || warm.open.3 > 174 || peak > 95 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
 }
 
 ///|

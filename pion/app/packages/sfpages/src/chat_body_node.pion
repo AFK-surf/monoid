@@ -481,6 +481,54 @@ fn chat_body_comes(e : sfbase::Entry) -> Bool {
 }
 
 ///|
+/// Whether what comes into a chat's list by data or goes out of it as it says so (key `k`, what it is `e`, how it comes
+/// out of its agent's picture `plan`) is drawn as what folds does (chat_body_fold_way): what an agent or the station
+/// said, an agent's line, a state said at the list's foot; never one of the viewer's own (its words fly from the
+/// composer: sent_from_waits, Out), nor what comes out of its agent's picture (its own way: AgentOutPlan's has_face).
+fn chat_body_folds(k : String, e : Option[sfbase::Entry], plan : Option[AgentOutPlan]) -> Bool {
+  guard !sfbase::sent_from_waits(k) else { return false }
+  guard !(plan is Some(p) && p.has_face) else { return false }
+  match e {
+    Some(.Said(m)) => !m.mine
+    Some(.Out(_)) | Some(.Sent(_)) => false
+    Some(.Top) | Some(.Older(_)) | Some(.Newer) | Some(.Foot) | Some(.Empty) | Some(.Line) => false
+    Some(_) => true
+    Option::None => false
+  }
+}
+
+///|
+/// Whether what comes into a chat's list or goes out of it now is drawn on its way (chat_body_fold_way): live, in a
+/// window shown, motion not reduced, not as an answer tells it nor as the chat is taken back (`reopening`).
+fn chat_body_folds_now(reopening : Bool) -> Bool {
+  !reopening && !view::answering_now() && signals::untracked(ui::this_window_visible) && !signals::untracked(ui::reduced_motion)
+}
+
+///|
+/// A row's slot drawn from `from` to `to` of the way in (0 not there, 1 whole) as what folds does: out of focus and a
+/// little smaller about its top's middle while not there, clear as it comes (sf::fold_look_at's, its place the list's
+/// way's). Over a row's least way (sf::reveal_least: no row comes on a shorter one), so it is whole and clear by the
+/// time the list's way puts it at rest; come, its look put back as it rests, nothing of it bound after.
+fn chat_body_fold_way(slot : view::View, from : Double, to : Double) -> Unit {
+  let way = motion::NodeWay::new(from)
+  way.go(slot, to, motion::moved(points=sf::reveal_least), loc="src/sfpages/chat_body_node.pion@stillfail")
+  let shut = fn() { 1.0 - sf::dclamp(way.shown(slot), 0.0, 1.0) }
+  slot
+  .alpha(.By(fn() { sf::fold_alpha(way.shown(slot)) }), loc="src/sfpages/chat_body_node.pion@stillfail")
+  .blur(.By(fn() { sf::fold_blur * shut() }), loc="src/sfpages/chat_body_node.pion@stillfail")
+  .scale(.By(fn() { 1.0 - (1.0 - sf::fold_zoom) * shut() }), about=view::Pivot::At(0.5, 0.0), loc="src/sfpages/chat_body_node.pion@stillfail")
+  |> ignore
+  if to >= 1.0 {
+    slot.at_moment(way.end(), fn() {
+      if slot.alive() {
+        slot.alpha(.Is(1.0), loc="src/sfpages/chat_body_node.pion@stillfail").blur(.Is(0.0), loc="src/sfpages/chat_body_node.pion@stillfail").scale(.Is(1.0), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    |> ignore
+  }
+}
+
+///|
 /// Whether row `b` is what row `a` was: the same room over it and the same entry, an entry the same as the chat's list
 /// keeps it (its message, what was said elsewhere, what was sent from here or an agent's line the same one, read again
 /// only as it changed: sfbase's chat_read; the rest by what they say). What a row reads of its key (chat_body_row's)
@@ -1956,7 +2004,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sight_window.dispose()
     }
   }
-  let row_of = fn(slot : view::View, key : () -> String, slice : () -> Int, picked : Option[ChatBodyKind]) {
+  let row_made = fn(slot : view::View, key : () -> String, slice : () -> Int, picked : Option[ChatBodyKind]) {
     slot.lends(sfbase::page_shows_lent, fn() {
       guard shows() else { return false }
       match sight_window.get() {
@@ -1990,6 +2038,63 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       stage.shows_at(k)
     }, to?=to, feedback_report=feedback_report)
   }
+  // (what came or goes by data drawn as what folds does on the list's way (chat_body_folds), by key: each row's slots
+  // made while it shows, read only as its key goes)
+  let fold_slots : collections::OrderedMap[String, Array[view::View]] = collections::ordered_map_new()
+  let folds = fn(k : String) -> Bool {
+    chat_body_folds(k, collections::opt_map(signals::untracked(fn() { (list.row)(k) }), fn(r) { r.entry }), collections::ordered_map_get_mapkey(out_plans, k))
+  }
+  let row_of = fn(slot : view::View, key : () -> String, slice : () -> Int, picked : Option[ChatBodyKind]) {
+    let k0 = signals::untracked(key)
+    // (come by data this moment: into focus as its room opens (the list's way); made later, at rest, nothing bound)
+    match collections::ordered_map_get_mapkey(came_at, k0) {
+      Some(at) if v.cause_at() < at + ui::move_most_ms && chat_body_folds_now(reopening.v) && folds(k0) => chat_body_fold_way(slot, 0.0, 1.0)
+      _ => ()
+    }
+    // (going by data while it shows: kept by its key, out of focus as the list's way closes its room; one of the
+    // viewer's own, or what flies, as it does; nothing bound for it till then)
+    if chat_body_folds(k0, collections::opt_map(signals::untracked(fn() { (list.row)(k0) }), fn(r) { r.entry }), Option::None) {
+      match collections::ordered_map_get_mapkey(fold_slots, k0) {
+        Some(a) => a.push(slot)
+        Option::None => fold_slots.set(k0, [slot])
+      }
+      slot.owns(fn() {
+        match collections::ordered_map_get_mapkey(fold_slots, k0) {
+          Some(a) => {
+            collections::arr_retain(a, fn(s) { !physical_equal(s, slot) })
+            if a.is_empty() { fold_slots.remove(k0) }
+          }
+          Option::None => ()
+        }
+      })
+      |> ignore
+    }
+    row_made(slot, key, slice, picked)
+  }
+  // (what goes by data, its slots still drawn as the list's way closes its room: out of focus on that way)
+  let was_keys : signals::Ref[Array[String]] = signals::ref_new([])
+  v.reacts(fn() { keys.get() }, fn(ks) {
+    let was = was_keys.v
+    was_keys.v = ks
+    guard !fold_slots.is_empty() && chat_body_folds_now(reopening.v) else { return }
+    let now_in : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for k in ks {
+      now_in.set(k, true)
+    }
+    for k in was {
+      guard !collections::ordered_map_contains_mapkey(now_in, k) else { continue }
+      match collections::ordered_map_get_mapkey(fold_slots, k) {
+        Some(slots) => {
+          for slot in slots {
+            if slot.alive() {
+              chat_body_fold_way(slot, 1.0, 0.0)
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+  })
   // (the list's head, a block of what it holds: what tells it its rows are laid out anew, at
   // another width, as the page sets off to another (column_laid))
   let head_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

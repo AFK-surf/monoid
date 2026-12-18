@@ -1,11 +1,14 @@
 import "collections"
 import "dmath"
+import "sf"
 import "ui"
 
 // A group opened in the history beside a chat grows its steps from their words' column, never in from the right: the
 // steps stand 20 in from the rail (h_steps' `pl=S5`) with their marks (`4.2s`, a chevron) flush at their end, and were
 // read as laid from that end, so they slid leftwards into place as they grew (a step's words 1110 → 975 over its
-// way). Each step's line keeps the left edge it rests at, at every look 20 ms apart while it opens.
+// way). Each step's line comes to the left edge it rests at from no further right than the fold's zoom about its
+// body's top middle puts it (sf::fold_zoom: a few points across the panel), going there steadily, never back, at every
+// look 20 ms apart while it opens.
 
 ///|
 /// How far apart the test looks while a step's line opens: several looks over a way.
@@ -28,12 +31,24 @@ fn open_side_xs(t : ui::Tester, words : String) -> Array[Double] {
 }
 
 ///|
-/// Whether there are some of `xs` seen while the way goes, every one within half a point of the last.
+/// Whether there are some of `xs` seen while the way goes, each no left of the last (half a point), no further right
+/// of it than the fold's zoom puts a line across a panel's width (open_side_zoom_most), and none further right than the
+/// one before.
 fn open_side_held(xs : Array[Double]) -> Bool {
   guard xs.length() >= 3 else { return false }
   let rest = xs[xs.length() - 1]
-  collections::arr_iter(xs).all(fn(x) { (x - rest).abs() <= 0.5 })
+  let most = open_side_panel_w * (1.0 - sf::fold_zoom) / 2.0 + 0.5
+  for i, x in xs {
+    if x < rest - 0.5 || x > rest + most || (i > 0 && x > xs[i - 1] + 0.5) {
+      return false
+    }
+  }
+  true
 }
+
+///|
+/// The widest the history beside a chat is (its panel's width at most).
+let open_side_panel_w : Double = 480.0
 
 ///|
 fn open_side_text(xs : Array[Double]) -> String {

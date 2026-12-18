@@ -481,10 +481,11 @@ let bar_drop_people : Int = 1
 let bench_on : signals::Ref[Int] = signals::ref_new(-1)
 
 // origin: chat_bar_node.mbt:37:1:35:35
+// (as long opening as shutting: one look both ways, as what folds does)
 let chat_bar_expand_ms : Double = 280.0
 
 // origin: chat_bar_node.mbt:40:1:37:37
-let chat_bar_collapse_ms : Double = 260.0
+let chat_bar_collapse_ms : Double = chat_bar_expand_ms
 
 // origin: chat_bar_node.mbt:53:1:51:70
 let chat_bar_states : collections::OrderedMap[String, ChatBarState] = collections::ordered_map_new()

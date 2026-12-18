@@ -293,8 +293,17 @@ fn assert_no_extras_clip(t : ui::Tester, min_x : Double, max_x : Double, min_y :
     }
     if !(cy0 <= gy + 0.5 && (allow_quote_foot_clip || cy1 >= gy + gh - 0.5)) { panic("assertion failed at composer_appearance_wbtest.mbt:301: \{label}: glyph at (\{dmath::format_double_shortest(gx)},\{dmath::format_double_shortest(gy)} \{dmath::format_double_shortest(gw)}x\{dmath::format_double_shortest(gh)}) was clipped to \{dmath::format_double_shortest(cy0)}–\{dmath::format_double_shortest(cy1)}") }
   }
+  // (one drawn out of focus is drawn into a layer of its own (an instance of kind 14 opening it, 15 closing it, how
+  // clear the layer is the closing one's 12th): how clear what is in it is seen, its own and the layers' together)
+  let layers = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 11 && a[5] == 15.0 })
   for a in t.drawn_instances() {
-    if a[11] <= 0.01 || a[3] <= 0.5 {
+    let mut seen = a[11]
+    for l in layers {
+      if l[0] <= a[0] && a[0] + a[2] <= l[0] + l[2] + 0.5 && l[1] <= a[1] + a[3] && a[1] <= l[1] + l[3] {
+        seen = seen * l[11]
+      }
+    }
+    if seen <= 0.01 || a[3] <= 0.5 {
       continue
     }
     let (left, right, top, bottom) = (a[0], a[0] + a[2], a[1], a[1] + a[3])

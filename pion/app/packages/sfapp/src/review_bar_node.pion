@@ -1,3 +1,4 @@
+import "motion"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -15,9 +16,15 @@ import "view"
 /// What goes through 待处理 over the chat page of the stack's entry `serial`, in its node over it `v`: shown while that
 /// page is on top for the stay gone through (that entry, its time on top `stint`: review_room's).
 fn review_bar_node(v : view::View, src : sfbase::Source, serial : Int, stint : () -> Int) -> Unit {
-  v.show(fn() {
+  // (coming and going under the bar as what folds does (sf::fold_look_at), both ways as long; there as the page is made
+  // with it, or as an answer tells it, at once)
+  let born = v.cause_at()
+  let way = motion::moved(points=sf::fold_far)
+  v.show(at_once=true, leave=way.duration(0.0, 1.0, 0.0), fn() {
     sfbase::review_shown() is Some(_) && (match sfbase::review_stay() { Some((entry, time)) => entry == serial && time == stint(), _ => false })
   }, fn(o) {
+    let quiet = o.cause_at() <= born || view::answering_now()
+    sf::fold_look_at(o, motion::presence_in(o, way, from=if quiet { 1.0 } else { 0.0 }))
     o
     .over(.Is(true), loc="src/sfapp/review_bar_node.pion@stillfail")
     .row(.Is(true), loc="src/sfapp/review_bar_node.pion@stillfail")

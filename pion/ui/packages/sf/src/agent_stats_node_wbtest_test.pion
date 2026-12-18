@@ -255,3 +255,48 @@ test "what folds open: nothing of it while shut; opening, out of focus on its wa
   t.run_for(ui::move_most_ms)
   if !(t.rect_of("the folded part") is Option::None && below() == y0 && u13_blur(t) == 0.0) { panic("turned back: shut at rest") }
 }
+
+///|
+test "one thing for another as what folds does (fold_pick_node): made sharp; each way the one going and the one coming out of focus on their way, sharp at rest; turned back, still on its way; motion reduced, at once" {
+  for reduced in [false, true] {
+    let which = signals::signal(false)
+    presenters_reset()
+    let t = ui::Tester::new(fn(_c) { }, w=420.0, h=600.0, platform=0, env=if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      fold_pick_node(root, fn() { which.get() }, leave=200.0, fn(p, on) {
+        words_node(p, fn() { if on { "how it went" } else { "what was asked" } }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore
+      }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui")
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(t.rect_of("what was asked") is Some(_) && u13_blur(t) == 0.0) { panic("made as it is: sharp, \{dmath::format_double_shortest(u13_blur(t))}") }
+    for to in [true, false] {
+      which.set(to)
+      t.run_for(48.0)
+      let b = u13_blur(t)
+      if reduced {
+        if !(b == 0.0) { panic("motion reduced: never out of focus, \{dmath::format_double_shortest(b)}") }
+      } else if !(b > 0.0 && b < fold_blur) {
+        panic("to \{to}: out of focus on its way, \{dmath::format_double_shortest(b)}")
+      }
+      t.run_for(ui::move_most_ms + 200.0)
+      let now = if to { "how it went" } else { "what was asked" }
+      let was = if to { "what was asked" } else { "how it went" }
+      if !(t.rect_of(now) is Some(_) && t.rect_of(was) is Option::None && u13_blur(t) == 0.0) { panic("to \{to}: at rest, \{now} alone and sharp") }
+    }
+    if !reduced {
+      // (turned back on its way: what it showed back as the pick has it, out of focus on its way still, never whole at once)
+      which.set(true)
+      t.run_for(48.0)
+      let b_turn = u13_blur(t)
+      which.set(false)
+      t.run_for(ui::frame_period_default)
+      let b_after = u13_blur(t)
+      if !(b_turn > 0.0 && b_after > 0.0 && b_after < fold_blur) { panic("turned back: \{dmath::format_double_shortest(b_turn)} to \{dmath::format_double_shortest(b_after)}") }
+      t.run_for(ui::move_most_ms + 200.0)
+      if !(t.rect_of("what was asked") is Some(_) && u13_blur(t) == 0.0) { panic("turned back: at rest, sharp") }
+    }
+    t.dispose()
+  }
+}

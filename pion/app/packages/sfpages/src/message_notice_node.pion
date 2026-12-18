@@ -111,7 +111,9 @@ fn notice_group_body_node(v : view::View, src : sfbase::Source, here : MessageNo
       |> ignore
     }, loc="src/sfpages/message_notice_node.pion@stillfail")
     |> ignore
-    across.pick(open, leave=msg_part_leave_ms, fn(list, on) {
+    // (its notices under it while it is open, the list's one way their place's: coming into focus and going out of it
+    // as what folds does, sf::fold_pick_node's)
+    sf::fold_pick_node(across, open, leave=msg_part_leave_ms, fn(list, on) {
       if on {
         sf::style_node(list, fn() { notice_group_list() }, loc="src/sfpages/message_notice_node.pion@stillfail")
         let hidden = fn() { window().0 }
@@ -193,8 +195,9 @@ fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     // (its time under it while it is open: one against nothing said to leave, as a show said so would not (it holds
     // its place unfaded, then lets it go at once): coming, its place opens from the pill's foot as that is drawn on its
     // way and it is seen once that holds it whole, never cut, never over the pill still opening; going, it fades where
-    // it is, its place closing after (msg_part_leave_ms; the coordinator of the migration, 2026-11-14))
-    across.pick(open, leave=msg_part_leave_ms, fn(t, on) { if on { message_time_node(t, here.tips, fn() { m().time }) } }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    // it is, its place closing after (msg_part_leave_ms; the coordinator of the migration, 2026-11-14); coming into
+    // focus and going out of it as what folds does (sf::fold_pick_node), its place the list's one way still)
+    sf::fold_pick_node(across, open, leave=msg_part_leave_ms, fn(t, on) { if on { message_time_node(t, here.tips, fn() { m().time }) } }, loc="src/sfpages/message_notice_node.pion@stillfail")
   }, loc="src/sfpages/message_notice_node.pion@stillfail")
   match sought {
     Some(is_sought) =>

@@ -243,9 +243,8 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
         end(tail, strut)
       }, loc="src/controls/chat_notice_pill_node.pion@ui")
     }
-    // (what more there is of it: open only)
-    // (closed, faded where it stood as the pill closes round it, out of the flow: pop_leave)
-    p.show(fn() { open() && detailed() }, leave=leave_ms, pop_leave=true, fn(d) {
+    // (what more there is of it: open only, folding open and shut as the pill grows and closes round it)
+    fold_part_node(p, fn() { open() && detailed() }, fn(d) {
       style_node(d, fn() { notice_pill_detail_room() }, loc="src/controls/chat_notice_pill_node.pion@ui")
       detail(d)
     }, loc="src/controls/chat_notice_pill_node.pion@ui")

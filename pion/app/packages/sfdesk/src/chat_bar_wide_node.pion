@@ -262,7 +262,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
             if back_in.v {
               back_in.v = false
               let seen = motion::presence_in(e, motion::tween(sfpages::find_in_ms, ease=.Out))
-              e.alpha(.By(seen), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+              sf::fold_look_at(e, seen, about=view::Pivot::At(0.5, 0.5), rise=sfpages::find_rise)
             }
             wide_bar_keys(e, src, r, view, ends, tips, stint)
           }

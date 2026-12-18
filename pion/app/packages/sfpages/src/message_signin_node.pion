@@ -367,7 +367,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       // (one set of buttons for another as what is answered moves on (1Password's logins to pick from, a code asked,
       // filling in): the one before fading where it stood as the foot's room makes its way to the one now, as a
       // card's own parts go (msg_part_leave_ms))
-      s.pick(buttons, leave=msg_part_leave_ms, fn(p, kind) {
+      sf::fold_pick_node(s, buttons, leave=msg_part_leave_ms, fn(p, kind) {
         p.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
         p.box(fn(col) {
           sf::style_node(col, fn() { signin_foot_room() }, loc="src/sfpages/message_signin_node.pion@stillfail")

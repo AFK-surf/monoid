@@ -291,7 +291,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     // (its place across all of it: the pick's place is stretched across, each side laid as the rooms were)
     sf::style_node(rooms, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     ends_on_way(rooms, settled)
-    rooms.pick(settled, leave=msg_part_leave_ms, fn(side, is_settled) {
+    sf::fold_pick_node(rooms, settled, leave=msg_part_leave_ms, fn(side, is_settled) {
       sf::style_node(side, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
       if !is_settled {
         // (what it shows as it was while open, held so as it leaves: the press settles the message, and what the open
@@ -832,7 +832,7 @@ fn chat_state_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   // way, as decision_rooms_node's)
   let done = fn() { !(lead() == "need" && ask() is Some(_)) }
   ends_on_way(v, done)
-  v.pick(done, leave=msg_part_leave_ms, fn(p, is_done) {
+  sf::fold_pick_node(v, done, leave=msg_part_leave_ms, fn(p, is_done) {
     if !is_done {
       // (what it says as it was before it was let go, held so as it leaves: never the line's words in it as it fades)
       let held : signals::Ref[Option[(String, String, Double)]] = signals::ref_new(Option::None)

@@ -1516,7 +1516,8 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             }
           })
         }
-        n.pick(under, leave=under_leave, fn(u, now) {
+        // (one line for another as it changes live, out of focus on its way as what folds does)
+        sf::fold_pick_node(n, under, leave=under_leave, fn(u, now) {
           match now {
             MineBlocked =>
             blocked_line_node(u, src, here.tips, fn() { here.station }, fn() {

@@ -313,7 +313,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       } else {
         if back_in.v {
           back_in.v = false
-          e.alpha(.By(motion::presence_in(e, motion::tween(sfpages::find_in_ms, ease=.Out))), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+          sf::fold_look_at(e, motion::presence_in(e, motion::tween(sfpages::find_in_ms, ease=.Out)), about=view::Pivot::At(0.5, 0.5), rise=sfpages::find_rise)
         }
         // (what moves in the row as 归档 or the services' key comes or goes: laid out at once where the change has
         // them, the people left out of it then or not at that moment alone, what is beside them drawn from where it
@@ -386,6 +386,8 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
           .padding(.Is((16.0, 0.0, 16.0, lower_row_pad)), loc="src/sfapp/chat_bar_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
           .alpha(.By(fn() { bar_clamp01((hp() - 0.15) / 0.85) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+          // (coming into focus as it opens under the title and going out of it as it shuts: what folds does)
+          .blur(.By(fn() { sf::fold_blur * (1.0 - bar_clamp01(hp())) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
           |> ignore
           row2_box.by_room(fn(p2, rr2) {
             p2.grow(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore

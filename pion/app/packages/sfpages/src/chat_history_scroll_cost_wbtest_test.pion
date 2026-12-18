@@ -134,5 +134,7 @@ test "a chat of 50 long Markdown messages opened and scrolled into its history a
   // while nothing is picked; 174 held, 200 run opening and 96 at the scroll's peak before)
   if r.held > 150 { panic("bindings held once open: \{r.held}, more than 150") }
   if r.open.3 > 174 { panic("bindings run opening: \{r.open.3}, more than 174") }
-  if peak > 88 { panic("bindings run in the scroll's busiest frame: \{peak}, more than 88") }
+  // (88 before the way back to the newest came into focus as what folds does as it comes in: its blur, zoom and rise
+  // bound as it comes, run on its way, 94)
+  if peak > 94 { panic("bindings run in the scroll's busiest frame: \{peak}, more than 94") }
 }

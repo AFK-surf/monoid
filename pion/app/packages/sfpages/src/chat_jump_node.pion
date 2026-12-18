@@ -1115,22 +1115,48 @@ fn chat_float_stand(stand : view::View, jump : ChatJump, chat : String) -> Unit 
   // (laid out alone, as big as its column gives it whatever it holds: what moves or comes and goes on it (its capsule's
   // buttons, its way over the count) laid out again from it, never the page round it, a frame of a scroll at a time)
   stand.lays_out_alone() |> ignore
-  // (none at rest: bound once a column has first set off on such a way, at that cause, never before)
+  // (coming and going over float_ms (the old page's float_trans), leaving over as long, as what folds does: out of
+  // focus, smaller about its foot's middle and a little down while not there (sf::fold_look_at's, from the page's
+  // foot); standing as it is found as its list is first in sight and as an answer tells it (ChatJump's `sight_from`,
+  // @view.answering), coming by nothing)
+  let settled = stand.cause_at() <= jump.sight_from || view::answering_now()
+  let presence = sf::fold_presence(stand, float_ms, from=if settled { 1.0 } else { 0.0 })
+  let shut = fn() { 1.0 - sf::dclamp(presence(), 0.0, 1.0) }
+  stand.alpha(.By(fn() { presence() * sf::sheet_foot_alpha(stand) }), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
+  // (its blur, zoom and rise bound as it comes; one standing as found, none till it goes. Where its column is drawn
+  // off where it is laid out (column_laid), bound once a column has first set off on such a way, at that cause)
+  let looks = signals::ref_new(false)
   let bound = signals::ref_new(false)
+  let offset_bound = signals::ref_new(false)
+  let rise = fn() { if looks.v { sf::fold_rise * shut() } else { 0.0 } }
+  let bind_offset = fn() {
+    if !offset_bound.v {
+      offset_bound.v = true
+      stand.offset(.By(fn() { (if bound.v { -sfbase::column_laid(chat, stand).across } else { 0.0 }, rise()) }), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
+    }
+  }
+  let look = fn() {
+    if !looks.v && stand.alive() {
+      looks.v = true
+      stand
+      .blur(.By(fn() { sf::fold_blur * shut() }), loc="src/sfpages/chat_jump_node.pion@stillfail")
+      .scale(.By(fn() { 1.0 - (1.0 - sf::fold_zoom) * shut() }), about=view::Pivot::At(0.5, 1.0), loc="src/sfpages/chat_jump_node.pion@stillfail")
+      |> ignore
+      bind_offset()
+    }
+  }
+  if settled {
+    stand.on_leaving(look) |> ignore
+  } else {
+    look()
+  }
   stand.reacts(fn() { sfbase::column_set_off_count() > 0 }, fn(going) {
     if going && !bound.v && stand.alive() {
       bound.v = true
-      stand
-      .margin(.By(fn() { (0.0, 0.0, -sfbase::column_laid(chat, stand).by, 0.0) }), loc="src/sfpages/chat_jump_node.pion@stillfail")
-      .offset(.By(fn() { (-sfbase::column_laid(chat, stand).across, 0.0) }), loc="src/sfpages/chat_jump_node.pion@stillfail")
-      |> ignore
+      stand.margin(.By(fn() { (0.0, 0.0, -sfbase::column_laid(chat, stand).by, 0.0) }), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
+      bind_offset()
     }
   })
-  // (fading in and out over float_ms (the old page's float_trans), leaving over as long; standing as it is found as its
-  // list is first in sight and as an answer tells it (ChatJump's `sight_from`, @view.answering), coming by nothing)
-  let settled = stand.cause_at() <= jump.sight_from || view::answering_now()
-  let presence = motion::presence_in(stand, motion::tween(float_ms, ease=.Out), from=if settled { 1.0 } else { 0.0 })
-  stand.alpha(.By(fn() { presence() * sf::sheet_foot_alpha(stand) }), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
 }
 
 ///|

@@ -2499,57 +2499,42 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
       if fill_across {
         wrap.fills_across(.Is(true), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
       }
-      let room_scale = fn(s : Double) {
-        if fill_across {
-          0.96 + 0.04 * s
+      // (how far in it is, 0 gone to 1 whole: its room's share while that makes its way, else its own way in or out;
+      // drawn as what folds is, one look coming and going (sf::fold_look_at's), in its place: never past its room)
+      let shown = fn() -> Double {
+        let s = if overflow() { 1.0 } else { room.come_share_of(item) }
+        if item.leaving() {
+          if s < 0.999 { s } else { 1.0 - leave_ease(item.going()) }
         } else {
-          s
+          match from_room.get() {
+            Some(true) => s
+            Some(false) =>
+            match enter {
+              Some(e) => e()
+              Option::None => 1.0
+            }
+            Option::None => 0.0
+          }
         }
       }
       let enter_fill_alpha = fn(s : Double) {
         ui::Ease::Out.at(sf::dclamp((s - 0.25) / 0.75, 0.0, 1.0))
       }
+      let shut = fn() { 1.0 - sf::dclamp(shown(), 0.0, 1.0) }
       wrap
       .takes_unseen(.By(fn() { !item.leaving() }))
       .offset(.By(fn() { if item.leaving() { (0.0, leave_dy()) } else { (0.0, 0.0) } }), loc="src/sfpages/composer_node.pion@stillfail")
-      .scale(.By(fn() {
-        let s = if overflow() { 1.0 } else { room.come_share_of(item) }
-        if item.leaving() {
-          if s < 0.999 {
-            room_scale(s)
-          } else if fill_across {
-            1.0 - 0.04 * leave_ease(item.going())
-          } else {
-            1.0 - 0.1 * leave_ease(item.going())
-          }
-        } else {
-          match from_room.get() {
-            Some(true) => room_scale(s)
-            Some(false) =>
-            match enter {
-              Some(e) => if fill_across { 0.96 + 0.04 * e() } else { 0.92 + 0.08 * e() }
-              Option::None => 1.0
-            }
-            Option::None => room_scale(s)
-          }
-        }
-      }), about=if fill_across { .At(0.5, 0.0) } else { .At(0.0, 0.0) }, loc="src/sfpages/composer_node.pion@stillfail")
+      .scale(.By(fn() { 1.0 - (1.0 - sf::fold_zoom) * shut() }), about=if fill_across { .At(0.5, 0.0) } else { .At(0.0, 0.0) }, loc="src/sfpages/composer_node.pion@stillfail")
+      .blur(.By(fn() { sf::fold_blur * shut() }), loc="src/sfpages/composer_node.pion@stillfail")
+      // (as clear as it was before it came into focus so: seen once its room holds most of it, its ✕ never over the
+      // room's edge while it can be made out)
       .alpha(.By(fn() {
         let s = if overflow() { 1.0 } else { room.come_share_of(item) }
         if item.leaving() {
-          if s < 0.999 {
-            sf::seen_at(s)
-          } else {
-            1.0 - leave_ease(item.going())
-          }
+          if s < 0.999 { sf::seen_at(s) } else { 1.0 - leave_ease(item.going()) }
         } else {
           match from_room.get() {
-            Some(true) =>
-            if fill_across {
-              enter_fill_alpha(s)
-            } else {
-              ui::Ease::Out.at(sf::seen_at(s))
-            }
+            Some(true) => if fill_across { enter_fill_alpha(s) } else { ui::Ease::Out.at(sf::seen_at(s)) }
             Some(false) =>
             match enter {
               Some(e) => e()

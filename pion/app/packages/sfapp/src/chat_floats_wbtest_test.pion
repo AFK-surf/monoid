@@ -21,10 +21,19 @@ fn to_newest_alpha(t : ui::Tester, rect : (Double, Double, Double, Double)) -> O
   let (x, y, w, h) = rect
   let (mx, my) = (x + w / 2.0, y + h / 2.0)
   let mut most : Option[Int64] = Option::None
+  // (drawn out of focus, it is drawn into a layer of its own (an instance of kind 14 opening it, 15 closing it, how
+  // clear the layer is drawn the closing one's 12th), what is in it as clear as it is itself: how clear it is seen, the
+  // two together)
+  let mut layer = 1.0
+  for a in t.drawn_instances() {
+    if a.length() > 11 && a[5] == 15.0 && a[0] <= mx && mx <= a[0] + a[2] && a[1] <= my && my <= a[1] + a[3] {
+      layer = layer * a[11]
+    }
+  }
   for a in t.drawn_instances() {
     if a.length() > 15 && a[5] == 6.0 {
       if a[0] <= mx && mx <= a[0] + a[2] && a[1] <= my && my <= a[1] + a[3] {
-        let alpha = dmath::round_half_up((a[15] * 255.0)).to_int64()
+        let alpha = dmath::round_half_up((a[15] * layer * 255.0)).to_int64()
         if most is Option::None || alpha > collections::opt_unwrap(most) {
           most = Some(alpha)
         }

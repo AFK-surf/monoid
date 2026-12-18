@@ -257,12 +257,80 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
 /// the room that cuts it): out of focus, smaller about its top's middle, a little up and clear while shut, sharp, whole
 /// and in its place open; the one look opening and closing.
 pub fn fold_look_node(inner : view::View, open : () -> Double) -> Unit {
+  fold_look_at(inner, open)
+}
+
+///|
+/// How far node `v` is in, 0 to 1, as it comes over `ms` and goes over as long (motion::presence_in, `from` where it
+/// starts): going evenly over its time, half in at its middle (fold_alpha's clear then,
+/// never gone before its time).
+pub fn fold_presence(v : view::View, ms : Double, from? : Double) -> () -> Double {
+  motion::presence_in(v, motion::tween(ms, ease=.Out), exit=motion::tween(ms, ease=.Linear), from?=from)
+}
+
+///|
+/// How clear what folds is (fold_look_node's), `open` 0 shut to 1 open: none till a little open, whole before it is.
+pub fn fold_alpha(open : Double) -> Double {
+  dclamp((dclamp(open, 0.0, 1.0) - 0.08) / 0.8, 0.0, 1.0)
+}
+
+///|
+/// fold_look_node's look where what comes and goes stands elsewhere than under a heading: grown `about` that point of
+/// it, `rise` points up of its place shut (below it where less than none: what stands on a page's foot), its clearness
+/// left to what it is in where `fades` is false (a pick's sides, a show's leaving, already faded by it).
+pub fn fold_look_at(inner : view::View, open : () -> Double, about? : view::Pivot, rise~ : Double = fold_rise, fades~ : Bool = true) -> Unit {
+  let about = about.unwrap_or(view::Pivot::At(0.5, 0.0))
   let shut = fn() { 1.0 - dclamp(open(), 0.0, 1.0) }
-  inner.alpha(.By(fn() { dclamp((1.0 - shut() - 0.08) / 0.8, 0.0, 1.0) }), loc="src/controls/agent_stats_node.pion@ui")
+  if fades {
+    inner.alpha(.By(fn() { fold_alpha(open()) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+  }
+  inner
   .blur(.By(fn() { fold_blur * shut() }), loc="src/controls/agent_stats_node.pion@ui")
-  .scale(.By(fn() { 1.0 - (1.0 - fold_zoom) * shut() }), about=view::Pivot::At(0.5, 0.0), loc="src/controls/agent_stats_node.pion@ui")
-  .offset(.By(fn() { (0.0, -fold_rise * shut()) }), loc="src/controls/agent_stats_node.pion@ui")
+  .scale(.By(fn() { 1.0 - (1.0 - fold_zoom) * shut() }), about=about, loc="src/controls/agent_stats_node.pion@ui")
+  .offset(.By(fn() { (0.0, -rise * shut()) }), loc="src/controls/agent_stats_node.pion@ui")
   |> ignore
+}
+
+///|
+/// Which thing `parent` shows, as `which()` says (a card asked and the line of how it was answered, a field and its
+/// note), each made by `make` in its side: a pick said to leave over `leave` (one place, its size going from the one's to
+/// the other's, what it showed faded out where it stood before what it shows now fades in), what each side holds going
+/// out of focus as it goes and coming into it as it comes, as what folds does (fold_blur by how far it is on its way;
+/// how big and how clear each side is drawn, and where, the pick's own: held as big as the place holds it, never
+/// both seen): one look both ways. The side it is made with, and one made as an answer is (a chat opened, its cache
+/// read), there at once with nothing bound for it; a side's look is bound only as it comes or goes.
+pub fn fold_pick_node[K : Eq](parent : view::View, which : () -> K, make : (view::View, K) -> Unit, leave~ : Double, loc~ : String = "") -> Unit {
+  let made = signals::ref_new(false)
+  // (the side shown last, and its way where it has one)
+  let last : signals::Ref[Option[(view::View, Option[motion::NodeWay])]] = signals::ref_new(Option::None)
+  let way_of = fn(side : view::View, from : Double) -> motion::NodeWay {
+    let way = motion::NodeWay::new(from)
+    side.blur(.By(fn() { fold_blur * (1.0 - dclamp(way.shown(parent), 0.0, 1.0)) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+    way
+  }
+  parent.pick(which, leave=leave, fn(side, on) {
+    let quiet = !made.v || view::answering_now() || leave <= 0.0
+    made.v = true
+    // (the one it takes the place of out of focus on its way out, as long as a fold takes)
+    match last.v {
+      Some((was, way)) if was.alive() && !quiet => {
+        let w = match way {
+          Some(w) => w
+          Option::None => way_of(was, 1.0)
+        }
+        w.go(parent, 0.0, motion::moved(points=fold_far), loc="src/controls/agent_stats_node.pion@ui")
+      }
+      _ => ()
+    }
+    if quiet {
+      last.v = Some((side, Option::None))
+    } else {
+      let way = way_of(side, 0.0)
+      way.go(parent, 1.0, motion::moved(points=fold_far), loc="src/controls/agent_stats_node.pion@ui")
+      last.v = Some((side, Some(way)))
+    }
+    make(side, on)
+  }, loc=loc)
 }
 
 ///|
@@ -278,6 +346,12 @@ pub fn fold_part_node(parent : view::View, open : () -> Bool, make : (view::View
   parent.reacts(at_start=false, open, fn(on) {
     (stop.v)()
     stop.v = fn() { }
+    // (opened or shut as an answer tells it (a cache read, a row taken for another's), there or gone at once)
+    if view::answering_now() {
+      share.put(if on { 1.0 } else { 0.0 }, loc="src/controls/agent_stats_node.pion@ui")
+      closing.set(false)
+      return
+    }
     share.go(parent, if on { 1.0 } else { 0.0 }, motion::moved(points=fold_far), loc="src/controls/agent_stats_node.pion@ui")
     closing.set(!on)
     if !on {
