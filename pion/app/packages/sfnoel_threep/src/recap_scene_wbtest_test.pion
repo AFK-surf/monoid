@@ -81,3 +81,55 @@ test "a size the renderer refused is asked again, not taken as done" {
     true
   }) && calls[0] == 3, "another pixel ratio resizes")
 }
+
+test "compile batch matches unprewarmed frame and leaves no render target bound" {
+  match RecapScene::new(64, 40, dark=true) {
+    Err(_) => () // (no GPU here)
+    Ok(s_cold) => {
+      let s_warm = match RecapScene::new(64, 40, dark=true) {
+        Ok(s) => s
+        Err(e) => {
+          s_cold.dispose()
+          panic("second scene: " + e)
+        }
+      }
+      let opts = RecapDrawOptions::{ ..RecapDrawOptions::at(30.5), embedded: true, web: true }
+      // Render without prewarming: skip compile() and let draw() compile pipelines lazily.
+      s_cold.compiled_for = s_cold.post.r.samples
+      match s_cold.draw(30.5, opts) {
+        Err(e) => panic("cold draw: " + e)
+        Ok(_) => ()
+      }
+      let px_cold = match s_cold.read_rgba() {
+        Ok(px) => px
+        Err(e) => panic("cold read_rgba: " + e)
+      }
+      // Prewarm via batched compile() and confirm no render target stays bound.
+      match s_warm.compile() {
+        Err(e) => panic("compile: " + e)
+        Ok(_) => ()
+      }
+      recap_check(s_warm.renderer.get_render_target() is None, "compile leaves no render target bound on success")
+      s_warm.compiled_for = s_warm.post.r.samples
+      match s_warm.draw(30.5, opts) {
+        Err(e) => panic("warm draw: " + e)
+        Ok(_) => ()
+      }
+      let px_warm = match s_warm.read_rgba() {
+        Ok(px) => px
+        Err(e) => panic("warm read_rgba: " + e)
+      }
+      recap_check(px_cold == px_warm, "prewarmed frame RGBA bytes match unprewarmed frame exactly")
+      // Trigger a compile failure while an offscreen pass target is bound and confirm cleanup.
+      let bad = threep::Mesh::new(
+        threep::PlaneGeometry::new(width=2.0, height=2.0),
+        shader(post_vs, "not valid glsl {{{", Map::new(), depth_test=false, depth_write=false),
+      )
+      s_warm.post.scene.add(bad)
+      recap_check(s_warm.compile() is Err(_), "broken shader fails compile")
+      recap_check(s_warm.renderer.get_render_target() is None, "compile leaves no render target bound on error")
+      s_cold.dispose()
+      s_warm.dispose()
+    }
+  }
+}

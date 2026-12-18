@@ -315,18 +315,44 @@ fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
 ///| and again only where a resize changed `r`'s samples (the scene is made at a placeholder size first).
 fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
   let post = self.post
+  self.renderer.begin_compile_batch()
+  let mut err : Option[String] = None
   self.renderer.set_render_target(target=post.r)
-  self.renderer.compile(self.scene, self.camera)?
-  for pass in [(post.bright, Some(post.a)), (post.blur_soft, Some(post.o)), (post.blur_haze, Some(post.l)), (post.final_, None)] {
-    drawable_of(post.quad).material = pass.0
-    match pass.1 {
-      Some(t) => self.renderer.set_render_target(target=t)
-      None => self.renderer.set_render_target()
+  match self.renderer.compile(self.scene, self.camera) {
+    Ok(_) => ()
+    Err(e) => err = Some(e)
+  }
+  if err is None {
+    for pass in [(post.bright, Some(post.a)), (post.blur_soft, Some(post.o)), (post.blur_haze, Some(post.l)), (post.final_, None)] {
+      drawable_of(post.quad).material = pass.0
+      match pass.1 {
+        Some(t) => self.renderer.set_render_target(target=t)
+        None => self.renderer.set_render_target()
+      }
+      match self.renderer.compile(post.scene, post.cam) {
+        Ok(_) => ()
+        Err(e) => {
+          err = Some(e)
+          break
+        }
+      }
     }
-    self.renderer.compile(post.scene, post.cam)?
+  }
+  if err is None {
+    self.renderer.set_render_target()
+    match self.renderer.compile(self.snow_scene, self.snow_cam) {
+      Ok(_) => ()
+      Err(e) => err = Some(e)
+    }
   }
   self.renderer.set_render_target()
-  self.renderer.compile(self.snow_scene, self.snow_cam)
+  match err {
+    Some(e) => {
+      self.renderer.cancel_compile_batch()
+      Err(e)
+    }
+    None => self.renderer.end_compile_batch()
+  }
 }
 
 ///| `D(w, h, maxRatio)`.
