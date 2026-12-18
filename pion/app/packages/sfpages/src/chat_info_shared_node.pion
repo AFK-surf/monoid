@@ -55,7 +55,7 @@ pub fn chat_creator_said(thread : Option[codec::Json]) -> String {
 #derive(Eq)
 pub struct ChatHolds {
   pub thread : Option[Double]
-  pub pulls : Array[codec::Json]
+  pub pulls : Array[sfbase::ChatThing]
   pub said : Int
   pub files : Bool
   pub letters : Int

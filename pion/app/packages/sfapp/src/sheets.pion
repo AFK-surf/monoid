@@ -390,7 +390,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         k.each(fn() {
           let all = pulls()
           collections::array_slice_clamp(all, 0, if all.length() < info_pulls_most { all.length() } else { info_pulls_most })
-        }, fn(pull) { settings::text(Some(pull), "url") }, fn(row, pull) { info_pull_row_node(row, src, r, fn() { Some(pull.get()) }, close) }, loc="src/sfapp/sheets.pion@stillfail")
+        }, fn(pull) { pull.url }, fn(row, pull) { info_pull_row_node(row, src, r, fn() { Some(pull.get()) }, close) }, loc="src/sfapp/sheets.pion@stillfail")
         k.show(fn() { pulls().length() > info_pulls_most }, fn(m) {
           info_more_row_node(m, "list", fn() { sfbase::fill("web-main.things.pullsAll", [("n", pulls().length().to_string())]) }, fn() {
             ""
@@ -622,10 +622,10 @@ fn info_more_row_node(k : view::View, icon : String, words : () -> String, end :
 /// A pull request linked in the chat, its row in the card in `k`: its mark, its title cut to the line, its number at
 /// the line's end; tapped, it opens in the browser (the panel closed for it); held or right clicked, its menu (在对话中查看,
 /// its link copied); pointed at, its card (sfpages things.mbt), at the info's left.
-fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[codec::Json], close : () -> Unit) -> Unit {
+fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[sfbase::ChatThing], close : () -> Unit) -> Unit {
   // (what it says as the chat has it now: a pull request merged, its title told, while the panel shows)
   let title = fn() { sfpages::pull_title(pull()) }
-  let url = fn() { settings::text(pull(), "url") }
+  let url = fn() { pull().unwrap_or(sfbase::chat_thing_empty()).url }
   k.box(fn(b) {
     sf::style_node(b, fn() { info_flat_row() }, loc="src/sfapp/sheets.pion@stillfail")
     b
@@ -637,8 +637,8 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
       close()
       sfbase::open_link(signals::untracked(url))
     }, fn(x, y, _) {
-      let p = signals::untracked(pull)
-      sfpages::thing_menu_node_at(x, y, settings::number(p, "seq"), settings::text(p, "url"), fn(seq) {
+      let p = signals::untracked(pull).unwrap_or(sfbase::chat_thing_empty())
+      sfpages::thing_menu_node_at(x, y, p.seq, p.url, fn(seq) {
         close()
         sfbase::go_to(r, seq)
       })
@@ -649,8 +649,8 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
       sf::words_node(w, title, fn() { info_pull_title }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
-    sf::words_node(b, fn() { "#" + sfbase::count(pull(), "number").to_string() }, fn() { info_meta }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-    sfpages::web_peek_node(b, src, r.station, url, title, side=.Left, peek=fn() { settings::text(pull(), "peek") })
+    sf::words_node(b, fn() { "#" + pull().unwrap_or(sfbase::chat_thing_empty()).number.to_string() }, fn() { info_meta }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    sfpages::web_peek_node(b, src, r.station, url, title, side=.Left, peek=fn() { pull().unwrap_or(sfbase::chat_thing_empty()).peek })
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }
