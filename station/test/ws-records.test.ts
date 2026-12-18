@@ -454,7 +454,7 @@ test("a page cut at its limit says more, of changes its last row's rev, whatever
   const first = s.records.read(WS, "ana@x", ["remote_folder"], 0);
   assert.deepEqual([first.rows.length, first.more, first.rev], [0, true, WS_RECORDS_READ_MOST], "none seen, more, its last rev");
   const rest = s.records.read(WS, "ana@x", ["remote_folder"], first.rev);
-  assert.deepEqual([rest.rows.map((r) => r.id).sort(), rest.more], [["t1", "t2"], undefined], "the rest, no more");
+  assert.deepEqual([rest.rows.map((r) => r.id).sort(), rest.more], [["t1", "t2"], false], "the rest, more: false");
   assert.equal(s.records.read(WS, "bo@x", ["remote_folder"], null).more, true, "a first read cut says more");
   s.close();
 });

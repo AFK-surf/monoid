@@ -440,6 +440,79 @@ test "ws records on SQLite: read on while the station says more, a page of none 
   s.dispose()
 }
 
+///|
+test "ws records on SQLite: a station from before, asked for changes with no rev to reach, read on while its rev moves (a page of others' own rows says none of them) and no further; one saying more:false read no further" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-old", held)
+  let step = fn(path : String, body : String) {
+    let _ = rt.run_ready()
+    held.answer(path, body)
+    let _ = rt.run_ready()
+  }
+  core.read_ws_records("ws/st1")
+  step("/ws-records", wsq_rows(["a"], 30, ",\"more\":false"))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty(), "a first read saying more:false: no further")
+  // (from before: a page cut at its limit of others' own rows, none of them said, its last rev; then the rest)
+  core.read_ws_records("ws/st1")
+  step("/ws-records?sinceRev=30", wsq_rows([], 40, ""))
+  wsq_must(wsq_names(core.db, "ws").contains("a="), "a kept live before its deletion")
+  step("/ws-records?sinceRev=40", "{\"rev\":45,\"viewer\":\"lin@example.com\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"a\",\"rank\":\"V\",\"body\":{\"name\":\"n\"},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
+  step("/ws-records?sinceRev=45", wsq_rows([], 45, ""))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty() && store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(45L)), "read on while its rev moved: " + collections_paths(held.asked))
+  wsq_must(!wsq_names(core.db, "ws").contains("a="), "its deletion past the empty page read: a gone from the live rows: " + wsq_names(core.db, "ws"))
+  // (one that says more:false: its rev moving reads no further)
+  core.read_ws_records("ws/st1")
+  step("/ws-records?sinceRev=45", wsq_rows(["f"], 50, ",\"more\":false"))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty(), "more:false: no further: " + collections_paths(held.asked))
+  core.stop()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a station whose pages go on past READ_PAGES_MOST read on in a turn of its own (the 21st page asked after), no more than its rounds; none once the records went meanwhile" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-rounds", held)
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  held.answer("/ws-records", wsq_rows(["a"], 1, ",\"more\":false"))
+  let _ = rt.run_ready()
+  // (every page says more, its rev one on: 20 pages a turn, 5 turns, then left for its next event)
+  core.read_ws_records("ws/st1")
+  let mut asked = 0
+  let mut rev = 1
+  while asked < 200 {
+    let _ = rt.run_ready()
+    if held.asked.is_empty() { break }
+    held.answer("/ws-records?sinceRev=" + rev.to_string(), wsq_rows(["p" + rev.to_string()], rev + 1, ",\"more\":true"))
+    rev = rev + 1
+    asked = asked + 1
+  }
+  wsq_must(asked == 100, "20 pages a turn, 5 turns: " + asked.to_string())
+  wsq_must(wsq_has(core.db, "ws", "p21") && wsq_has(core.db, "ws", "p100"), "the 21st page and past it kept")
+  // (the records let go of while a turn waits: nothing asked of it)
+  core.read_ws_records("ws/st1")
+  let mut more = 0
+  while more < 20 {
+    let _ = rt.run_ready()
+    if held.asked.is_empty() { break }
+    held.answer("/ws-records?sinceRev=" + rev.to_string(), wsq_rows(["q" + rev.to_string()], rev + 1, ",\"more\":true"))
+    rev = rev + 1
+    more = more + 1
+  }
+  core.ws_records_cleared(read_again=false)
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty(), "none once the records went: " + collections_paths(held.asked))
+  core.stop()
+  s.dispose()
+}
+
 fn wsq_put_former(db : sql::Sql, ws : String, former : base_codec::Json) -> Unit {
   match store::put_workspace_pref(db, ws, "wsRecords", base_codec::json_stringify(former)) {
     sql::SqlResult::Ok(_) => ()

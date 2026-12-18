@@ -378,7 +378,7 @@ test "a page cut at its limit says more, of changes its last row's rev, whatever
   wsr_must(wsr_ids(first) == "" && base_codec::json_get(one, "more") is Some(Bool(true)) && hub_number(one, "rev") == most.to_int64(), "none seen, more, its last rev")
   let (_, rest) = p.ws_records_route(ana, "GET", "/ws-records?kinds=remote_folder&sinceRev=" + most.to_string(), "")
   let two = wsr_parsed(rest)
-  wsr_must(wsr_ids(rest) == "t1,t2" && base_codec::json_get(two, "more") is None, "the rest, no more: " + rest)
+  wsr_must(wsr_ids(rest) == "t1,t2" && base_codec::json_get(two, "more") is Some(Bool(false)), "the rest, more: false: " + rest)
   // (a first read cut at its limit says more too: what Bo sees, a page of their own)
   let (_, bo) = p.ws_records_route(wsr_viewer("member", "bo@x"), "GET", "/ws-records?kinds=remote_folder", "")
   wsr_must(base_codec::json_get(wsr_parsed(bo), "more") is Some(Bool(true)), "a first read cut says more")

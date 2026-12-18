@@ -6908,6 +6908,7 @@ let words_keys : String =
 "web-pages.remote.folders.edit\u{1e}" +
 "web-pages.remote.folders.editTitle\u{1e}" +
 "web-pages.remote.folders.emptyFolder\u{1e}" +
+"web-pages.remote.folders.emptyFolderTouch\u{1e}" +
 "web-pages.remote.folders.failed\u{1e}" +
 "web-pages.remote.folders.more\u{1e}" +
 "web-pages.remote.folders.moveOut\u{1e}" +
@@ -12186,6 +12187,7 @@ let en_packed : String =
 "Rename and describe\u{1e}" +
 "Edit folder\u{1e}" +
 "Drag a tab here, or press +\u{1e}" +
+"Long-press the folder and choose Add to this folder\u{1e}" +
 "Couldn't save; put back\u{1e}" +
 "Folder actions\u{1e}" +
 "Remove from folder\u{1e}" +
@@ -17452,6 +17454,7 @@ let ja_packed : String =
 "名前とメモを変更\u{1e}" +
 "フォルダを編集\u{1e}" +
 "タブをドラッグするか + を押す\u{1e}" +
+"フォルダを長押しして「このフォルダに追加」を選択\u{1e}" +
 "保存できませんでした。元に戻しました\u{1e}" +
 "フォルダの操作\u{1e}" +
 "フォルダから外す\u{1e}" +
@@ -22718,6 +22721,7 @@ let ko_packed : String =
 "이름 및 메모 변경\u{1e}" +
 "폴더 편집\u{1e}" +
 "탭을 끌어오거나 + 를 누르세요\u{1e}" +
+"폴더를 길게 눌러 「이 폴더에 추가」를 선택하세요\u{1e}" +
 "저장하지 못해 되돌렸습니다\u{1e}" +
 "폴더 작업\u{1e}" +
 "폴더에서 빼기\u{1e}" +
@@ -27984,6 +27988,7 @@ let zh_packed : String =
 "重命名与说明\u{1e}" +
 "编辑文件夹\u{1e}" +
 "拖入标签，或点 + 添加\u{1e}" +
+"长按文件夹，选择「添加到此文件夹」\u{1e}" +
 "没能保存，已还原\u{1e}" +
 "文件夹操作\u{1e}" +
 "移出文件夹\u{1e}" +
@@ -33250,6 +33255,7 @@ let zh_tw_packed : String =
 "重新命名與說明\u{1e}" +
 "編輯資料夾\u{1e}" +
 "拖入標籤，或點 + 新增\u{1e}" +
+"長按資料夾，選擇「新增到此資料夾」\u{1e}" +
 "未能儲存，已還原\u{1e}" +
 "資料夾操作\u{1e}" +
 "移出資料夾\u{1e}" +
@@ -37245,8 +37251,8 @@ let remote_spaces : ShellSignal[Array[RemoteSpaceState]] = ShellSignal::new(sign
 // (remote_folders.pion: 远程's folders folded, by whose and id; each shell's own, init_window_shell)
 let remote_folded : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
 
-// (which tab each bookmark kept from it holds, as this shell kept it, by account and workspace: remote_folders.pion
-// remote_item_bind)
+// (which tab each bookmark kept from it holds, by its id (whichever folder or whose it is in), as this shell kept it, by
+// account and workspace: remote_folders.pion remote_item_bind)
 let remote_item_binds : ShellSignal[Array[(String, String, String, String)]] = ShellSignal::new(signals::signal([]))
 
 // (remote_folders.pion: whether the workspace 远程 shows has folders, as what shows them last read; each shell's own,
