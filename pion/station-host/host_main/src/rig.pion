@@ -2,7 +2,6 @@
 // `station/native/launcher/src/data.rs::is_rig` and `station_main/src/main.pion`.
 
 import "base_codec"
-import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
@@ -11,9 +10,7 @@ import "host_runtime"
 import "host_sessions"
 import "host_upkeep"
 import "sqlite_ffi"
-import "station_cli"
 import "station_cloud"
-import "station_sys"
 
 fn rig_self_valid(raw : Option[base_codec::Json]) -> Bool {
   match raw {
@@ -123,88 +120,6 @@ fn run_rig_duplex_dispatcher(
       }
     }
   })
-}
-
-fn rig_update_channel(w : World, data : String) -> String {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => match base_codec::json_obj_get(fs, "updateChannel") {
-        Some(base_codec::Json::Str(s)) if s == "beta" => "beta"
-        _ => "stable"
-      }
-      _ => "stable"
-    }
-    Err(_) => "stable"
-  }
-}
-
-fn rig_fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Unit {
-  let cloud_doc = match host_native::station_text(w, data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => return
-    }
-    Err(_) => return
-  }
-  let base = match station_cli::release_base_of(cloud_doc) {
-    Some(b) if b.length() > 0 => b
-    _ => return
-  }
-  let ch = rig_update_channel(w, data)
-  let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
-  let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", base + path, [], "", 10000) {
-    Ok(r) => r
-    Err(_) => return
-  }
-  if st != 200 || body.length() == 0 { return }
-  let doc = match base_codec::json_parse(body) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => return
-  }
-  let env : Map[String, String] = Map::new()
-  match env_get(w, "STILLFAIL_RELEASE_KEYS") {
-    Some(v) if v.length() > 0 => env.set("STILLFAIL_RELEASE_KEYS", v)
-    _ => ()
-  }
-  let trusted = station_cli::trusted_release_keys(env)
-  match station_cli::verify_feed(doc, trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
-    Ok(rel) => {
-      let out = base_codec::json_obj([
-        ("channel", base_codec::json_str(ch)),
-        ("version", base_codec::json_str(rel.version)),
-        ("build", base_codec::json_int64(rel.build)),
-        ("commit", base_codec::json_str(rel.commit)),
-        ("fetchedAt", base_codec::json_int64(clock_now_ms(w))),
-      ])
-      let _ = station_sys::write_file_atomic(data + "/run/latest-release.json", (base_codec::json_stringify(out) + "\n").to_bytes())
-    }
-    Err(_) => ()
-  }
-}
-
-fn run_rig_release_watcher(
-  w : World,
-  data : String,
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-) -> Unit {
-  let latch = host_mesh::PlaneSaidLatch::new()
-  let _ = plane.watch_said(latch)
-  if host_runtime::cancelled(stop) { return }
-  rig_fetch_release_feed(w, data, stop)
-  let mut last_channel = rig_update_channel(w, data)
-  while !host_runtime::cancelled(stop) {
-    let batch = latch.wait_timeout(150L)
-    if host_runtime::cancelled(stop) { break }
-    if batch.release {
-      rig_fetch_release_feed(w, data, stop)
-    }
-    let ch = rig_update_channel(w, data)
-    if ch != last_channel {
-      last_channel = ch
-      rig_fetch_release_feed(w, data, stop)
-    }
-  }
 }
 
 fn spawn_rig_host_bridge(
@@ -406,7 +321,9 @@ fn serve_rig(
             let rig_sync_devices = devices.clone()
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
-            spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
+            let updates = host_upkeep::UpdatesDoor::new()
+            let rig_release_said = start_updates(w, owners, data, app, updates, plane, token, host_upkeep::MachineLogins::new(), station_only=true)
+            control.updates = Some(updates)
             // (the machine sampled as a station's is, rig/main.ts `remote.setLoad`: what `describe`, `rig.describe`,
             // `rig.hello` and `rig.changed` say of how busy it is; none before this, `first sample pending`)
             spawn(owners, fn() -> Unit { host_sessions::run_host_load(w, data, plane, token) })
@@ -466,6 +383,8 @@ fn serve_rig(
             })
             rig_status_roster.close()
             rig_resources.stop()
+            updates.stop()
+            rig_release_said.close()
           } else {
             failed.store(1)
           }
