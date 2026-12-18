@@ -3140,3 +3140,17 @@ test "Back closing a drawer in place keeps its row as it slides away" {
   receive(a, obj([("op", q("popstate")), ("data", obj([("org", q("org_demo")), ("tab", q("teams"))]))]))
   if a.detail != "" || str(a.record, "sub") != "chen" { panic("the row let go: " + a.record.stringify()) }
 }
+
+test "language names come from the catalog in the menu's order, and an unknown language reads as English" {
+  let a = app(fn(_) { () })
+  if org_langs.join(",") != "en,zh,zh-TW,ja,ko" { panic(org_langs.join(",")) }
+  let names = ["English", "简体中文", "繁體中文", "日本語", "한국어"]
+  let mut i = 0
+  for code in org_langs {
+    if lang_name(a, code) != names[i] { panic(code + " " + lang_name(a, code)) }
+    i = i + 1
+  }
+  for code in ["zh-CN", "", "fr"] {
+    if lang_name(a, code) != "English" { panic(code) }
+  }
+}

@@ -80,8 +80,10 @@ fn visible(a : App, key : String) -> Bool {
 // The sidebar's groups (RFD v3.1 §6): each a heading and its pages, the settings apart at the foot.
 let nav_groups : Array[(String, Array[String])] = [("group.overview", ["overview"]), ("group.org", ["teams", "workspaces"]), ("group.infra", ["infra"]), ("group.governance", ["policies", "audit"])]
 
-fn lang_name(lang : String) -> String {
-  match lang { "zh"=>"简体中文", "zh-TW"=>"繁體中文", "ko"=>"한국어", "ja"=>"日本語", _=>"English" }
+let org_langs : Array[String]=["en","zh","zh-TW","ja","ko"]
+
+fn lang_name(a : App, lang : String) -> String {
+  tr(a,"language."+(if org_langs.contains(lang) { lang } else { "en" }))
 }
 
 fn set_lang(a : App, lang : String) -> Unit {
@@ -169,8 +171,8 @@ fn me_card(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   b.ground(fn(){ if hovering(b) || b.pressed() || open.get() { c.sidebar_bg_item } else { 0L } })
   comma_ui::menu_node(layer,b,open,fn(){
     let items : Array[comma_ui::MenuRow]=[]
-    for pair in [("en","English"),("zh","简体中文"),("zh-TW","繁體中文"),("ja","日本語"),("ko","한국어")] {
-      items.push(comma_ui::menu_item(pair.1,fn(){ set_lang(a,pair.0) },checked=pair.0==a.lang,section=if pair.0=="en" {tr(a,"language")} else {""}))
+    for code in org_langs {
+      items.push(comma_ui::menu_item(tr(a,"language."+code),fn(){ set_lang(a,code) },checked=code==a.lang,section=if code=="en" {tr(a,"language")} else {""}))
     }
     items.push(comma_ui::menu_item(tr(a,if a.dark {"light"} else {"dark"}),fn(){ set_dark(a) },icon=if a.dark {comma_icons::outlined_sun} else {comma_icons::outlined_moon},divided=true))
     items.push(comma_ui::menu_item(tr(a,"logout"),fn(){ logout(a) },icon=comma_icons::outlined_arrow_left,danger=true,divided=true))
@@ -205,13 +207,13 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
 fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   compact(n,fn(r){
     let open=signals::signal(false)
-    let name=lang_name(a.lang)
+    let name=lang_name(a,a.lang)
     let trigger=comma_ui::button_node(r,fn(){ name },fn(){open.set(!open.get())},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::TertiaryGray,size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Xs },disabled=fn(){locked(a)})
     trigger.pad_xy(8.0, 0.0)
     comma_ui::menu_node(layer,trigger,open,fn(){
       let items : Array[comma_ui::MenuRow]=[]
-      for pair in [("en","English"),("zh","简体中文"),("zh-TW","繁體中文"),("ja","日本語"),("ko","한국어")] {
-        items.push(comma_ui::menu_item(pair.1,fn(){ set_lang(a,pair.0) },checked=pair.0==a.lang))
+      for code in org_langs {
+        items.push(comma_ui::menu_item(tr(a,"language."+code),fn(){ set_lang(a,code) },checked=code==a.lang))
       }
       items
     },width=168.0,label=name)
