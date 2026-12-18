@@ -11,6 +11,7 @@
 import { JOB_RUN_OUTCOMES, type ScheduleFired, scheduleFailedText, scheduleWakeText } from "../store/job-runs.ts";
 import { nextRunAfter, parseSchedule, scheduleJson, scheduleOfJson } from "../store/job-schedule.ts";
 import type { CarriedSchedule } from "../replica/carry.ts";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { type FSWatcher, mkdirSync, readFileSync, watch } from "node:fs";
 import { access, appendFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -67,7 +68,9 @@ export const NOTIFY_BODY_LIMIT = 64 * 1024;
 // The exit code is written aside and moved into place: a watch on jobs/exit hears a file as it is made, and on Linux
 // (inotify) a `>` made it empty before printf wrote it, so a job an earlier station started was read ended with no
 // code (CI, 2026-11-17). The move makes it there whole or not at all.
-export const WRAPPER = `/bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`;
+// A SIGTERM trap exits 143 without writing the exit file so a machine shutdown/reboot signalling the process group
+// does not persist a terminal exit code; killing only the inner command still writes 143.
+export const WRAPPER = `trap 'exit 143' TERM; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`;
 
 /// A word for sh, as it is.
 const quoted = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`;
@@ -117,6 +120,10 @@ export type JobsOptions = {
   endGroup?: (pgid: number, graceMs: number) => Effect.Effect<void, Error>;
   groupAlive?: (pgid: number) => boolean;
   stillOurs?: (entry: ProcessRow) => Promise<boolean>;
+  /// Whether the host OS is currently shutting down / rebooting (Linux systemd `stopping`).
+  isSystemStopping?: () => Promise<boolean>;
+  /// Current machine boot timestamp in epoch milliseconds (for discarding stale pre-reboot SIGTERM exit files).
+  bootTimeMs?: () => Promise<number | null>;
 };
 
 /// What the program knows the jobs' shell by (as it knows an actor by its session).
@@ -151,6 +158,40 @@ export async function shown(store: Store, job: JobRow): Promise<Json> {
 /// The exit code a job's shell wrote when it ended, if it did.
 async function readExitFile(path: string): Promise<number | null> {
   return await readFile(path, "utf8").then((t) => /^[+-]?\d+$/.test(t.trim()) ? Number(t.trim()) : null, () => null);
+}
+
+/// Parses `btime <seconds>` from Linux `/proc/stat` into epoch milliseconds.
+export function parseProcStatBtimeMs(text: string): number | null {
+  const m = /^btime\s+(\d+)/m.exec(text);
+  if (m === null) return null;
+  const sec = Number(m[1]);
+  return Number.isSafeInteger(sec) && sec > 0 ? sec * 1000 : null;
+}
+
+async function defaultBootTimeMs(): Promise<number | null> {
+  if (platform.os === "linux") {
+    return await readFile("/proc/stat", "utf8").then(parseProcStatBtimeMs, () => null);
+  }
+  if (platform.os === "macos") {
+    return await new Promise<number | null>((resolve) => {
+      execFile("sysctl", ["-n", "kern.boottime"], { timeout: 2000, encoding: "utf8" }, (_error, stdout) => {
+        const m = /\bsec\s*=\s*(\d+)/.exec(stdout ?? "");
+        if (m === null) return resolve(null);
+        const sec = Number(m[1]);
+        resolve(Number.isSafeInteger(sec) && sec > 0 ? sec * 1000 : null);
+      });
+    });
+  }
+  return null;
+}
+
+async function defaultIsSystemStopping(): Promise<boolean> {
+  if (platform.os !== "linux") return false;
+  return await new Promise<boolean>((resolve) => {
+    execFile("systemctl", ["is-system-running"], { timeout: 2000, encoding: "utf8" }, (_error, stdout) => {
+      resolve((stdout ?? "").trim() === "stopping");
+    });
+  });
 }
 
 /// Where the claims that hold the screen are kept, in jobs/.
@@ -284,6 +325,9 @@ export class Jobs {
   private readonly endGroupFn: (pgid: number, graceMs: number) => Effect.Effect<void, Error>;
   private readonly groupAliveFn: (pgid: number) => boolean;
   private readonly stillOursFn: (entry: ProcessRow) => Promise<boolean>;
+  private readonly isSystemStoppingFn: () => Promise<boolean>;
+  private readonly bootTimeMsFn: () => Promise<number | null>;
+  private stoppingIds = new Set<string>();
   /// What waits for an exit file to appear, by job id; the watch on jobs/exit that tells them.
   private exitHeard = new Map<string, () => void>();
   private exitWatch: FSWatcher | null = null;
@@ -337,6 +381,8 @@ export class Jobs {
     this.endGroupFn = options.endGroup ?? endGroup;
     this.groupAliveFn = options.groupAlive ?? groupAlive;
     this.stillOursFn = options.stillOurs ?? stillOurs;
+    this.isSystemStoppingFn = options.isSystemStopping ?? defaultIsSystemStopping;
+    this.bootTimeMsFn = options.bootTimeMs ?? defaultBootTimeMs;
     this.machine = options.machine ?? liveMachine;
     const given = options.program ?? null;
     const program = given ?? ActorsProgram.open(options.data, clock ?? liveClock);
@@ -478,7 +524,7 @@ export class Jobs {
         this.follow(this.store.getJob(a)!, b);
         return null;
       case "node.readExit":
-        return await readExitFile(this.exitFile(a));
+        return await this.readExitForRelaunch(a);
     }
     throw new Error(`no jobs' ask ${f}`);
   }
@@ -620,17 +666,51 @@ export class Jobs {
     return this.running.has(id);
   }
 
+  /// Reads a job's exit file during `relaunch()`. If a non-remote running job has a stale `143` (SIGTERM) exit file
+  /// written before the current machine boot, deletes it and returns null so the job is relaunched.
+  private async readExitForRelaunch(id: string): Promise<number | null> {
+    const path = this.exitFile(id);
+    const code = await readExitFile(path);
+    if (code !== 143 || id.startsWith("remote_")) return code;
+    const job = this.store.getJob(id);
+    if (job === null || job.state !== "running" || job.sessionKey.startsWith("remote:")) return code;
+    const [st, bootMs] = await Promise.all([
+      stat(path).catch(() => null),
+      this.bootTimeMsFn().catch(() => null),
+    ]);
+    if (st !== null && bootMs !== null && st.mtimeMs < bootMs) {
+      await rm(path, { force: true }).catch(() => undefined);
+      return null;
+    }
+    return code;
+  }
+
   /// Its end said to the program, which takes it in (its record, its agent told, a service started again).
   private ended(id: string, running: Running, code: number | null, ranMs: number): Effect.Effect<void> {
     return Effect.promise(async () => {
+      let skipFinalize = false;
       try {
-        await this.call("exited", [id, running.pgid, code, ranMs]);
+        if (this.closing && !this.stoppingIds.has(id)) {
+          skipFinalize = true;
+        } else if ((code === 143 || code === null) && !id.startsWith("remote_")) {
+          const job = this.store.getJob(id);
+          if (job !== null && job.state === "running" && !job.sessionKey.startsWith("remote:") && !this.stoppingIds.has(id)) {
+            if (await this.isSystemStoppingFn().catch(() => false)) {
+              skipFinalize = true;
+              await rm(this.exitFile(id), { force: true }).catch(() => undefined);
+            }
+          }
+        }
+        if (!skipFinalize) {
+          await this.call("exited", [id, running.pgid, code, ranMs]);
+        }
       } catch (error) {
         log.warn("jobs", "a job's end not taken in", { job: id, error: (error as Error).message });
       } finally {
         if (this.running.get(id) === running) this.running.delete(id);
         running.settle();
       }
+      if (skipFinalize) return;
       // Its shell ended, and what it started and left running in its group was told to end (the program's SIGTERM):
       // what does not is made to, as a stop does. Left, they went on as orphans of nobody's (ppid 1) for good.
       if (!this.closing && this.groupAliveFn(running.pgid)) {
@@ -899,8 +979,13 @@ export class Jobs {
   async stop(id: string): Promise<JobRow> {
     const own = this.store.getJob(id);
     if (own?.kind === "schedule") return await this.endSchedule(id);
-    const job = await this.call("stop", [id]);
-    return (job ?? this.store.getJob(id)) as JobRow;
+    this.stoppingIds.add(id);
+    try {
+      const job = await this.call("stop", [id]);
+      return (job ?? this.store.getJob(id)) as JobRow;
+    } finally {
+      this.stoppingIds.delete(id);
+    }
   }
 
   /// The record of a job's group an earlier station started (not one this station follows).

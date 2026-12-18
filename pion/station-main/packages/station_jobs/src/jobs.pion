@@ -18,7 +18,7 @@ pub let JOB_COMMAND_NAME : String = "stillfail-job"
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
-pub let JOB_WRAPPER : String = "/bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+pub let JOB_WRAPPER : String = "trap 'exit 143' TERM; /bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
 
 /// What Git Bash runs for `stillfail-job` on Windows (station/src/platform/processes.ts `JOB_TRAMPOLINE`, byte for byte):
 /// the `.exe` with MSYS2's argument conversion off, the caller's own setting carried for the commands it runs.
@@ -296,6 +296,12 @@ pub struct JobManager {
   /// Schedules whose last fire's write failed, by their job: not looked at again before the time each says (the
   /// sessions actor's `schedules_wait`), the others due fired meanwhile.
   pub schedule_backoff : Map[String, Int64]
+  /// True once station shutdown / handover begins: prevents in-flight exits from finalizing jobs as `exited`.
+  pub mut closing : Bool
+  /// Whether the host OS is currently shutting down / rebooting (Linux systemd `stopping`).
+  pub mut is_system_stopping : () -> Bool
+  /// Current machine boot timestamp in epoch milliseconds (for discarding stale pre-reboot SIGTERM exit files).
+  pub mut boot_time_ms : () -> Option[Int64]
 }
 
 /// A schedule's command run once (`JobManager::run_once`): its job and its child.
@@ -361,6 +367,14 @@ pub fn JobManager::new(
     once_ending: Map::new(),
     schedule_backoff: Map::new(),
     once_exited: [],
+    closing: false,
+    is_system_stopping: fn() -> Bool { false },
+    boot_time_ms: fn() -> Option[Int64] {
+      match (fs.read_file)("/proc/stat") {
+        Some(t) => parse_proc_stat_btime_ms(t)
+        None => None
+      }
+    },
   }
 }
 
@@ -889,6 +903,24 @@ fn JobManager::tell_job(self : JobManager, job : JobRecord, text : String) -> Un
   }
 }
 
+fn is_remote_job(job : JobRecord) -> Bool {
+  station_common::str_has_prefix(job.id, "remote_") || station_common::str_has_prefix(job.session, "remote:")
+}
+
+/// Parses `btime <seconds>` from Linux `/proc/stat` into epoch milliseconds.
+pub fn parse_proc_stat_btime_ms(text : String) -> Option[Int64] {
+  for line in text.split("\n") {
+    if station_common::str_has_prefix(line, "btime ") {
+      let rest = station_common::slice_bytes_str(line.to_bytes(), 6, line.length())
+      match sj_parse_int64(rest) {
+        Some(sec) if sec > 0L => return Some(sec * 1000L)
+        _ => return None
+      }
+    }
+  }
+  None
+}
+
 pub fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int] {
   match (self.fs.read_file)(self.exit_file(id)) {
     Some(text) => {
@@ -901,6 +933,32 @@ pub fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int]
   }
 }
 
+/// Reads a job's exit file during `relaunch()`. If a non-remote non-stopping job has a stale `143` (SIGTERM) exit
+/// file written before the current machine boot, removes it and returns `None` so the job is relaunched.
+pub fn JobManager::read_exit_for_relaunch(self : JobManager, id : String) -> Option[Int] {
+  let code = self.read_exit_file(id)
+  match code {
+    Some(143) => {
+      if station_common::str_has_prefix(id, "remote_") {
+        return code
+      }
+      match self.jobs.get(id) {
+        Some(job) if job.state is JobState::Stopping || is_remote_job(job) => return code
+        _ => ()
+      }
+      let path = self.exit_file(id)
+      match ((self.fs.stat)(path), (self.boot_time_ms)()) {
+        (Some(st), Some(boot_ms)) if st.mtime_ms < boot_ms => {
+          let _ = (self.fs.remove_file)(path)
+          None
+        }
+        _ => code
+      }
+    }
+    _ => code
+  }
+}
+
 fn JobManager::finalize_job_exit(
   self : JobManager,
   job : JobRecord,
@@ -908,6 +966,22 @@ fn JobManager::finalize_job_exit(
   was_stopping : Bool,
   now_ms : Int64,
 ) -> Unit {
+  if self.closing && !was_stopping {
+    self.followed_jobs.remove(job.id)
+    (self.on_unfollowed)(job.id)
+    return
+  }
+  let maybe_sigterm = match exit_code {
+    Some(143) => true
+    None => true
+    _ => false
+  }
+  if !was_stopping && !is_remote_job(job) && maybe_sigterm && (self.is_system_stopping)() {
+    let _ = (self.fs.remove_file)(self.exit_file(job.id))
+    self.followed_jobs.remove(job.id)
+    (self.on_unfollowed)(job.id)
+    return
+  }
   let run_start = match job.start_time_ms {
     Some(t) => t
     None => match job.ran_at {

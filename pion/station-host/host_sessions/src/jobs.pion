@@ -300,6 +300,14 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     None => io_eprintln(w, "jobs: no stillfail-cli: jobs have no stillfail-job")
   }
   jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
+  jobs.is_system_stopping = fn() -> Bool {
+    if station_sys::os_name() != "linux" { return false }
+    let stop = host_runtime::CancelToken::new()
+    match host_upkeep::command(w, stop, ["/bin/sh", "-c", "systemctl is-system-running 2>/dev/null || true"], 500) {
+      Ok(out) => station_common::trim_ascii(out) == "stopping"
+      Err(_) => false
+    }
+  }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let stop_due = j.stop_deadline_at.unwrap_or(-1L)

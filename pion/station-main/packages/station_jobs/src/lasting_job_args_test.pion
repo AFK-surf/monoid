@@ -11,6 +11,9 @@ test "lasting_job_args appends directly to log file and passes exit file and com
   if args[1] != "exec >>\"$3\" 2>&1; " + JOB_WRAPPER {
     panic("unexpected wrapper script: " + args[1])
   }
+  if !station_common::str_has_prefix(JOB_WRAPPER, "trap 'exit 143' TERM; ") {
+    panic("JOB_WRAPPER must trap SIGTERM to avoid writing exit file on reboot")
+  }
   if args[2] != JOB_COMMAND_NAME || args[3] != "echo hi" {
     panic("unexpected $0 or command")
   }
