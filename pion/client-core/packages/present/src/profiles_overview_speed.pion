@@ -44,12 +44,6 @@ fn ov_speed_input(st : String, said : base_codec::Json, memo : Option[OvPaceMemo
   OvSpeedInput::{ st, compact, quarters, hours, q: read(quarters, true), h: read(hours, false) }
 }
 
-fn ov_speeds_of_stations(stations : Array[String], pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> Array[(String, OvTook, OvTook)] {
-  let inputs : Array[OvSpeedInput] = []
-  for st in stations { inputs.push(ov_speed_input(st, pace(st), memo, None)) }
-  ov_merge_speeds(inputs, None, Map::new())
-}
-
 /// Mark both the old and new pools, including pools that lost their last
 /// contribution. Rebuild their sums in station order to preserve rounding.
 fn ov_merge_speeds(inputs : Array[OvSpeedInput], prev : Option[OvSpeeds], dirty : Map[String, Bool]) -> Array[(String, OvTook, OvTook)] {

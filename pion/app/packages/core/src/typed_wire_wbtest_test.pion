@@ -56,8 +56,11 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
     Some(core_bus::TypedView::UsageWorkload(_)) => "usageWorkload;" + head.stringify()
     Some(core_bus::TypedView::WsRecords(_)) => "wsRecords;" + head.stringify()
+    Some(core_bus::TypedView::Notices(_)) => "notices;" + head.stringify()
+    Some(core_bus::TypedView::ChatThings(_)) => "chatThings;" + head.stringify()
     Some(core_bus::TypedView::ChatLetters(_)) => "chatLetters;" + head.stringify()
     Some(core_bus::TypedView::Archive(_)) => "archive;" + head.stringify()
+    Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -377,6 +380,117 @@ test "an archive head keeps its rows on the typed view" {
   match typed_of(head) {
     Some(core_bus::TypedView::Archive(v)) => if !physical_equal(v, snap) || v.days[0].items[0].title != "A" { panic("another archive") }
     _ => panic("archive lost")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "a vault's items are found by their typed head" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("vaultItems")
+  let item = base_codec::json_obj([("id", base_codec::json_str("i")), ("name", base_codec::json_str("A"))])
+  let snap = core_bus::typed_vault_items_from_base(base_codec::json_obj([("vault", base_codec::json_str("v")), ("items", base_codec::json_arr([item]))]))
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultItems(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("not taken") }
+  guard s.value is Some(head) else { panic("no value") }
+  if tw_rows(s.value) != "vaultItems;{\"vault\":\"v\"}" { panic("vault items head") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::VaultItems(v)) => if !physical_equal(v, snap) || v.items[0].name != Some("A") { panic("another view") }
+    _ => panic("its items not found by its value")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+/// How many sensitive typed views the app keeps now.
+fn tw_sensitive_kept() -> Int {
+  collections::arr_iter(typed_heads).filter(fn(e) { typed_view_sensitive(e.1) }).count()
+}
+
+///|
+/// A `vaultItems` value named `name` sent typed for subscription `id`, under vault generation `vault_gen`, taken.
+fn tw_vault_items(id : Int64, name : String, vault_gen : Int) -> Unit {
+  let item = base_codec::json_obj([("id", base_codec::json_str("i")), ("name", base_codec::json_str(name))])
+  let snap = core_bus::typed_vault_items_from_base(base_codec::json_obj([("vault", base_codec::json_str("v")), ("items", base_codec::json_arr([item]))]))
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id, core_bus::TypedView::VaultItems(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(vault_gen) })
+  if !receive_said(mark, Option::None) { receive(mark, Option::None) }
+}
+
+///|
+test "a vault's typed items go as soon as nothing holds them: replaced, refused, let go of, masked, or no more left parsed" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("w")), ("vault", codec::Json::String("v"))])
+  let s = client.subscribe("vaultItems", params=params)
+  tw_vault_items(s.id.to_int64(), "A", 1)
+  guard s.value is Some(a) else { panic("no first value") }
+  tw_vault_items(s.id.to_int64(), "B", 1)
+  guard s.value is Some(b) else { panic("no second value") }
+  if physical_equal(a, b) || typed_of(a) is Some(_) || !(typed_of(b) is Some(core_bus::TypedView::VaultItems(items)) && items.items[0].name == Some("B")) || tw_sensitive_kept() != 1 { panic("replaced") }
+  tw_vault_items(s.id.to_int64(), "stale", 0)
+  tw_vault_items(999L, "unknown", 1)
+  if !(s.value is Some(v) && physical_equal(v, b)) || tw_sensitive_kept() != 1 { panic("refused: " + tw_sensitive_kept().to_string()) }
+  client.unsubscribe(s)
+  if typed_of(b) is Some(_) || tw_sensitive_kept() != 0 { panic("let go of") }
+  let s2 = client.subscribe("vaultItems", params=params)
+  tw_vault_items(s2.id.to_int64(), "C", 1)
+  guard s2.value is Some(c) else { panic("no value after asking again") }
+  if typed_of(c) is None { panic("asked again") }
+  let unmask = client.mask_scope(AuthScope::VaultAll)
+  if typed_of(c) is Some(_) || tw_sensitive_kept() != 0 { panic("masked") }
+  unmask()
+  let snap = core_bus::typed_vault_items_from_base(base_codec::json_obj([("vault", base_codec::json_str("v"))]))
+  let head = codec::Json::Object(collections::ordered_map_from_array([("vault", codec::Json::String("v"))]))
+  typed_came(head, core_bus::TypedView::VaultItems(snap), Option::None)
+  parsed_left.v = Some(("left", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(5.0, Option::None)), ("value", head)])), 0))
+  typed_prune_sensitive()
+  if typed_of(head) is None { panic("left parsed for its frame") }
+  serve_end()
+  if parsed_left.v is Some(_) || typed_of(head) is Some(_) || tw_sensitive_kept() != 0 { panic("no more left") }
+  tw_off()
+  client.reset()
+}
+
+test "a chat's things are found by their typed head" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("chatThings")
+  let item = base_codec::json_obj([("id", base_codec::json_str("i")), ("title", base_codec::json_str("A"))])
+  let snap = core_bus::typed_chat_things_from_base(base_codec::json_obj([("title", base_codec::json_str("v")), ("links", base_codec::json_arr([item]))]))
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::ChatThings(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("not taken") }
+  guard s.value is Some(head) else { panic("no value") }
+  if tw_rows(s.value) != "chatThings;{\"title\":\"v\"}" { panic("chat things head") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::ChatThings(v)) => if !physical_equal(v, snap) || v.links[0].title != "A" { panic("another view") }
+    _ => panic("its links not found by its value")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "notices are found by their empty typed head" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("notices")
+  let item = base_codec::json_obj([("id", base_codec::json_str("i")), ("title", base_codec::json_str("A"))])
+  let snap = core_bus::typed_notices_from_base(base_codec::json_obj([("items", base_codec::json_arr([item]))]))
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Notices(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("not taken") }
+  guard s.value is Some(head) else { panic("no value") }
+  if tw_rows(s.value) != "notices;{}" { panic("notices head") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Notices(v)) => if !physical_equal(v, snap) || v.items[0].title != "A" { panic("another view") }
+    _ => panic("its items not found by its value")
   }
   tw_off()
   serve_end()

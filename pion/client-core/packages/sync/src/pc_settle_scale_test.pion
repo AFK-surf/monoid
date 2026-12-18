@@ -168,7 +168,7 @@ test "pc scale: every station's connects moved are read once a station, never on
   let a = pss_asked(s, from, to)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "settled in " + turns.to_string() + " turns")
   pcs_must(a.connects == PSS_STATIONS, "one read of a station's connects: " + pss_said(a))
-  pcs_must(pss_count(s, from, to, "INSERT OR REPLACE INTO pc_connect", "") == PSS_STATIONS, "the one connect moved written a station")
+  pcs_must(pss_count(s, from, to, "INSERT INTO pc_connect", "") == PSS_STATIONS, "the one connect moved written a station")
   pcs_must(a.raw_one == 0 && a.raw_batch == 0 && a.commits == 0, pss_said(a))
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_connect WHERE row LIKE '%Connect 0 r1%'") == PSS_STATIONS, "kept as said now")
   pcs_same_as_whole(core, rt, "connects moved")

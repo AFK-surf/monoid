@@ -115,7 +115,7 @@ fn S1aDbHarness::new(rt : effect::Runtime, name : String) -> S1aDbHarness {
         }
       }
       if op == "sql.run" {
-        if stmt == "INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)" {
+        if stmt == store::sql_sync_tag_put() {
           let k = s1a_p_str(params, 0) + "\u{0}" + s1a_p_str(params, 1)
           sync_tags.set(k, (s1a_p_str(params, 2), s1a_p_str(params, 3)))
           return shell::AskResult::Ok(base_codec::json_int(1))

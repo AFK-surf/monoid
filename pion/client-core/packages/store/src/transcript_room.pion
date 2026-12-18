@@ -625,24 +625,6 @@ pub fn transcripts_by_use(db : sql::Sql, limit : Int) -> Array[(String, String)]
   out
 }
 
-/// `evict`: a transcript's items let go for room, read again as its history is opened; its session stays.
-pub fn transcript_evict(db : sql::Sql, st : String, key : String) -> Unit {
-  let _ = transcript_evict_in(db, st, key)
-}
-
-/// A transcript's items deleted and it marked let go of, in the caller's transaction (logs.ts `evictIn`): how many went.
-pub fn transcript_evict_in(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Int] {
-  let p = [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]
-  let n = match db.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=p) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) => n
-  }
-  match db.run_typed("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", params=p) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(n)
-  }
-}
-
 /// The most of a transcript's items let go of in one step of `room.keep` (`transcript_evict_chunk_in`).
 pub let TRANSCRIPT_EVICT_CHUNK : Int = 256
 

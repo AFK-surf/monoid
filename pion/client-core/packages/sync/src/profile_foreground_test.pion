@@ -14,7 +14,7 @@ import "store"
 
 /// Whether statement `q` writes what is kept of the accounts (a mark asked, `INSERT OR IGNORE INTO pc_dirty`, is not).
 fn pf_kept_write(q : String) -> Bool {
-  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
+  q.starts_with("INSERT OR REPLACE INTO pc_") || q.starts_with("INSERT INTO pc_") || q.starts_with("DELETE FROM pc_") || q.starts_with("UPDATE pc_") ||
   q.starts_with("INSERT OR IGNORE INTO pc_share_allow")
 }
 

@@ -154,6 +154,8 @@ struct System {
     probed: Probed,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
+    /// Whether the last spawn started the last known good Pion (`Os::last_spawn_was_prev`).
+    last_prev: Cell<bool>,
     /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to the last known
     /// good Pion or Node.
     fallback: BreakerFallback,
@@ -242,6 +244,7 @@ impl Os for System {
         let (ours, theirs) = socketpair()?;
         let resolved = crate::station_while(app, &self.options.data, &self.fallback).map_err(Error::other)?;
         self.last_engine.set(resolved.engine_label());
+        self.last_prev.set(resolved.is_pion_prev());
         let mut command = resolved.command();
         command
             .arg("run")
@@ -307,6 +310,10 @@ impl Os for System {
 
     fn engine_label(&self) -> &'static str {
         self.last_engine.get()
+    }
+
+    fn last_spawn_was_prev(&self) -> bool {
+        self.last_prev.get()
     }
 
     fn pion_status(&self) -> data::PionStatus {
@@ -748,7 +755,7 @@ pub fn run(mut options: Options) -> i32 {
     let own_file = exe.as_deref().and_then(file_of);
     let front = crate::front::Front::start(&options.app, &options.data);
     let wanted = front.is_none() && crate::front::Front::in_release(&options.app);
-    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new("Node"), fallback: BreakerFallback::None }, Times::of_env(), run, with_parent);
+    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new("Node"), last_prev: Cell::new(false), fallback: BreakerFallback::None }, Times::of_env(), run, with_parent);
     // One the release has that did not start: tried again later (no Node is linked to it, so none hands over for it).
     if wanted {
         station.schedule_front_retry();
@@ -794,7 +801,7 @@ fn resume(options: Options, run: PathBuf, state: &str) -> i32 {
         crate::front::clean_orphans(&options.data, Some(kept.pid));
     }
     let wanted = front.is_none() && crate::front::Front::in_release(&options.app);
-    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new(engine), fallback: BreakerFallback::None }, Times::of_env(), run, with_parent);
+    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new(engine), last_prev: Cell::new(false), fallback: BreakerFallback::None }, Times::of_env(), run, with_parent);
     station.adopt(node, version, served, heartbeats);
     if linked_front && !station.os.has_front() {
         station.mark_front_gone_from_resume();

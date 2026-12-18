@@ -176,9 +176,10 @@ test "exclusive_paths reads a scan torn by an unrelated write again" (w : World)
   }))
   ds_must(exclusive_paths(db, "self") && pages == 3, "two torn scans read again: " + pages.to_string())
   pages = 0
-  noisy = 1
   let c = SessionPathsCache::new()
-  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && pages == 1 && c.rows.is_empty(), "a cached scan stays one")
+  ds_must(exclusive_paths_cached(db, "self", cache=Some(c)) && pages == 3 && !c.rows.is_empty(), "cached torn scans read again: " + pages.to_string())
+  noisy = 0
+  ds_must(exclusive_paths_cached(db, "self", cache=Some(c)) && pages == 3, "the clean scan filled the cache: " + pages.to_string())
   db.set_query_observer(None)
   other.close()
   db.close()
@@ -215,6 +216,44 @@ test "exclusive_paths refuses after a bounded number of torn scans" (w : World) 
     }
   }))
   ds_must(!exclusive_paths(db, "self") && pages == EXCLUSIVE_PATHS_TORN_RETRIES, "bounded: " + pages.to_string())
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths_cached refuses a shared path a torn scan missed" (w : World) {
+  station_sys::set_world(w)
+  let (dir, ws, db, other) = torn_fixture("paths-cached-torn-share")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      if pages == 1 {
+        ds_must(other.run("UPDATE sessions SET cwd=?1 WHERE key='1'", [base_codec::json_str(ws)]).is_ok(), "share after read")
+      }
+    }
+  }))
+  let c = SessionPathsCache::new()
+  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && pages == 2 && c.rows.is_empty(), "the second scan sees the share: " + pages.to_string())
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths_cached refuses after a bounded number of torn scans" (w : World) {
+  station_sys::set_world(w)
+  let (dir, _ws, db, other) = torn_fixture("paths-cached-torn-always")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      ds_must(other.exec("INSERT INTO _noise VALUES(1)").is_ok(), "unrelated write")
+    }
+  }))
+  let c = SessionPathsCache::new()
+  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && pages == EXCLUSIVE_PATHS_TORN_RETRIES && c.rows.is_empty(), "bounded: " + pages.to_string())
   db.set_query_observer(None)
   other.close()
   db.close()

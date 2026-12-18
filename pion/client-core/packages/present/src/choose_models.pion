@@ -1157,29 +1157,6 @@ pub fn has_borrowable_options_lazy(
   false
 }
 
-/// `hasBorrowable`: whether `borrowable_options` would return at least one model without building any lent options.
-pub fn has_borrowable_options(stations : Array[ChooseStation], here : String, have : Array[base_codec::Json], runtime : Option[String]) -> Bool {
-  let by_st : Map[String, base_codec::Json] = Map::new()
-  let mut self_ov = base_codec::Json::Null
-  let mut has_self = false
-  for i in 0..<stations.length() {
-    let s = stations[i]
-    if !by_st.contains(s.station) {
-      by_st.set(s.station, s.overview)
-    }
-    if s.station == here && !has_self {
-      self_ov = s.overview
-      has_self = true
-    }
-  }
-  has_borrowable_options_lazy(stations, here, self_ov, have, runtime, fn(st : String) -> base_codec::Json {
-    match by_st.get(st) {
-      Some(ov) => ov
-      None => base_codec::Json::Null
-    }
-  })
-}
-
 pub struct BorrowOrder {
   mut keys : Array[String]
   mut indices : Array[Int]

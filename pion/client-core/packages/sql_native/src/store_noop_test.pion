@@ -45,8 +45,8 @@ fn SnWrites::all(self : SnWrites) -> Int {
   n
 }
 
-let SN_PREF_PUT : String = "INSERT OR REPLACE INTO workspace_pref"
-let SN_DOC_PUT : String = "INSERT OR REPLACE INTO account_doc"
+let SN_PREF_PUT : String = "INSERT INTO workspace_pref ("
+let SN_DOC_PUT : String = "INSERT INTO account_doc ("
 
 fn sn_pref_row(db : sql::Sql, ws : String, key : String) -> Option[String] {
   match ok(db.all("SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?", params=[base_codec::json_str(ws), base_codec::json_str(key)])) {

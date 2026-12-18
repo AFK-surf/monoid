@@ -117,13 +117,16 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
 }
 
 /// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last of each
-/// `vaultUses`, `usageWorkload`, `drive`, `wsRecords`, `archive` and `chatLetters`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
+/// `vaultUses`, `vaultItems`, `usageWorkload`, `drive`, `wsRecords`, `archive`, `notices`, `chatLetters` and `chatThings`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
 /// the router says its base goes.
 struct RouterTyped {
   vault_uses : Map[Int64, core_bus::TypedVaultUsesView]
+  vault_items : Map[Int64, core_bus::TypedVaultItemsView]
   workloads : Map[Int64, core_bus::TypedWorkloadView]
   drives : Map[Int64, core_bus::TypedDriveView]
   ws_records : Map[Int64, core_bus::TypedWsRecordsView]
+  notices : Map[Int64, core_bus::TypedNoticesView]
+  chat_things : Map[Int64, core_bus::TypedChatThingsView]
   chat_letters : Map[Int64, core_bus::TypedChatLettersView]
   archives : Map[Int64, core_bus::TypedArchiveView]
   job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
@@ -134,18 +137,24 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
     Some(i) => {
       self.job_logs.remove(i)
       self.vault_uses.remove(i)
+      self.vault_items.remove(i)
       self.workloads.remove(i)
       self.drives.remove(i)
       self.ws_records.remove(i)
+      self.notices.remove(i)
+      self.chat_things.remove(i)
       self.chat_letters.remove(i)
       self.archives.remove(i)
     }
     None => {
       self.job_logs.clear()
       self.vault_uses.clear()
+      self.vault_items.clear()
       self.workloads.clear()
       self.drives.clear()
       self.ws_records.clear()
+      self.notices.clear()
+      self.chat_things.clear()
       self.chat_letters.clear()
       self.archives.clear()
     }
@@ -165,11 +174,11 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `drive`, `usageWorkload`, `archive`, `chatLetters`, and
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `chatLetters`, `chatThings`, and
 /// `wsRecords` asked for 远程's kinds alone: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
   topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" ||
-  topic.name == "chatLetters" || topic.name == "archive" ||
+  topic.name == "notices" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" ||
   (topic.name == "wsRecords" && (match topic.param("kinds") {
     None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("remote_folder,remote_item")) => true
     _ => false
@@ -191,6 +200,11 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     if state.vault_uses.get(id) is Some(w) && core_bus::typed_vault_uses_same(w, snap) { return true }
     state.vault_uses.set(id, snap)
     core_bus::TypedView::VaultUses(snap)
+  } else if topic.name == "vaultItems" {
+    let snap = core_bus::typed_vault_items_from_base(v)
+    if state.vault_items.get(id) is Some(w) && core_bus::typed_vault_items_same(w, snap) { return true }
+    state.vault_items.set(id, snap)
+    core_bus::TypedView::VaultItems(snap)
   } else if topic.name == "usageWorkload" {
     let snap = core_bus::typed_workload_from_base(v)
     if state.workloads.get(id) is Some(w) && core_bus::typed_workload_same(w, snap) { return true }
@@ -206,6 +220,16 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     if state.drives.get(id) is Some(w) && core_bus::typed_drive_same(w, snap) { return true }
     state.drives.set(id, snap)
     core_bus::TypedView::Drive(snap)
+  } else if topic.name == "notices" {
+    let snap = core_bus::typed_notices_from_base(v)
+    if state.notices.get(id) is Some(w) && core_bus::typed_notices_same(w, snap) { return true }
+    state.notices.set(id, snap)
+    core_bus::TypedView::Notices(snap)
+  } else if topic.name == "chatThings" {
+    let snap = core_bus::typed_chat_things_from_base(v)
+    if state.chat_things.get(id) is Some(w) && core_bus::typed_chat_things_same(w, snap) { return true }
+    state.chat_things.set(id, snap)
+    core_bus::TypedView::ChatThings(snap)
   } else if topic.name == "chatLetters" {
     let snap = core_bus::typed_chat_letters_from_base(v)
     if state.chat_letters.get(id) is Some(w) && core_bus::typed_chat_letters_same(w, snap) { return true }

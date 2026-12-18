@@ -111,7 +111,7 @@ fn ikbn_tally(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, Int, In
   let mut prefw = 0
   for i in from..<s.ran.length() {
     steps += s.ran_steps[i]
-    if s.ran[i].starts_with("INSERT OR REPLACE INTO workspace_pref") { prefw += 1 }
+    if s.ran[i].starts_with("INSERT INTO workspace_pref (") { prefw += 1 }
   }
   (s.ran.length() - from, steps, prefw, ikbn_commits(s, from))
 }

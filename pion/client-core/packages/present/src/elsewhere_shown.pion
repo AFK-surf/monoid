@@ -447,18 +447,6 @@ fn es_place_kind(surface : String, channel : String) -> String {
   }
 }
 
-/// The seqs messages followed by something sent elsewhere end at (`foldNotices`' `after`).
-pub fn elsewhere_after(items : Array[base_codec::Json]) -> Array[Int64] {
-  let out : Array[Int64] = []
-  for it in items {
-    match es_u64(base_codec::json_get(it, "after")) {
-      Some(a) => out.push(a)
-      None => ()
-    }
-  }
-  out
-}
-
 fn es_set(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => {

@@ -79,18 +79,6 @@ fn sh_opt(t : SchTy) -> SchTy {
   SchTy::Opt(t)
 }
 
-fn sh_vec(t : SchTy) -> SchTy {
-  SchTy::Vec(t)
-}
-
-fn sh_map(t : SchTy) -> SchTy {
-  SchTy::Map(t)
-}
-
-fn sh_tuple(ts : Array[SchTy]) -> SchTy {
-  SchTy::Tuple(ts)
-}
-
 fn sh_field(name : String, ty : SchTy, dflt : Bool, skip_none : Bool) -> SchField {
   let omit_missing = skip_none && !dflt && ty is SchTy::Opt(_)
   SchField::{ name, ty, dflt, skip_none, omit_missing }
@@ -1006,23 +994,6 @@ fn sh_project_plan(from : Array[SchField], fields : Array[SchField]) -> Array[In
     }
   }
   plan
-}
-
-/// Where in `fs` the key `key` is (`-1`: none), looked for first from `guess` onward.
-fn sh_key_at(fs : Array[(String, base_codec::Json)], key : String, guess : Int) -> Int {
-  let n = fs.length()
-  for i in guess..<n {
-    if fs[i].0 == key {
-      return i
-    }
-  }
-  let end = if guess < n { guess } else { n }
-  for i in 0..<end {
-    if fs[i].0 == key {
-      return i
-    }
-  }
-  -1
 }
 
 /// `sh_walk_struct_any` of the object `fs` a walk as the struct of `from` made (each key one of `from`'s, once, in its

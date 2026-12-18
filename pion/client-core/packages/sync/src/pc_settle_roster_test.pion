@@ -179,7 +179,7 @@ struct PsrWritten {
 
 fn psr_written(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> PsrWritten {
   PsrWritten::{
-    profile_put: psr_asked(s, from, to, "INSERT OR REPLACE INTO pc_profile", false),
+    profile_put: psr_asked(s, from, to, "INSERT INTO pc_profile", false),
     profile_drop: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ? AND pid = ?", true),
     profile_drop_station: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ?", true),
     allow_put: psr_asked(s, from, to, "INSERT OR IGNORE INTO pc_share_allow", false),
@@ -187,8 +187,8 @@ fn psr_written(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> PsrWritte
     allow_drop_station: psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address = ?", true),
     ranges: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address > ?", false) + psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address > ?", false) +
     psr_asked(s, from, to, "DELETE FROM pc_station_head WHERE address > ?", false) + psr_asked(s, from, to, "DELETE FROM pc_connect WHERE address > ?", false),
-    heads: psr_asked(s, from, to, "INSERT OR REPLACE INTO pc_station_head", false),
-    connects: psr_asked(s, from, to, "INSERT OR REPLACE INTO pc_connect", false),
+    heads: psr_asked(s, from, to, "INSERT INTO pc_station_head", false),
+    connects: psr_asked(s, from, to, "INSERT INTO pc_connect", false),
   }
 }
 

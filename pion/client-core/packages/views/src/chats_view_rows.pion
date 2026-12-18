@@ -287,14 +287,6 @@ pub fn failed_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Bool 
   j_bool(row, "mine") && opt_str_is_cv(session_state::row_state(session_state::raw_sessions_of_row(row)), "failed") && started_by(row, me)
 }
 
-/// `decisions.ts letGo(row)`: the viewer let go of what it asks (its card, or what its agent needs a person for).
-pub fn let_go_row(row : base_codec::Json) -> Bool {
-  match asked_of_row(row) {
-    Some(d) => is_dismissed_card(d)
-    None => false
-  }
-}
-
 /// `decisions.ts attention(row, me, state, asks)`: what a row asks of its viewer, the one rule the sidebar's mark
 /// (`listed_row_stood`) and the bell's 待处理 (`marks_rows.pion` `read_marked_row`) both read. `wait`: a card or need
 /// they decide (an orphan `block` is neither `wait` nor `busy`); `alert`: a failure of a chat they take part in and

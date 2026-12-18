@@ -3,6 +3,7 @@
 import "base_codec"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 struct SharedViewer {
@@ -49,7 +50,7 @@ fn write_sync_tag_in_burst(b : sql::Burst, station : String, kind : String, tag_
     }
     Some((etag, tag_scope)) =>
     match b.run_typed(
-      "INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)",
+      store::sql_sync_tag_put(),
       params=[sql::SqlParam::Text(station), sql::SqlParam::Text(kind), sql::SqlParam::Text(etag), sql::SqlParam::Text(tag_scope)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())

@@ -34,7 +34,11 @@ mode, path = sys.argv[1], sys.argv[2]
 ancestors, pid = set(), os.getppid()
 while pid > 1:
     ancestors.add(pid)
-    pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 1)
+    try:  # (Linux: the parent from /proc, not a ps that reads every process's)
+        with open(f"/proc/{pid}/stat") as stat:
+            pid = int(stat.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 1)
 try:
     owner = int(open(path).read().split()[0])
 except (OSError, IndexError, ValueError):

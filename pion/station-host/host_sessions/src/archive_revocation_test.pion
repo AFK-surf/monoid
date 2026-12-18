@@ -29,7 +29,9 @@ fn archive_revoke_case(w : World, action : String) -> Unit {
   let token = host_runtime::CancelToken::new()
   let events = mk_test_member_events(data,db)
   let marks : Array[String] = []
+  let mut shown = false
   let show = fn() -> Unit {
+    shown = true
     RESTORES.with_lock(fn(stale) { stale.set(key, "previous error") })
     let plan = cold_ok(show_again_at(db, owner, events, key, 300L), "show")
     debug_assert(plan == [key] && session_needs_restore(db, owner, key), "restore planned")
@@ -43,7 +45,8 @@ fn archive_revoke_case(w : World, action : String) -> Unit {
       debug_assert(!lock_free(room), "lock already held while checking")
       marks.push("checked")
       if action == "cancel" { host_runtime::cancel(token) }
-      if action == "before" { show() }
+      // Shown once, as a person does: the scan it tore is read again, and the archive's own recheck refuses.
+      if action == "before" && !shown { show() }
     }
   }))
   if action == "link" {
@@ -72,7 +75,7 @@ fn archive_revoke_case(w : World, action : String) -> Unit {
   reader.set_query_observer(None)
   let expected = match action {
     "cancel" => "leased,checked,released"
-    "before" => "leased,checked,shown,released"
+    "before" => "leased,checked,shown,checked,released"
     "after" => "leased,checked,admitted,shown,released"
     _ => "leased,released"
   }

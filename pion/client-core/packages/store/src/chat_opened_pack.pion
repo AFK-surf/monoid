@@ -1,4 +1,6 @@
-// A parent's projected list and its reverse dependencies are replaced in one transaction.
+// A parent's projected list and its reverse dependencies are written in one transaction, only what moved: a list
+// written again the same writes no row (its `updated_at` moves only with it), and its edges are diffed, never all
+// deleted and inserted again.
 // Losing even one trigger invalidates all the projections, including negative lookups.
 import "base_codec"
 import "sql"
@@ -55,12 +57,17 @@ pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : 
   let key = [fields[0], fields[1]]
   let stale = "SELECT parent_station, parent_id FROM chat_opened_pack ORDER BY updated_at DESC LIMIT -1 OFFSET " + OPENED_PACK_MAX.to_string()
   return sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    let put = "INSERT OR REPLACE INTO chat_opened_pack VALUES (?1, ?2, ?3, ?4, " + PACK_VERSION_SQL + ", ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(updated_at), 0)+1 FROM chat_opened_pack))"
-    let add = "INSERT INTO chat_opened_edge SELECT e.st, e.req, ?1, ?2, CASE WHEN e.allowed=0 OR EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) THEN 0 ELSE 1 END FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e"
+    let put = "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES (?1, ?2, ?3, ?4, " + PACK_VERSION_SQL + ", ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(updated_at), 0)+1 FROM chat_opened_pack)) ON CONFLICT(parent_station, parent_id) DO UPDATE SET lang=excluded.lang, brand=excluded.brand, moved_ver=excluded.moved_ver, ws_sig=excluded.ws_sig, raw_prefix_json=excluded.raw_prefix_json, asked_json=excluded.asked_json, targets_json=excluded.targets_json, items_json=excluded.items_json, ranks_json=excluded.ranks_json, updated_at=excluded.updated_at WHERE chat_opened_pack.lang IS NOT excluded.lang OR chat_opened_pack.brand IS NOT excluded.brand OR chat_opened_pack.moved_ver IS NOT excluded.moved_ver OR chat_opened_pack.ws_sig IS NOT excluded.ws_sig OR chat_opened_pack.raw_prefix_json IS NOT excluded.raw_prefix_json OR chat_opened_pack.asked_json IS NOT excluded.asked_json OR chat_opened_pack.targets_json IS NOT excluded.targets_json OR chat_opened_pack.items_json IS NOT excluded.items_json OR chat_opened_pack.ranks_json IS NOT excluded.ranks_json"
+    // Edges no longer named go, found as a difference (`IN (… EXCEPT …)`): a composite `NOT IN` list is scanned again for
+    // every edge, and the difference takes an empty list and `NULL`s as they are. The rest are written where new, their
+    // `dirty` only where it moved (`WHERE true`: an `ON` after `FROM … AS e` reads as a join's).
+    let gone = "DELETE FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND (sub_station, sub_req_id) IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 EXCEPT SELECT json_extract(k.value,'$[0]'), json_extract(k.value,'$[1]') FROM json_each(?3) AS k)"
+    let add = "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) SELECT e.st, e.req, ?1, ?2, CASE WHEN e.allowed=0 OR EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) THEN 0 ELSE 1 END FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e WHERE true ON CONFLICT(sub_station, sub_req_id, parent_station, parent_id) DO UPDATE SET dirty = excluded.dirty WHERE chat_opened_edge.dirty IS NOT excluded.dirty"
+    let edge_params = [key[0], key[1], base_codec::json_str(edges)]
     for op in [
       (put, fields),
-      ("DELETE FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2", key),
-      (add, [key[0], key[1], base_codec::json_str(edges)]),
+      (gone, edge_params),
+      (add, edge_params),
       ("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) IN (" + stale + ")", []),
       ("DELETE FROM chat_opened_pack WHERE (parent_station,parent_id) IN (" + stale + ")", []),
     ] {

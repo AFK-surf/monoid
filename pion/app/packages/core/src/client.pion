@@ -1002,6 +1002,12 @@ fn call_matches_scope(name : String, ws : String, vault : String, scope_ : AuthS
 
 ///|
 fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
+  self.invalidate_scope_of(scope_, mask)
+  self.sensitive_let_go()
+}
+
+///|
+fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
   // (a boundary ends the app's quiet window back in front: what waits for what it leaves is taken at the next turn)
   wire_defer_until.v = -1.0
   let kept_drop : Array[String] = []
@@ -1782,6 +1788,12 @@ fn Client::came_from(self : Client, s : Sub) -> Unit {
 ///|
 /// End a subscription once no reader holds it.
 fn Client::end_subscription(self : Client, s : Sub) -> Unit {
+  self.end_subscription_of(s)
+  self.sensitive_let_go()
+}
+
+///|
+fn Client::end_subscription_of(self : Client, s : Sub) -> Unit {
   if collections::ordered_map_get_mapkey(self.subs, s.id) is Some(current) && physical_equal(current, s) {
     self.end_sub_wait(s.id)
     s.clear_retirement_watch()
@@ -2612,6 +2624,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
         later_clear_opt(s.later)
         s.later = Option::None
         s.held = Option::None
+        self.sensitive_let_go()
         return true
       }
       .Fresh => ()
@@ -2713,6 +2726,15 @@ pub fn Client::receive_json(self : Client, msg : codec::Json, bytes? : Option[By
   self.beside = bytes
   self.take(msg)
   self.beside = Option::None
+  self.sensitive_let_go()
+}
+
+///|
+/// The app's own client's sensitive typed views nothing holds now let go of (typed_prune_sensitive).
+fn Client::sensitive_let_go(self : Client) -> Unit {
+  if physical_equal(self, client) {
+    typed_prune_sensitive()
+  }
 }
 
 ///|
@@ -3769,6 +3791,7 @@ pub fn Client::restarted(self : Client) -> Unit {
     }
   }
   signals::end_batch()
+  self.sensitive_let_go()
 }
 
 ///|
@@ -3793,6 +3816,7 @@ pub fn Client::forget_kept(self : Client) -> Unit {
   for id in sealed {
     self.keep_settled(id)
   }
+  self.sensitive_let_go()
 }
 
 ///|
@@ -3862,6 +3886,7 @@ pub fn Client::reset(self : Client) -> Unit {
     (c.1)(Err(err))
   }
   signals::end_batch()
+  self.sensitive_let_go()
 }
 
 ///|

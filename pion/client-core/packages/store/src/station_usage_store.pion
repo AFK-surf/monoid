@@ -87,7 +87,7 @@ pub fn set_sync_tag(db : sql::Sql, station : String, kind : String, etag : Strin
   if !db.verified_tables.contains("sync_tag") {
     return sql::SqlResult::Ok(())
   }
-  match db.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
+  match db.run_typed(sql_sync_tag_put(), params=[
     sql::SqlParam::Text(station),
     sql::SqlParam::Text(kind),
     sql::SqlParam::Text(etag),
@@ -202,7 +202,7 @@ pub fn touch_station_confirmed(
     }
     if db.verified_tables.contains("sync_tag") {
       match tag {
-        Some((etag, tag_scope)) => b.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
+        Some((etag, tag_scope)) => b.run_typed(sql_sync_tag_put(), params=[
           sql::SqlParam::Text(address),
           sql::SqlParam::Text(kind),
           sql::SqlParam::Text(etag),

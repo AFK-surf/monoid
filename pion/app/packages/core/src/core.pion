@@ -70,6 +70,7 @@ pub fn serve(send : (String) -> Unit, bus? : Bool, clock? : () -> Double) -> Int
   wall_override.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
+  typed_prune_sensitive()
   // (a made-up core says JSON unless it says it hands frames on the bus: nothing of the engine's bus read else)
   bus_off()
   served_on_bus.v = bus == Some(true)
@@ -100,6 +101,7 @@ pub fn serve_end() -> Unit {
     }
     transport.v = engine_send
     parsed_left.v = Option::None
+    typed_prune_sensitive()
     drag_reset()
   }
 }
@@ -175,6 +177,7 @@ pub fn cloud() -> String {
 /// core worker thread has been joined by `ffi_stop()` and before any replacement worker starts.
 fn notify_stopped() -> Unit {
   parsed_left.v = Option::None
+  typed_prune_sensitive()
   bus_off()
   drag_reset()
   match on_stopped.v {

@@ -79,20 +79,6 @@ pub fn ClientCore::rename_chat(
   }
 }
 
-/// Optimistically pin/unpin a chat via real `ops.ts` `chat.pin` (`PUT`/`DELETE /sessions/<s>/pin`).
-pub fn ClientCore::pin_chat(self : ClientCore, chat_id : String, pinned_at : Option[Int64]) -> sql::SqlResult[Int] {
-  self.viewer_marks.set_pin(self.station, chat_id, pinned_at)
-  let params = base_codec::json_obj([
-    ("station", base_codec::json_str(self.station)),
-    ("session", base_codec::json_str(chat_id)),
-    ("pinned", base_codec::json_bool(pinned_at.is_some())),
-  ])
-  match ops_request("chat.pin", params) {
-    OpResult::Ok(req) => self.local_outbox.apply_op(self.rt, req, chat_id, "chat.pin")
-    _ => sql::SqlResult::Err(shell::ShellError::{ message: "invalid chat.pin params" })
-  }
-}
-
 /// Optimistically archive/unarchive a chat via real `ops.ts` `chat.archive` (`POST`/`DELETE /threads/<t>/archive` with `/sessions/<s>/archive` fallback).
 pub fn ClientCore::archive_chat(
   self : ClientCore,

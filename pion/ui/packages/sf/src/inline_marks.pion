@@ -394,7 +394,7 @@ fn mention_maker_name(maker : String, runtime : String) -> Option[String] {
   }
   let drawn = fn(id : String) -> Option[String] {
     let name = "maker_" + id.replace("-", "_")
-    if collections::ordered_map_contains_mapkey(drawables.v, name) { Some(name) } else { Option::None }
+    if has_drawable(name) { Some(name) } else { Option::None }
   }
   if maker != "" {
     match drawn(maker) {

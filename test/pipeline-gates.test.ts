@@ -1315,6 +1315,54 @@ test("merge groups only restore launcher, Mac check, bundle and Windows desktop 
   assert.equal(count, 6);
 });
 
+// A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
+// again yet counts against the repository's 10 GiB until evicted.
+test("merge groups only restore native build, reader, mac shell-station and check-rust caches", () => {
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const expected: Record<string, number> = {
+    "natives-build-linux": 7, "natives-build": 7, "natives-readers-linux": 2, "natives-linux-readers": 2,
+    "natives-win-reader": 2, "natives-win-reader-main": 2, "natives-mac-shell-station": 1, "check-rust": 1,
+  };
+  for (const [name, want] of Object.entries(expected)) {
+    const steps = jobs[name]!.steps!;
+    const saves = steps.filter((step) => step.uses === "actions/cache@v6");
+    assert.equal(saves.length, want, name);
+    for (const save of saves) {
+      assert.match(save.if ?? "", /github\.event_name != 'merge_group'$/, name);
+      const twin = save.if!.replace(/github\.event_name != 'merge_group'$/, "github.event_name == 'merge_group'");
+      const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.if === twin);
+      assert.deepEqual(restore?.with, save.with, `${name}: ${save.with?.key}`);
+    }
+    if (name !== "natives-build-linux" && name !== "natives-build") continue;
+    const writes = steps.filter((step) => (step as { id?: string }).id === "cargo-save-budget" || step.uses === "actions/cache/save@v6");
+    assert.equal(writes.length, 4, name);
+    for (const step of writes) assert.match(step.if ?? "", /github\.event_name != 'merge_group' &&/, name);
+  }
+});
+
+// Two Zig builds sharing one cache directory race on its archives (LLD: UnableToWriteArchive).
+test("tui-linux isolates Zig global and local cache directories per parallel target", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["tui-linux"]!.steps!;
+  const run = steps.find((step) => (step as { name?: string }).name === "Build both glibc 2.28 binaries")?.run ?? "";
+  const dirs = (target: string) => {
+    const lines = run.split("\n");
+    const at = lines.findIndex((line) => line.includes(`build-monoid-tui.sh ${target} `));
+    const call = at > 0 ? lines[at - 1]! : "";
+    return {
+      global: /ZIG_GLOBAL_CACHE_DIR="([^"]+)"/.exec(call)?.[1],
+      local: /ZIG_LOCAL_CACHE_DIR="([^"]+)"/.exec(call)?.[1],
+    };
+  };
+  const x64 = dirs("linux-x64");
+  const arm64 = dirs("linux-arm64");
+  for (const d of [x64, arm64]) {
+    assert.ok(d.global && d.local, JSON.stringify(d));
+    assert.notEqual(d.global, d.local);
+  }
+  assert.notEqual(x64.global, arm64.global);
+  assert.notEqual(x64.local, arm64.local);
+});
+
 test("sparse checkouts include local actions and the modules their jobs run", () => {
   const root = join(import.meta.dirname, "..");
   const missing = new Set<string>();

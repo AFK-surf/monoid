@@ -171,7 +171,7 @@ fn fdl_check_focus(other_on : Bool) -> Unit {
   // (the frame said once for all the stations dialed, each read once, never once a station: 6 x 6)
   let reads = fdl_ran(f, from, "SELECT readable FROM station_fit")
   fdl_must(reads <= 3 * f.ws2.length(), what + ": each station's fit read once a page in the message, " + reads.to_string())
-  fdl_must(fdl_ran(f, from, "INSERT OR REPLACE INTO meta") <= f.ws2.length() + 2, what + ": the bindings kept once")
+  fdl_must(fdl_ran(f, from, "INSERT OR REPLACE INTO meta") + fdl_ran(f, from, "INSERT INTO meta (") <= f.ws2.length() + 2, what + ": the bindings kept once")
   // (the wakes after it run what the message left and end as it used to)
   let ran : Array[String] = []
   let _ = f.h.rt.run_ready_while(fn() {

@@ -102,7 +102,9 @@ pub const STREAMS: u64 = 8;
 /// leaves a slow live current path after two unanswered probes prove it loses.
 /// 25: QUIC primary path keep-alive relaxed from 1s/6s to 2s/6s (preserving ~6s blackhole failover) paired with
 /// 15s/45s slow Backup path timing to cut idle PING+ACK packet and byte overhead.
-pub const GENERATION: u64 = 25;
+/// 26: mesh scope and bootstrap endpoints home on every relay with a minimal net report and no portmapper, so they no
+/// longer dial every relay three times (HTTPS `/ping`) and ask the gateway over UPnP on each bind and network change.
+pub const GENERATION: u64 = 26;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

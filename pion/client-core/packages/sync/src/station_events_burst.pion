@@ -16,7 +16,7 @@ fn upsert_shared_mark_in_burst(
   match v {
     Some(val_s) =>
     match b.run_typed(
-      "INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)",
+      store::sql_shared_mark_put(),
       params=[
         sql::SqlParam::Text(station),
         sql::SqlParam::Text(kind),

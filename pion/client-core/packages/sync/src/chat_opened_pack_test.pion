@@ -265,7 +265,7 @@ test "queued opened packs survive reads and unrelated writes but stop at changed
   s.dispose()
 }
 
-let PACK_INSERT : String = "INSERT OR REPLACE INTO chat_opened_pack"
+let PACK_INSERT : String = "INSERT INTO chat_opened_pack ("
 
 fn pack_update(c : ClientCore, start : Int, count : Int, round : Int) -> Unit {
   let rows : Array[base_codec::Json] = []

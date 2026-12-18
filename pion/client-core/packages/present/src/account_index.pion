@@ -83,25 +83,6 @@ pub fn account_key(p : base_codec::Json, address : String, share : Option[Accoun
   }
 }
 
-/// A member's rank as an account's row picks the copy that stands for it (`items.push`' `rank`): an owning copy usable
-/// without trouble, else usable, else on a station up, else any; a borrowed one last. `stations` holds `s` and the
-/// host its copy borrows from (where it borrows).
-pub fn account_member_rank(stations : Array[ProfilesStation], s : ProfilesStation, p : base_codec::Json, lang : String, origin : String) -> Int {
-  let cx = WpCtx::new(stations, lang, origin, overview_only=true)
-  let m = cx.member(s, p)
-  if cj_string(m, "role") == Some("user") {
-    0
-  } else if cj_true(m, "usable") && !cj_is_obj(cj_at(p, "trouble")) {
-    4
-  } else if cj_true(m, "usable") {
-    3
-  } else if cj_true(m, "online") {
-    2
-  } else {
-    1
-  }
-}
-
 /// Whether a member owns its account (it is no copy borrowed).
 pub fn account_owns(p : base_codec::Json) -> Bool {
   let share = cj_at(p, "share")

@@ -17,11 +17,6 @@ fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
   }
 }
 
-/// Refresh an active subscription and emit incremental keyed `CoreEvent::Delta` if changed.
-pub fn ClientCore::refresh_subscription(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
-  self.router.refresh_sub(id)
-}
-
 /// Refresh all active subscriptions matching `topic_name` (`"chats"`, `"chat"`, etc.).
 pub fn ClientCore::refresh_topic(self : ClientCore, topic_name : String) -> Array[protocol::CoreEvent] {
   self.router.refresh_topic_name(topic_name)

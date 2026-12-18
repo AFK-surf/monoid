@@ -131,7 +131,13 @@ fn w7u_run_handover(
   r
 }
 
+// The two halves share no station directory, so the suite runs each as its own process, side by side.
 fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
+  w7_handover_usage_sync_case(w, root)?
+  w7_handover_usage_regressions_case(w, root)
+}
+
+fn w7_handover_usage_sync_case(w : World, root : String) -> Result[Unit, String] {
   let a = root + "/usage-a"
   let b = root + "/usage-b"
   let c = root + "/usage-c"
@@ -255,6 +261,10 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(c_f1_c == 2 && c_f1_inp == 20, "C received forwarded chat:f1 calls")
   debug_assert(b_f1_c == 0, "B did not store calls for chat already moved to C")
 
+  Ok(())
+}
+
+fn w7_handover_usage_regressions_case(w : World, root : String) -> Result[Unit, String] {
   // 5) P1-1 regression: chat with ONLY session_usage and zero usage rows is still synced.
   let a3 = root + "/usage-a3"
   let b3 = root + "/usage-b3"

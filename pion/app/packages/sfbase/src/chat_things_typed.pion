@@ -1,0 +1,169 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+#derive(Eq)
+pub struct ChatThing {
+  pub key : String
+  pub seq : Double
+  pub by : String
+  pub url : String
+  pub site : String
+  pub title : String
+  pub peek : String
+  pub repository : String
+  pub number : Int
+  pub count : Int
+  pub state : String
+  pub checks_failed : Int
+  pub created_ago : String
+  pub updated_ago : String
+  pub file : Attachment
+}
+
+#derive(Eq)
+pub struct ThingGroup {
+  pub clock : String
+  pub by : String
+  pub words : String
+  pub items : Array[ChatThing]
+}
+
+#derive(Eq)
+pub struct ThingDay {
+  pub day : String
+  pub groups : Array[ThingGroup]
+}
+
+#derive(Eq)
+pub struct ChatThingsRows {
+  pub media : Array[ChatThing]
+  pub files : Array[ChatThing]
+  pub links : Array[ChatThing]
+  pub pulls : Array[ChatThing]
+  pub media_days : Array[ThingDay]
+}
+
+pub fn chat_things_empty() -> ChatThingsRows {
+  ChatThingsRows::{ media: [], files: [], links: [], pulls: [], media_days: [] }
+}
+
+pub fn chat_thing_empty() -> ChatThing {
+  ChatThing::{
+    key: "", seq: 0.0, by: "", url: "", site: "", title: "", peek: "", repository: "", number: 0, count: 0,
+    state: "", checks_failed: 0, created_ago: "", updated_ago: "", file: attachment_of(codec::Json::Null),
+  }
+}
+
+fn things_typed(rows : ImmArray[core_bus::TypedChatThing]) -> Array[ChatThing] {
+  let out : Array[ChatThing] = Array::with_capacity(rows.length())
+  for x in rows {
+    let file = match x.file {
+      Some(f) => Attachment::{
+        name: f.name, path: f.path, size: f.size, width: f.width, height: f.height,
+        thumbhash: f.thumbhash, owner: f.owner, upload: f.upload, duration: f.duration, frames: f.frames,
+        held: f.held,
+      }
+      Option::None => attachment_of(codec::Json::Null)
+    }
+    out.push(ChatThing::{
+      key: x.key, seq: x.seq, by: x.by, url: x.url, site: x.site,
+      title: x.title, peek: x.peek, repository: x.repository, number: x.number, count: x.count,
+      state: x.state, checks_failed: x.checks_failed, created_ago: x.created_ago, updated_ago: x.updated_ago, file,
+    })
+  }
+  out
+}
+
+fn things_json(root : Option[codec::Json], key : String) -> Array[ChatThing] {
+  let rows = settings::items(root, key)
+  let out : Array[ChatThing] = Array::with_capacity(rows.length())
+  for row in rows {
+    let v = Some(row)
+    let time = settings::field(v, "time")
+    let file = attachment_of(settings::field(v, "file").unwrap_or(codec::Json::Null))
+    out.push(ChatThing::{
+      key: settings::text(v, "key"), seq: settings::number(v, "seq"), by: settings::text(v, "by"),
+      url: settings::text(v, "url"), site: settings::text(v, "site"), title: settings::text(v, "title"),
+      peek: settings::text(v, "peek"), repository: settings::text(v, "repository"), number: settings::number(v, "number").to_int(),
+      count: settings::number(v, "count").to_int(), state: settings::text(v, "state"), checks_failed: settings::number(settings::field(v, "checks"), "failed").to_int(),
+      created_ago: settings::text(settings::field(time, "createdAt"), "ago"), updated_ago: settings::text(settings::field(time, "updatedAt"), "ago"), file,
+    })
+  }
+  out
+}
+
+fn things_view(v : Option[codec::Json]) -> Option[core_bus::TypedChatThingsView] {
+  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ChatThings(x)) {
+    return Some(x)
+  }
+  Option::None
+}
+
+fn things_kind(x : Option[core_bus::TypedChatThingsView], v : Option[codec::Json], kind : String) -> Array[ChatThing] {
+  match x {
+    Some(t) => match kind {
+      "media" => things_typed(t.media)
+      "files" => things_typed(t.files)
+      "links" => things_typed(t.links)
+      "pulls" => things_typed(t.pulls)
+      _ => []
+    }
+    Option::None => if kind == "media" || kind == "files" || kind == "links" || kind == "pulls" { things_json(v, kind) } else { [] }
+  }
+}
+
+fn things_days(x : Option[core_bus::TypedChatThingsView], v : Option[codec::Json]) -> Array[ThingDay] {
+  let days : Array[ThingDay] = []
+  match x {
+    Some(t) => {
+      for d in t.media_days {
+        let groups : Array[ThingGroup] = []
+        for g in d.groups {
+          groups.push(ThingGroup::{ clock: g.clock, by: g.by, words: g.words, items: things_typed(g.items) })
+        }
+        days.push(ThingDay::{ day: d.day, groups })
+      }
+    }
+    Option::None => {
+      for d in settings::items(v, "mediaDays") {
+        let groups : Array[ThingGroup] = []
+        for row in settings::items(Some(d), "groups") {
+          let g = Some(row)
+          groups.push(ThingGroup::{ clock: settings::text(g, "clock"), by: settings::text(g, "by"), words: settings::text(g, "words"), items: things_json(g, "items") })
+        }
+        days.push(ThingDay::{ day: settings::text(Some(d), "day"), groups })
+      }
+    }
+  }
+  days
+}
+
+/// Chat info needs the pull requests alone.
+pub fn chat_things_pulls_of(v : Option[codec::Json]) -> Array[ChatThing] {
+  things_kind(things_view(v), v, "pulls")
+}
+
+/// One kind's things alone (`media`, `files`, `links` or `pulls`; none for another), the other kinds never read.
+pub fn chat_things_list_of(v : Option[codec::Json], kind : String) -> Array[ChatThing] {
+  things_kind(things_view(v), v, kind)
+}
+
+/// The grid reads only the days. The flat list tells it when to show the empty state.
+pub fn chat_things_media_of(v : Option[codec::Json]) -> (Bool, Array[ThingDay]) {
+  let x = things_view(v)
+  let has_media = match x {
+    Some(t) => t.media.length() > 0
+    Option::None => settings::items(v, "media").length() > 0
+  }
+  if !has_media { return (false, []) }
+  (true, things_days(x, v))
+}
+
+pub fn chat_things_of(v : Option[codec::Json]) -> ChatThingsRows {
+  let x = things_view(v)
+  ChatThingsRows::{
+    media: things_kind(x, v, "media"), files: things_kind(x, v, "files"), links: things_kind(x, v, "links"),
+    pulls: things_kind(x, v, "pulls"), media_days: things_days(x, v),
+  }
+}

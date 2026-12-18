@@ -1,6 +1,7 @@
 // Replace the viewer's marks by key, using the old marks to find which rows need to be made again.
 import "base_codec"
 import "sql"
+import "store"
 
 struct MarkTargets {
   sessions : Array[String]
@@ -137,7 +138,6 @@ struct ReadPositions {
 }
 
 let whole_read_positions : String = "SELECT id, read, last FROM thread WHERE station = ? AND id IN (SELECT value FROM json_each(?))"
-let whole_insert : String = "INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES "
 let whole_delete : String = "DELETE FROM shared_mark WHERE station = ? AND kind = ? AND k IN ("
 
 // Each key occurs once. Group deletes by the first two primary key columns so
@@ -145,13 +145,13 @@ let whole_delete : String = "DELETE FROM shared_mark WHERE station = ? AND kind 
 fn write_whole_changes(b : sql::Burst, station : String, changes : Array[SharedMarkChange]) -> sql::SqlResult[Option[ReadPositions]] {
   let removed : Map[String, Array[String]] = Map::new()
   let reads : Array[base_codec::Json] = []
-  let inserts : Array[String] = []
+  let mut inserts = 0
   let params : Array[sql::SqlParam] = []
   for i in 0..<changes.length() {
     let change = changes[i]
     match change.value {
       Some(value) => {
-        inserts.push("(?, ?, ?, ?)")
+        inserts += 1
         for v in [station, change.kind, change.key, value] { params.push(sql::SqlParam::Text(v)) }
         if change.kind == "read" && base_codec::parse_int64_str(change.key) is Some(th) {
           reads.push(base_codec::json_int(th.to_int()))
@@ -163,30 +163,31 @@ fn write_whole_changes(b : sql::Burst, station : String, changes : Array[SharedM
         removed.set(change.kind, keys)
       }
     }
-    if inserts.length() == 64 || (i + 1 == changes.length() && inserts.length() > 0) {
-      match b.run_typed(whole_insert + inserts.join(", "), params~) {
+    if inserts == 64 || (i + 1 == changes.length() && inserts > 0) {
+      match b.run_typed(store::sql_shared_mark_put_many(inserts), params~) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      inserts.clear()
+      inserts = 0
       params.clear()
     }
   }
+  let gone : Array[String] = []
   for kind in removed.keys() {
     let keys = removed.get(kind).unwrap_or([])
     for i in 0..<keys.length() {
-      if inserts.length() == 0 {
+      if gone.length() == 0 {
         params.push(sql::SqlParam::Text(station))
         params.push(sql::SqlParam::Text(kind))
       }
       params.push(sql::SqlParam::Text(keys[i]))
-      inserts.push("?")
-      if inserts.length() == 64 || i + 1 == keys.length() {
-        match b.run_typed(whole_delete + inserts.join(", ") + ")", params~) {
+      gone.push("?")
+      if gone.length() == 64 || i + 1 == keys.length() {
+        match b.run_typed(whole_delete + gone.join(", ") + ")", params~) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
-        inserts.clear()
+        gone.clear()
         params.clear()
       }
     }

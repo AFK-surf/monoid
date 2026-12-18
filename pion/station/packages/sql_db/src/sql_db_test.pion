@@ -776,3 +776,142 @@ test "a commit held as committing moves usage_15m_hist_gen before and after it, 
   expect(usage_15m_hist_gen() == gen + 2 && !usage_15m_committing(), "let go once")
   expect(capture_usage_15m_gen() == Some(gen + 2), "captured again")
 }
+
+test "usage_range tells what a write may change of usage's quarters once it is published: its kinds, and all quarters where its writer named none" {
+  let writer = Db::mock_for_test(11L)
+  let cases : Array[(String, Option[(Int64, Int64)], Int)] = [
+    ("INSERT INTO usage (id, at) VALUES (?1, ?2)", Some((40L, 40L)), USAGE_RANGE_VALUES),
+    ("UPDATE usage SET gen_ms = ?2 WHERE id = ?1", Some((41L, 41L)), USAGE_RANGE_VALUES),
+    ("DELETE FROM usage_cache_15m INDEXED BY usage_cache_15m_quarter WHERE quarter <= ?1", Some((USAGE_RANGE_LOWEST, 20L)), USAGE_RANGE_CACHE),
+    ("DELETE FROM usage_cache_dirty WHERE session = ?1", Some((44L, USAGE_RANGE_HIGHEST)), USAGE_RANGE_CACHE),
+    ("UPDATE sessions SET ws = ?1 WHERE key = ?2", None, USAGE_RANGE_SESSIONS),
+    ("INSERT INTO sessions (key) VALUES (?1)", None, USAGE_RANGE_SESSIONS),
+    ("UPDATE usage_15m_meta SET since = 1", None, USAGE_RANGE_VALUES),
+    ("INSERT INTO usage_cache_fill (id) VALUES (1)", None, USAGE_RANGE_CACHE),
+  ]
+  for c in cases {
+    let (sql, at, kind) = c
+    let g = usage_range_gen()
+    writer.usage_range_at = at
+    writer.note_table_write(sql, false)
+    writer.usage_range_at = None
+    expect(usage_range_gen() == g && !usage_range_touched(g, USAGE_RANGE_ALL, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST), "told only once it lands: " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(usage_range_gen() == g + 1, "one generation: " + sql)
+    let (lo, hi) = at.unwrap_or((USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST))
+    expect(usage_range_touched(g, kind, lo, lo) && usage_range_touched(g, kind, hi, hi), "its quarters: " + sql)
+    expect(!usage_range_touched(g, USAGE_RANGE_ALL ^ kind, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST), "no other kind: " + sql)
+    if lo > USAGE_RANGE_LOWEST { expect(!usage_range_touched(g, kind, USAGE_RANGE_LOWEST, lo - 1L), "none before: " + sql) }
+    if hi < USAGE_RANGE_HIGHEST { expect(!usage_range_touched(g, kind, hi + 1L, USAGE_RANGE_HIGHEST), "none after: " + sql) }
+    expect(!usage_range_touched(g + 1, USAGE_RANGE_ALL, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST), "nothing after it: " + sql)
+  }
+  for sql in ["UPDATE sessions SET title = ?1 WHERE key = ?2", "INSERT INTO entries (thread) VALUES (1)", "UPDATE usage_files SET speed = 1", "DELETE FROM usage_detail", "SELECT * FROM usage"] {
+    let g = usage_range_gen()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(usage_range_gen() == g, "none: " + sql)
+  }
+  // (a statement whose table is not known, and a rollback: every kind, every quarter, whatever its writer named)
+  for sql in ["ROLLBACK", "WITH x AS (SELECT 1) UPDATE usage SET calls = 1", "INSERT INTO usage (id) VALUES (1); DELETE FROM usage_15m", "CREATE TABLE x (y)"] {
+    let g = usage_range_gen()
+    writer.usage_range_at = Some((7L, 7L))
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    writer.usage_range_at = None
+    writer.publish_shared_writes()
+    expect(usage_range_gen() == g + 1, "told: " + sql)
+    for k in [USAGE_RANGE_VALUES, USAGE_RANGE_CACHE, USAGE_RANGE_SESSIONS] {
+      expect(usage_range_touched(g, k, USAGE_RANGE_LOWEST, 0L) && usage_range_touched(g, k, 100L, USAGE_RANGE_HIGHEST), "every quarter: " + sql)
+    }
+  }
+}
+
+test "usage_range: a transaction's writes told as one, after it lands, held as committing between" {
+  let writer = Db::mock_for_test(12L)
+  let g = usage_range_gen()
+  writer.usage_range_at = Some((100L, 100L))
+  writer.note_table_write("INSERT INTO usage (id, at) VALUES (?1, ?2)", false)
+  writer.usage_range_at = Some((90L, 95L))
+  writer.note_table_write("DELETE FROM usage_cache_dirty WHERE session = ?1", false)
+  writer.usage_range_at = None
+  writer.begin_usage_range_commit()
+  writer.begin_usage_range_commit()
+  expect(usage_range_committing() && usage_range_gen() == g, "held while it commits, not told yet")
+  writer.publish_shared_writes()
+  expect(usage_range_gen() == g + 1 && usage_range_committing(), "told before it is let go")
+  writer.end_usage_range_commit()
+  writer.end_usage_range_commit()
+  expect(!usage_range_committing(), "let go once")
+  expect(usage_range_touched(g, USAGE_RANGE_VALUES | USAGE_RANGE_CACHE, 90L, 90L) && usage_range_touched(g, USAGE_RANGE_VALUES, 100L, 100L), "both")
+  expect(!usage_range_touched(g, USAGE_RANGE_ALL, 0L, 89L) && !usage_range_touched(g, USAGE_RANGE_ALL, 101L, 200L), "only theirs")
+}
+
+test "usage_range: what is asked of since before the kept generations is touched" {
+  let writer = Db::mock_for_test(13L)
+  let g = usage_range_gen()
+  writer.usage_range_at = Some((5L, 5L))
+  writer.note_table_write("INSERT INTO usage (id, at) VALUES (?1, ?2)", false)
+  writer.usage_range_at = None
+  writer.publish_shared_writes()
+  for i in 0..<USAGE_RANGE_MOST {
+    writer.usage_range_at = Some((1000L + i.to_int64(), 1000L + i.to_int64()))
+    writer.note_table_write("INSERT INTO usage (id, at) VALUES (?1, ?2)", false)
+    writer.usage_range_at = None
+    writer.publish_shared_writes()
+  }
+  expect(usage_range_touched(g, USAGE_RANGE_VALUES, 0L, 1L), "let go of: touched, whatever its quarters")
+  let recent = usage_range_gen() - 10
+  expect(!usage_range_touched(recent, USAGE_RANGE_VALUES, 0L, 999L), "the newest still told by their quarters")
+  expect(usage_range_touched(recent, USAGE_RANGE_VALUES, 1250L, 1250L), "and by them")
+}
+
+test "usage_range: a session made by its key names it alone, any other write to sessions every one" {
+  let writer = Db::mock_for_test(14L)
+  let made = fn(keys : Array[String]) -> Unit {
+    for k in keys {
+      writer.usage_range_session = Some(k)
+      writer.note_table_write("INSERT INTO sessions (key, ws) VALUES (?1, ?2)", false)
+      writer.usage_range_session = None
+    }
+  }
+  let g = usage_range_gen()
+  made(["chat:a", "chat:b", "chat:a"])
+  expect(writer.has_pending_usage_range() && usage_range_gen() == g, "pending until it lands")
+  writer.publish_shared_writes()
+  expect(usage_range_gen() == g + 1, "told once")
+  expect(!usage_range_touched(g, USAGE_RANGE_ALL, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST), "no quarter of any kind")
+  match usage_range_sessions(g) {
+    Some(keys) => expect(keys.length() == 2 && keys[0] == "chat:a" && keys[1] == "chat:b", "the two made")
+    None => panic("named")
+  }
+  expect(usage_range_sessions(g + 1) == Some([]), "none after")
+  // (one other write to sessions in the same commit: every session)
+  for sql in ["UPDATE sessions SET ws = ?1 WHERE key = ?2", "INSERT OR REPLACE INTO sessions (key) VALUES (?1)", "DELETE FROM sessions WHERE key = ?1", "ROLLBACK"] {
+    let g1 = usage_range_gen()
+    made(["chat:c"])
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    made(["chat:d"])
+    writer.publish_shared_writes()
+    expect(usage_range_sessions(g1) == None && usage_range_touched(g1, USAGE_RANGE_SESSIONS, 0L, 0L), "every session: " + sql)
+  }
+  // (more than USAGE_RANGE_SESSIONS_MOST in one commit, or across commits)
+  let g2 = usage_range_gen()
+  let many : Array[String] = []
+  for i in 0..<(USAGE_RANGE_SESSIONS_MOST + 1) { many.push("chat:m" + i.to_string()) }
+  made(many)
+  writer.publish_shared_writes()
+  expect(usage_range_sessions(g2) == None && usage_range_touched(g2, USAGE_RANGE_SESSIONS, 0L, 0L), "past the most in one commit")
+  let g3 = usage_range_gen()
+  for i in 0..<(USAGE_RANGE_SESSIONS_MOST + 1) {
+    made(["chat:n" + i.to_string()])
+    writer.publish_shared_writes()
+  }
+  expect(usage_range_sessions(g3) == None && !usage_range_touched(g3, USAGE_RANGE_ALL, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST), "past the most asked of since")
+  // (a key made held as committing like any other write)
+  made(["chat:z"])
+  writer.begin_usage_range_commit()
+  expect(usage_range_committing(), "held")
+  writer.publish_shared_writes()
+  writer.end_usage_range_commit()
+  expect(!usage_range_committing(), "let go")
+}

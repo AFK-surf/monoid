@@ -173,7 +173,10 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
       }
       // (round in Comma's look, but where Comma draws it so)
       let named_ok = file == "" && part == "" && collections::arr_iter(comma_round_kept_named).any(fn(k) { k.0 == s.label })
-      if c >= dmath_min(d.w, d.h) / 2.0 - 0.5 && !named_ok && !comma_round_ok(file, part, (d.w - d.h).abs() < 0.5) {
+      // The desktop composer's 30pt floating capsules match the mobile and new-chat pills in Comma's look.
+      let wide_composer_capsule = (file == "stillfail/src/sfdesk/chat_bar_wide_node.pion" || part == "stillfail/src/sfdesk/chat_bar_wide_node.pion") &&
+      (d.h - 30.0).abs() <= 0.5 && d.y > wh / 2.0
+      if c >= dmath_min(d.w, d.h) / 2.0 - 0.5 && !named_ok && !wide_composer_capsule && !comma_round_ok(file, part, (d.w - d.h).abs() < 0.5) {
         let f = "\{at}: round: \{s.label} \{d.w}x\{d.h} by \{file} for \{part}"
         if seen.get(f) is Option::None { seen.set(f, true); out.push(f) }
       }

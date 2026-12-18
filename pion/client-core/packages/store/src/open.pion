@@ -5,10 +5,6 @@
 import "base_codec"
 import "sql"
 
-pub fn window_read_most(rows : Int) -> Int {
-  rows * 3
-}
-
 pub fn sql_window_end() -> String {
   "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?"
 }

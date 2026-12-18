@@ -15,16 +15,20 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, usage workload buckets,
-/// 远程's folders and bookmarks (`typed_ws_records.pion`), a chat's letters, or the archive by day.
+/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
+/// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a chat's letters or things, or
+/// the archive by day.
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
+  VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
   WsRecords(TypedWsRecordsView)
+  Notices(TypedNoticesView)
+  ChatThings(TypedChatThingsView)
   ChatLetters(TypedChatLettersView)
   Archive(TypedArchiveView)
 }
