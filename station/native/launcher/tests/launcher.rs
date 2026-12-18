@@ -105,6 +105,10 @@ impl Station {
             .env_remove("STILLFAIL_DATA")
             .env_remove("STILLFAIL_PION_READER")
             .env_remove("STILLFAIL_CONFIG")
+            // The engine is the test's to choose (config.json, or `.env` on the command): never the shell's.
+            .env_remove("STILLFAIL_STATION_ENGINE")
+            .env_remove("STILLFAIL_STATION_ENGINE_STRICT")
+            .env_remove("STILLFAIL_STATION_PION")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("launcher.log")).unwrap());
@@ -1517,6 +1521,11 @@ fn serverless_sleep_stops_the_child_and_exits_42() {
 /// "<version> <pid>" to `<data>/pion-engines` and either becomes the Node stand-in (the same pid: fixtures/main.js,
 /// speaking the control socket) or, `crashes`, exits 1 at once.
 fn install_pion_station(station: &Station, version: &str, crashes: bool) {
+    install_pion_station_of(station, version, "whole", crashes);
+}
+
+/// `install_pion_station` advertising `roles` (comma-separated).
+fn install_pion_station_of(station: &Station, version: &str, roles: &str, crashes: bool) {
     let engines = station.data.join("pion-engines");
     let run = if crashes {
         "exit 1\n".to_string()
@@ -1526,7 +1535,7 @@ fn install_pion_station(station: &Station, version: &str, crashes: bool) {
     write_exec_script(
         &station.app.join("station/stillfail-station-pion"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\necho \"{version} $$\" >> '{}'\n{run}",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:{roles} commands:'\n  exit 0\nfi\necho \"{version} $$\" >> '{}'\n{run}",
             engines.display()
         ),
     );
@@ -1597,4 +1606,156 @@ fn a_release_whose_pion_crash_loops_falls_back_to_the_last_known_good_pion_witho
     assert!(probe(station.data.join("run/pion-last-good/stillfail-station-pion")).contains(" 0.1.0 "));
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
+}
+
+/// Stops the launcher and clears what the next start must not take for a running one.
+fn stop_and_forget(station: &mut Station) {
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+    let _ = std::fs::remove_file(station.data.join("run/station.json"));
+}
+
+// On Unix a config.json without "engine" runs the release's Pion station; a named "node", in config.json or in
+// STILLFAIL_STATION_ENGINE, runs Node beside the same Pion binary.
+#[test]
+fn unix_defaults_to_pion_when_config_omits_engine_and_respects_node_override() {
+    let mut station = Station::new("default-pion");
+    install_pion_station(&station, "0.1.0", false);
+    station.start("");
+    station.up();
+    let engines = pion_engines(&station);
+    assert_eq!(engines.len(), 1, "{engines:?}\n{}", station.launcher_log());
+    assert_eq!(station.started(), vec![engines[0].1], "the default station is the Pion stand-in, not Node");
+    stop_and_forget(&mut station);
+
+    write_config(&station, r#"{"http":{"port":0},"engine":"node"}"#);
+    station.start("");
+    station.up();
+    assert_eq!(pion_engines(&station).len(), 1, "a named node starts no Pion");
+    let node = *station.started().last().unwrap();
+    assert_ne!(node, engines[0].1);
+    stop_and_forget(&mut station);
+
+    write_config(&station, r#"{"http":{"port":0}}"#);
+    let child = spawn(station.command("").env("STILLFAIL_STATION_ENGINE", "node").args(station.run_args()));
+    station.launcher = Some(child);
+    station.up();
+    assert_eq!(pion_engines(&station).len(), 1, "STILLFAIL_STATION_ENGINE=node starts no Pion");
+    assert_eq!(station.started().len(), 3);
+    stop_and_forget(&mut station);
+
+    // No config.json at all: the default too.
+    std::fs::remove_file(station.data.join("config.json")).unwrap();
+    station.start("");
+    station.up();
+    let engines = pion_engines(&station);
+    assert_eq!(engines.len(), 2, "{engines:?}\n{}", station.launcher_log());
+    assert_eq!(station.started().last(), Some(&engines[1].1), "without config.json the station is the Pion stand-in");
+    stop_and_forget(&mut station);
+}
+
+// A release whose Pion does not advertise this station's role runs the last known good Pion in its stead, and that
+// one, serving past `stable`, is never kept as the release's: pion-last-good stays v1, and runs again next start.
+#[test]
+fn a_release_pion_without_the_stations_role_never_replaces_the_last_known_good() {
+    let mut station = Station::new("g6-role-keep");
+    install_pion_station(&station, "0.1.0", false);
+    let times = "stable=1";
+    station.start(times);
+    station.up();
+    let meta = station.data.join("run/pion-last-good/meta.json");
+    let kept = until("v1 kept as the last known good", || std::fs::read_to_string(&meta).ok());
+    assert!(kept.contains("\"version\":\"0.1.0\""), "{kept}");
+    stop_and_forget(&mut station);
+
+    // The update: a v2 of the rig role only, on a whole station (no config.json engine: the Unix default).
+    install_pion_station_of(&station, "0.2.0", "rig", false);
+    let probe = |path: PathBuf| String::from_utf8(output(Command::new(path).arg("--version")).stdout).unwrap();
+    for round in 0..2 {
+        station.start(times);
+        station.up();
+        let engines = pion_engines(&station);
+        let (version, prev) = engines.last().cloned().unwrap();
+        assert_eq!(version, "0.1.0", "round {round}: the kept v1 serves: {engines:?}\n{}", station.launcher_log());
+        assert_eq!(station.started().last(), Some(&prev), "round {round}: no Node: {}", station.launcher_log());
+        let mcp: u16 = until("the kept v1 serving", || {
+            station.log().into_iter().find(|(_, p, w)| *p == prev && w.starts_with("ports ")).and_then(|(_, _, w)| w.split(' ').nth(1)?.parse().ok())
+        });
+        assert_eq!(answered_by(mcp), prev);
+        stop_and_forget(&mut station);
+        assert_eq!(std::fs::read_to_string(&meta).unwrap(), kept, "round {round}: pion-last-good is v1 still");
+        assert!(probe(station.data.join("run/pion-last-good/stillfail-station-pion")).contains(" 0.1.0 "));
+    }
+    assert!(!station.launcher_log().contains("stillfail-station-pion 0.2.0 kept as the last known good"), "{}", station.launcher_log());
+}
+
+// A breaker latched at Node does not let a handover past STILLFAIL_STATION_ENGINE_STRICT: a renewed launcher that is
+// strict, with no Pion that runs, fails the handover and keeps the old Node serving rather than start another.
+#[test]
+fn renew_with_strict_unusable_pion_and_a_latched_breaker_keeps_old_node_serving() {
+    let mut station = Station::new("renew-strict-latched");
+    std::fs::create_dir_all(station.data.join("run")).unwrap();
+    std::fs::write(
+        station.data.join("run/engine-circuit-breaker.json"),
+        r#"{"trippedAtMs":1,"reason":"three crashes within 300 seconds","crashes":[],"fallbackEngine":"node","pionVersion":"0.2.0"}"#,
+    )
+    .unwrap();
+    station.start("");
+    station.up();
+    let pid = station.pid();
+    let old = answered_by(station.mcp());
+
+    let renewed = station.dir.join("renewed");
+    release_launcher(
+        &station,
+        &format!(
+            "[ \"$1\" = run ] && echo $$ >> '{}'\nexport STILLFAIL_STATION_ENGINE_STRICT=1\nexec \"$BUILT\" \"$@\"\n",
+            renewed.display()
+        ),
+    );
+    station.signal(libc::SIGUSR2);
+
+    let failed = until("handoff-failed written on strict unusable pion during renew", || station.file("handoff-failed"));
+    assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
+    assert!(failed.contains("stillfail-station-pion"), "unexpected handoff-failed: {failed}");
+    assert_eq!(answered_by(station.mcp()), old);
+    assert_eq!(answered_by(station.admin()), old);
+    assert_eq!(station.started(), vec![old], "the latched breaker must not start a Node past strict");
+    assert!(station.file("engine-circuit-breaker.json").is_some());
+
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+// G6 on the default engine: a Pion that crash-loops with no last known good trips the breaker to Node; the breaker
+// stays across launcher starts while config.json names no engine, and goes once it names "node".
+#[test]
+fn a_default_pion_that_crash_loops_keeps_its_breaker_until_node_is_named() {
+    let mut station = Station::new("default-pion-g6");
+    install_pion_station(&station, "0.2.0", true);
+    let times = "backoff=10,backoff_max=20";
+    station.start(times);
+    let record = until("the breaker tripped to node", || {
+        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    });
+    station.up();
+    assert_eq!(record["fallbackEngine"], "node", "{record}");
+    assert_eq!(record["pionVersion"], "0.2.0");
+    assert_eq!(pion_engines(&station).len(), 3, "{}", station.launcher_log());
+    assert_eq!(station.started().len(), 1, "Node alone serves: {}", station.launcher_log());
+    stop_and_forget(&mut station);
+
+    station.start(times);
+    station.up();
+    assert_eq!(pion_engines(&station).len(), 3, "the kept breaker starts no Pion: {}", station.launcher_log());
+    assert_eq!(station.started().len(), 2);
+    assert!(station.file("engine-circuit-breaker.json").is_some(), "the default engine must not clear the breaker");
+    stop_and_forget(&mut station);
+
+    write_config(&station, r#"{"http":{"port":0},"engine":"node"}"#);
+    station.start(times);
+    station.up();
+    assert_eq!(station.file("engine-circuit-breaker.json"), None, "a named node clears the breaker");
+    assert_eq!(pion_engines(&station).len(), 3);
+    stop_and_forget(&mut station);
 }

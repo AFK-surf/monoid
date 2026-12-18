@@ -326,6 +326,11 @@ pub trait Os {
     fn engine_label(&self) -> &'static str {
         "Node"
     }
+    /// Whether the last `spawn` started the last known good Pion (`<run>/pion-last-good/`) rather than the release's:
+    /// such a one is never kept as the last known good for the release's identity.
+    fn last_spawn_was_prev(&self) -> bool {
+        false
+    }
     /// Three-state status of `stillfail-station-pion` (`Pion(id)` / `ConfiguredNonPion` / `Unavailable`).
     fn pion_status(&self) -> data::PionStatus {
         data::PionStatus::ConfiguredNonPion
@@ -727,8 +732,12 @@ impl<O: Os> Lifecycle<O> {
         let is_pion = engine == "Pion";
         // Spawned while the breaker is at `pion-prev`, a Pion is the one kept (Node where it would not run).
         let is_fallback_prev = is_pion && self.pion_breaker.tripped.as_ref().is_some_and(|r| r.falls_back_to_pion_prev());
+        // The last known good Pion started in the release's stead (its probe or role failed, the breaker closed) is not
+        // what `status` names: what it serves is never the release's to keep. Its crashes count as the release's
+        // Pion's do, as `pion/launcher` counts a `pion-prev`'s.
+        let ran_prev = is_pion && self.os.last_spawn_was_prev();
         let pion_id = match status {
-            data::PionStatus::Pion(id) if is_pion && !is_fallback_prev => Some(id.clone()),
+            data::PionStatus::Pion(id) if is_pion && !is_fallback_prev && !ran_prev => Some(id.clone()),
             _ => None,
         };
         let ready_by = (ready_by && is_pion).then(|| self.os.now() + self.times.ready);
@@ -2219,7 +2228,7 @@ mod tests {
         /// Diagnostics returned by `diagnose_hung`, and `(pid, called_before_kill)` calls recorded.
         hung_diag: serde_json::Map<String, Value>,
         diagnosed_before_kill: Vec<(u32, bool)>,
-        /// Configured Pion status when testing `"engine": "pion"` (`ConfiguredNonPion` = default `"node"`).
+        /// Configured Pion status when testing `"engine": "pion"` (`ConfiguredNonPion` = `"node"`).
         pion_status: data::PionStatus,
         /// Latched when the G6 Pion circuit breaker trips; cleared on reset.
         breaker_tripped: bool,
@@ -2234,6 +2243,8 @@ mod tests {
         last_good_usable: bool,
         /// Each `record_pion_known_good`, in turn.
         known_good: Vec<data::PionIdentity>,
+        /// Whether `spawn` starts the last known good Pion in the release's stead (`Os::last_spawn_was_prev`).
+        spawns_prev: bool,
     }
 
     impl Os for Fake {
@@ -2273,6 +2284,9 @@ mod tests {
         }
         fn pion_status(&self) -> data::PionStatus {
             self.pion_status.clone()
+        }
+        fn last_spawn_was_prev(&self) -> bool {
+            self.spawns_prev
         }
         fn on_pion_breaker_tripped(&mut self, record: &data::EngineCircuitBreakerRecord) {
             self.breaker_tripped = true;
@@ -2370,7 +2384,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let run = data.join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![], pion_status: data::PionStatus::ConfiguredNonPion, breaker_tripped: false, spawned_engines: vec![], keep_dir_on_drop: false, fallback_prev: false, last_good: None, last_good_usable: true, known_good: vec![] };
+        let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![], pion_status: data::PionStatus::ConfiguredNonPion, breaker_tripped: false, spawned_engines: vec![], keep_dir_on_drop: false, fallback_prev: false, last_good: None, last_good_usable: true, known_good: vec![], spawns_prev: false };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10), mesh_unready: s(90) };
         let mut station = Lifecycle::new(fake, times, run, with_parent);
         station.start();
@@ -2418,6 +2432,7 @@ mod tests {
             last_good: None,
             last_good_usable: true,
             known_good: vec![],
+            spawns_prev: false,
         };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10), mesh_unready: s(90) };
         let mut station = Lifecycle::new(fake, times, run, false);
@@ -4380,7 +4395,7 @@ mod tests {
                 st.pass(s(4));
             }
         }
-        assert_eq!(st.finished(), Some(1), "default Node engine keeps START_FAILURES=5 behavior");
+        assert_eq!(st.finished(), Some(1), "a Node engine keeps START_FAILURES=5 behavior");
     }
 
     #[test]
@@ -4481,6 +4496,7 @@ mod tests {
             last_good: None,
             last_good_usable: true,
             known_good: vec![],
+            spawns_prev: false,
         };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10), mesh_unready: s(90) };
         let mut st2 = Lifecycle::new(fake, times, run, false);
@@ -4744,6 +4760,17 @@ mod tests {
         swapped.pass(s(60));
         assert_eq!(swapped.os.known_good, [pion_id("0.1.0", "stamp-1")]);
         assert_eq!(swapped.os.last_good, None);
+        // Nor the last known good Pion started in the stead of a release whose Pion does not run this station (its
+        // probe or role failed): what serves is not the release's, whatever its status says.
+        let mut instead = pion_station("g6-keep-instead", "0.2.0", false);
+        instead.os.spawns_prev = true;
+        let first = instead.last();
+        instead.ended(first, EXITED_1);
+        instead.pass(s(1));
+        assert_ne!(instead.last(), first, "started again");
+        instead.up(Slot::Current, "0.1.0", 5000);
+        instead.pass(s(120));
+        assert!(instead.os.known_good.is_empty(), "{:?}", instead.os.known_good);
     }
 
     #[test]
