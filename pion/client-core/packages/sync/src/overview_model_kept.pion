@@ -7,10 +7,18 @@ import "sql"
 import "store"
 
 /// `station`'s model overview read of the database, and the text it was read of that holding it keeps alive (none
-/// where the whole overview it is made of is held anyway): the overview parsed whole where this evaluation or `kept`
-/// has it, else, on real SQLite, its row cut to `MODEL_OVERVIEW_FIELDS` by SQLite (`store::get_station_model_overview`:
-/// a row that is not an object none, as when parsed whole). None where the read failed: nothing is kept of it.
+/// where the whole overview it is made of is held anyway): made of what the station's stream holds of its row while
+/// that is provably the row (`warm_overview_fields`: no statement, nothing parsed), else of the overview parsed whole
+/// where this evaluation or `kept` has it, else, on real SQLite, its row cut to `MODEL_OVERVIEW_FIELDS` by SQLite
+/// (`store::get_station_model_overview`: a row that is not an object none, as when parsed whole). A row `kept` of an
+/// older generation is read whole again too: that read binds it anew for the readers after, and the cut, walking every
+/// profile's text, costs more than the whole row read and parsed. None where the read failed: nothing is kept of it.
 fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Option[(Option[base_codec::Json], Int)] {
+  match self.warm_overview_fields(station) {
+    // (what the stream holds is the row: its fields shared, nothing more held)
+    Some((_, fs)) => return Some((Some(project_model_overview(base_codec::json_obj(fs))), 0))
+    None => ()
+  }
   let held_whole = (self.overview_cache.scope_depth > 0 && self.overview_cache.full.contains(station)) || self.overview_cache.kept.contains(station)
   if held_whole || !self.db.verified_tables.contains("station_part") {
     return self.model_overview_read_whole(station)
