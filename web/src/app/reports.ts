@@ -29,14 +29,15 @@ export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "remov
           return 0;
         case "comma_look":
           try {
-            return storage?.getItem(commaLookKey) === "1" ? 1 : 0;
+            // (on by default: only a kept "0" says off)
+            return storage?.getItem(commaLookKey) === "0" ? 0 : 1;
           } catch {
-            return 0;
+            return 1;
           }
         case "set_comma_look":
           try {
-            if (n === 0) storage?.removeItem(commaLookKey);
-            else storage?.setItem(commaLookKey, "1");
+            if (n === 0) storage?.setItem(commaLookKey, "0");
+            else storage?.removeItem(commaLookKey);
           } catch { /* The prefs still say it once the core answers. */ }
           return 1;
         default:

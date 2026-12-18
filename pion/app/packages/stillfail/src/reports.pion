@@ -989,11 +989,11 @@ fn reports_start() -> Unit {
   }) }
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
   // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
-  // window's own keys are made in it, not made again as the prefs come (1 kept on, 0 off or none kept))
-  if host_tell("comma_look", "", "", 0, 0) == 1 {
-    sfbase::cached_comma_look.v = true
-    sf::set_comma_look(true)
-  }
+  // window's own keys are made in it, not made again as the prefs come. On by default (commaLook's `defaultOn`): 1
+  // kept on or none kept, 0 kept off; no host keeping it (a Linux desktop), on)
+  let comma_on = !has_host || host_tell("comma_look", "", "", 0, 0) != 0
+  sfbase::cached_comma_look.v = comma_on
+  sf::set_comma_look(comma_on)
   sfbase::on_comma_look_pref.v = Some(fn(on) { host_tell("set_comma_look", "", "", if on { 1 } else { 0 }, 0) |> ignore })
   let last_ws = ui::env("STILLFAIL_LAST_WORKSPACE")
   if last_ws != "" {

@@ -127,7 +127,7 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   // the next run)
   match prefs {
     Some(_) => {
-      let on = settings::feature_from(prefs, "commaLook")
+      let on = comma_look_from(prefs)
       sf::set_comma_look(on)
       cached_comma_look.v = on
       if told_comma_look.v != Some(on) {
@@ -304,10 +304,21 @@ fn glass_material_of(chosen : String) -> ui::GlassMaterial {
 }
 
 ///|
+/// Whether the app is in Comma's look as `prefs` say (their `features`), or before they come (none) as the host kept it
+/// from the last run (cached_comma_look): the frame's glass, theme and dark read it alike from the first frame, never a
+/// frame of liquid glass before the prefs say solid.
+fn comma_look_from(prefs : Option[codec::Json]) -> Bool {
+  match prefs {
+    Some(_) => settings::feature_from(prefs, "commaLook")
+    Option::None => cached_comma_look.v
+  }
+}
+
+///|
 /// The host uses this mode before prefs arrive on the next launch. Keep a
 /// system preference as such and never persist an in-progress Studio preview.
 fn effective_theme_pref(prefs : Option[codec::Json]) -> String {
-  if settings::feature_from(prefs, "commaLook") {
+  if comma_look_from(prefs) {
     match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
       Some(.Dark) | Some(.SignalDark) => return "dark"
       Some(.Custom) => return comma_studio_from(prefs).scheme.pref_id()
@@ -331,9 +342,9 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   })
   // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by Invar
   // (Comma's look has no glass: its surfaces solid whatever is chosen)
-  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"))) })
+  ui::set_glass_material(if comma_look_from(prefs) { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"))) })
   // (but for its scroll edges: the soft blur under a bar's bare title kept, as the system keeps it under a flat bar)
-  ui::set_glass_edge_blurs(settings::feature_from(prefs, "commaLook"))
+  ui::set_glass_edge_blurs(comma_look_from(prefs))
   // haptics as this device is set (the prefs' `haptics`: off), else on
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)
@@ -1001,7 +1012,7 @@ fn comma_studio_shown(prefs : Option[codec::Json]) -> sf::CommaStudio {
 }
 
 pub fn comma_dark_from(prefs : Option[codec::Json], sys : Bool, fallback : Bool) -> Bool {
-  if !settings::feature_from(prefs, "commaLook") { return fallback }
+  if !comma_look_from(prefs) { return fallback }
   match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
     Some(k) => sf::comma_theme_is_dark(k, comma_studio_shown(prefs), sys)
     None => fallback
