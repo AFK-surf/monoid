@@ -524,6 +524,65 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glas
 }
 
 ///|
+// (measured 2026-12-18 at invar 04af5791: the chat's page at rest 899 drawn, 123 left, 36 right, 141 top, 0 below,
+// 19.91 MP other, no glass; dragged 60 frames 929 avg insts/frame, at most 406 off, 50 shifted, 7 whole, diff 4,
+// list 3, rebind 0, capture 0, clip_off and cycle_mark; the side by side at rest 750 drawn, 0 left, 1 right, 114 top,
+// 0 below, 20.20 MP other, no glass; dragged 60 frames 842 avg insts/frame, at most 243 off, 53 shifted, 1 whole,
+// diff 1, list 0, rebind 0, capture 0, clip_off alone)
+test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's look, edge blurs on" {
+  let page = fp_run(true, 692.0, 763.0, "page")
+  let page_over : Array[String] = []
+  if !page.look {
+    page_over.push("not drawn in Comma's look")
+  }
+  fp_at_most(page_over, "Home's titles shown", page.titles_shown, 2)
+  fp_at_most(page_over, "rest drawn", page.rest_tot, 940)
+  fp_at_most(page_over, "rest left of the window", page.off_l, 130)
+  fp_at_most(page_over, "rest right of the window", page.off_r, 45)
+  fp_at_most(page_over, "rest above the window", page.off_t, 155)
+  fp_at_most(page_over, "rest below the window", page.off_b, 5)
+  fp_at_most_d(page_over, "rest MP painted (not glass)", page.mpx_other, 20.5)
+  fp_at_most_d(page_over, "rest MP of glass", page.mpx_glass, 0.05)
+  fp_at_most(page_over, "rest glass blurs (k5)", page.k5, 0)
+  fp_at_most(page_over, "rest glass (k6)", page.k6, 0)
+  fp_at_least(page_over, "columns the scroll's fast path shifted", page.shifts, 46)
+  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 9)
+  fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 980)
+  fp_at_most(page_over, "most off the window dragged or flung", page.max_drag_off, 430)
+  fp_at_most(page_over, "whole for diff", page.dmg_diff, 6)
+  fp_at_most(page_over, "whole for the list", page.dmg_list, 5)
+  fp_at_most(page_over, "whole for rebind", page.dmg_rebind, 0)
+  fp_at_most(page_over, "whole for capture", page.dmg_capture, 0)
+  fp_blocks_known(page_over, page, [fp_clip_off, fp_cycle_mark])
+  fp_held("692×763 Comma chat's page", page, page_over)
+  let side = fp_run(true, 692.0, 763.0, "side")
+  let over : Array[String] = []
+  if !side.look {
+    over.push("not drawn in Comma's look")
+  }
+  fp_at_least(over, "Home's titles shown", side.titles_shown, 5)
+  fp_at_most(over, "rest drawn", side.rest_tot, 790)
+  fp_at_most(over, "rest left of the window", side.off_l, 0)
+  fp_at_most(over, "rest right of the window", side.off_r, 5)
+  fp_at_most(over, "rest above the window", side.off_t, 125)
+  fp_at_most(over, "rest below the window", side.off_b, 5)
+  fp_at_most_d(over, "rest MP painted (not glass)", side.mpx_other, 20.8)
+  fp_at_most_d(over, "rest MP of glass", side.mpx_glass, 0.05)
+  fp_at_most(over, "rest glass blurs (k5)", side.k5, 0)
+  fp_at_most(over, "rest glass (k6)", side.k6, 0)
+  fp_at_least(over, "columns the scroll's fast path shifted", side.shifts, 48)
+  fp_at_most(over, "frames painted whole", side.whole_dirty, 3)
+  fp_at_most(over, "drawn a frame dragged", side.avg_insts, 890)
+  fp_at_most(over, "most off the window dragged or flung", side.max_drag_off, 265)
+  fp_at_most(over, "whole for diff", side.dmg_diff, 3)
+  fp_at_most(over, "whole for the list", side.dmg_list, 0)
+  fp_at_most(over, "whole for rebind", side.dmg_rebind, 0)
+  fp_at_most(over, "whole for capture", side.dmg_capture, 0)
+  fp_blocks_known(over, side, [fp_clip_off])
+  fp_held("692×763 Comma side by side", side, over)
+}
+
+///|
 test "scroll fastpath gate: what the gate counts" {
   // (a gradient over the whole phone's window at 3×: 351 × 805 × 9 px, 2.54 MP; a texture in perspective and a GPU
   // quad as much; a layer's mark nothing; glass its own)

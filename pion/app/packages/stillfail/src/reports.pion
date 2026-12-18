@@ -499,6 +499,18 @@ fn hang_summary_rate_diag_params(attrs : collections::OrderedMap[String, codec::
   if r.peak_rate_setting >= 0.0 {
     attrs.set("peak_rate_setting", codec::Json::Number(bar_round2(r.peak_rate_setting), Option::None))
   }
+  if r.display_mode_hz >= 0.0 {
+    attrs.set("display_mode_hz", codec::Json::Number(bar_round2(r.display_mode_hz), Option::None))
+  }
+  if r.display_mode_changes >= 0 {
+    attrs.set("display_mode_changes", codec::Json::Number(r.display_mode_changes.to_double(), Option::None))
+  }
+  if r.surface_rate_hz >= 0.0 {
+    attrs.set("surface_rate_hz", codec::Json::Number(bar_round2(r.surface_rate_hz), Option::None))
+  }
+  if r.surface_rate_calls >= 0 {
+    attrs.set("surface_rate_calls", codec::Json::Number(r.surface_rate_calls.to_double(), Option::None))
+  }
 }
 
 ///|
