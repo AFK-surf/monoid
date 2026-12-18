@@ -19,7 +19,6 @@
 {"out":{"id":8,"subscribe":{"topic":"notify","workspace":"01MA19FGAZ1N6Q0MN2R1HRAM7H"},"keyed":true,"conn":1797487322210000,"authGen":1},"w":1797487322466.5562}
 {"out":{"id":10,"call":"chats.window","params":{"scope":"01MA19FGAZ1N6Q0MN2R1HRAM7H","mine":false,"rows":30},"auth":{"conn":1797487322210000,"authGen":1,"workspace":"01MA19FGAZ1N6Q0MN2R1HRAM7H"}},"w":1797487322466.6536}
 {"out":{"id":9,"subscribe":{"topic":"chats","scope":"01MA19FGAZ1N6Q0MN2R1HRAM7H","mine":false},"keyed":true,"conn":1797487322210000,"authGen":1},"w":1797487322466.7012}
-{"out":{"id":11,"subscribe":{"topic":"changelog","news":true},"keyed":true,"conn":1797487322210000,"authGen":0},"w":1797487322466.7874}
 {"out":{"id":12,"subscribe":{"topic":"longJobs","scope":"01MA19FGAZ1N6Q0MN2R1HRAM7H"},"keyed":true,"conn":1797487322210000,"authGen":1},"w":1797487322466.8489}
 {"out":{"id":13,"subscribe":{"topic":"lock","workspace":"01MA19FGAZ1N6Q0MN2R1HRAM7H"},"keyed":true,"conn":1797487322210000,"authGen":1},"w":1797487322466.9001}
 {"out":{"id":14,"subscribe":{"topic":"workspaceMarks","summary":true},"keyed":true,"conn":1797487322210000,"authGen":1},"w":1797487322466.947}
@@ -45,7 +44,6 @@
 {"in":{"id":8,"value":{"on":true,"asked":true,"push":true,"kinds":{"wait":true,"failed":true,"done":"away","message":true,"billed":false},"preview":true,"muted":[],"workspaces":[{"id":"01MA19FGAZ1N6Q0MN2R1HRAM7H","name":"Dev","on":true}],"permission":"unknown","dndUntil":0,"suppressWhenActive":true,"show":[],"withdraw":{"seq":0,"tags":[]}},"conn":1797487322210000,"authGen":1},"w":1797487322598.3313}
 {"in":{"id":10,"ok":null,"conn":1797487322210000,"authGen":1},"w":1797487322598.595}
 {"in":{"id":9,"value":{"days":[{"daysAgo":0,"label":"今天","items":[{"id":"chat:c-77c1d4b821637cefec614bf38e9be6c0","session":"chat:c-77c1d4b821637cefec614bf38e9be6c0","station":"01MA19FGAZ1N6Q0MN2R1HRAM7H/eb8df8b0b62b4823ec1e18ee05b48af1a32f29698c5a360d12e19305856a96ad","stationName":"willow","title":"端到端测试的对话","unread":true,"agents":[{"runtime":"claude","agentText":"默认模型"}],"thread":1,"hidden":false,"tone":"done","last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","pinned":false,"swipeArchive":true}]}],"members":1,"leading":"agents","stations":[{"station":"01MA19FGAZ1N6Q0MN2R1HRAM7H/eb8df8b0b62b4823ec1e18ee05b48af1a32f29698c5a360d12e19305856a96ad"}],"glyph":{"online":1,"dim":0,"connecting":0,"failing":0,"asleep":false,"working":0,"summary":"willow","label":"1 台 station，1 台在线","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"projects":true,"projectsWritable":true,"note":{"reading":false,"text":null,"failing":[],"empty":false},"groups":null,"more":null,"trouble":null,"syncing":null,"interrupted":null},"conn":1797487322210000,"authGen":1},"w":1797487322598.6628}
-{"in":{"id":11,"value":{"app":"android","tabs":[],"loading":false},"conn":1797487322210000},"w":1797487322602.375}
 {"in":{"id":12,"value":{"groups":[],"lit":false,"ids":[]},"conn":1797487322210000,"authGen":1},"w":1797487322602.634}
 {"in":{"id":13,"value":{"own":{"standing":"none","devices":[]},"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"25af04f207c274bd4d36cd42bc11b53ae2642bdc644d94bf7e6873582850e124","code":"HDT-BV6","kind":"app","confirmed":true,"waiting":false},"signers":0,"members":[],"stations":[{"id":"eb8df8b0b62b4823ec1e18ee05b48af1a32f29698c5a360d12e19305856a96ad","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0,"pending":[]},"conn":1797487322210000,"authGen":1},"w":1797487322602.8057}
 {"in":{"id":14,"value":{"workspaces":{"01MA19FGAZ1N6Q0MN2R1HRAM7H":{"alert":0,"unread":1,"tone":"done","label":"1 个有新消息","badge":1,"workspaceName":"Dev","items":[],"itemCount":1,"itemTone":"done","actionCount":0,"mineTone":"done"}},"badge":1,"badgeKinds":{"on":true,"wait":true,"failed":true,"done":true,"message":true,"services":true}},"conn":1797487322210000,"authGen":1},"w":1797487322603.104}
@@ -126,14 +124,12 @@
 {"frame":2111314.396,"w":1797487323461.952}
 {"frame":2111331.063,"w":1797487323477.6145}
 {"out":{"id":15,"unsubscribe":true,"keep":true},"w":1797487323501.0586}
-{"out":{"id":11,"unsubscribe":true,"keep":true},"w":1797487323501.1162}
 {"out":{"id":13,"unsubscribe":true},"w":1797487323501.1477}
 {"out":{"id":18,"unsubscribe":true,"keep":true},"w":1797487323501.191}
 {"out":{"id":12,"unsubscribe":true,"keep":true},"w":1797487323501.2214}
 {"out":{"id":9,"unsubscribe":true,"keep":true},"w":1797487323501.2505}
 {"out":{"id":20,"unsubscribe":true},"w":1797487323501.2803}
 {"in":{"id":15,"v":"052487f87eb7:7","conn":1797487322210000},"w":1797487323504.5227}
-{"in":{"id":11,"v":"052487f87eb7:8","conn":1797487322210000},"w":1797487323504.5706}
 {"in":{"id":18,"v":"052487f87eb7:9","conn":1797487322210000,"authGen":1},"w":1797487323504.593}
 {"in":{"id":12,"v":"052487f87eb7:a","conn":1797487322210000,"authGen":1},"w":1797487323504.6177}
 {"in":{"id":9,"v":"052487f87eb7:b","conn":1797487322210000,"authGen":1},"w":1797487323504.6394}
