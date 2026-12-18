@@ -1,0 +1,68 @@
+// 远程's folders and bookmarks (`wsRecords` of `remote_folder,remote_item`) crossing typed: its rows read once on the
+// core's thread as sfbase's `remote_records_of` reads their JSON, beside the value without `rows` (`head`: its `viewer`).
+
+import "base_codec"
+
+/// A folder (sfbase `RemoteFolder`, field for field).
+#derive(Eq)
+pub struct TypedRemoteFolder { pub realm : String, pub id : String, pub rank : String, pub name : String, pub note : String }
+
+/// A bookmark (sfbase `RemoteItem`, field for field).
+#derive(Eq)
+pub struct TypedRemoteItem {
+  pub realm : String, pub id : String, pub rank : String, pub folder : String, pub title : String, pub station_name : String
+  pub kind : String, pub station : String, pub screen : String, pub cwd : String
+}
+
+pub struct TypedWsRecordsView { pub folders : ImmArray[TypedRemoteFolder], pub items : ImmArray[TypedRemoteItem], pub head : BusJson }
+
+/// `xs` put in order by rank, then id (sfbase's `rr_order`), rows of the same rank and id kept as they came.
+fn ws_rank_sort[T](xs : Array[T], rank : (T) -> String, id : (T) -> String) -> Unit {
+  for i in 1..<xs.length() {
+    let x = xs[i]
+    let mut j = i - 1
+    while j >= 0 && (rank(xs[j]) > rank(x) || (rank(xs[j]) == rank(x) && id(xs[j]) > id(x))) {
+      xs[j + 1] = xs[j]
+      j -= 1
+    }
+    xs[j + 1] = x
+  }
+}
+
+pub fn typed_ws_records_from_base(j : base_codec::Json) -> TypedWsRecordsView {
+  let folders : Array[TypedRemoteFolder] = []
+  let items : Array[TypedRemoteItem] = []
+  for row in bitems(Some(j), "rows") {
+    let rv = Some(row)
+    let realm = btext(rv, "scope")
+    guard realm == "team" || realm == "personal" else { continue }
+    let body = bfield(rv, "body")
+    match btext(rv, "kind") {
+      "remote_folder" => folders.push(TypedRemoteFolder::{ realm, id: btext(rv, "id"), rank: btext(rv, "rank"), name: btext(body, "name"), note: btext(body, "note") })
+      "remote_item" => {
+        let target = bfield(body, "target")
+        let kind = btext(target, "kind")
+        guard kind == "screen" || kind == "terminal" else { continue }
+        items.push(TypedRemoteItem::{
+          realm, id: btext(rv, "id"), rank: btext(rv, "rank"), folder: btext(body, "folderId"), title: btext(body, "title"),
+          station_name: btext(body, "stationName"), kind, station: btext(target, "station"), screen: btext(target, "screen"),
+          cwd: btext(target, "cwd"),
+        })
+      }
+      _ => ()
+    }
+  }
+  ws_rank_sort(folders, fn(f : TypedRemoteFolder) { f.rank }, fn(f : TypedRemoteFolder) { f.id })
+  let kept : Array[TypedRemoteItem] = []
+  for i in items {
+    let mut has = false
+    for f in folders { has = has || (f.id == i.folder && f.realm == i.realm) }
+    if has { kept.push(i) }
+  }
+  ws_rank_sort(kept, fn(i : TypedRemoteItem) { i.rank }, fn(i : TypedRemoteItem) { i.id })
+  TypedWsRecordsView::{ folders: folders.take_imm(), items: kept.take_imm(), head: head_of_value(j, ["rows"]) }
+}
+
+pub fn typed_ws_records_same(a : TypedWsRecordsView, b : TypedWsRecordsView) -> Bool {
+  a.folders == b.folders && a.items == b.items && bus_json_equal(a.head, b.head)
+}
