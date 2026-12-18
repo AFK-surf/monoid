@@ -109,7 +109,7 @@ test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or w
   let req = base_codec::json_obj([("method", base_codec::json_str("task.prepare")), ("session", base_codec::json_str("chat:1"))])
   // 1. Missing cloud.json -> Err (fail-closed)
   debug_assert(host_sessions::check_rig_peer_gate("/nonexistent/rig-gate-missing", None, "ws1", "peer1", req).is_err(), "missing cloud.json must fail closed")
-  let base = "/tmp/n3c2-r9-gate-" + host_shim::pid().to_string()
+  let base = station_sys::tmpdir() + "/n3c2-r9-gate-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(base + "/mesh")
   // 2. Corrupt cloud.json -> Err (fail-closed)
   let _ = station_sys::write_file_atomic(base + "/mesh/cloud.json", "{not-json".to_bytes())

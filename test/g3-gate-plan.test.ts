@@ -790,12 +790,12 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     assert.ok(gateNeeds.includes(name), `gate.needs must include ${name}`);
   }
   assert.match(jobBlock("station-host-sessions"), /needs\.plan\.outputs\.station_host_sessions == 'true'/);
-  assert.match(jobBlock("station-host-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
+  assert.match(jobBlock("station-host-sessions"), /pionc test --json --timings --package host_sessions pion\/station-host/);
   for (const [name, flag] of macosJobs) {
     assert.match(jobBlock(name), new RegExp(`needs\\.plan\\.outputs\\.${flag} == 'true'`), `${name} must trigger on ${flag}`);
   }
-  assert.match(jobBlock("station-host-macos"), /pionc test --json --exclude host_sessions pion\/station-host/);
-  assert.match(jobBlock("station-host-macos-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
+  assert.match(jobBlock("station-host-macos"), /pionc test --json --timings --exclude host_sessions pion\/station-host/);
+  assert.match(jobBlock("station-host-macos-sessions"), /pionc test --json --timings --package host_sessions pion\/station-host/);
 
   // Execute gate's actual result-check script against synthetic results to verify fail, cancel, and unexpected skip per shard all exit non-zero.
   const runMatch = /STATION_HOST_SESSIONS_REQUIRED: \$\{\{ needs\.plan\.outputs\.station_host_sessions \}\}\n {8}run: \|\n([\s\S]*?)\n {6}- /.exec(gateBlock);

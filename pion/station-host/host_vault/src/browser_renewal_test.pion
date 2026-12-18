@@ -4,6 +4,7 @@ import "form"
 import "host_runtime"
 import "sql_db"
 import "station_vault"
+import "station_sys"
 
 test "an old vault database accepts its first browser grant request after upgrade" {
   let db = match sql_db::Db::create(":memory:") { Ok(db) => db; Err(e) => panic(e.message) }
@@ -26,7 +27,7 @@ test "an old vault database accepts its first browser grant request after upgrad
 
 test "sealed browser renewal is readable by the vault member and consumed only with the matching state" {
   let suffix = match entropy(6) { Ok(bytes) => base_codec::hex_encode(bytes); Err(e) => panic(e) }
-  let path = "/tmp/stillfail-browser-renewal-"+suffix+".db"
+  let path = station_sys::tmpdir() + "/stillfail-browser-renewal-"+suffix+".db"
   let db = match sql_db::Db::create(path) { Ok(db) => db; Err(e) => panic(e.message) }
   debug_assert(db.exec(schema()).is_ok(),"open requested vault tables")
   debug_assert(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,token TEXT,created_by TEXT,archived_at INTEGER);").is_ok(),"create test chats")

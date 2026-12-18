@@ -4,6 +4,7 @@ import "host_runtime"
 import "sql_db"
 import "station_store"
 import "vault"
+import "station_sys"
 
 // A decision on a request: one no row of the workspace has is a request gone (`Gone`, the code `request.gone`); one a
 // row has but that is decided already is words alone (`Refused`). Every decision kind, locked and plain, says it so.
@@ -91,7 +92,7 @@ test "a plain decision on a request no row has is a request gone; on a decided o
 
 test "a locked decision on a request no row has is a request gone; on a decided one, words alone" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "gone" }
-  let path = "/tmp/stillfail-vault-gone-" + suffix + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-vault-gone-" + suffix + ".db"
   let db = gone_db(path)
   db.close()
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
