@@ -22,6 +22,26 @@ test "chat organize SQL builders use chat_recent multi-station scan and project 
     unlocked.contains("ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"),
     "unlocked chat_recent order without temp b-tree",
   )
+
+  let tie_personal = sql_chat_organize_tie(true, false)
+  chat_org_must(tie_personal.contains("INDEXED BY chat_recent"), "tie personal uses chat_recent")
+  chat_org_must(tie_personal.contains("c.pinned_at IS NULL AND c.last_active = ?2"), "tie personal key")
+  chat_org_must(tie_personal.contains("LIMIT ?3"), "tie personal bounded limit")
+
+  let tie_pinned = sql_chat_organize_tie(false, true)
+  chat_org_must(tie_pinned.contains("INDEXED BY chat_recent"), "tie pinned uses chat_recent")
+  chat_org_must(tie_pinned.contains("c.pinned_at = ?2 AND c.last_active = ?3"), "tie pinned key")
+  chat_org_must(tie_pinned.contains("LIMIT ?4"), "tie pinned bounded limit")
+
+  chat_org_must(organize_tie_cap(-5) == 512, "tie cap negative")
+  chat_org_must(organize_tie_cap(0) == 512, "tie cap zero")
+  chat_org_must(organize_tie_cap(3) == 512, "tie cap small")
+  chat_org_must(organize_tie_cap(80) == 512, "tie cap 80")
+  chat_org_must(organize_tie_cap(128) == 512, "tie cap 128")
+  chat_org_must(organize_tie_cap(129) == 516, "tie cap 129")
+  chat_org_must(organize_tie_cap(500) == 2000, "tie cap 500")
+  chat_org_must(organize_tie_cap(1024) == 4096, "tie cap 1024")
+  chat_org_must(organize_tie_cap(2147483647) == 4096, "tie cap int max")
 }
 
 test "chat organize empty stations or non-positive limit leave the database alone" {
@@ -37,7 +57,7 @@ test "chat organize empty stations or non-positive limit leave the database alon
         sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "empty stations rows")
         sql::SqlResult::Err(e) => panic(e.message)
       }
-      match query_chat_organize(db, ["ws/st1"], include, 0, personal~) {
+      match query_chat_organize_rows(db, ["ws/st1"], include, 0, personal~) {
         sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "zero limit")
         sql::SqlResult::Err(e) => panic(e.message)
       }

@@ -35,9 +35,15 @@ pub fn sql_chat_organize_tie(personal : Bool, pinned : Bool) -> String {
   } else {
     "AND (coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true')"
   }
+  let lim = if pinned { " LIMIT ?4" } else { " LIMIT ?3" }
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent " +
   "WHERE c.archived = 0 AND " + pin_cond + " AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 " +
-  "AND c.thread IS NOT NULL " + extra + " AND instr(?1, char(1) || c.station || char(1)) > 0"
+  "AND c.thread IS NOT NULL " + extra + " AND instr(?1, char(1) || c.station || char(1)) > 0" + lim
+}
+
+/// Bounded row cap for boundary tie-break lookups so pathological equal-timestamp tables never scan unboundedly.
+pub fn organize_tie_cap(limit : Int) -> Int {
+  if limit <= 128 { 512 } else if limit >= 1024 { 4096 } else { limit * 4 }
 }
 
 /// `FOLDER_LISTED`: whether a listed chat of the stations of `?2` is in folder `?1`.
@@ -66,9 +72,10 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
   let set = in_order(uniq)
   if personal || include_classified {
     let stmt = if personal { sql_chat_organize_personal() } else { sql_chat_unlocked() }
+    let probe = if limit >= 2147483647 { 2147483647 } else { limit + 1 }
     let rows : Array[ChatWindowRow] = []
     let by_key : Map[String, String] = Map::new()
-    match db.query_each(stmt, [sql::SqlParam::Text(set), sql::SqlParam::Int(limit + 1)], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(stmt, [sql::SqlParam::Text(set), sql::SqlParam::Int(probe)], fn(r : sql::SqlRow) -> Bool {
       let w = window_row(r)
       rows.push(w)
       by_key.set(w.station + "\u{0}" + w.id, r.col_text(6))
@@ -84,14 +91,15 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
       if !tied {
         let _ = rows.pop()
       } else {
+        let tie_cap = organize_tie_cap(limit)
         let (tie_stmt, tie_params) = match edge.pinned_at {
           Some(p) => (
             sql_chat_organize_tie(personal, true),
-            [sql::SqlParam::Text(set), sql::SqlParam::Int64(p), sql::SqlParam::Int64(edge.last_active)],
+            [sql::SqlParam::Text(set), sql::SqlParam::Int64(p), sql::SqlParam::Int64(edge.last_active), sql::SqlParam::Int(tie_cap)],
           )
           None => (
             sql_chat_organize_tie(personal, false),
-            [sql::SqlParam::Text(set), sql::SqlParam::Int64(edge.last_active)],
+            [sql::SqlParam::Text(set), sql::SqlParam::Int64(edge.last_active), sql::SqlParam::Int(tie_cap)],
           )
         }
         match db.query_each(tie_stmt, tie_params, fn(r : sql::SqlRow) -> Bool {
@@ -150,19 +158,6 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
     }
   }
   sql::SqlResult::Ok(out)
-}
-
-/// The chats a one-step tidy asks to sort (`sql_chat_unsorted`, with `include_classified` `sql_chat_unlocked`), each by
-/// its station and id.
-pub fn query_chat_organize(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false) -> sql::SqlResult[Array[(String, String)]] {
-  match query_chat_organize_rows(db, stations, include_classified, limit, personal~) {
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(String, String)] = []
-      for r in rows { out.push((r.0, r.1)) }
-      sql::SqlResult::Ok(out)
-    }
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
 }
 
 /// Whether a chat of these stations, listed or archived, is in folder `project` (db/chats.ts `folderUsed`).
