@@ -10,7 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { psField } from "../../../station/test/child-processes.ts";
+import { isProcessGoneError, psField } from "../../../station/test/child-processes.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
 const binary = process.argv[2];
@@ -417,9 +417,10 @@ try {
       const tasks = await readdir(`/proc/${pid}/task`);
       assert.ok(tasks.includes(String(pid)), "the main thread is looked at");
       for (const task of tasks) {
-        // (only a short-lived thread ended since is let go)
+        // (only a short-lived thread ended since is let go: ENOENT if it ended before open(), ESRCH if between open()
+        // and read(); the main thread itself gone still throws)
         const each = await readFile(`/proc/${pid}/task/${task}/status`, "utf8").catch((err) => {
-          if (err?.code === "ENOENT" && task !== String(pid)) return null;
+          if (isProcessGoneError(err) && task !== String(pid)) return null;
           throw err;
         });
         if (each !== null) assert.equal(mask(each, "SigBlk") & bits, 0n, `thread ${task} blocks no launcher signal`);

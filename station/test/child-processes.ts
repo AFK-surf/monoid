@@ -10,30 +10,40 @@ export function childProcesses(pid: number): ChildProcessRow[] {
   return process.platform === "linux" ? linuxChildren(pid) : pgrepChildren(pid);
 }
 
-function linuxChildren(pid: number): ChildProcessRow[] {
+// Linux `/proc/<pid>/*` returns ENOENT when a task exits before open() and ESRCH (from proc_single_show) when it
+// exits between open() and read(). Any other error (e.g. EACCES) still throws.
+export function isProcessGoneError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return code === "ENOENT" || code === "ESRCH";
+}
+
+export function linuxChildren(
+  pid: number,
+  fs: { readdirSync: typeof readdirSync; readFileSync: typeof readFileSync } = { readdirSync, readFileSync },
+): ChildProcessRow[] {
   const rows: ChildProcessRow[] = [];
   let tasks: string[];
   try {
-    tasks = readdirSync(`/proc/${pid}/task`);
+    tasks = fs.readdirSync(`/proc/${pid}/task`);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (isProcessGoneError(error)) return [];
     throw error;
   }
   for (const task of tasks) {
     let listed: string;
     try {
-      listed = readFileSync(`/proc/${pid}/task/${task}/children`, "utf8");
+      listed = fs.readFileSync(`/proc/${pid}/task/${task}/children`, "utf8");
     } catch (error) {
       // (a thread that ended since the directory was read has no children left to tell)
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (isProcessGoneError(error)) continue;
       throw error;
     }
     for (const child of listed.split(/\s+/).filter(Boolean).map(Number)) {
       let command: string;
       try {
-        command = readFileSync(`/proc/${child}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
+        command = fs.readFileSync(`/proc/${child}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        if (isProcessGoneError(error)) continue;
         throw error;
       }
       rows.push({ pid: child, command });
