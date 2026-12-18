@@ -399,7 +399,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
   }
   // The chain that follows, made and checked here before anyone is asked.
   let sub = self.membership.effective_sub()
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let invalid = lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))
   let first = match self.sign_lock_entry_here(return_unsigned(ws, 0, None, at, "genesis", plan.body)) {
     Ok(e) => e

@@ -89,13 +89,14 @@
 //    cache (`native_lock_crypto()`, `views_lock_crypto()`, `lock_crypto()` / `lock_crypto(cache=None)`) may hash
 //    (`entry_hash`, `body_hash`, `bind_digest`, `lock_entry_hash`, `lock_all_present`, …) and never verify: no such
 //    source hands it, in an argument or as a local `let` of it in scope, to what checks a lock's signatures
-//    (`LOCK_VERIFY_CALL`: `lock::genesis`, `lock::apply`, `lock::fold`, `lock::fold_person`, `lock::lock_chain`,
-//    `lock::person_chain`, `lock::state4*`, `lock::roster*`, `lock::resolve_linear_persons`, `verify_workspace_lock`,
-//    `verified_workspace_chain`, `own_standings_of`, `statement_listed`, `statement_plan`, `personal_aside_holds`,
-//    `adopt_valid_entries`, `hand_over_may`); `lock::fold_person` and `lock::person_chain` are handed no workspace
-//    crypto at all, the cached one neither; and each call of a function whose crypto defaults to the uncached one
-//    (`LOCK_CRYPTO_DEFAULTED`) passes it, by name (`c=` / `lc=` / `vc=`) or by position, so a call that leaves it out
-//    never checks every signature again.
+//    (`LOCK_VERIFY_CALL`: `lock::genesis`, `lock::apply`, `lock::fold`, `lock::admit`, `lock::fold_person`,
+//    `lock::admit_person`, `lock::lock_chain`, `lock::person_chain`, `lock::carried_of`, `lock::moved_of`,
+//    `lock::moved_return_ok`, `lock::state4*`, `lock::roster*`, `lock::resolve_linear_persons`,
+//    `verify_workspace_lock`, `verified_workspace_chain`, `own_standings_of`, `statement_listed`, `statement_plan`,
+//    `personal_aside_holds`, `adopt_valid_entries`, `hand_over_may`); `lock::fold_person`, `lock::person_chain` and
+//    `lock::admit_person` are handed no workspace crypto at all, the cached one neither; and each call of a function
+//    whose crypto defaults to the uncached one (`LOCK_CRYPTO_DEFAULTED`) passes it, by name (`c=` / `lc=` / `vc=`) or
+//    by position, so a call that leaves it out never checks every signature again.
 //
 // 13. Every place in `packages/store/src`, `packages/sync/src` and `packages/core_runtime/src` that writes a station's
 //    overview, what is kept beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`), or
@@ -1537,7 +1538,7 @@ function checkPersonCrypto(files, read) {
 // each verifying whatever crypto it is handed; the workspace crypto made without the core's cache, which may hash
 // (`entry_hash`, `body_hash`, `bind_digest`, …) and never verify; and the functions whose crypto parameter defaults
 // to that crypto, each with the name of that parameter and how many arguments reach it by position.
-const LOCK_VERIFY_CALL = /(?<![A-Za-z0-9_])(lock::(?:genesis|apply|fold|fold_person|lock_chain|person_chain|state4|state4_moved|state4_carried|roster|roster_moved|roster_without|roster_carried|resolve_linear_persons)|verify_workspace_lock|verified_workspace_chain|own_standings_of|statement_listed|statement_plan|personal_aside_holds|adopt_valid_entries|hand_over_may)\s*\(/g;
+const LOCK_VERIFY_CALL = /(?<![A-Za-z0-9_])(lock::(?:genesis|apply|fold|admit|fold_person|admit_person|lock_chain|person_chain|carried_of|moved_of|moved_return_ok|state4|state4_moved|state4_carried|roster|roster_moved|roster_without|roster_carried|resolve_linear_persons)|verify_workspace_lock|verified_workspace_chain|own_standings_of|statement_listed|statement_plan|personal_aside_holds|adopt_valid_entries|hand_over_may)\s*\(/g;
 const WORKSPACE_CRYPTO_CALL = /(?<![A-Za-z0-9_])(native_lock_crypto|views_lock_crypto|lock_crypto)\s*\(/g;
 const LOCK_CRYPTO_DEFAULTED = new Map([
   ["verify_workspace_lock", ["c", 5]],
@@ -1632,7 +1633,7 @@ function uncachedLockVerify(text) {
     let positional = 0;
     let uncached = false;
     // (a person's lock is folded with a person's crypto alone: the workspace's, cached or not, is refused there)
-    const any = m[1] === "lock::fold_person" || m[1] === "lock::person_chain";
+    const any = m[1] === "lock::fold_person" || m[1] === "lock::person_chain" || m[1] === "lock::admit_person";
     for (const [s, e] of spans) {
       const arg = code.slice(s, e);
       const nm = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*/.exec(arg);
@@ -3460,6 +3461,22 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(v("  let _ = lock::person_chain(es, sub, self.verified_lock_crypto())") === 1, "rule 12: workspace crypto handed to lock::person_chain found");
     assert(v("  let _ = lock::person_chain(es, sub, self.verified_person_crypto())") === 0, "rule 12: person crypto handed to lock::person_chain passes");
     assert(v("  let _ = lock::apply(st, e, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::apply found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::moved_return_ok(ws, old, cur, logs, bodies, now, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::moved_return_ok found");
+    assert(v("  let _ = lock::moved_return_ok(ws, old, cur, logs, bodies, now, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::moved_return_ok passes");
+    assert(v("  let _ = lock::admit_person(st, e, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::admit_person found");
+    assert(v("  let _ = lock::admit_person(st, e, self.verified_lock_crypto())") === 1, "rule 12: workspace crypto handed to lock::admit_person found");
+    assert(v("  let _ = lock::admit_person(st, e, self.verified_person_crypto())") === 0, "rule 12: person crypto handed to lock::admit_person passes");
+    assert(v("  let _ = lock::admit(st, e, now, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::admit found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::admit(st, e, now, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::admit found");
+    assert(v("  let _ = lock::admit(st, e, now, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::admit passes");
+    assert(v("  let _ = lock::carried_of(es, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::carried_of found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::carried_of(es, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::carried_of found");
+    assert(v("  let _ = lock::carried_of(es, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::carried_of passes");
+    assert(v("  let _ = lock::moved_of(es, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::moved_of found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::moved_of(es, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::moved_of found");
+    assert(v("  let _ = lock::moved_of(es, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::moved_of passes");
+    assert(v("  let _ = lock::moved_of(es, self.verified_person_crypto())") === 0, "rule 12: verified_person_crypto() handed to lock::moved_of passes");
+    assert(v("  let _ = lock::ws_tag(ws, g, native_lock_crypto())\n  let _ = lock::tie_of(p, k, native_lock_crypto())\n  let _ = lock::body_refusal(ws, b, cs, native_lock_crypto())") === 0, "rule 12: pure hash helpers ws_tag/tie_of/body_refusal with native_lock_crypto() pass");
     assert(uncachedLockVerify("fn ClientCore::verified_workspace_chain(\n  self : ClientCore,\n  ws : String,\n) -> Option[String] {\n  None\n}\n").length === 0, "rule 12: a method's definition passes");
     assert(uncachedLockVerify("fn verified_workspace_chain(\n  ws : String,\n  entries : Array[form::Json],\n  now : Double,\n  c : lock::Crypto = native_lock_crypto(),\n) -> Option[String] {\n  None\n}\n").length === 0, "rule 12: a defaulted function's definition passes");
     assert(checkWorkspaceLockCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "fn t() -> Unit {\n  let _ = lock::fold(es, None, native_lock_crypto())\n}\n" : "fn t() -> Unit {\n  let _ = lock::fold(es, None, self.verified_lock_crypto())\n}\n").length === 0, "rule 12: the test driver and the cache pass");
