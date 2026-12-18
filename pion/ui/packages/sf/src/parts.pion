@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "dmath"
 import "motion"
 import "paint"
@@ -1002,7 +1003,7 @@ fn option_type() -> OptionType {
 /// web's `width: fit-content; min-width: min(100%, 460px)`), where it is at most as its layout gives it (the card fills
 /// where it is up to this: never its room read back from a frame before, which a chat's first frame has not, the card
 /// laid out none wide there and the list again in the next); on a phone where it is's (none).
-fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide : Bool) -> Double {
+fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide : Bool, comma~ : Bool = false) -> Double {
   if !wide {
     return 1.0e9
   }
@@ -1011,7 +1012,11 @@ fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide :
     words = dmax(words, ui::text_advance(o.0, size=ot.label, weight=500))
     words = dmax(words, ui::text_advance(o.1, size=ot.detail, weight=400))
   }
-  // (the card's inset each side, the row's number in by 8 and 12 after it, the row's 12 at its end)
+  // (the card's inset each side, the row's number in by 8 and 12 after it, the row's 12 at its end; in Comma's look
+  // the card's corner_inset and the row's space-lg)
+  if comma {
+    return dmax(options_least_wide, corner_inset * 2.0 + comma_tokens::space_lg + ot.disc + option_row_gap + words + comma_tokens::space_lg).ceil()
+  }
   dmax(options_least_wide, options_card_pad * 2.0 + ot.pad_in + ot.disc + 12.0 + words + 12.0).ceil()
 }
 
@@ -1019,7 +1024,7 @@ fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide :
 /// The widest a card of `options` needs to be (at least 460pt on wide screens, unbounded on narrow screens),
 /// reusing `options_most` for multi-select cards wrapped in `ask_glass_card_node`.
 pub fn options_most_width(options : Array[(String, String, Bool)], wide : Bool) -> Double {
-  options_most(options, option_type(), wide)
+  options_most(options, option_type(), wide, comma=comma_look_set.untracked())
 }
 
 ///|
