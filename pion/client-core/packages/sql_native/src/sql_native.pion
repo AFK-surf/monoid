@@ -32,6 +32,7 @@ extern "C" fn sqn_wal_detach(h : Int64) -> Int
 extern "C" fn sqn_wal_pause(h : Int64) -> Int
 extern "C" fn sqn_wal_resume(h : Int64, whole : Int) -> Int
 extern "C" fn sqn_wal_kick(h : Int64, out_frames : Ptr, out_done : Ptr) -> Int
+extern "C" fn sqn_wal_stats(h : Int64, out : Ptr) -> Int
 extern "C" fn sqn_wal_shutdown() -> Unit
 
 /// The statements a connection keeps prepared: 128 at 256 connections would still leave SQLite FFI's 4096 slots
@@ -1129,9 +1130,42 @@ fn turn_top(ms : Int64) -> base_codec::Json {
     let wal = [("commitMs", base_codec::json_int64(c.last_commit_us / 1000L)), ("walWrittenKb", base_codec::json_int64(c.last_commit_written / 1024L))]
     if c.last_commit_wal_bytes >= 0L { wal.push(("walKb", base_codec::json_int64(c.last_commit_wal_bytes / 1024L))) }
     if c.last_commit_has_db_growth { wal.push(("commitDbGrowthKb", base_codec::json_int64(c.last_commit_db_growth / 1024L))) }
+    wal_worker_said(c.wal_worker, wal)
     fields.push(("wal", base_codec::json_obj(wal)))
   }
   base_codec::json_obj(fields)
+}
+
+/// What a turn's slowest commit says of its connection's WAL worker: whether it has one; its counts where it does
+/// (`sqn_wal_stats`: runs, whole checkpoints, the commit hook's own, fallen back, partial ones, waits at the high
+/// water), else the SQLite linked and whether a worker could be (`wal_worker_usable`), so a device without one says why.
+fn wal_worker_said(h : Int64, wal : Array[(String, base_codec::Json)]) -> Unit {
+  wal.push(("walWorker", base_codec::json_int(if h > 0L { 1 } else { 0 })))
+  if h <= 0L {
+    wal.push(("walSqliteVer", base_codec::json_int(sqlite_ffi::libversion_number())))
+    wal.push(("walWorkerCan", base_codec::json_int(if wal_worker_usable() { 1 } else { 0 })))
+    return
+  }
+  match wal_worker_stats(h) {
+    Some(st) => {
+      for pair in [("walWorkerRuns", 4), ("walWorkerWholes", 5), ("walWorkerHookCkpts", 6), ("walWorkerFallback", 7), ("walWorkerPartials", 8), ("walWorkerHwWaits", 10)] {
+        wal.push((pair.0, base_codec::json_int64(st[pair.1])))
+      }
+    }
+    None => ()
+  }
+}
+
+/// The worker's 12 counts of slot `h` (`sqn_wal_stats`), none where it holds no such slot.
+fn wal_worker_stats(h : Int64) -> Option[Array[Int64]] {
+  let out = ptr_alloc(96L)
+  let got = sqn_wal_stats(h, out) == 0
+  let counts : Array[Int64] = []
+  if got {
+    for i in 0..<12 { counts.push(ptr_read_i64(out, i.to_int64() * 8L)) }
+  }
+  ptr_free(out)
+  if got { Some(counts) } else { None }
 }
 
 // ── installing it ──

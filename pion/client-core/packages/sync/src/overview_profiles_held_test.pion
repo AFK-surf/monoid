@@ -58,8 +58,10 @@ fn oph_patch(core : ClientCore, p : Option[base_codec::Json], set : Array[(Strin
   owf_event(core, "overview-patch", base_codec::json_stringify(base_codec::json_obj(fs)))
 }
 
+/// Match only overview upserts (`sql_station_overview_upsert`); `chat-changed`
+/// writes `memory\nattachmentPending/*` via `sql_station_doc_put` without `made`.
 fn oph_station_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
-  pcs_asked(sh, from, sh.ran.length(), "INSERT INTO station (")
+  pcs_asked(sh, from, sh.ran.length(), "INSERT INTO station (address, kind, json, confirmed, made)")
 }
 
 /// The `station` row's own text, as written (split: its profiles' count alone).

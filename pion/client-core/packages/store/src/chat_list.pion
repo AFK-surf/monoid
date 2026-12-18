@@ -202,8 +202,12 @@ pub fn sql_workspace_one() -> String {
   "SELECT id, json, confirmed FROM workspace WHERE id = ?"
 }
 
+// (in place, never `INSERT OR REPLACE`: that wrote a row the same again whole, every overflow page, index and WAL frame
+// of a large document, and put back an overview's `made` its triggers read)
+let STATION_DOC_PUT : String = sql_guarded_upsert("station", ["address", "kind"], ["json", "confirmed"])
+
 pub fn sql_station_doc_put() -> String {
-  "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
+  STATION_DOC_PUT
 }
 
 pub fn sql_station_doc_delete() -> String {
@@ -1367,8 +1371,8 @@ fn usage_day_kinds() -> Array[String] {
   ["usage_index", "usage_summary", "usage_head0", "usage_head1"]
 }
 
-// Both representations publish their station rows in the same transaction as their metadata.
-// Updating an index in place avoids deleting its immutable blocks with recursive triggers enabled.
+// Both representations publish their station rows in the same transaction as their metadata, each updated in place
+// (`sql_station_doc_put`), so an index written again keeps its immutable blocks.
 fn write_station_docs(
   b : sql::Burst,
   address : String,
@@ -1376,11 +1380,7 @@ fn write_station_docs(
   kinds : Array[String],
 ) -> sql::SqlResult[Int] {
   for row in rows {
-    let put = sql_station_doc_put()
-    let stmt = if row.0 == "usage_index" {
-      put + " ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed"
-    } else { put }
-    match b.run_typed(stmt, [
+    match b.run_typed(sql_station_doc_put(), [
       sql::SqlParam::Text(address),
       sql::SqlParam::Text(row.0),
       sql::SqlParam::Text(row.1),
