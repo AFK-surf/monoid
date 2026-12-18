@@ -15,8 +15,12 @@ let CLAUDE_LEND_MS : Int64 = 3600000L
 let CLAUDE_MIN_MS : Int64 = 300000L
 // accounts/oauth.ts LEND_BOUND_MS.
 let LEND_BOUND_MS : Int64 = 10000L
-// A lend that must wait for its renewal still ends within the plane's time for an answer.
-let LEND_MOST_MS : Int64 = 100000L
+// A lend that must wait for its renewal is answered within this, under the 30 s a borrower's Hub or mesh ask waits
+// (6 s left for the roster check `ask_fresh` makes before it answers and the way back): a renewal outlasting it goes on
+// behind, and the borrower hears the host's own "cannot be renewed now", never its ask timing out as if unreached.
+let LEND_MOST_MS : Int64 = 24000L
+// A MAR execution grant's renewal waits for the Codex here alone, asked by no other station: no plane's time bounds it.
+let MAR_RENEW_MOST_MS : Int64 = 100000L
 // A borrower uses the login lent before while it lasts this long and its host does not answer.
 let KEEP_LENT_MS : Int64 = 3600000L
 // How long a borrower waits for the first rosters after startup when it has no kept login to use.
@@ -63,12 +67,22 @@ struct Lending {
   mut keep_at : Int64
   // Each copy's lend generation (`bump_lend`): a lend asked before it was raised is not used.
   gens : Map[String,Int]
+  // The shared profiles here lent lately, when each was last lent (share_pre_renew.pion): kept renewed ahead of a lend.
+  lent_active : Map[String,Int64]
+  // When the first of them is next looked at (-1: none).
+  mut pre_renew_due : Int64
+  // Each one's renewal asked ahead: not asked again before this.
+  pre_renew_retry : Map[String,Int64]
 }
 
-fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,gens:Map::new()} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new()} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
+  if self.pre_renew_due >= 0L {
+    let left = if self.pre_renew_due > now { self.pre_renew_due - now } else { 0L }
+    if best < 0L || left < best { best = left }
+  }
   for pending in self.mar {
     let left = if pending.deadline > now { pending.deadline-now } else { 0L }
     if best < 0L || left < best { best = left }
@@ -118,11 +132,13 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
     "claude" => {
       let home = home_of(self.data,p)
       let (token,expires) = claude_auth(w,home)
+      let id = jstr(p,"id")
+      // (a `claude setup-token` token, lasting a year, is never renewed: none kept ahead)
+      if token != "" && expires > 0L { self.note_lent_active(id,"claude",expires,now) }
       if token != "" && token != rejected && (expires == 0L || expires - now >= CLAUDE_LEND_MS) {
         self.lend_claude_now(w,req,home,rejected,now)
         return
       }
-      let id = jstr(p,"id")
       if !self.renew_once(w,id,rejected=rejected) { self.lend_claude_now(w,req,home,rejected,now); return }
       let bounded = token != "" && token != rejected && expires - now >= CLAUDE_MIN_MS
       self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"claude",rejected:rejected,began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
@@ -130,8 +146,9 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
     "codex" => {
       let file = codex_file(w,self.data,p)
       let (_,expires) = codex_auth(w,file)
-      if expires - now >= CODEX_LEND_MS { self.lend_codex_now(w,req,file,now); return }
       let id = jstr(p,"id")
+      self.note_lent_active(id,"codex",expires,now)
+      if expires - now >= CODEX_LEND_MS { self.lend_codex_now(w,req,file,now); return }
       if !self.renew_once(w,id) { self.lend_codex_now(w,req,file,now); return }
       let bounded = expires - now >= CODEX_MIN_MS
       self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"codex",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
@@ -218,6 +235,8 @@ fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String
   self.mar_renewed(w,id,sh_now(w))
   if why != "" { sh_log(w,"share: a shared login was not renewed here: " + id + ": " + why) }
   let permanent = over_here(why)
+  // (a login over here is never asked again behind; one renewed is kept ahead from its new end)
+  if permanent { self.pre_renew_forget(id) } else if self.lending.lent_active.contains(id) { self.schedule_pre_renew_for(w,id,sh_now(w)) }
   let left : Array[PendingLend] = []
   for pl in self.lending.waiting {
     if pl.id == id {
@@ -248,6 +267,7 @@ fn over_here(why : String) -> Bool {
 fn Sharing::lends_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
   if self.lending.mar_due >= 0L && now >= self.lending.mar_due { self.mar_keep(w,now) }
   if self.lending.mar.length() > 0 { self.mar_renewed(w,"",now) }
+  if self.lending.pre_renew_due >= 0L && now >= self.lending.pre_renew_due { self.pre_renew_keep(w,now) }
   if self.lending.borrow_waiting.length() > 0 {
     let due : Array[PendingBorrowLend] = []
     let keep : Array[PendingBorrowLend] = []
@@ -264,6 +284,8 @@ fn Sharing::lends_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
     if pl.deadline > now { left.push(pl); continue }
     if pl.bounded {
       sh_log(w,"share: a shared login's renewal outlasted the lend's bound; the login it has was lent, the renewal goes on: " + pl.id + " after " + (now - pl.began).to_string() + " ms")
+    } else {
+      sh_log(w,"share: a shared login's renewal outlasted the lend's limit; the renewal goes on: " + pl.id + " after " + (now - pl.began).to_string() + " ms")
     }
     self.lend_waited(w,pl)
   }
@@ -576,7 +598,7 @@ fn Sharing::mar_codex(self : Sharing,w : Option[World],id : String,to : host_mes
   match profile_by_id_read(w,self.data,id) {
     Ok(Some(p)) if subscription(p) && !borrowed_profile(p) && jstr(p,"runtime") == "codex" => {
       let (_,expires) = codex_auth(w,codex_file(w,self.data,p))
-      let bound = if expires-now >= CODEX_MIN_MS { LEND_BOUND_MS } else { LEND_MOST_MS }
+      let bound = if expires-now >= CODEX_MIN_MS { LEND_BOUND_MS } else { MAR_RENEW_MOST_MS }
       self.lending.mar.push(MarRenewal::{id,reply:to,deadline:now+bound})
       if expires-now >= CODEX_LEND_MS || !self.renew_once(w,id) { self.mar_renewed(w,id,now) }
     }
