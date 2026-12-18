@@ -458,11 +458,6 @@ pub fn ClientCore::profile_removed(self : ClientCore, station : String, id : Str
   self.put_item_removed(station, "profiles", id)
 }
 
-/// `profile_removed` of profile `p` (its `id`).
-fn ClientCore::profile_removed_item(self : ClientCore, station : String, p : base_codec::Json) -> Bool {
-  self.puts.shown.length() > 0 && self.profile_removed(station, present::cj_text(p, "id").unwrap_or(""))
-}
-
 /// Every profile of workspace `ws` shown deleted (of every workspace where `ws` is ""), as its station and `id`.
 fn ClientCore::profiles_removed(self : ClientCore, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []

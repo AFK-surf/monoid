@@ -301,13 +301,6 @@ fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
   }
 }
 
-fn bopt_bool(v : Option[base_codec::Json], key : String) -> Option[Bool] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
 fn bnumber(v : Option[base_codec::Json], key : String) -> Double {
   bnum_of(bfield(v, key)).unwrap_or(0.0)
 }

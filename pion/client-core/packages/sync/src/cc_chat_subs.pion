@@ -527,36 +527,3 @@ fn ClientCore::jobs_for_station(
   }
   (out, false)
 }
-
-fn ClientCore::open_jobs_json_list_for_scope(self : ClientCore, ws_scope : String) -> Array[base_codec::Json] {
-  if ws_scope.length() > 0 && !self.can_read_workspace(ws_scope) {
-    return []
-  }
-  let out : Array[base_codec::Json] = []
-  let collect_station = fn(st : String, st_ws : String) -> Unit {
-    if ws_scope.length() > 0 && st_ws != ws_scope {
-      return
-    }
-    if !self.can_read_station_key(st, "jobs:" + st) {
-      return
-    }
-    let (items, _) = self.jobs_for_station(st)
-    for i in 0..<items.length() {
-      out.push(items[i])
-    }
-  }
-  collect_station(self.station, self.events.workspace)
-  let eks = self.extra_events.keys()
-  for i in 0..<eks.length() {
-    let st = eks[i]
-    match self.extra_events.get(st) {
-      Some(ev) => collect_station(st, ev.workspace)
-      None => ()
-    }
-  }
-  out
-}
-
-fn ClientCore::open_jobs_json_list(self : ClientCore) -> Array[base_codec::Json] {
-  self.open_jobs_json_list_for_scope(self.workspace)
-}

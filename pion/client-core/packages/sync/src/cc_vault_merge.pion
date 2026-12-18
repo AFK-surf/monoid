@@ -300,14 +300,6 @@ fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit 
   }
 }
 
-/// Whether box certificate `c` is held over `had` (`heldOver`).
-fn vault_box_over(fit : VaultFits, had : Option[base_codec::Json], c : base_codec::Json) -> Bool {
-  match had {
-    None => true
-    Some(x) => vault_over(fit.cert(c), fit.cert(x), vj_num(x, "at") <= vj_num(c, "at"))
-  }
-}
-
 /// `c` put among the box certificates (`mergeBox`): one by each `(device, signer)`, those signed by another key on the
 /// same device id kept apart (`extraBoxes`).
 fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> Unit {
@@ -404,14 +396,6 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
   let extras = extras_raw.copy()
   base_codec::json_obj_set(extras, c_key, best)
   h.set_in("extraBoxes", device, Some(base_codec::json_obj(extras)))
-}
-
-/// Whether ask `a` is kept over `had` (`heldAskOver`): only those the rules take, advancing by `at`.
-fn vault_ask_over(fit : VaultFits, had : Option[base_codec::Json], a : base_codec::Json) -> Bool {
-  fit.ask(a) && (match had {
-    None => true
-    Some(x) => !fit.ask(x) || vj_num(x, "at") <= vj_num(a, "at")
-  })
 }
 
 /// A device's ask for a vault's key put among those held (`mergeAsk`).

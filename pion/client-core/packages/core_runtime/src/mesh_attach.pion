@@ -113,15 +113,6 @@ fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCre
   station_mesh_of(sess).relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
 }
 
-fn relay_among(relays : Array[String], r : String) -> Bool {
-  for m in relays {
-    if sync::same_relay(m, r) {
-      return true
-    }
-  }
-  false
-}
-
 /// The session's one mesh to its stations (`mesh-wire.ts` `meshWire`), made as it is first needed (and again after it
 /// was closed with the account it was made under).
 fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {

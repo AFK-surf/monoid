@@ -1101,16 +1101,6 @@ fn prefs_map_to_json(m : Map[String, base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj(pairs)
 }
 
-fn key_belongs_to_workspaces(key : String, ws_rows : Array[store::WorkspaceRow]) -> Bool {
-  for i in 0..<ws_rows.length() {
-    let id = ws_rows[i].id
-    if key == id || key.starts_with(id + "/") {
-      return true
-    }
-  }
-  false
-}
-
 fn merged_places_changed(dev : RuntimeSession, open_before : Option[base_codec::Json], last_before : Option[base_codec::Json]) -> Unit {
   let before = open_before.unwrap_or(base_codec::Json::Null)
   let after = dev.prefs.get("openChat").unwrap_or(base_codec::Json::Null)

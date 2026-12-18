@@ -11,11 +11,6 @@ import "present"
 import "sql"
 import "store"
 
-/// `drafts.get(key)`'s fields as they are.
-fn ClientCore::choose_draft(self : ClientCore, key : String) -> Option[base_codec::Json] {
-  self.choose.drafts.get(key)
-}
-
 /// A draft with no zero-account pick: `profiles` and `profile` let go of where `profiles` names none.
 fn ClientCore::choose_drop_empty_pick(self : ClientCore, key : String) -> Unit {
   match self.choose.drafts.get(key) {
