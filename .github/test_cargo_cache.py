@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,33 +47,102 @@ class CargoCacheTest(unittest.TestCase):
         self.log.write_text(data)
         trim(self.base, self.part)
 
+    def unit_dir(self, path, files=("x",)):
+        path.mkdir(parents=True)
+        for name in files:
+            (path / name).touch()
+        return path
+
     def test_keep_all_live_hashes_and_other_outputs(self):
         second = self.pair("c")
-        unrelated = self.pair("d", name="unused")
         host = self.root / "release/deps"
         host.mkdir(parents=True)
-        host_pair = self.pair("b", host)
+        host_pair = self.pair("e", host)
         macro = host / "libderive-0123456789abcdef.so"
         macro.touch()
-        out = self.root / "release/build/cc/out"
-        out.mkdir(parents=True)
-        generated = self.pair("e", out)
+        script = self.unit_dir(self.root / "release/build/ring-1111111111111111", ["build-script-build"])
+        out = self.unit_dir(self.root / "release/build/ring-2222222222222222/out", ["libring_core.a"])
+        fingerprint = self.unit_dir(self.root / "release/.fingerprint/ring-2222222222222222")
         unpaired = self.deps / "libiroh-0123456789abcdef.rlib"
         unpaired.touch()
         other = self.deps / "libiroh-not-a-hash.rlib"
         other.touch()
-        self.apply(report(*self.messages, artifact(second[0], fresh=False), artifact(*host_pair),
-                          artifact(macro), {"reason": "build-script-executed", "out_dir": str(out)}))
+        lock = self.root / "release/.cargo-lock"
+        lock.touch()
+        self.apply(report(*self.messages, artifact(second[0], fresh=False), artifact(*host_pair), artifact(macro),
+                          artifact(script / "build-script-build"), {"reason": "build-script-executed", "out_dir": str(out)},
+                          {"reason": "compiler-message"}))
         for path in self.old:
             self.assertFalse(path.exists())
-        for path in [*self.current, *second, *host_pair, *generated, *unrelated, macro, unpaired, other, self.product]:
+        for path in [*self.current, *second, *host_pair, macro, script, out / "libring_core.a", fingerprint, unpaired,
+                     other, lock, self.product]:
             self.assertTrue(path.exists(), path)
+
+    def test_drop_every_unit_the_build_did_not_use(self):
+        # (Cargo's units of an earlier graph: a crate gone from it, an old proc macro, an old build script's directory
+        # and its output, old fingerprints, an old dep-info and the Windows outputs of an old binary unit)
+        removed = self.pair("d", name="gone")
+        host = self.root / "release/deps"
+        host.mkdir(parents=True)
+        macro = host / "libderive-3333333333333333.so"
+        macro.touch()
+        old_macro = host / "libderive-4444444444444444.so"
+        old_macro.touch()
+        build = self.unit_dir(self.root / "release/build/ring-5555555555555555/out").parent
+        script = self.unit_dir(self.root / "release/build/ring-6666666666666666", ["build-script-build"])
+        fingerprints = [self.unit_dir(self.root / f"{p}/.fingerprint/iroh-{'b' * 16}")
+                        for p in ["x86_64-unknown-linux-gnu/release", "release"]]
+        win = self.root / "x86_64-pc-windows-gnu/release-client/deps"
+        win.mkdir(parents=True)
+        win_old = [win / f"tool-{'7' * 16}.{ext}" for ext in ("exe", "dll", "dll.a", "lib", "pdb", "d")]
+        for path in win_old:
+            path.touch()
+        dep_info = self.deps / f"iroh-{'b' * 16}.d"
+        dep_info.touch()
+        # (not a profile directory Cargo builds into here: left alone)
+        other_profile = self.root / "debug/deps"
+        other_profile.mkdir(parents=True)
+        elsewhere = self.pair("8", other_profile)
+        self.apply(report(*self.messages, artifact(macro), artifact(script / "build-script-build")))
+        for path in [*self.old, *removed, old_macro, build, *fingerprints, *win_old, dep_info]:
+            self.assertFalse(path.exists(), path)
+        for path in [*self.current, macro, script, *elsewhere, self.product]:
+            self.assertTrue(path.exists(), path)
+
+    def test_clean_target_loses_nothing(self):
+        self.old[0].unlink()
+        self.old[1].unlink()
+        script = self.unit_dir(self.root / "release/build/ring-1111111111111111", ["build-script-build"])
+        out = self.unit_dir(self.root / "release/build/ring-2222222222222222/out")
+        fingerprints = [self.unit_dir(self.root / f"release/.fingerprint/ring-{h * 16}") for h in "12"]
+        fingerprints.append(self.unit_dir(self.deps.parent / f".fingerprint/iroh-{'a' * 16}"))
+        files = lambda: sorted(p for p in self.base.rglob("*") if p.suffix != ".jsonl")
+        before = files()
+        self.apply(report(*self.messages, artifact(script / "build-script-build"),
+                          {"reason": "build-script-executed", "out_dir": str(out)}))
+        self.assertEqual(files(), before)
+
+    def test_both_shell_targets_and_the_client_profile(self):
+        for part, profile in [("shell-station", "release"), ("shell", "release-client")]:
+            with self.subTest(part=part):
+                root = self.base / "native" / part
+                deps = root / f"aarch64-linux-android/{profile}/deps"
+                deps.mkdir(parents=True)
+                current, old = self.pair("a", deps), self.pair("9", deps)
+                product = deps.parent / "libstillfail_shell.a"
+                product.touch()
+                root.with_suffix(".1.jsonl").write_text(report(artifact(*current), artifact(product)))
+                trim(self.base, part)
+                self.assertTrue(all(p.exists() for p in [*current, product]))
+                self.assertFalse(any(p.exists() for p in old))
 
     def test_no_decision_on_incomplete_or_failed_runs(self):
         valid = report(*self.messages)
         for data in ["", report(), valid[:-1], valid[:-20], "bad\n" + valid, report(*self.messages, success=False),
                      report(self.messages[0]), report(*self.messages, {}), report(*self.messages, artifact()),
-                     report(*self.messages, artifact(self.base / "missing"))]:
+                     report(*self.messages, artifact(self.base / "missing")),
+                     # (a product alone names no unit: nothing to keep, so nothing is known)
+                     report(artifact(self.product)), report(*self.messages, {"reason": "build-plan"})]:
             with self.subTest(data=data):
                 self.apply(data)
                 self.assertTrue(all(p.exists() for p in self.old))
@@ -91,6 +161,15 @@ class CargoCacheTest(unittest.TestCase):
         self.assertTrue(self.old[0].exists())
         self.assertTrue(self.old[1].is_symlink())
         self.assertTrue(outside.exists())
+        self.old[1].unlink()
+        self.old[1].touch()
+        linked = self.root / "release"
+        linked.symlink_to(self.base / "external-dir", target_is_directory=True)
+        (self.base / "external-dir/deps").mkdir(parents=True)
+        far = self.pair("f", self.base / "external-dir/deps")
+        self.apply(report(*self.messages))
+        self.assertTrue(all(p.exists() for p in far))
+        self.assertTrue(all(p.exists() for p in self.old))
         with self.assertRaises(ValueError):
             trim(self.base, "../external")
 
@@ -312,18 +391,55 @@ class CargoMtimeTest(unittest.TestCase):
             "rescue": "hashFiles('station/native/rescue/Cargo.lock', 'vendor/**')",
         }
         workflows = Path(__file__).parent / "workflows"
+        seen = 0
         for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml"]:
             for line in (workflows / filename).read_text().splitlines():
                 for part, hashed in inputs.items():
-                    head = f"native-{part}-cargo-v2-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    head = f"native-{part}-cargo-v3-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
                     if "key: " + head not in line:
                         continue
+                    seen += 1
                     with self.subTest(workflow=filename, line=line.strip()):
                         tail = line.split(head, 1)[1]
                         self.assertEqual(tail.count("${{"), 1)
                         self.assertTrue(tail.endswith("}}"))
                         self.assertIn(hashed, tail)
                         self.assertEqual(tail.count("hashFiles("), 1)
+        self.assertGreaterEqual(seen, 15)
+
+    def test_target_restores_fall_back_to_the_v2_targets(self):
+        # (v3 changed only what is kept before a save, not where: a v3 restore takes main's v2 target, so the first v3
+        # save after it is a warm build whose cleanup drops what v2 carried, not a cold one)
+        workflows = Path(__file__).parent / "workflows"
+        for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml", "pion-station.yml"]:
+            lines = (workflows / filename).read_text().splitlines()
+            for i, line in enumerate(lines):
+                key = re.search(r"key: native-(shell|mesh|rescue)-cargo-v3-(.+?)-\$\{\{ env\.RUST_TOOLCHAIN \}\}-", line)
+                if not key or "restore@" not in "".join(lines[max(0, i - 8):i]):
+                    continue
+                with self.subTest(workflow=filename, line=i + 1):
+                    prefix = f"native-{key[1]}-cargo-v3-{key[2]}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    self.assertEqual(lines[i + 1].strip(), "restore-keys: |")
+                    self.assertEqual(lines[i + 2].strip(), prefix)
+                    self.assertEqual(lines[i + 3].strip(), prefix.replace("-cargo-v3-", "-cargo-v2-"))
+            self.assertNotRegex("\n".join(l for l in lines if "key: " in l), r"key: native-(shell|mesh|rescue)-cargo-v2-")
+
+    def test_registry_caches_keep_crates_not_their_sources(self):
+        # Cargo unpacks registry/src again from registry/cache (the .crate files, with their mtimes) without a rebuild
+        # or a download; without registry/cache it downloads every crate again. A path change is a new cache version,
+        # so the key's v changes with it and no restore key names an older v.
+        workflows = Path(__file__).parent / "workflows"
+        seen = 0
+        for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml", "pion-station.yml", "stable.yml"]:
+            text = (workflows / filename).read_text()
+            self.assertNotIn("native-cargo-reg-v2-", text)
+            self.assertNotIn("check-rust-", text)
+            for block in re.findall(r"path: \|\n((?: +\S.*\n)+?) +key: native-cargo-reg-v3-", text):
+                seen += 1
+                with self.subTest(workflow=filename):
+                    self.assertEqual(block.split(), ["~/.cargo/registry/index", "~/.cargo/registry/cache", "~/.cargo/git"])
+            self.assertEqual(text.count("key: native-cargo-reg-v3-"), len(re.findall(r"path: \|\n(?: +\S.*\n)+? +key: native-cargo-reg-v3-", text)))
+        self.assertGreaterEqual(seen, 20)
 
 if __name__ == "__main__":
     unittest.main()

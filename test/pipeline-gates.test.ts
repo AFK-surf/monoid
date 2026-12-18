@@ -1555,7 +1555,7 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     for (const step of ensureSteps(block)) assert.doesNotMatch(step, /missing_mac_list/, `${file}: builds the entry's parts alone`);
     assert.match(block, /contains\(matrix\.parts, 'runner:'\) \|\| contains\(matrix\.parts, 'launcher:'\)/, file);
     // crates by the entry's family and lockfile, client's key shared with natives-mac-shell-station
-    assert.match(block, /key: native-cargo-reg-v2-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
+    assert.match(block, /key: native-cargo-reg-v3-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
     // the target: restored for heavy parts, saved under a run key only after main's build failed with time left
     assert.match(block, /actions\/cache\/restore@v6\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native\/\$\{\{ matrix\.cache_part \}\}\n          key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
     const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
@@ -1578,7 +1578,7 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
   const natives = jobBlock(pipeline, "natives-mac");
   const steps = natives.split(/^(?=      - )/m);
   for (const s of steps.filter((s) => /uses: actions\/cache@v6/.test(s))) assert.match(s, /github\.event_name != 'merge_group'/);
-  assert.ok(steps.some((s) => /github\.event_name == 'merge_group'/.test(s) && /uses: actions\/cache\/restore@v6/.test(s) && /native-cargo-reg-v2-/.test(s)));
+  assert.ok(steps.some((s) => /github\.event_name == 'merge_group'/.test(s) && /uses: actions\/cache\/restore@v6/.test(s) && /native-cargo-reg-v3-/.test(s)));
   for (const s of steps.filter((s) => /actions\/cache\/save@v6/.test(s))) assert.doesNotMatch(s, /merge_group/);
 
   // each entry stages its own manifest, as the natives action matches it (natives-mac-<sha>, natives-mac-*-<sha>)

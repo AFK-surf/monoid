@@ -1335,10 +1335,11 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
       - if: steps.missing.outputs.list != ''
         uses: actions/cache/restore@v6
         with:
