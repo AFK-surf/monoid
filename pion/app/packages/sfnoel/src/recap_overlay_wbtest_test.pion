@@ -318,6 +318,7 @@ fn recap_fake_player(log : Array[String], starts~ : Bool = true) -> Recap3dPlaye
       if h == 7 { Some((2, 2, Bytes::new(16))) } else { None }
     },
     dispose: fn(h) { log.push("dispose \{h}") },
+    step: None,
   }
 }
 
@@ -771,6 +772,248 @@ test "recap: the page's HTML is fetched only where the page is shown, never besi
   }
   hostapi::set_host_ext(prev_host)
   sfbase::register_christmas_recap_request(fn() { })
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async player Pending keeps overlay unready without failing or skipping t=0, Ready uploads and shows, close during Pending disposes cleanly, Failed falls back" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  let mode : Array[Int] = [0] // 0 = Pending, 1 = Ready, 2 = Failed
+  let seen_t : Array[Double] = []
+  let next_h = [10]
+  let async_player = Recap3dPlayer::{
+    create: fn(_) {
+      let h = next_h[0]
+      next_h[0] = h + 1
+      log.push("create \{h}")
+      h
+    },
+    resize: fn(_, _, _, _) {
+      log.push("sync-resize")
+      false
+    },
+    render_to_rgba: fn(_, _, _) {
+      log.push("sync-render")
+      None
+    },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: Some(fn(h, w, ht, _, t, f) {
+      log.push("step \{h}")
+      seen_t.push(t)
+      if !f.embedded || w <= 0 || ht <= 0 {
+        return .Failed
+      }
+      if mode[0] == 0 {
+        .Pending
+      } else if mode[0] == 1 {
+        let px = Bytes::new(16)
+        .Ready(2, 2, px)
+      } else {
+        .Failed
+      }
+    }),
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 800)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  let uploads = [0]
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    uploads[0] = uploads[0] + 1
+    px.length() == w * h * 4
+  })
+
+  // 1. Open while worker is Pending: zero sync resize/render, stays unready, zero fails, t anchored at 0.0
+  recap_open_manual(src=Some(src))
+  t.frames(5)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => (s, n)
+      None => panic("expected native playback for async player")
+    }
+    None => panic("expected recap open")
+  }
+  if recap_log_has(log, "sync-resize") || recap_log_has(log, "sync-render") {
+    panic("async player must never call sync resize/render_to_rgba, got \{log.join(", ")}")
+  }
+  if nat.ready.untracked() || sess.ready.untracked() {
+    panic("overlay must remain unready while async player returns Pending")
+  }
+  if nat.fails != 0 || sess.fallback_reason.untracked() != "" {
+    panic("Pending must not increment fails (\{nat.fails}) or trigger fallback (\"\{sess.fallback_reason.untracked()}\")")
+  }
+  if uploads[0] != 0 {
+    panic("Pending must not upload pixels, got \{uploads[0]}")
+  }
+  for ts in seen_t {
+    if ts != 0.0 {
+      panic("playback clock must stay anchored at t=0.0 during initial Pending, saw \{ts}")
+    }
+  }
+
+  // 2. Worker finishes frame 0 -> Ready: uploads pixels and flips ready immediately
+  mode[0] = 1
+  t.frames(1)
+  if !nat.ready.untracked() || !sess.ready.untracked() || uploads[0] != 1 {
+    panic("Ready frame must upload once (\{uploads[0]}) and flip nat.ready/sess.ready to true")
+  }
+  if nat.fails != 0 || sess.fallback_reason.untracked() != "" {
+    panic("Ready frame must keep fails=0 and empty fallback_reason")
+  }
+  // Subsequent frame advances clock normally from t=0
+  t.frames(2)
+  if uploads[0] < 2 {
+    panic("expected subsequent Ready frames to upload, got \{uploads[0]}")
+  }
+  recap_close(mark_seen=false)
+  t.draw()
+  if !recap_log_has(log, "dispose 10") {
+    panic("closing async recap must dispose handle 10, got \{log.join(", ")}")
+  }
+
+  // 3. Close during Pending: disposes handle cleanly and does not mark ready
+  mode[0] = 0
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  recap_close(mark_seen=false)
+  t.draw()
+  if recap_open() || !recap_log_has(log, "dispose 11") {
+    panic("closing during Pending must dispose handle 11 cleanly, got \{log.join(", ")}")
+  }
+
+  // 4. Failed before first frame: immediate fallback to webgl and dispose
+  mode[0] = 2
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let fb = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => panic("expected recap open on fallback")
+  }
+  if fb != "webgl" || !recap_log_has(log, "dispose 12") {
+    panic("Failed before first frame must fall back to webgl and dispose handle 12, got fb=\"\{fb}\" log=\{log.join(", ")}")
+  }
+
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async player Unavailable before first frame falls back to HTML page (native), not static card (webgl)" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  sfbase::register_christmas_recap_html(fn() { Bytes::new(0) })
+  let asked = [0]
+  sfbase::register_christmas_recap_request(fn() { asked[0] = asked[0] + 1 })
+  let log : Array[String] = []
+  let async_player = Recap3dPlayer::{
+    create: fn(_) {
+      log.push("create")
+      21
+    },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: Some(fn(_, _, _, _, _, _) { .Unavailable }),
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 910)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let reason = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => panic("expected recap open on native fallback")
+  }
+  if reason != "native" || !recap_log_has(log, "dispose 21") || asked[0] != 1 {
+    panic("Unavailable must fall back to HTML page (\"native\"), dispose handle 21, and request HTML once; got reason=\"\{reason}\" asked=\{asked[0]} log=\{log.join(", ")}")
+  }
+  sfbase::register_christmas_recap_request(fn() { })
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async player steady-state Pending preserves frame and advances clock; Failed->Pending->Failed->Failed triggers fallback" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  let mode : Array[Int] = [1] // 0 = Pending, 1 = Ready, 2 = Failed
+  let async_player = Recap3dPlayer::{
+    create: fn(_) { 30 },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: Some(fn(_, _, _, _, _, _) {
+      if mode[0] == 0 {
+        .Pending
+      } else if mode[0] == 1 {
+        .Ready(2, 2, Bytes::new(16))
+      } else {
+        .Failed
+      }
+    }),
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 945)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  let uploads = [0]
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    uploads[0] = uploads[0] + 1
+    px.length() == w * h * 4
+  })
+  recap_open_manual(src=Some(src))
+  t.frames(1)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => (s, n)
+      None => panic("expected native playback")
+    }
+    None => panic("expected recap open")
+  }
+  if !nat.ready.untracked() || uploads[0] != 1 {
+    panic("expected first Ready frame uploaded")
+  }
+  // 1. Steady-state Pending: keeps previous frame (no new upload), advances clock (idle > 0), fails stays 0
+  let idle_before = nat.idle
+  mode[0] = 0
+  t.frames(2)
+  if nat.fails != 0 || sess.fallback_reason.untracked() != "" || uploads[0] != 1 {
+    panic("steady-state Pending must not fail or upload: fails=\{nat.fails} fb=\"\{sess.fallback_reason.untracked()}\" uploads=\{uploads[0]}")
+  }
+  if nat.idle <= idle_before {
+    panic("steady-state Pending must continue advancing playback clock: before=\{idle_before} after=\{nat.idle}")
+  }
+  // 2. Steady-state Failed -> Pending -> Failed -> Failed accumulates to nr_fails_max (3) and falls back
+  mode[0] = 2
+  t.frames(1)
+  if nat.fails != 1 || sess.fallback_reason.untracked() != "" {
+    panic("first steady-state Failed should set fails=1 without fallback, got fails=\{nat.fails}")
+  }
+  mode[0] = 0
+  t.frames(1)
+  if nat.fails != 1 || sess.fallback_reason.untracked() != "" {
+    panic("Pending between Failed frames must preserve fails=1 without resetting or incrementing, got fails=\{nat.fails}")
+  }
+  mode[0] = 2
+  t.frames(1)
+  if nat.fails != 2 || sess.fallback_reason.untracked() != "" {
+    panic("second Failed should set fails=2 without fallback, got fails=\{nat.fails}")
+  }
+  t.frames(1)
+  if sess.fallback_reason.untracked() != "webgl" || !nat.disposed || !recap_log_has(log, "dispose 30") {
+    panic("third Failed must reach nr_fails_max and fall back to webgl + dispose 30, got fb=\"\{sess.fallback_reason.untracked()}\" fails=\{nat.fails} log=\{log.join(", ")}")
+  }
+  hostapi::set_host_ext(prev_host)
   recap_unregister_3d_player()
   recap_reset()
 }
