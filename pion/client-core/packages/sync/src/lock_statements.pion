@@ -276,7 +276,15 @@ struct Listed {
 }
 
 /// `listed`: of `moved` (the chain as it moved, read as it moved, `roster_moved`), else of the root alone.
-fn statement_listed(ws : String, root : String, chains : Array[Array[form::Json]], bodies : Array[form::Json], c : lock::Crypto, moved : Option[Array[form::Json]]) -> Option[Listed] {
+fn statement_listed(
+  ws : String,
+  root : String,
+  chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  c : lock::Crypto,
+  moved : Option[Array[form::Json]],
+  lc : lock::Crypto = native_lock_crypto(),
+) -> Option[Listed] {
   let r = match moved {
     Some(m) => lock::roster_moved(ws, m, chains, bodies, [], c)
     None => lock::roster(ws, root, chains, bodies, c)
@@ -290,7 +298,7 @@ fn statement_listed(ws : String, root : String, chains : Array[Array[form::Json]
   }
   let kept = kept_bodies(bodies)
   let was : Option[lock::LockState] = match moved {
-    Some(m) => match lock::fold(m, None, native_lock_crypto()) {
+    Some(m) => match lock::fold(m, None, lc) {
       Ok(s) => Some(s)
       Err(_) => None
     }
@@ -359,6 +367,7 @@ fn statement_plan(
   moved : Option[Array[form::Json]],
   root_out : Bool,
   c : lock::Crypto,
+  lc : lock::Crypto = native_lock_crypto(),
 ) -> Result[Array[MovedSaid], String] {
   // (statements and the roster are checked as a person's own log is: `lock-statements.ts` `crypto`)
   let named = if root_out { statement_root_of(root, chains) } else { None }
@@ -373,7 +382,7 @@ fn statement_plan(
       others.push(chains[i].1)
     }
   }
-  let before = match statement_listed(ws, root, all, bodies, c, moved) {
+  let before = match statement_listed(ws, root, all, bodies, c, moved, lc=lc) {
     Some(l) => l
     None => return Err("the workspace's root log is not held here")
   }
@@ -459,7 +468,7 @@ fn statement_plan(
     for i in 0..<new_bodies.length() {
       after_bodies.push(new_bodies[i])
     }
-    let after = match statement_listed(ws, root, after_chains, after_bodies, c2, moved) {
+    let after = match statement_listed(ws, root, after_chains, after_bodies, c2, moved, lc=lc) {
       Some(l) => l
       None => return Err("the workspace's root log is not held here")
     }
