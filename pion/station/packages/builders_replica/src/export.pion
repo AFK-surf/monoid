@@ -371,6 +371,10 @@ pub struct Exporter {
   // it is over (what they wrote may lie behind its cursor), never a second sweep.
   mut pending_tr : Array[String]
   mut pending_tr_set : Map[String, Bool]
+  // Sessions told while a look at the sessions told goes on from where it was cut short (`tr_sessions_resume`): looked
+  // at once it is over, so what is told each pass never begins it again and the files past its cursor are reached.
+  mut pending_tr_next : Array[String]
+  mut pending_tr_next_set : Map[String, Bool]
   // The workspace a sweep was cut short in (by its budget, or its `tr_del`s), with what its sessions were found to have
   // and its rows of `transcript_files` as that pass left them: the passes going on with it begin at its cursor, without
   // finding every session's transcripts or reading its rows again. One at most. (Nothing else writes those rows while a
@@ -565,6 +569,8 @@ pub fn Exporter::new(
     transcript_resweep: false,
     pending_tr: [],
     pending_tr_set: Map::new(),
+    pending_tr_next: [],
+    pending_tr_next_set: Map::new(),
     sweep_ws_cache: None,
     tr_sessions_resume: None,
     seen_head: Map::new(),
@@ -775,6 +781,8 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.forget_sweep()
   self.pending_tr = []
   self.pending_tr_set = Map::new()
+  self.pending_tr_next = []
+  self.pending_tr_next_set = Map::new()
   self.seen_head = Map::new()
   self.seen_head_keys = []
   self.tf_cache = Map::new()
@@ -1490,6 +1498,7 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
   let prev_transcripts_pending = self.transcripts_pending
   let prev_no_transcripts = self.no_transcripts
   let prev_pending_tr = self.pending_tr.copy()
+  let prev_pending_tr_next = self.pending_tr_next.copy()
   // (a pass undone keeps the table to be emptied: as it was, or as another exporter's commit seen by this pass made it)
   let prev_sealed_tr_clear_db = self.sealed_tr_clear_db
   let prev_data_version = self.data_version
@@ -1527,6 +1536,10 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
       self.pending_tr = []
       self.pending_tr_set = Map::new()
       self.add_pending_tr(prev_pending_tr)
+      // (the look they waited for is dropped with the sweep: looked at with the rest)
+      self.add_pending_tr(prev_pending_tr_next)
+      self.pending_tr_next = []
+      self.pending_tr_next_set = Map::new()
       self.forget_sweep()
       self.seen_head = prev_seen_head
       self.seen_head_keys = prev_seen_head_keys
@@ -3556,7 +3569,20 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
   // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
-  let told_tr = strings_of(jval_get(told, "transcriptSessions"))
+  let told_now = strings_of(jval_get(told, "transcriptSessions"))
+  // A look cut short going on this pass keeps on with the sessions it had: those told meanwhile wait for it to end (else
+  // a session told every pass begins it again each time, and the files past its cursor are never reached).
+  let look_goes_on = self.tr_sessions_resume.is_some() && !self.no_transcripts && !scan_transcripts && self.pending_tr.length() > 0
+  let told_tr : Array[String] = if look_goes_on {
+    self.add_pending_tr_next(told_now)
+    []
+  } else {
+    let xs = self.take_pending_tr_next()
+    for i in 0..<told_now.length() {
+      xs.push(told_now[i])
+    }
+    xs
+  }
   if told_tr.length() > 0 {
     // (a session told again may have written behind where a look cut short stopped, or in a workspace it finished)
     self.tr_sessions_resume = None
@@ -3564,6 +3590,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   if self.no_transcripts {
     self.pending_tr = []
     self.pending_tr_set = Map::new()
+    self.pending_tr_next = []
+    self.pending_tr_next_set = Map::new()
     self.tr_sessions_resume = None
   } else if scan_transcripts {
     if swept_before {
@@ -3589,6 +3617,11 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
         Ok(false) => ()
         Err(e) => return Err(e)
+      }
+      // (the look over, the sessions told while it went on are looked at the next pass)
+      if self.tr_sessions_resume.is_none() && self.pending_tr_next.length() > 0 {
+        self.add_pending_tr(self.take_pending_tr_next())
+        more = true
       }
     }
   }
@@ -5190,6 +5223,19 @@ fn Exporter::wal_checkpointed(self : Exporter, path : String, active : Map[Strin
   }
 }
 
+/// Whether a `.db-wal`'s database is now the file found at `found` (size, whole-ms mtime) and packed or taken as packed:
+/// SQLite checkpointing the `.db-wal` into it after it was looked at changes it, and the copy's database is then the one
+/// before. None where it is no longer a file or cannot be looked at.
+fn Exporter::db_still_as_found(self : Exporter, db : String, found : Option[(Double, Double)]) -> Option[Bool] {
+  match self.lstat_checked(db) {
+    Ok(Some(("file", size, _, mtime))) => match found {
+      Some((s, m)) => Some(s == size && m == floor_double(mtime))
+      None => Some(false)
+    }
+    _ => None
+  }
+}
+
 /// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `pack_failed`):
 /// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
 /// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`wal_checkpointed`). A twin only on disk
@@ -5221,6 +5267,22 @@ fn Exporter::add_pending_tr(self : Exporter, keys : Array[String]) -> Unit {
       self.pending_tr.push(keys[i])
     }
   }
+}
+
+fn Exporter::add_pending_tr_next(self : Exporter, keys : Array[String]) -> Unit {
+  for i in 0..<keys.length() {
+    if !map_has(self.pending_tr_next_set, keys[i]) {
+      self.pending_tr_next_set.set(keys[i], true)
+      self.pending_tr_next.push(keys[i])
+    }
+  }
+}
+
+fn Exporter::take_pending_tr_next(self : Exporter) -> Array[String] {
+  let keys = self.pending_tr_next
+  self.pending_tr_next = []
+  self.pending_tr_next_set = Map::new()
+  keys
 }
 
 /// A rowid as text ordered as the number: zero-padded to 20 digits.
@@ -5503,6 +5565,8 @@ fn Exporter::export_transcript_sessions(
     }
     self.tr_rows_asked = self.tr_rows_asked + asked.length()
     let active : Map[String, Bool] = Map::new()
+    // The size and whole-ms mtime each file of `active` was found unchanged or packed at (`db_still_as_found`).
+    let active_meta : Map[String, (Double, Double)] = Map::new()
     // (`unchanged_at`: the files whose rows say them as they are, by their size and mtime, what `seal_tr_runs` takes a
     // run at rest by)
     let mut trunc_cursor : Option[String] = None
@@ -5553,6 +5617,7 @@ fn Exporter::export_transcript_sessions(
       }
       if unchanged {
         active.set(path, true)
+        active_meta.set(path, (size, mtime_ms))
         if seals.is_some() {
           unchanged_at.set(path, (size, mtime_ms))
         }
@@ -5571,6 +5636,7 @@ fn Exporter::export_transcript_sessions(
         Ok(Some(n)) => {
           self.diag.tr_files_packed = self.diag.tr_files_packed + 1
           active.set(path, true)
+          active_meta.set(path, (size, mtime_ms))
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
@@ -5620,6 +5686,19 @@ fn Exporter::export_transcript_sessions(
       }
       if !self.wal_checkpointed(wal, active) {
         continue
+      }
+      // (checkpointed after this look found its database: the copy's database is still the one before, so the row
+      // stays until a look packs it as it is now, the next from the start unless this one was cut short and goes on)
+      match self.db_still_as_found(db, active_meta.get(db)) {
+        Some(true) => ()
+        Some(false) => {
+          if !truncated {
+            ws_recheck_wal = true
+            recheck_wal = true
+          }
+          continue
+        }
+        None => continue
       }
       let t_del = host_shim::now_ms()
       let gone_chunks = match self.row_chunks(ws, wal) {
@@ -6870,6 +6949,30 @@ fn Exporter::export_transcripts(
             None => ()
           }
         }
+        let mut in_place = self.transcript_kept_in_place(old_path, active, ws_st.pack_failed)
+        // A `.db-wal` gone beside a database a session of the workspace names: kept while that database cannot be read,
+        // and in place only while it is as found and packed (a checkpoint landing after it was found leaves the copy's
+        // database the one before, the row kept until a pass packs it as it is now). One whose database is gone, or
+        // that no session names any more, is deleted as any other file (else its row and chunks stayed for ever).
+        if !self.no_transcripts && old_path.ends_with(".db-wal") && !self.files.is_pruned_brain_path(self.data_dir, old_path) {
+          let db = str_slice(old_path, 0, old_path.to_bytes().length() - 4)
+          if !ws_st.found.contains(db) {
+            in_place = false
+          } else if map_has(ws_st.unreadable_paths, db) || map_has(ws_st.pack_failed, db) {
+            continue
+          } else if map_has(active, db) {
+            let found : Option[(Double, Double)] = match existing_by_path.get(db) {
+              Some((_, size, mtime)) => Some((size, mtime))
+              None => None
+            }
+            match self.db_still_as_found(db, found) {
+              Some(true) => in_place = true
+              _ => continue
+            }
+          } else {
+            in_place = false
+          }
+        }
         if done_deletes >= self.transcript_pass_deletes {
           truncated = true
           deletes_cut = true
@@ -6890,7 +6993,7 @@ fn Exporter::export_transcripts(
         let _ = existing_by_path.remove(old_path)
         self.sweep_tf_deletes = self.sweep_tf_deletes + 1
         self.row_chunks_now(ws, gone_chunks, [])
-        if self.transcript_kept_in_place(old_path, active, ws_st.pack_failed) {
+        if in_place {
           say_kept(ws, jval_obj([("tr_del", jval_str(old_path))]))
         } else {
           say(ws, jval_obj([("tr_del", jval_str(old_path))]))

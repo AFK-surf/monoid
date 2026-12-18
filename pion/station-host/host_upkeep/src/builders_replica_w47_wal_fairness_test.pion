@@ -1,0 +1,249 @@
+// Wave 47 tests of what a look at the sessions told keeps and reaches (real SQLite + real builders_replica +
+// libstillfail_shell):
+// - an AGY `.db-wal` checkpointed into its database after a look at the sessions told, or a whole sweep, found the
+//   database keeps its row and chunk until a pass packs the database as it is now; then it is let go of;
+// - a deleted session's `.db-wal` is let go of with its database by a whole sweep, its database still on disk or not,
+//   the `.db-wal` there or not, one delete a pass or many; while its database cannot be looked at it is kept;
+// - sessions told every pass while a look cut short goes on wait for it: the files past its cursor are reached, and
+//   what was told meanwhile is packed by the passes right after it.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "station_sys"
+
+// One pass of `exp` told `told`: whether there is more, and the home's head.
+fn rw47w_pass(exp : builders_replica::Exporter, told : js_json::JValue) -> (Bool, String) {
+  match exp.pass(told) {
+    Ok(v) => (rw3_jbool(v, "more"), js_json::stringify(rw7_head(v, RW3_HOME)))
+    Err(e) => panic("export pass failed: " + e)
+  }
+}
+
+// A session's AGY database checkpointed between the look at it and the look at its `.db-wal`: the `.db-wal` gone first,
+// its annotation (packed before the database is reached, by the scan's order) changed, and as that is opened the
+// database grows. The pass told `told` keeps the `.db-wal`'s row (with more to do where `more_first`); those told `again`,
+// while there is more, let go of it once the database is packed as it is now.
+fn rw47w_wal_race(name : String, told : js_json::JValue, again : js_json::JValue, more_first : Bool) -> Unit {
+  let (_parent, data) = rw3_tmp(name)
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:wal-race"
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  let (conv, wal, ann, _note) = rw20_agy(db, data, key, "cid-race")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  let first = rw3_drain(exp, rw3_nothing_told())
+  let wal_chunks = rw7_chunks_of_row(rep, wal)
+  debug_assert(wal_chunks.length() == 1, "the wal's chunk")
+  debug_assert(js_json::stringify(rw7_head(first, RW3_HOME)).contains(wal_chunks[0]), "the head names the wal's chunk")
+
+  let after = "db of cid-race after a checkpoint, the wal's pages in it"
+  debug_assert(station_sys::unlink(wal), "rm wal")
+  rw20_write(ann, "annotation of cid-race, changed", 1700000050.0)
+  exp.set_before_open(Some(fn(p : String) -> Unit {
+    if p == ann {
+      rw20_write(conv, after, 1700000100.0)
+    }
+  }))
+  // Pass 1: the database found as packed, then checkpointed into, its `.db-wal` gone: the wal's row and chunk kept.
+  let (more1, head1) = rw47w_pass(exp, told)
+  exp.set_before_open(None)
+  debug_assert(rw20_row_size(rep, ann) == "annotation of cid-race, changed".length(), "the annotation packed")
+  debug_assert(rw20_row_size(rep, conv) == "db of cid-race".length(), "the database as found, before the checkpoint")
+  debug_assert(rw20_rows(rep, wal) == 1, "the wal's row kept while the copy's database is the one before")
+  debug_assert(head1.contains(wal_chunks[0]), "the head still names the wal's chunk: the copy restores whole")
+  debug_assert(!more_first || more1, "more to do: the look goes on to pack the database")
+
+  // The passes after: the database packed as it is now, then the wal let go of; while its row stays, its chunk too.
+  let mut passes = 0
+  let mut head = head1
+  let mut more = true
+  while more {
+    passes = passes + 1
+    debug_assert(passes <= 2, "the wal let go of within two passes")
+    let (m, h) = rw47w_pass(exp, again)
+    more = m
+    head = h
+    if rw20_rows(rep, wal) == 1 {
+      debug_assert(head.contains(wal_chunks[0]), "while its row is kept the head names the wal's chunk")
+    }
+  }
+  debug_assert(rw20_rows(rep, wal) == 0, "the wal's row let go of")
+  debug_assert(rw20_row_size(rep, conv) == after.length(), "the database packed as checkpointed")
+  debug_assert(!head.contains(wal_chunks[0]), "the head no longer names the wal's chunk")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w47 builders-replica: a .db-wal checkpointed after a look at the sessions found its database keeps its row until the database is packed" (w : World) {
+  host_shim::set_world(w)
+  rw47w_wal_race("w47-wal-look", rw20_only(["chat:wal-race"]), rw3_nothing_told(), true)
+}
+
+test "w47 builders-replica: a .db-wal checkpointed after a whole sweep found its database keeps its row until the database is packed" (w : World) {
+  host_shim::set_world(w)
+  rw47w_wal_race("w47-wal-sweep", rw20_whole(), rw20_whole(), false)
+}
+
+test "w47 builders-replica: sessions told every pass never begin a look cut short again; told meanwhile, packed right after" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:told-again"
+  // (by the scan's order the databases of `a`, `b` and `c`, one packed a pass by the fresh budget)
+  let (data, db, rep, exp) = rw44_setup("w47-told-again", [(key, None)], [(key, "a"), (key, "b"), (key, "c")], [(key, "c")], 8192, 2048)
+  let conv = rw40_cli(data) + "/conversations/"
+  let a = conv + "a.db"
+  let b = conv + "b.db"
+  let c = conv + "c.db"
+  rw20_write(a, rw44_body("db of a", 2500), 1699990001.0)
+  rw20_write(b, rw44_body("db of b", 2500), 1699990001.0)
+  rw20_write(c, rw44_body("db of c", 2500), 1699990001.0)
+
+  // Each pass the session told again, `a` and `b` (behind where the look is cut short) written again: `c` is reached.
+  let mut passes = 0
+  while rw20_row_size(rep, c) != 2500 {
+    passes = passes + 1
+    debug_assert(passes <= 3, "c packed within three passes")
+    if passes > 1 {
+      rw20_write(a, rw44_body("db of a " + passes.to_string(), 2500 + passes), 1699990000.0 + passes.to_double())
+      rw20_write(b, rw44_body("db of b " + passes.to_string(), 2500 + passes), 1699990000.0 + passes.to_double())
+    }
+    debug_assert(rw43_pass(exp, rw20_only([key])), "more each pass")
+  }
+  let last = passes
+
+  // Told no more: what was told while the look went on is packed by the passes right after it, the latest `a` and `b`.
+  let mut after = 0
+  while rw43_pass(exp, rw3_nothing_told()) {
+    after = after + 1
+    debug_assert(after <= 3, "the sessions told meanwhile packed within three passes")
+  }
+  debug_assert(rw20_row_size(rep, a) == 2500 + last && rw20_row_size(rep, b) == 2500 + last, "the latest a and b packed")
+  debug_assert(rw20_row_size(rep, c) == 2500, "c kept")
+  rw44_close(exp, db)
+}
+
+// A session with an AGY conversation deleted beside another of its workspace, its database left on disk (its `.db-wal`
+// too where `keep_wal`): whole sweeps, `deletes` rows let go of a pass, let go of both rows and their chunks.
+fn rw47w_deleted_session(name : String, keep_wal : Bool, deletes : Int) -> Unit {
+  let (_parent, data) = rw3_tmp(name)
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:wal-gone"
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  let _ = rw3_insert_chat(db, data, "chat:stays", None, 0)
+  let (conv, wal, _ann, _note) = rw20_agy(db, data, key, "cid-gone")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(
+    client,
+    "/",
+    db_path,
+    rep,
+    data,
+    RW3_ORIGIN,
+    fn() -> Double { 1700000000000.0 },
+    batch_bytes=16384,
+    transcript_pass_deletes=deletes,
+    compact_pending_max=1,
+  ) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  let first = rw3_drain(exp, rw3_nothing_told())
+  let conv_chunks = rw7_chunks_of_row(rep, conv)
+  let wal_chunks = rw7_chunks_of_row(rep, wal)
+  debug_assert(conv_chunks.length() == 1 && wal_chunks.length() == 1, "the database's and the wal's chunks")
+  let head0 = js_json::stringify(rw7_head(first, RW3_HOME))
+  debug_assert(head0.contains(conv_chunks[0]) && head0.contains(wal_chunks[0]), "the head names both")
+
+  if !keep_wal {
+    debug_assert(station_sys::unlink(wal), "rm wal")
+  }
+  debug_assert(
+    db.run("DELETE FROM runtime_sessions WHERE session_key = ?1", [base_codec::json_str(key)]).is_ok() &&
+    db.run("DELETE FROM sessions WHERE key = ?1", [base_codec::json_str(key)]).is_ok(),
+    "delete the session",
+  )
+  let mut passes = 0
+  let mut head = head0
+  let mut more = true
+  while more {
+    passes = passes + 1
+    debug_assert(passes <= 12, "whole sweeps over within twelve passes, one delete each")
+    let (m, h) = rw47w_pass(exp, rw20_whole())
+    more = m
+    head = h
+  }
+  debug_assert(rw20_rows(rep, conv) == 0 && rw20_rows(rep, wal) == 0, "both rows let go of")
+  debug_assert(!head.contains(conv_chunks[0]) && !head.contains(wal_chunks[0]), "the head names neither chunk")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w47 builders-replica: a deleted session's .db-wal is let go of with its database left on disk" (w : World) {
+  host_shim::set_world(w)
+  rw47w_deleted_session("w47-gone-wal-there", true, 512)
+  rw47w_deleted_session("w47-gone-wal-gone", false, 512)
+}
+
+test "w47 builders-replica: a deleted session's .db-wal is let go of one delete a pass" (w : World) {
+  host_shim::set_world(w)
+  rw47w_deleted_session("w47-gone-one-there", true, 1)
+  rw47w_deleted_session("w47-gone-one-gone", false, 1)
+}
+
+test "w47 builders-replica: a .db-wal gone beside a database a sweep cannot look at keeps its row until it can" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w47-wal-unread")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:wal-unread"
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  let (conv, wal, _ann, _note) = rw20_agy(db, data, key, "cid-unread")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  let wal_chunks = rw7_chunks_of_row(rep, wal)
+  debug_assert(wal_chunks.length() == 1, "the wal's chunk")
+
+  // Checkpointed, its database not to be looked at: both rows kept as they were, the wal's chunk still named.
+  let after = "db of cid-unread after a checkpoint"
+  rw20_write(conv, after, 1700000100.0)
+  debug_assert(station_sys::unlink(wal), "rm wal")
+  exp.set_test_faults(rw8_faults("{\"lstat_err\":[\"" + conv + "\"]}"))
+  let (_, head1) = rw47w_pass(exp, rw20_whole())
+  debug_assert(rw20_row_size(rep, conv) == "db of cid-unread".length(), "the database's row as it was")
+  debug_assert(rw20_rows(rep, wal) == 1, "the wal's row kept while its database cannot be looked at")
+  debug_assert(head1.contains(wal_chunks[0]), "the head still names the wal's chunk")
+
+  // Looked at again: the database packed as it is now, the wal let go of.
+  exp.set_test_faults(None)
+  let mut passes = 0
+  let mut head = head1
+  let mut more = true
+  while more {
+    passes = passes + 1
+    debug_assert(passes <= 2, "over within two passes")
+    let (m, h) = rw47w_pass(exp, rw20_whole())
+    more = m
+    head = h
+  }
+  debug_assert(rw20_row_size(rep, conv) == after.length(), "the database packed as checkpointed")
+  debug_assert(rw20_rows(rep, wal) == 0, "the wal's row let go of")
+  debug_assert(!head.contains(wal_chunks[0]), "the head no longer names the wal's chunk")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}

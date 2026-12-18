@@ -4,8 +4,8 @@
 //   the export never starts a sweep after a sweep for ever;
 // - a sweep cut short by its budget goes on in the workspace it stopped in as its sessions were found then: no pass after
 //   the first finds them again, and what it exports and lets go of is what a sweep in one pass does;
-// - a look at the sessions told, cut short, goes on where it stopped without walking their directories again, and finds
-//   them again once another session (or the same) is told.
+// - a look at the sessions told, cut short, goes on where it stopped without walking their directories again, a session
+//   told meanwhile (another, or the same) looked at once it is over.
 
 import "base_codec"
 import "builders_core"
@@ -317,17 +317,17 @@ test "w22 builders-replica: a look at the sessions told, cut short, goes on with
   debug_assert(rw20_rows(data + "/replica", wal) == 0, "the checkpointed wal let go of")
   debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "what a look in one pass makes")
 
-  // A session told while a look is cut short: the look starts again, finding what it told.
+  // A session told while a look is cut short waits for it: the look goes on where it stopped, the session told looked at
+  // once it is over.
   for f in 0..<300 {
     rw20_write(brains[0] + "/f" + f.to_string() + ".md", "again " + f.to_string(), 1700000200.0)
   }
   let (m1, _) = rw22_step(sliced, rw20_only([keys[0]]))
   debug_assert(m1, "cut short")
   rw20_write(brains[2] + "/f0.md", "chat:b2 told mid-look", 1700000200.0)
-  let (m2, looked2) = rw22_step(sliced, rw20_only([keys[2]]))
-  // (found again: its brains listed with their files' stats, none looked at by itself; going on where it was cut would
-  // look at each of the pass's 50 files)
-  debug_assert(m2 && looked2 > 0 && looked2 < 50, "told anew: found again, from the first path: " + looked2.to_string())
+  let (m2, _) = rw22_step(sliced, rw20_only([keys[2]]))
+  debug_assert(m2 && sliced.last_diag().tr_resume, "told meanwhile: the look goes on where it stopped")
+  debug_assert(rw20_row_size(data + "/replica", brains[2] + "/f0.md") != "chat:b2 told mid-look".length(), "the session told waits for the look")
   let _ = rw3_drain(sliced, rw3_nothing_told())
   let _ = rw3_drain(one, rw20_only([keys[0], keys[2]]))
   debug_assert(rw20_row_size(data + "/replica", brains[2] + "/f0.md") == "chat:b2 told mid-look".length(), "the session told mid-look exported")
