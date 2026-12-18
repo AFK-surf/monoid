@@ -5,6 +5,7 @@ import "js_json"
 import "parse_claude"
 import "parse_codex"
 import "proc"
+import "station_common"
 import "station_drivers"
 
 // One text-only exchange with a model, apart from every chat's turn (sessions/regenerate-title.ts,
@@ -273,7 +274,7 @@ fn codex_infer_exchange(
     fields.push(("detail", base_codec::json_str("toolsAndAuthOnly")))
     send("mcpServerStatus/list", base_codec::json_obj(fields), step)
   }
-  match (io.write)(CodexRequest::{ id: Some(1), method: "initialize", params: base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))]))]) }.to_json() + "\n") {
+  match (io.write)(CodexRequest::{ id: Some(1), method: "initialize", params: base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))])), ("capabilities", base_codec::json_obj([("experimentalApi", base_codec::json_bool(true))]))]) }.to_json() + "\n") {
     Ok(_) => ()
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
@@ -463,6 +464,23 @@ struct Completion {
   headers : Array[(String,String)]
 }
 
+fn complete_text_body(model : String, instructions : String, input : String, max_tokens : Int) -> String {
+  let messages = base_codec::json_arr([
+    base_codec::json_obj([("role",base_codec::json_str("system")),("content",base_codec::json_str(instructions))]),
+    base_codec::json_obj([("role",base_codec::json_str("user")),("content",base_codec::json_str(input))]),
+  ])
+  let fields : Array[(String,base_codec::Json)] = [
+    ("model",base_codec::json_str(model)),
+    ("stream",base_codec::json_bool(false)),
+    ("max_tokens",base_codec::json_int(max_tokens)),
+    ("messages",messages),
+  ]
+  if station_common::ascii_lower(model).contains("deepseek") {
+    fields.push(("thinking",base_codec::json_obj([("type",base_codec::json_str("disabled"))])))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
 fn complete_text(w : World, data : String, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let lines = StringBuilder()
   for h in c.headers {
@@ -472,11 +490,7 @@ fn complete_text(w : World, data : String, c : Completion, instructions : String
   }
   lines.write_string("content-type: application/json\n")
   if c.key != "" { lines.write_string("authorization: Bearer " + c.key + "\n") }
-  let messages = base_codec::json_arr([
-    base_codec::json_obj([("role",base_codec::json_str("system")),("content",base_codec::json_str(instructions))]),
-    base_codec::json_obj([("role",base_codec::json_str("user")),("content",base_codec::json_str(input))]),
-  ])
-  let body = base_codec::json_stringify(base_codec::json_obj([("model",base_codec::json_str(c.model)),("stream",base_codec::json_bool(false)),("max_tokens",base_codec::json_int(max_tokens)),("messages",messages)])).to_bytes()
+  let body = complete_text_body(c.model,instructions,input,max_tokens).to_bytes()
   let left = ((deadline_us - clock_monotonic_us()) / 1000L).to_int()
   if left <= 0 { return Err(attempt_timeout()) }
   // (the request given up as the station stops)
