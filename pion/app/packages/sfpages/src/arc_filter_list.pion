@@ -141,12 +141,15 @@ fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_no
     close()
     arc_filter_choice(from, along, "web-main.projects.scope", scopes, scope_now, go)
   }, value=fn() { chosen(scopes, scope_now()) })
-  arc_filter_row(col, fn() { "ticket" }, fn() { sf::t("web-main.projects.filter_tag") }, fn() {
-    close()
-    open_tag_filter_panel(src, ws, from, along=along, from_menu=true, fixed_check=true)
-  }, value=fn() {
-    match sfbase::tag_filter_of(ws) { Some(name) => "#" + name; None => sf::t("web-main.projects.filter_all") }
-  }, active=fn() { sfbase::tag_filter_of(ws).is_some() }, clear=("web-main.projects.clear_tag_filter", fn() { sfbase::set_tag_filter(ws, None) }))
+  // (no filtering by tag where the workspace's org hid tags from the person)
+  if signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "tags") }) {
+    arc_filter_row(col, fn() { "ticket" }, fn() { sf::t("web-main.projects.filter_tag") }, fn() {
+      close()
+      open_tag_filter_panel(src, ws, from, along=along, from_menu=true, fixed_check=true)
+    }, value=fn() {
+      match sfbase::tag_filter_of(ws) { Some(name) => "#" + name; None => sf::t("web-main.projects.filter_all") }
+    }, active=fn() { sfbase::tag_filter_of(ws).is_some() }, clear=("web-main.projects.clear_tag_filter", fn() { sfbase::set_tag_filter(ws, None) }))
+  }
   col.box(fn(row) {
     let label = fn() { sf::t("web-main.projects.filter_unread") }
     row.row(.Is(true)).lines_up(.Is(Some(.Middle))).min_height(.Is(Some(48.0))).width_share(.Is(1.0)) |> ignore

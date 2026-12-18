@@ -215,8 +215,14 @@ fn scope_choose(ws : String, chosen : (Option[String], Bool)) -> Unit {
     Option::None => ()
   }
 }
+///|
+/// The tag the list of workspace `ws` is filtered by: none where its org hid tags from the person (the one kept comes
+/// back with them), so no list is narrowed by what cannot be seen or cleared.
 pub fn tag_filter_of(ws : String) -> Option[String] {
   let (t, _) = scope_of(ws)
+  if t is Some(_) && !workspace_feature_allowed(ws, "tags") {
+    return Option::None
+  }
   t
 }
 

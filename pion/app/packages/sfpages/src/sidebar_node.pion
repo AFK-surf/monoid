@@ -1632,6 +1632,13 @@ fn list_waiting_node(v : view::View, src : sfbase::Source, read : () -> (Option[
 }
 
 ///|
+/// Who adds a station to a workspace that has none, where none is added from here: its org, where it binds them
+/// itself; else those who manage it.
+fn no_station_said(core : settings::Core) -> String {
+  if (core.stations_own)() { sf::t("android-settings.station.wait") } else { sf::t("android-settings.station.orgBound") }
+}
+
+///|
 /// A list with nothing in it (list_empty's) in `v`: across the whole screen, the phone's illustration and what to do (a
 /// new chat; with no station, the stations); in a side column (`at`), the sidebar's words (with no station, its link to
 /// them).
@@ -1641,6 +1648,9 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
   let w = sfbase::Workspace::{ id: workspace, name: "", emoji: "", icon: "", email: "" }
   let core = signals::untracked(fn() { sfbase::settings_core(src, w) })
   let here_offered = fn() { settings::add_here_offered(core, settings::here_of(core, workspace, "")) }
+  // (a station to add from here at all: not where the workspace's org binds its stations itself, nor where it hid
+  // them from the person, as first_station_acts_node offers none there)
+  let adds = fn() { (core.stations_own)() && sfbase::workspace_feature_allowed(workspace, "stations") }
 
   let stations = fn() {
     match read().0 {
@@ -1671,9 +1681,12 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
           "watching" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneWatching") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1439:27-1439:114@stillfail") |> ignore
           "hidden" => sf::words_node(b, fn() { sf::t("web-main.filter.hiddenEmpty") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1440:25-1440:110@stillfail") |> ignore
           _ =>
-          b.switch_by(fn() { stations() > 0 }, fn(q, some) {
-            if some {
+          b.switch_by(fn() { if stations() > 0 { 0 } else if adds() { 1 } else { 2 } }, fn(q, k) {
+            if k == 0 {
               sf::words_node(q, fn() { sf::t("web-main.sidebar.none") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1444:19-1444:98@stillfail") |> ignore
+            } else if k == 2 {
+              // (none to add from here: who adds one said, no link to a page that offers no way)
+              sf::words_node(q, fn() { no_station_said(core) }, fn() { said_words }, loc="src/sfpages/sidebar_node.pion@stillfail") |> ignore
             } else {
               // (the sentence whole, where to add one named in it; under it the one thing to press: this machine where
               // it is added here, else the stations' page)
@@ -1695,8 +1708,9 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
       p.box(fn(b) {
         sf::style_node(b, fn() { empty_first() }, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:50@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1457:11-1457:124@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("android-settings.station.first") }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1458:11-1458:100@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail").words_centered(.Is(true), loc="src/sfpages/sidebar_node.mbt:1459:11-1459:104@stillfail") |> ignore
+        // (where none is added from here, none is asked for: that there is none, and who adds one)
+        sf::words_node(b, fn() { if adds() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") } }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1458:11-1458:100@stillfail") |> ignore
+        sf::words_node(b, fn() { if adds() { sf::t("android-settings.station.firstNote") } else { no_station_said(core) } }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail").words_centered(.Is(true), loc="src/sfpages/sidebar_node.mbt:1459:11-1459:104@stillfail") |> ignore
         // (the one thing to do about it, pressed here: the stations' page adds the first by who may)
         b.box(fn(a) {
           a.padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/sidebar_node.mbt:1460:11-1460:40@stillfail") |> ignore

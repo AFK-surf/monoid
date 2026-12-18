@@ -106,7 +106,8 @@ fn station_rename_ask(core : settings::Core, here : settings::Here, id : String,
 
 ///|
 /// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, its things moved to another station
-/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first).
+/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first); of
+/// one its workspace's org owns, restarting it alone.
 fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
   let address = settings::text(s, "station")
   let remove = fn() { station_remove_ask(core, here, s) }
@@ -120,10 +121,14 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
       settings::act(core, sf::t("web-pages.settings.stations.restartWhat"), "station.restart", settings::obj([("station", settings::str(address))]), done=sf::t("web-pages.settings.stations.restarting"))
     })))
   }
+  // (one its org owns: restarting it alone; switching, moving, draining, retiring and removing it are the console's)
+  if org {
+    return items
+  }
   // made one that only runs tasks by who added it or a workspace owner or admin, whose rig it then is (`mine`: the
   // core says, false for a plain member's view of a station another added; asked first, with how many chats it holds
   // go out of sight): its own station asked, so only while it is up (a joined workspace can switch to tasks-only too)
-  if settings::flag(s, "mine") && settings::flag(s, "online") && !org {
+  if settings::flag(s, "mine") && settings::flag(s, "online") {
     items.push(// (not again while it is under way: the station and the cloud asked once)
       Some(sf::menu_item_of(sf::t("web-pages.rigs.toTasks"), icon="boxes", disabled=settings::is_doing(core, ["rig.setMode"], [("station", settings::text(s, "id"))]), fn() {
         let chats = settings::number(settings::field(settings::field(s, "overview"), "counts"), "sessions").to_int()
@@ -140,9 +145,6 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
   match station_drain_item(core, here, s) {
     Some(item) => items.push(Some(item))
     Option::None => ()
-  }
-  if org {
-    return items
   }
   items.push(Option::None)
   match station_retire_item(core, here, s) {

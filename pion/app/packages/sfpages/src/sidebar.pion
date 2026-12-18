@@ -701,6 +701,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
   let along = match along { Some(x) => x, None => .End }
   let archive = match archive { Some(x) => x, None => Option::None }
   let archive_ok = signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "archive") })
+  let tags_ok = signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "tags") })
 
   let in_archive = shown == "archive"
   // (a workspace whose lists are the person's own alone: no 全部会话 to pick, and on the board no scope at all)
@@ -760,7 +761,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               let tag_keys = fn() -> Array[String] {
                 collections::arr_filter(keys_c.get(), fn(k) { k.starts_with("t:") })
               }
-              let has_tags = fn() { !tag_keys().is_empty() }
+              let has_tags = fn() { tags_ok && !tag_keys().is_empty() }
               let has_more = fn() { keys_c.get().contains("m") }
               let open_more = fn() {
                 close()
@@ -1053,7 +1054,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         |> ignore
         // Tags quick-pick (shown when tags exist or a tag filter is active)
         let has_tags_sec = fn() {
-          !tag_chain.read(src).items.is_empty() || sfbase::tag_filter_of(ws) is Some(_)
+          tags_ok && (!tag_chain.read(src).items.is_empty() || sfbase::tag_filter_of(ws) is Some(_))
         }
         sec.show(at_once=true, has_tags_sec, fn(tsec) {
           tsec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore

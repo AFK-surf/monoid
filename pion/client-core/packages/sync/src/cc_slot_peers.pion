@@ -508,7 +508,7 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
           continue
         }
         let (org, outside) = xshare_org_of(w)
-        out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside })
+        out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside, share_hidden: xshare_share_hidden_of(w) })
       }
     }
     _ => ()

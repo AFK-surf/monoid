@@ -270,13 +270,16 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
           _ => ()
         }
       } } else { () }, _ => () }
-      offer(action_offered("chat.jobs", "boxes", fn() {
-        if sfbase::chat_jobs_has_services(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) {
-          open_jobs_pop()
-        } else {
-          side_tab_open(src, r, "jobs")
-        }
-      }))
+      // (its jobs none where the workspace's org hid 后台任务 from the person)
+      if sfbase::jobs_allowed_at(r.station) {
+        offer(action_offered("chat.jobs", "boxes", fn() {
+          if sfbase::chat_jobs_has_services(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) {
+            open_jobs_pop()
+          } else {
+            side_tab_open(src, r, "jobs")
+          }
+        }))
+      }
       // (远程's screens, terminals and browsers none where the workspace's org hid 远程 from the person)
       let remote_ok = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "remote")
       match view {
