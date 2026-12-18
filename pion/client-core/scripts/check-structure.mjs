@@ -390,6 +390,20 @@ const appRoot = path.resolve(root, "..", "app", "packages");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
 const rulesRoot = path.resolve(root, "..", "rules");
 
+// A reader of the files under `base` by their path under it, each read once: every rule reads the same unchanging
+// sources, and the content-keyed caches below (`codeOnly`, `withStrings`) find one string again at once.
+function cachedReader(base) {
+  const kept = new Map();
+  return (rel) => {
+    let text = kept.get(rel);
+    if (text === undefined) {
+      text = fs.readFileSync(path.join(base, rel), "utf8");
+      kept.set(rel, text);
+    }
+    return text;
+  };
+}
+
 function lineCount(text) {
   if (text.length === 0) return 0;
   const n = text.split("\n").length;
@@ -466,11 +480,21 @@ function withStrings(text, raw = true) {
   return code;
 }
 
+// (`codeOnlyOf`'s scan: the characters that may begin a comment, a literal or an interpolation's bracket, and those
+// that end or escape a string's words)
+const CODE_SPECIAL = /[\/#'b"{}]/g;
+const CODE_WORDS_STOP = /[\n"\\]/g;
+
 function codeOnlyOf(text, keepStrings = false, keepRaw = true) {
   const n = text.length;
-  const out = text.split("");
+  // (the blanked spans come in order and never overlap: the text between them is kept as it stands)
+  const parts = [];
+  let kept = 0;
   const blankAny = (from, to) => {
-    for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
+    if (from >= to) return;
+    const span = text.slice(from, to);
+    parts.push(text.slice(kept, from), span.includes("\n") ? span.replace(/[^\n]/g, " ") : " ".repeat(to - from));
+    kept = to;
   };
   // (a string's words: blanked unless they are kept)
   const blank = (from, to) => {
@@ -479,6 +503,10 @@ function codeOnlyOf(text, keepStrings = false, keepRaw = true) {
   // A string's words from `p` (after its `"`, or after the `}` that closed an interpolation): where they end, and how.
   const words = (p) => {
     while (p < n) {
+      // (nothing but a newline, a quote or a `\` ends the words or escapes: the rest is passed over at once)
+      CODE_WORDS_STOP.lastIndex = p;
+      if (CODE_WORDS_STOP.exec(text) === null) return [n, "open"];
+      p = CODE_WORDS_STOP.lastIndex - 1;
       const c = text[p];
       if (c === "\n") return [p, "open"];
       if (c === '"') return [p + 1, "closed"];
@@ -502,7 +530,8 @@ function codeOnlyOf(text, keepStrings = false, keepRaw = true) {
     const ch = text[i];
     if ((ch === "/" && text[i + 1] === "/") || (ch === "#" && text[i + 1] === "|")) {
       const from = i;
-      while (i < n && text[i] !== "\n") i++;
+      const eol = text.indexOf("\n", i);
+      i = eol < 0 ? n : eol;
       if (ch === "/" || !keepRaw) blankAny(from, i);
       else blank(from, i);
       continue;
@@ -543,9 +572,12 @@ function codeOnlyOf(text, keepStrings = false, keepRaw = true) {
       if (ch === "{") depths[depths.length - 1]++;
       else if (ch === "}") depths[depths.length - 1]--;
     }
-    i++;
+    // (a character none of the cases above reads is passed over as it is: on to the next one that may begin one)
+    CODE_SPECIAL.lastIndex = i + 1;
+    i = CODE_SPECIAL.exec(text) === null ? n : CODE_SPECIAL.lastIndex - 1;
   }
-  return out.join("");
+  parts.push(text.slice(kept));
+  return parts.join("");
 }
 
 function debugAsserts(text) {
@@ -695,11 +727,26 @@ function fnAt(code, at) {
 // to the end of its block (`fn` its closure where it is given one), a function's or closure's parameter in its body;
 // `decl`: where its name is written.
 function bindings(code, text) {
+  // (each `{` with what `closeOf` makes its close, in one pass: an opening bracket of any kind closed by the first
+  // closing one that brings its depth back, a `{` left open closed at the end; in the order they open)
   const blocks = [];
-  for (let i = 0; i < code.length; i++) if (code[i] === "{") blocks.push([i, closeOf(code, i)]);
+  const open = [];
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "(" || ch === "[" || ch === "{") {
+      open.push(ch === "{" ? blocks.length : -1);
+      if (ch === "{") blocks.push([i, code.length]);
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      const b = open.pop();
+      if (b !== undefined && b >= 0) blocks[b][1] = i;
+    }
+  }
   const blockEnd = (at) => {
     let end = code.length;
-    for (const [from, to] of blocks) if (from < at && at < to && to < end) end = to;
+    for (const [from, to] of blocks) {
+      if (from >= at) break;
+      if (at < to && to < end) end = to;
+    }
     return end;
   };
   const out = [];
@@ -729,6 +776,23 @@ function selfCells(text) {
       found.push([lineAt(m.index), `\`let mut ${m[1]}\` holds a local function`]);
     }
   }
+  // A closure written into a local that names it: `cell[…] = …` and `cell.push(…)`.
+  const writes = [];
+  // (a slot may be a local's field, `run.next[0] = …`: what holds it is that local, which the closure must not name;
+  // never `self`'s. A list pushed to is a local alone: a field's, `entry.waiters.push(…)`, is let go of as it is told)
+  const FIELDS = "(?:\\s*\\.\\s*[a-z_][A-Za-z0-9_]*)*";
+  // (each search only where what it ends with is written at all)
+  if (/\[[^\]\n]*\]\s*=(?!=)/.test(code)) for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)`, "g"))) {
+    const at = valueStart(code, text, m.index + m[0].length);
+    if (m[1] !== "self") writes.push([m.index, m[1], [[at, exprEnd(code, at)]]]);
+  }
+  if (/\.\s*push\s*\(/.test(code)) for (const m of code.matchAll(/(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)\s*\.\s*push\s*\(/g)) {
+    const at = m.index + m[0].length;
+    writes.push([m.index, m[1], listParts(code, at, closeOf(code, at - 1))]);
+  }
+  // (what each write keeps; the names are read only for one keeping a closure or a name: a file with none is done)
+  for (const w of writes) w[2] = w[2].flatMap(([a, b]) => keptParts(code, a, b));
+  if (!writes.some((w) => w[2].length > 0)) return found.sort((a, b) => a[0] - b[0]);
   const names = bindings(code, text);
   const decls = new Set(names.map((b) => b.decl));
   // What `name` said at `at` is: the binding seen there let last (none: a name of no local said here).
@@ -737,19 +801,6 @@ function selfCells(text) {
     for (const b of names) if (b.name === name && b.from <= at && at <= b.to && (best === undefined || b.from >= best.from)) best = b;
     return best;
   };
-  // A closure written into a local that names it: `cell[…] = …` and `cell.push(…)`.
-  const writes = [];
-  // (a slot may be a local's field, `run.next[0] = …`: what holds it is that local, which the closure must not name;
-  // never `self`'s. A list pushed to is a local alone: a field's, `entry.waiters.push(…)`, is let go of as it is told)
-  const FIELDS = "(?:\\s*\\.\\s*[a-z_][A-Za-z0-9_]*)*";
-  for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)`, "g"))) {
-    const at = valueStart(code, text, m.index + m[0].length);
-    if (m[1] !== "self") writes.push([m.index, m[1], [[at, exprEnd(code, at)]]]);
-  }
-  for (const m of code.matchAll(/(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)\s*\.\s*push\s*\(/g)) {
-    const at = m.index + m[0].length;
-    writes.push([m.index, m[1], listParts(code, at, closeOf(code, at - 1))]);
-  }
   for (const [at, cell, exprs] of writes) {
     const held = seenAt(cell, at);
     // Whether the closure whose `fn` is at `f` names the cell, itself or through the local functions it names, each
@@ -766,7 +817,7 @@ function selfCells(text) {
       }
       return false;
     };
-    for (const part of exprs.flatMap(([a, b]) => keptParts(code, a, b))) {
+    for (const part of exprs) {
       if (part.fn !== undefined) {
         if (reaches(part.fn, new Set())) {
           found.push([lineAt(at), `a closure naming \`${cell}\` is written into it`]);
@@ -1912,7 +1963,24 @@ function r18ParseFile(rel, raw) {
 }
 
 /// Rule 18: package-level index of top-level `let`s and `fn`s (never function-local `let`s).
+// (rules 18's two checks read the same files by the same reader: the index made once, for that list and reader)
+const R18_ENVS = new WeakMap();
+
 function r18BuildEnv(files, read) {
+  let byRead = R18_ENVS.get(files);
+  if (byRead === undefined) {
+    byRead = new WeakMap();
+    R18_ENVS.set(files, byRead);
+  }
+  let env = byRead.get(read);
+  if (env === undefined) {
+    env = r18BuildEnvOf(files, read);
+    byRead.set(read, env);
+  }
+  return env;
+}
+
+function r18BuildEnvOf(files, read) {
   const parsed = files.map((rel) => r18ParseFile(rel, read(rel)));
   const pkgTopLets = new Map();
   const pubTopLets = new Map();
@@ -2077,7 +2145,25 @@ function r18FormBlank(file, code, str, pos, env) {
 /// Rule 18: the `server` writes the app's shipped sources show on their way somewhere (named, or through a scoped `let`
 /// or helper `fn` naming them, in a doing mark, ring or bar with what decides it on its line, a `busy=`, or the
 /// condition of words).
+// (what an index's pages and rows show, for one set of `server` writes: both of rule 18's checks ask it)
+const R18_SHOWN = new WeakMap();
+
 function r18MenuShown(env, server) {
+  const key = JSON.stringify([...server]);
+  let byServer = R18_SHOWN.get(env);
+  if (byServer === undefined) {
+    byServer = new Map();
+    R18_SHOWN.set(env, byServer);
+  }
+  let shown = byServer.get(key);
+  if (shown === undefined) {
+    shown = r18MenuShownOf(env, server);
+    byServer.set(key, shown);
+  }
+  return new Set(shown);
+}
+
+function r18MenuShownOf(env, server) {
   const shown = new Set();
   for (const f of env.parsed) {
     const { code, str } = f;
@@ -2342,7 +2428,19 @@ function sqlTableName(sql, at) {
 
 /// Rule 20: each `INSERT OR REPLACE INTO <table>` (or a bare `REPLACE INTO <table>`, the same statement) `text` writes:
 /// `{ table, line }`, its table in lower case, `*` where a value names it.
+const REPLACE_WRITES = new Map();
+
 function replaceWrites(text) {
+  // (rule 20 and its self-test read the same file again and again: each made once, never changed by a reader)
+  let out = REPLACE_WRITES.get(text);
+  if (out === undefined) {
+    out = replaceWritesOf(text);
+    REPLACE_WRITES.set(text, out);
+  }
+  return out;
+}
+
+function replaceWritesOf(text) {
   const out = [];
   const re = /\b(?:INSERT\s+OR\s+REPLACE|(?<!\bOR\s+)(?<![A-Za-z0-9_.(])REPLACE)\s+INTO\b/gi;
   for (const c of sqlChains(text)) {
@@ -2432,7 +2530,19 @@ function wideColumns(body) {
 /// Rule 21: each `WITHOUT ROWID` table `text` makes (`CREATE TABLE … ( … ) WITHOUT ROWID`, or a kept table's
 /// `KeptDecl::{table: "<name>", columns: "(…) WITHOUT ROWID"`): `{ table, wide, line }`, `wide` its wide columns (not its
 /// key), its name in lower case, `*` where a value names it.
+const WITHOUT_ROWID_TABLES = new Map();
+
 function withoutRowidTables(text) {
+  // (rule 21 and its self-test read the same file again and again: each made once, never changed by a reader)
+  let out = WITHOUT_ROWID_TABLES.get(text);
+  if (out === undefined) {
+    out = withoutRowidTablesOf(text);
+    WITHOUT_ROWID_TABLES.set(text, out);
+  }
+  return out;
+}
+
+function withoutRowidTablesOf(text) {
   const out = [];
   const make = (name, body, after, line) => {
     if (!/^\s*WITHOUT\s+ROWID\b/i.test(after)) return;
@@ -3037,7 +3147,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(one('let u = "#|" + json_get(row, "named")\n', v) === 1, "rule 16: #| in a string opens no raw line");
   }
   {
-    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    const read = cachedReader(root);
     assert(checkOutlinePlans(read).length === 0, "rule 17: both outline reads are covered");
     const missingAuthor = (rel) => rel.endsWith("/schema.pion")
       ? read(rel).replace(", json_extract(json, '$.author'), json_extract(json, '$.fromBot')", ", json_extract(json, '$.fromBot')")
@@ -3064,7 +3174,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const dead = checkMemoryEvents(told("stars"), gate("stars"), made);
     assert(dead.length === 1 && dead[0].includes("MEMORY_MADE's \"chat-moved\""), "rule 19: a made event taken nowhere fails");
     assert(checkMemoryEvents("", gate("stars"), made).length === 1 && checkMemoryEvents(told("stars"), "", {}).length === 1, "rule 19: a function not found fails");
-    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    const read = cachedReader(root);
     assert(checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)).length === 0, "rule 19: the sources as they stand pass");
     const without = read(MEMORY_GATE.file).replace(/(?<![.\w])name\s*==\s*"inboxState"\s*\|\|/, "");
     assert(without !== read(MEMORY_GATE.file), "rule 19: inboxState taken out of is_memory_event");
@@ -3175,7 +3285,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   }
   // Rules 20, 21 and 22 of the sources as they stand, and each of them caught as a write is added.
   {
-    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    const read = cachedReader(root);
     const files = productionSources();
     assert(checkInsertOrReplace(files, read).length === 0 && checkWideWithoutRowid(files, read).length === 0 && checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)).length === 0, "rules 20-22: the sources as they stand pass");
     const ops = "packages/store/src/ops.pion";
@@ -3206,7 +3316,8 @@ if (process.argv.includes("--self-test")) {
   selfTest();
 } else {
   const files = productionSources();
-  const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+  const read = cachedReader(root);
+  const appRead = cachedReader(appRoot);
   const every = assertSources();
   const cells = allSources();
   if (!fs.existsSync(appRoot)) {
@@ -3239,7 +3350,7 @@ if (process.argv.includes("--self-test")) {
     ...[...pionNames.unread, ...restNames.unread].map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
     ...Object.keys(NAME_READ_OTHERWISE).filter((f) => !pionNames.reached.has(f)).map((f) => `check-structure.mjs: NAME_READ_OTHERWISE's \`${f}\` is handed no call's name: take it out`),
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
-    ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
+    ...checkReached(shipped, appRead), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkPersonCrypto(files, read),
     ...checkRuntimes(need("shared/shapes/common.ts", 8), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
@@ -3249,8 +3360,8 @@ if (process.argv.includes("--self-test")) {
     ...checkNeverServed(routed, read),
     ...checkChatTitles(files, read),
     ...checkOutlinePlans(read),
-    ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes, R18_ELSEWHERE, R18_ELSEWHERE_MOST, silentWrites(read(CALL_DOING))),
-    ...checkMenuItemsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
+    ...checkControlsShowWrites(shipped, appRead, classes, R18_ELSEWHERE, R18_ELSEWHERE_MOST, silentWrites(read(CALL_DOING))),
+    ...checkMenuItemsShowWrites(shipped, appRead, classes),
     ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
     ...checkInsertOrReplace(files, read),
     ...checkWideWithoutRowid(files, read),

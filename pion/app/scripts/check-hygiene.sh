@@ -306,7 +306,11 @@ for pkg in pkgs:
             continue
         rel = os.path.relpath(path, root)
         with open(path, "r", encoding="utf-8") as f:
-            toks = tokenize_pion(f.read())
+            text = f.read()
+        # (a call is an identifier token, words of the text as they stand: a file naming neither calls neither)
+        if "css_kept" not in text and "style_kept" not in text:
+            continue
+        toks = tokenize_pion(text)
         cur_fn = None
         brace_depth = 0
         ntoks = len(toks)
@@ -596,7 +600,12 @@ def offenders(root):
                     continue
                 path = os.path.join(dirpath, name)
                 with open(path, encoding="utf-8") as f:
-                    code = without_comments(f.read())
+                    text = f.read()
+                # (taking a comment out to its line's end joins nothing across it: KEY, one line, is in what is left only
+                # where it stands in the file as it is)
+                if KEY not in text:
+                    continue
+                code = without_comments(text)
                 if KEY in code:
                     line = code[: code.index(KEY)].count("\n") + 1
                     found.append((os.path.relpath(path, os.path.dirname(os.path.dirname(os.path.dirname(root)))), line))
