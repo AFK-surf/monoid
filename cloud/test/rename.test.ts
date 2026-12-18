@@ -33,7 +33,10 @@ test("each host's old name serves the same: static sites, the API, the relay, th
     assert.deepEqual(await text(await h.fetchOld("preview", "/_stillfail/frame")), [200, "<title>still.fail preview</title>"]);
     assert.equal(((await (await h.fetchOld("main", "/healthz")).json()) as { service: string }).service, "stillfail-cloud");
     assert.equal(((await (await h.fetchOld("main", "/ping")).json()) as { service: string }).service, "stillfail-relay");
-    assert.match((await h.fetchOld("main", "/install.sh")).headers.get("content-type") ?? "", /shellscript/);
+    // (its body read: the installer is past 64 KiB, and a body left unread holds workerd's stream open, so close() waits)
+    const installer = await h.fetchOld("main", "/install.sh");
+    assert.match(installer.headers.get("content-type") ?? "", /shellscript/);
+    await installer.text();
 
     // A signed-in account's calls, on the old host and the old console host.
     const tokens = await h.login("alice");

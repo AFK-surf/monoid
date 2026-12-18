@@ -189,6 +189,7 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
   opts.env_set.set("STILLFAIL_INSTALL_LANG",plan.lang)
   opts.env_set.set("STILLFAIL_DATA",data)
   opts.env_unset.push("STILLFAIL_INSTALLER_HANDED")
+  opts.env_unset.push("STILLFAIL_RELEASE_BUILD")
   if host_runtime::cancelled(token) { return Err("rollback cancelled") }
   let current = "0.1." + plan.current.to_string()
   let started = upkeep_routes_wire::UpdateStarted::{at:clock_now_ms(w),from:current}.to_json()

@@ -96,6 +96,7 @@ echo "### 50.0%"
 printf '%s %s\\n' "$STILLFAIL_CHANNEL" "$STILLFAIL_DATA" > "$STILLFAIL_DATA/installer-saw"
 printf '%s %s %s %s\\n' "$STILLFAIL_ORIGIN" "$STILLFAIL_RELEASE_SHA256" "$STILLFAIL_NODE_SHA256" "$STILLFAIL_INSTALL_LANG" >> "$STILLFAIL_DATA/installer-saw"
 echo ran >> "$STILLFAIL_DATA/installer-ran"
+printf '%s\\n' "\${STILLFAIL_RELEASE_BUILD:-none}" > "$STILLFAIL_DATA/installer-build"
 if [ -n "\${STILLFAIL_ARCHIVE:-}" ]; then
   case "$STILLFAIL_ARCHIVE" in */stillfail-handed.*/stillfail.tar.gz) ;; *) echo "not where the installer takes one: $STILLFAIL_ARCHIVE" >&2; exit 1 ;; esac
   cp "$STILLFAIL_ARCHIVE" "$STILLFAIL_DATA/handed"
@@ -499,7 +500,7 @@ describe("updates", { concurrency: true }, () => {
     const dir = temp();
     const [origin, server, asked, finish, installer] = await cloudWithRelease("0.1.1310", "1310", true);
     t.after(() => server.close());
-    const updates = installed(dir, "1300", null, { origin: () => origin, env: { PATH: "/usr/bin:/bin" } }, installer);
+    const updates = installed(dir, "1300", null, { origin: () => origin, env: { PATH: "/usr/bin:/bin", STILLFAIL_RELEASE_BUILD: "1200" } }, installer);
     t.after(() => updates.close());
     await updates.check();
     assert.deepEqual([station(updates).latest, station(updates).newer, station(updates).updatable], ["0.1.1310", true, true]);
@@ -514,6 +515,9 @@ describe("updates", { concurrency: true }, () => {
     // Never the cloud's installer.
     assert.ok(!asked.some((a) => a.startsWith("/install")), asked.join());
     assert.equal(readFileSync(join(dir, "installer-saw"), "utf8").trim(), `stable ${dir}\n${origin} ${SHA_A} ${SHA_B} zh`);
+    // And the build it is, so the installer downloads that build's own archive (cloud/src/install.ts), never what the
+    // channel's name holds once a newer release is out; not what this process was started with.
+    assert.equal(readFileSync(join(dir, "installer-build"), "utf8").trim(), "1310");
     assert.ok(!existsSync(join(dir, "run", "update.started")));
     assert.equal(readFileSync(join(dir, "run", "update.exit"), "utf8").trim(), "0");
   });
@@ -1778,7 +1782,7 @@ describe("going back to a release before the one the station runs", { skip: WIND
   /// A station on 1300 (updating by itself when `auto`), the stable feed's latest (`latest`, 1310) naming before it `earlier`
   /// (default: 1300, 1290, 1280 signed by a key no station takes, 1270 with no build for this machine), each archive
   /// under its own name (`archive`: what the cloud answers for it instead); the installer puts `to`'s BUILD in place.
-  async function backCase(t: { after: (f: () => unknown) => void; signal: AbortSignal }, o: { auto?: boolean; latest?: string; to?: string; earlier?: object[]; archive?: (build: number) => Said } = {}) {
+  async function backCase(t: { after: (f: () => unknown) => void; signal: AbortSignal }, o: { auto?: boolean; latest?: string; to?: string; earlier?: object[]; archive?: (build: number) => Said; env?: Record<string, string> } = {}) {
     const dir = temp();
     const tmp = join(dir, "tmp");
     mkdirSync(tmp);
@@ -1792,7 +1796,7 @@ describe("going back to a release before the one the station runs", { skip: WIND
     const latest = o.latest ?? "0.1.1310";
     const [origin, server, asked, , installer] = await cloudWithRelease(latest, (o.to ?? "0.1.1290").split(".").at(-1)!, false, withEarlier(feedOf(Number(latest.split(".").at(-1))), earlier), files);
     t.after(() => server.close());
-    const updates = installed(data, "1300", "stable\n", { origin: () => origin, env: { PATH: "/usr/bin:/bin" } }, installer);
+    const updates = installed(data, "1300", "stable\n", { origin: () => origin, env: { PATH: "/usr/bin:/bin", ...o.env } }, installer);
     t.after(() => updates.close());
     // (on once its feed is read: on before, it would update itself to the latest as it reads it)
     const check = async () => {
@@ -1828,7 +1832,8 @@ describe("going back to a release before the one the station runs", { skip: WIND
   test("gone back to: its archive downloaded and checked here, handed to the installer, updating by itself off until a release newer than the one left", shInstaller, async (t) => {
     // (the release it left the latest: one newer out would turn updating by itself on again as the station reads what is
     // out after going back, and update it to that)
-    const c = await backCase(t, { auto: true, latest: "0.1.1300" });
+    // (started by an installer that named the build it installed: never passed on to another one)
+    const c = await backCase(t, { auto: true, latest: "0.1.1300", env: { STILLFAIL_RELEASE_BUILD: "1300" } });
     await c.check();
     await c.updates.update("station", "zh", "0.1.1290");
     await until("ended", () => station(c.updates).state !== "updating", t.signal);
@@ -1836,6 +1841,7 @@ describe("going back to a release before the one the station runs", { skip: WIND
     const [, saw] = readFileSync(join(c.data, "installer-saw"), "utf8").trim().split("\n");
     assert.equal(saw!.split(" ")[1], shaOf(archiveOf(1290)), "told the signed hash of the release gone back to");
     assert.ok(readFileSync(join(c.data, "handed")).equals(archiveOf(1290)), "handed its archive");
+    assert.equal(readFileSync(join(c.data, "installer-build"), "utf8").trim(), "none", "no build this process was started with");
     assert.ok(c.asked.includes(`/releases/${kept(1290)}`), c.asked.join());
     assert.equal(readFileSync(join(c.data, "app", "BUILD"), "utf8").trim(), "1290");
     assert.equal(c.config().autoUpdate, false);
