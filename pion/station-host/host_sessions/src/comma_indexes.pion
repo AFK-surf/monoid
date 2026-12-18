@@ -303,11 +303,12 @@ fn comma_read_here_at(data : String, db : sql_db::Db, op : String, args : base_c
   if op != "outflowChats" { return Err("no such read") }
   let req_ws = optional(field(prop(args, "ws"), "workspace"))
   let pages = comma_pages_of(data, req_ws, now_ms.to_double() / 1000.0)
-  match comma_read_chats_made(data, db, args, words, now_ms, pages) { Ok((s, _)) => Ok(s); Err(e) => Err(e) }
+  match comma_read_chats_made(data, db, args, words, now_ms, pages, None) { Ok((s, _)) => Ok(s); Err(e) => Err(e) }
 }
 
 // `outflowChats` of `args` where its pages are `pages` (`comma_pages_of`), and whether it made the chat order index on
-// `db` to answer.
+// `db` to answer. With `aux` (the people files and the config as `usage_aux_sig` read them) its chats are given from
+// and kept in readops_usage's chat by chat cache (`outflow_chats_json_cached`).
 fn comma_read_chats_made(
   data : String,
   db : sql_db::Db,
@@ -315,6 +316,7 @@ fn comma_read_chats_made(
   words : host_upkeep::Words,
   now_ms : Int64,
   pages : Option[base_codec::Json],
+  aux : Option[String],
 ) -> Result[(String, Bool), String] {
   let client = builders_core::ShellClient::new()
   let fields : Array[(String, base_codec::Json)] = []
@@ -328,7 +330,10 @@ fn comma_read_chats_made(
     match db.read_snapshot_err(
       readops_core::map_sql_err,
       fn() -> Result[String, readops_core::ReadError] {
-        readops_usage::outflow_chats_json(db, client, data, "/", ask)
+        match aux {
+          Some(a) => readops_usage::outflow_chats_json_cached(db, client, data, "/", ask, a, now_ms)
+          None => readops_usage::outflow_chats_json(db, client, data, "/", ask)
+        }
       },
     ) {
       Ok(s) => return Ok((s, made))
@@ -401,7 +406,7 @@ fn comma_read_here_kept(w : World, data : String, db : sql_db::Db, op : String, 
   base_codec::json_obj_set(keyed, "lang", base_codec::json_str(lang_str))
   let key = comma_chats_cache_key(ws, home, lang_str, pages, base_codec::json_obj(keyed), comma_chats_words(words))
   rc.chats_answer(db, data, key, now_ms, fn() -> Result[(String, Bool), String] {
-    comma_read_chats_made(data, db, args, words, now_ms, pages)
+    comma_read_chats_made(data, db, args, words, now_ms, pages, usage_aux_sig(data))
   })
 }
 
@@ -1086,7 +1091,7 @@ fn keeper_peer_read(read_cache : CommaReadCache, d : sql_db::Db, data : String, 
     let pages = comma_pages_of(data, Some(ws), now_ms.to_double() / 1000.0)
     let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
     return read_cache.chats_answer(d, data, key, now_ms, fn() -> Result[(String, Bool), String] {
-      comma_read_chats_made(data, d, asked, words, now_ms, pages)
+      comma_read_chats_made(data, d, asked, words, now_ms, pages, usage_aux_sig(data))
     })
   }
   comma_peer_read_here(data, d, ws, op, args, words, now_ms)

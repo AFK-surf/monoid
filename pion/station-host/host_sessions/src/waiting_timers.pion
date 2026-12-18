@@ -250,14 +250,16 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, 
         // for `busy_timeout`; on SQLITE_BUSY back off 50ms and preserve this exact `decl_seq` timer.
         let res = station_store::try_now_db(db, fn() -> Result[Int, sql_db::SqlError] {
           if mw.decl_seq > 0L {
-            db.run(
+            db.run_outflow_session(
               "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting' AND state_seq=?3",
               [base_codec::json_str(mw.turn), base_codec::json_str(key), sql_db::int64_to_json(mw.decl_seq)],
+              key,
             )
           } else {
-            db.run(
+            db.run_outflow_session(
               "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting'",
               [base_codec::json_str(mw.turn), base_codec::json_str(key)],
+              key,
             )
           }
         })
@@ -379,7 +381,7 @@ fn cancel_waiting(owner : TurnOwner, key : String) -> Unit {
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover.
 fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false) -> Bool {
-  match db.run("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })]) {
+  match db.run_outflow_session("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })], key) {
     Ok(n) => n > 0
     Err(_) => false
   }

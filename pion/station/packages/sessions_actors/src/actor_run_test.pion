@@ -1995,11 +1995,11 @@ test "r2 coverage: local StoreDb markUndelivered and markWidgetModelsTold roll b
   let mut row1_written = false
 
   let make_sdb = fn() -> StoreDb {
-    let inner = StoreDb::{
-      all: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    let inner = StoreDb::new(
+      fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
         Ok([])
       },
-      run: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
         exec_calls = exec_calls + 1
         if exec_calls == 1 {
           row1_written = true
@@ -2007,14 +2007,14 @@ test "r2 coverage: local StoreDb markUndelivered and markWidgetModelsTold roll b
         }
         Err(sql_db::sql_error(1, "simulated 2nd-row failure"))
       },
-      tx_err: fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+      fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
         Err(sql_db::sql_error(1, "nested tx"))
       },
-    }
-    StoreDb::{
-      all: inner.all,
-      run: inner.run,
-      tx_err: fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+    )
+    StoreDb::new(
+      inner.all,
+      inner.run,
+      fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
         tx_entered = true
         let r = body(inner)
         match r {
@@ -2026,7 +2026,7 @@ test "r2 coverage: local StoreDb markUndelivered and markWidgetModelsTold roll b
           }
         }
       },
-    }
+    )
   }
 
   let r1 = actors.current.local_store_with_db(
@@ -2653,8 +2653,8 @@ test "r4 final: local StoreDb restores delivered_at=NULL on close even when Node
   let row_n = 1
   let row_session = "s1"
   let mut row_delivered_at : Option[Int] = None
-  let inner_sdb = StoreDb::{
-    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let inner_sdb = StoreDb::new(
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       if sql.contains("delivered_at IS NULL") {
         let sess_ok = params.length() > 0 && str_or(sessions_core::str_of(Some(params[0])), "") == row_session
         if sess_ok && !is_some(row_delivered_at) {
@@ -2667,7 +2667,7 @@ test "r4 final: local StoreDb restores delivered_at=NULL on close even when Node
       }
       Ok([])
     },
-    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
       if sql.contains("UPDATE deliveries SET delivered_at = ?") {
         if params.length() == 4 &&
         str_or(sessions_core::str_of(Some(params[1])), "") == row_thread &&
@@ -2691,17 +2691,17 @@ test "r4 final: local StoreDb restores delivered_at=NULL on close even when Node
       }
       Ok(0)
     },
-    tx_err: fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+    fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
       Err(sql_db::sql_error(1, "nested tx"))
     },
-  }
-  let local_sdb = StoreDb::{
-    all: inner_sdb.all,
-    run: inner_sdb.run,
-    tx_err: fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+  )
+  let local_sdb = StoreDb::new(
+    inner_sdb.all,
+    inner_sdb.run,
+    fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
       body(inner_sdb)
     },
-  }
+  )
   let actors = Actors::new_with_store_provider(
     host,
     gen,
