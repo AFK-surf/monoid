@@ -478,7 +478,7 @@ struct MarksUnsentItemCache {
 }
 
 struct MarksStation {
-  sum_snapshot : Option[(Int64, Int64)]
+  sum_snapshot : Option[MarksSumSnapshot]
   rows : Map[String, MarkedRow]
   dirty : Map[String, Bool]
   dirty_threads : Map[Int, Bool]
@@ -496,7 +496,7 @@ struct MarksStation {
   mut rev : Int
 }
 
-fn MarksStation::new(base : MarksStationBase = MarksStationBase::new(), sum_snapshot : Option[(Int64, Int64)] = None) -> MarksStation {
+fn MarksStation::new(base : MarksStationBase = MarksStationBase::new(), sum_snapshot : Option[MarksSumSnapshot] = None) -> MarksStation {
   MarksStation::{
     sum_snapshot,
     rows: Map::new(),

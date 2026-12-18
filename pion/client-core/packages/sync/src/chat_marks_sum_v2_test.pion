@@ -1,0 +1,225 @@
+// A station's counts kept with the chats waiting on a card named apart (`views` `marks_cold.pion`, version 2): a summary
+// reads those and the chats the inbox names by their keys in one statement, never a station's rows whole, and says byte
+// for byte what reading every row makes, its items for the inbox's keys too.
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "views"
+
+fn cv2_project(db : sql::Sql, memo : views::MarksMemo, keys : Option[Array[String]], prep : (views::MarksMemo) -> Unit = fn(_ : views::MarksMemo) -> Unit {}) -> String {
+  prep(memo)
+  let find : Option[(String) -> Array[String]] = match keys {
+    Some(ks) => Some(fn(_ : String) -> Array[String] { ks })
+    None => None
+  }
+  match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", memo=Some(memo), summary=true, summary_keys=find) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn cv2_whole(db : sql::Sql, memo : views::MarksMemo) -> String {
+  match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", memo=Some(memo)) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+/// The items of 待处理 `keys` name (`dismissed`) and `snoozed` name, each said whole.
+fn cv2_items(memo : views::MarksMemo, keys : Array[String], snoozed : Array[String] = []) -> String {
+  let parts : Array[String] = []
+  for it in memo.summary_inbox_items(OPS_WS, None, keys, snoozed) {
+    parts.push(it.kind + "|" + it.dismiss_key + "|" + it.failure + "|" + (match it.seq { Some(n) => n.to_string(); None => "-" }))
+  }
+  parts.join("\n")
+}
+
+/// A summary read with the inbox's `keys` (of counts where kept), against the same read of every row (no keys: each
+/// station read whole): the same marks and the same items. Answers how many `MARKS_MANY`, `MARKS_ONE` and
+/// `MARKS_POINTS` it asked.
+fn cv2_same(db : sql::Sql, s : sqlite_shell::SqliteShell, keys : Array[String], what : String, snoozed : Array[String] = [],
+  prep : (views::MarksMemo) -> Unit = fn(_ : views::MarksMemo) -> Unit {}) -> (Int, Int, Int) {
+  let whole = views::MarksMemo::new()
+  let want = cv2_project(db, whole, None, prep~)
+  let all_keys : Array[String] = []
+  for k in keys { all_keys.push(k) }
+  for k in snoozed { all_keys.push(k) }
+  let want_items = cv2_items(whole, keys, snoozed~)
+  let memo = views::MarksMemo::new()
+  let at = s.ran.length()
+  let got = cv2_project(db, memo, Some(all_keys), prep~)
+  let to = s.ran.length()
+  mt_must(got == want, what + ": marks\n" + got + "\n" + want)
+  let got_items = cv2_items(memo, keys, snoozed~)
+  mt_must(got_items == want_items, what + ": items\n" + got_items + "\n" + want_items)
+  (pcs_asked(s, at, to, views::MARKS_MANY), pcs_asked(s, at, to, views::MARKS_ONE), pcs_asked(s, at, to, views::MARKS_POINTS))
+}
+
+fn cv2_asked(got : (Int, Int, Int), many : Int, one : Int, points : Int, what : String) -> Unit {
+  mt_must(got.0 == many && got.1 == one && got.2 == points,
+    what + ": asked MARKS_MANY " + got.0.to_string() + ", MARKS_ONE " + got.1.to_string() + ", MARKS_POINTS " + got.2.to_string())
+}
+
+/// Station `st`'s counts kept: `ver|base`, "" where none is.
+fn cv2_sum(db : sql::Sql, st : String) -> String {
+  let rows = mt_rows_p(db, "SELECT ver, base FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st)])
+  if rows.length() == 0 { "" } else { sql::col_int(rows[0], 0).to_string() + "|" + sql::col_text(rows[0], 1) }
+}
+
+fn cv2_st(n : Int) -> String {
+  OPS_WS + "/st" + n.to_string()
+}
+
+/// Three stations: the first every kind (two failures, two waits, the first answered by a person's message), the
+/// second waits and dones alone (its second wait the system's, its third muted), the third dones alone.
+fn cv2_db(name : String) -> (sql::Sql, sqlite_shell::SqliteShell) {
+  let (db, s) = mbb_open(name)
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 3)
+  for k in 0..<12 { mbb_chat(db, cv2_st(1), k, 1000 + k) }
+  for i, k in [1, 2, 5, 1, 2, 1] { mbb_chat(db, cv2_st(2), k, 2000 + i) }
+  for i, k in [2, 5, 2] { mbb_chat(db, cv2_st(3), k, 3000 + i) }
+  let st2 = [base_codec::json_str(cv2_st(2))]
+  mt_run(db, "UPDATE chat SET json=json_set(json,'$.card.card.type','login','$.card.card.login','id') WHERE station=? AND id='k2003'", params=st2)
+  mt_run(db, "UPDATE chat SET json=json_set(json,'$.muted',json('true')) WHERE station=? AND id='k2005'", params=st2)
+  cv2_answer(db, cv2_st(1), 1001)
+  (db, s)
+}
+
+/// A person's message after the card of thread `th` of `st` (asked at seq 4), as its station keeps it.
+fn cv2_answer(db : sql::Sql, st : String, th : Int) -> Unit {
+  let p = [base_codec::json_str(st), base_codec::json_int(th)]
+  mt_run(db, "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES (?,?,'chat','{}',6,0,0)", params=p)
+  mt_run(db, "INSERT INTO entry(station,thread,n,json) VALUES (?,?,6,json_object('kind','message','authorKind','person'))", params=p)
+}
+
+test "marks counts name the waiting chats apart and read them and the inbox's chats by key" {
+  let (db, s) = cv2_db("marks-sum-v2-keys")
+  let _ = cms_fill(db)
+  mt_must(cv2_sum(db, cv2_st(1)).starts_with("2|") && cv2_sum(db, cv2_st(1)).ends_with(";[\"k1001\",\"k1007\"]"), "first: " + cv2_sum(db, cv2_st(1)))
+  mt_must(cv2_sum(db, cv2_st(2)).starts_with("2|") && cv2_sum(db, cv2_st(2)).ends_with(";[\"k2000\",\"k2003\",\"k2005\"]"), "second: " + cv2_sum(db, cv2_st(2)))
+  mt_must(cv2_sum(db, cv2_st(3)).starts_with("1|") && !cv2_sum(db, cv2_st(3)).contains(";"), "third keeps version 1: " + cv2_sum(db, cv2_st(3)))
+  cv2_asked(cv2_same(db, s, [], "no keys"), 0, 0, 1, "no keys")
+  let named = ["chat:" + cv2_st(1) + "/k1007", "chat:" + cv2_st(1) + "/k1002", "chat:" + cv2_st(1) + "/k1001", "chat:" + cv2_st(2) + "/k2001",
+    "chat:" + cv2_st(2) + "/k2003", "chat:" + cv2_st(3) + "/k3000", "chat:" + cv2_st(3) + "/k3999", "chat:" + cv2_st(3) + "/k3001"]
+  cv2_asked(cv2_same(db, s, named, "chats named"), 0, 0, 1, "chats named")
+  cv2_asked(cv2_same(db, s, [named[0], named[3]], "dismissed and snoozed", snoozed=[named[5], named[1]]), 0, 0, 1, "dismissed and snoozed")
+  // (a failure named where nothing alerts: found among the waiting rows alone)
+  let fails = ["fail:" + cv2_st(2) + "/k2000@1", cv2_st(3) + "/k3000@1"]
+  cv2_asked(cv2_same(db, s, fails, "failures where nothing alerts"), 0, 0, 1, "failures where nothing alerts")
+  // (a failure named where a row alerts: that station read whole, alone)
+  let whole = views::MarksMemo::new()
+  let _ = cv2_project(db, whole, None)
+  let st1_keys : Array[String] = []
+  for k in 0..<12 { st1_keys.push("chat:" + cv2_st(1) + "/k" + (1000 + k).to_string()) }
+  let mut alert_key = ""
+  for line in cv2_items(whole, st1_keys).split("\n") {
+    let parts = line.split("|")
+    if parts.length() > 1 && parts[1].starts_with("fail:") { alert_key = parts[1] }
+  }
+  mt_must(alert_key.starts_with("fail:" + cv2_st(1) + "/"), "failure key " + alert_key)
+  cv2_asked(cv2_same(db, s, [alert_key], "failure where a row alerts"), 0, 1, 1, "failure where a row alerts")
+  cv2_asked(cv2_same(db, s, ["chat:" + cv2_st(1) + "/thread:5"], "a chat named by its thread"), 0, 1, 1, "a chat named by its thread")
+  cv2_asked(cv2_same(db, s, ["chat:" + cv2_st(1) + "/thread:5", "chat:" + cv2_st(2) + "/thread:"], "two named by thread"), 1, 0, 0, "two named by thread")
+  // (the plan: each chat by the marked index and its kept row by its key, no table walked)
+  let plan = mbb_plan(db, views::MARKS_POINTS, "[[\"" + cv2_st(2) + "\",\"k2000\"]]")
+  mt_must(plan.contains("SEARCH c USING INDEX chat_marks") && plan.contains("SEARCH m USING PRIMARY KEY") && !plan.contains("SCAN c") &&
+    !plan.contains("SCAN m") && !plan.contains("chat_listed"), plan)
+  s.dispose()
+}
+
+test "marks counts kept read again for a newly named chat, and whole for 待处理 shown" {
+  let (db, s) = cv2_db("marks-sum-v2-more")
+  let _ = cms_fill(db)
+  let memo = views::MarksMemo::new()
+  let k1 = ["chat:" + cv2_st(2) + "/k2001"]
+  let _ = cv2_project(db, memo, Some(k1))
+  // (dismissed or snoozed since, the chat table as it was: read again with it, never left out)
+  let k2 = ["chat:" + cv2_st(2) + "/k2001", "chat:" + cv2_st(2) + "/k2003", "chat:" + cv2_st(3) + "/k3001"]
+  let at = s.ran.length()
+  let got = cv2_project(db, memo, Some(k2))
+  mt_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 1 && pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 &&
+    pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0, "read again by key")
+  let fresh = views::MarksMemo::new()
+  mt_must(got == cv2_project(db, fresh, None), "the new keys' marks")
+  mt_must(cv2_items(memo, k2) == cv2_items(fresh, k2) && cv2_items(memo, k2).contains("k2003"),
+    "the new keys' items: " + cv2_items(memo, k2) + " / " + cv2_items(fresh, k2))
+  // (the same keys, or fewer: nothing read)
+  for keys in [k2, k1, []] {
+    let from = s.ran.length()
+    let _ = cv2_project(db, memo, Some(keys))
+    mt_must(pcs_asked(s, from, s.ran.length(), "SELECT m.station,m.ver,m.base") + pcs_asked(s, from, s.ran.length(), views::MARKS_POINTS) +
+      pcs_asked(s, from, s.ran.length(), views::MARKS_MANY) + pcs_asked(s, from, s.ran.length(), views::MARKS_ONE) == 0, "kept for " + keys.length().to_string() + " keys")
+  }
+  // (待处理 shown: its rows read whole, as a cold read of it makes them)
+  let from = s.ran.length()
+  let shown = cv2_whole(db, memo)
+  let many = pcs_asked(s, from, s.ran.length(), views::MARKS_MANY)
+  let cold_whole = cv2_whole(db, views::MarksMemo::new())
+  mt_must(shown == cold_whole, "whole\n" + shown + "\n" + cold_whole)
+  mt_must(many == 1, "whole read once: " + many.to_string())
+  mt_must(cv2_project(db, memo, Some(k2)) == got, "summary of rows kept whole")
+  // (a person's message after a card kept: settled by the next cold read, the counts kept as they were)
+  let before = cv2_sum(db, cv2_st(2))
+  let was = cv2_project(db, views::MarksMemo::new(), Some([]))
+  cv2_answer(db, cv2_st(2), 2000)
+  cv2_asked(cv2_same(db, s, k2, "answered by an entry"), 0, 0, 1, "answered by an entry")
+  mt_must(cv2_project(db, views::MarksMemo::new(), Some([])) != was && cv2_sum(db, cv2_st(2)) == before, "settled, counts kept")
+  s.dispose()
+}
+
+test "marks counts kept warm settle a waiting chat answered since, the chats unwritten" {
+  let (db, s) = cv2_db("marks-sum-v2-warm")
+  let _ = cms_fill(db)
+  let memo = views::MarksMemo::new()
+  let at = s.ran.length()
+  let was = cv2_project(db, memo, Some([]))
+  cv2_asked((pcs_asked(s, at, s.ran.length(), views::MARKS_MANY), pcs_asked(s, at, s.ran.length(), views::MARKS_ONE),
+    pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS)), 0, 0, 1, "kept as counts")
+  // (a person's message after a card of the second, the chat table as it was)
+  cv2_answer(db, cv2_st(2), 2000)
+  // (the third names none waiting: its counts, spoilt here, are never read again)
+  mt_run(db, "UPDATE chat_marks_sum SET base=base||'x' WHERE station=?", params=[base_codec::json_str(cv2_st(3))])
+  let from = s.ran.length()
+  let got = cv2_project(db, memo, Some([]))
+  let to = s.ran.length()
+  cv2_asked((pcs_asked(s, from, to, views::MARKS_MANY), pcs_asked(s, from, to, views::MARKS_ONE), pcs_asked(s, from, to, views::MARKS_POINTS)), 0, 0, 1,
+    "settled warm")
+  mt_must(pcs_asked(s, from, to, "SELECT m.station,m.ver,m.base") == 1, "counts read again once")
+  mt_must(got != was, "settled at once")
+  mt_must(got == cv2_project(db, views::MarksMemo::new(), None), "warm\n" + got)
+  s.dispose()
+}
+
+test "marks counts of version 2 fail open to the rows read whole" {
+  let (db, s) = cv2_db("marks-sum-v2-open")
+  let _ = cms_fill(db)
+  let st2 = [base_codec::json_str(cv2_st(2))]
+  let keys = ["chat:" + cv2_st(2) + "/k2001", "chat:" + cv2_st(1) + "/k1002"]
+  for q in ["UPDATE chat_marks_sum SET base=base||'x' WHERE station=?", "UPDATE chat_marks_sum SET base=replace(base,'\"k2000\"','\"k2999\"') WHERE station=?",
+    "UPDATE chat_marks_sum SET base=replace(base,'\"k2000\"','\"k2001\"') WHERE station=?", "UPDATE chat_marks_sum SET base=replace(base,';[','') WHERE station=?",
+    "UPDATE chat_marks_sum SET ver=1 WHERE station=?", "UPDATE chat_marks_sum SET ver=3 WHERE station=?"] {
+    let kept = cv2_sum(db, cv2_st(2))
+    mt_run(db, q, params=st2)
+    cv2_asked(cv2_same(db, s, keys, q), 0, 1, 1, q)
+    let _ = cms_fill(db)
+    mt_must(cv2_sum(db, cv2_st(2)) == kept, "written again: " + q)
+  }
+  // (a waiting chat's row let go of: read of its record, and kept again)
+  mt_run(db, "DELETE FROM chat_marks_row WHERE station=? AND id='k2000'", params=st2)
+  cv2_asked(cv2_same(db, s, keys, "row let go of"), 0, 0, 1, "row let go of")
+  let _ = cms_fill(db)
+  mt_must(mt_rows_p(db, "SELECT 1 FROM chat_marks_row WHERE station=? AND id='k2000'", st2).length() == 1, "kept again")
+  // (words taken by its station: read whole)
+  let sent = fn(m : views::MarksMemo) -> Unit { m.outbox_resolved(cv2_st(2), 2000, 9) }
+  cv2_asked(cv2_same(db, s, keys, "words taken", prep=sent), 0, 1, 1, "words taken")
+  // (a chat of it written: its counts go with the write)
+  mt_run(db, "UPDATE chat SET unread=0 WHERE station=? AND id='k2001'", params=st2)
+  mt_must(cv2_sum(db, cv2_st(2)) == "" && cv2_sum(db, cv2_st(1)) != "", "dropped with the write")
+  cv2_asked(cv2_same(db, s, keys, "after a write"), 0, 1, 1, "after a write")
+  // (more waiting chats than counts name: none kept)
+  for i in 0..<(views::MARKS_SUM_WAITS_MOST + 1) { mbb_chat(db, cv2_st(3), 1, 3100 + i) }
+  let _ = cms_fill(db)
+  mt_must(cv2_sum(db, cv2_st(3)) == "", "too many waiting: " + cv2_sum(db, cv2_st(3)))
+  s.dispose()
+}

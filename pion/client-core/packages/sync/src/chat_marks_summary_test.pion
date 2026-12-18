@@ -88,7 +88,7 @@ test "marks counts upgrade only on flush, preserving all rows and invalidating i
   s.dispose()
 }
 
-test "marks counts exclude waits before resolving, refresh sparse keys, and discard stale snapshots" {
+test "marks counts keep waits apart, refresh sparse keys, and discard stale snapshots" {
   let (db, s) = mbb_open("marks-count-keys")
   cmr_index(db)
   mbb_roster(db, OPS_WS, "Core", 2)
@@ -99,28 +99,41 @@ test "marks counts exclude waits before resolving, refresh sparse keys, and disc
   let m = views::MarksMemo::new()
   m.outbox_resolved(other, 2001, 6)
   let _ = cms_project(db, m)
-  mt_must(m.flush_marks_rows(db) is sql::SqlResult::Ok(_) && cms_count(db) == 1, "resolved wait excluded")
+  // (a wait settled by words taken is kept apart, its counts left out: version 2 names it)
+  mt_must(m.flush_marks_rows(db) is sql::SqlResult::Ok(_) && cms_count(db) == 2, "resolved wait named apart")
+  let other_sum = "SELECT ver, base FROM chat_marks_sum WHERE station='" + other + "'"
+  mt_must(sql::col_int(mt_rows(db, other_sum)[0], 0) == 2 && sql::col_text(mt_rows(db, other_sum)[0], 1).ends_with(";[\"k2001\"]"), "wait named")
   let waiting = cms_fill(db)
-  mt_must(cms_count(db) == 1, "waiting station excluded")
+  mt_must(cms_count(db) == 2, "waiting station kept with its wait named")
   mt_run(db, "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES (?,2001,'chat','{}',6,0,0)", params=[base_codec::json_str(other)])
   mt_run(db, "INSERT INTO entry(station,thread,n,json) VALUES (?,2001,6,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(other)])
-  mt_must(cms_fill(db) != waiting && cms_count(db) == 1, "entry hides wait but cannot authorize a fill")
+  let settled_at = s.ran.length()
+  mt_must(cms_fill(db) != waiting && cms_count(db) == 2, "entry settles the wait each read, the counts kept")
+  mt_must(pcs_asked(s, settled_at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, settled_at, s.ran.length(), views::MARKS_POINTS) == 1, "read by key")
   mt_run(db, "DELETE FROM entry")
   mt_must(cms_fill(db) == waiting, "wait returns")
   mt_run(db, "UPDATE chat SET json=json_set(json,'$.card.card.type','login','$.card.card.login','id') WHERE asks=1")
   let _ = cms_fill(db)
-  mt_must(cms_count(db) == 1, "login not cached")
+  mt_must(cms_count(db) == 2 && sql::col_text(mt_rows(db, other_sum)[0], 1).ends_with(";[\"k2001\"]"), "login named as a wait")
   mt_run(db, "DELETE FROM chat WHERE asks=1")
   let expected = cms_fill(db)
   mt_must(cms_count(db) == 2, "empty station cached")
-  for key in ["chat:" + st + "/k1002", "fail:" + st + "/k1002@1", st + "/k1002@1"] {
+  // (a chat named by id is read by its key; a failure named, where nothing alerts, of the counts alone)
+  for pair in [("chat:" + st + "/k1002", 1), ("fail:" + st + "/k1002@1", 0), (st + "/k1002@1", 0)] {
+    let (key, points) = pair
     let memo = views::MarksMemo::new()
     let _ = cms_project(db, memo)
     let at = s.ran.length()
-    mt_must(cms_project(db, memo, keys=[key]) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 1, key)
-    let found = memo.summary_inbox_items(OPS_WS, None, ["chat:" + st + "/k1002"], [])
-    mt_must(found.length() == 1, "hydrated indexes")
+    mt_must(cms_project(db, memo, keys=[key]) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0 &&
+      pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == points, key)
+    let whole = views::MarksMemo::new()
+    let _ = mbb_marks(db, whole, true)
+    let found = memo.summary_inbox_items(OPS_WS, None, [key], [])
+    mt_must(found.length() == whole.summary_inbox_items(OPS_WS, None, [key], []).length(), "items as the rows read whole find")
   }
+  let named = views::MarksMemo::new()
+  let _ = cms_project(db, named, keys=["chat:" + st + "/k1002"])
+  mt_must(named.summary_inbox_items(OPS_WS, None, ["chat:" + st + "/k1002"], []).length() == 1, "hydrated indexes")
   for tracked in [true, false] {
     let memo = views::MarksMemo::new()
     let _ = cms_project(db, memo)
