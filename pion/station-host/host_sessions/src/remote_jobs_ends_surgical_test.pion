@@ -79,8 +79,8 @@ test "remote_jobs_ends surgical: a prune of 10 of 3000 kept reads the 10 alone, 
   debug_assert(rjs_ask(rig, ids, false, "ends after prune") == 10, "only the 10 pruned read")
   debug_assert(rig.desk.terminal_ends.length() == 2990 && rig.desk.terminal_notices.length() == 2990, "2990 kept")
   debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units exact after prune")
-  debug_assert(rjs_ask(rig, ids, true, "notices after prune") == 10, "only the 10 pruned read with notices")
-  debug_assert(rjs_ask(rig, ids, false, "ends again") == 10, "pruned ones are never kept as absent")
+  debug_assert(rjs_ask(rig, ids, true, "notices after prune") == -1, "pruned 10 kept as absent: 0 lane jobs with notices")
+  debug_assert(rjs_ask(rig, ids, false, "ends again") == -1, "pruned 10 kept as absent: 0 lane jobs")
   debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units exact")
   rig.done()
 }
@@ -124,7 +124,7 @@ test "remote_jobs_ends surgical: a read a prune or a notice overtook keeps all b
   debug_assert(rig.desk.terminal_ends.length() == 9 && rig.desk.terminal_notices.length() == 8, "the rest kept")
   debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units exact")
   debug_assert(rjs_ask(rig, ids, false, "ends") == 1, "the pruned one read again")
-  debug_assert(rjs_ask(rig, ids, true, "notices") == 2, "the pruned and the noticed one read")
+  debug_assert(rjs_ask(rig, ids, true, "notices") == 1, "only the noticed one read; the pruned one is now kept as absent")
   debug_assert(rjc_notices(rig.direct(ids, true), ids[1]) == 2, "its late notice there")
   rig.done()
 }
@@ -173,8 +173,8 @@ test "remote_jobs_ends surgical: past the log's room every job deleted is still 
   }
   debug_assert(rjs_ask(rig, ids, false, "after overflow") == 1000, "all read again")
   for i in 0..<600 { debug_assert(!rig.desk.terminal_ends.contains(ids[i]), "a deleted one never kept") }
-  debug_assert(rjs_ask(rig, ids, true, "notices after overflow") == 1000, "all notices read again")
-  debug_assert(rjs_ask(rig, ids, false, "kept again") == 600, "the 400 left kept again, the 600 gone read")
+  debug_assert(rjs_ask(rig, ids, true, "notices after overflow") == 400, "only the 400 remaining read for notices; 600 gone kept as absent")
+  debug_assert(rjs_ask(rig, ids, false, "kept again") == -1, "all 1000 answered from memory (400 terminal + 600 absent)")
   debug_assert(station_store::jobs_deleted_since(since).is_none(), "the log cannot name them all")
   match station_store::jobs_deleted_since(station_store::jobs_deleted_gen() - station_store::JOB_CACHE_LOG_CAP) {
     Some((_, named)) => debug_assert(named.length() == station_store::JOB_CACHE_LOG_CAP && named[0] == ids[88], "the newest 512 named")
@@ -201,7 +201,7 @@ test "remote_jobs_ends surgical: clearing a session's ended jobs drops those alo
     Err(e) => panic("clear: " + e.1)
   }
   debug_assert(rjs_ask(rig, all, false, "after clear") == 20, "only the cleared session's read")
-  debug_assert(rjs_ask(rig, all, true, "notices after clear") == 20, "with notices too")
+  debug_assert(rjs_ask(rig, all, true, "notices after clear") == -1, "cleared 20 kept as absent: 0 lane jobs with notices")
   debug_assert(rig.desk.terminal_ends.length() == 200 && rig.desk.notice_units == rjs_units(rig.desk), "the other session's kept")
   rig.done()
 }

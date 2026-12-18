@@ -621,7 +621,7 @@ fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
 
 fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run(
+    let _ = t.run_job_insert(
       "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at)" +
       " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
       [
@@ -646,6 +646,7 @@ fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::Sql
         opt_i64_to_json(job.small),
         opt_i64_to_json(job.ran_at),
       ],
+      job.id,
     )?
     if job.state == "running" {
       match job.pgid {

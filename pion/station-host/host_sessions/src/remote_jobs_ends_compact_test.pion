@@ -9,10 +9,12 @@ import "station_store"
 fn rjx_waiter(desk : RemoteJobsEndsDesk, with_notices : Bool) -> JobsEndsWaiter {
   JobsEndsWaiter::{
     ids: [],
+    asked: [],
     hits: Map::new(),
     with_notices,
     del_gen: desk.del_gen,
     notices_gen: desk.notices_gen,
+    added_gen: sql_db::capture_jobs_added_gen(),
     reply: fn(_r) { () },
   }
 }
@@ -36,7 +38,8 @@ test "remote_jobs_ends compact: kept ends answer the store's bytes, with and wit
   for with_notices in [false, true] {
     let sql = [0]
     let (first, n1) = rig.ask(ids, with_notices, sql)
-    debug_assert(n1 == 4, "all read first")
+    let want_n1 = if with_notices { 3 } else { 4 }
+    debug_assert(n1 == want_n1, "read expected count: " + n1.to_string() + " want " + want_n1.to_string())
     let direct = rig.direct(ids, with_notices)
     rjc_same(first, direct, "first as read straight")
     let (again, n2) = rig.ask(["j-none", "j-text", "j-stop"], with_notices, sql)

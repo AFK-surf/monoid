@@ -211,6 +211,172 @@ pub fn rig_adds_cache_gen() -> Option[Int] {
   if !rig_adds_committing() && rig_adds_write_gen() == g0 { Some(g0) } else { None }
 }
 
+// Absent job ids kept by `RemoteJobsEndsDesk` (`host_sessions/src/remote_jobs_ends.pion`) only become invalid when a
+// row is inserted into `jobs` (or `job_ends`) or its `id`/rowid changes; `DELETE` and status `UPDATE`s never make an
+// absent id present. A commit that may add a job id holds `SHARED_JOBS_ADDED_COMMITTING` while SQLite commits and
+// publishes either the whitelisted job ids (`Db::run_job_insert`, up to `JOBS_ADDED_MAX_PER_COMMIT` per commit) or
+// `JobAddedTouch::All` into `SHARED_JOBS_ADDED_RING` before advancing `SHARED_JOBS_ADDED_GEN`.
+let SHARED_JOBS_ADDED_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_JOBS_ADDED_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many inserted job ids one commit names at most: past them, `JobAddedTouch::All`.
+pub let JOBS_ADDED_MAX_PER_COMMIT : Int = 64
+
+/// How many job-added touches are kept in the ring, oldest dropped first.
+let JOBS_ADDED_RING_MOST : Int = 512
+
+/// What a commit may have added to `jobs` / `job_ends`.
+pub enum JobAddedTouch {
+  All
+  Id(String)
+}
+
+struct JobsAddedRing {
+  /// (generation, kind: 0 All / 1 Id, job_id), oldest first. Kept as plain values so the runtime freezes them as shared.
+  told : Array[(Int, Int, String)]
+  mut gen : Int
+  /// The newest generation dropped from the ring (asking since an older one returns `None`).
+  mut wipe_gen : Int
+}
+
+let SHARED_JOBS_ADDED_RING : Mutex[JobsAddedRing] = Mutex::new(JobsAddedRing::{ told: [], gen: 0, wipe_gen: 0 })
+
+pub fn jobs_added_gen() -> Int { SHARED_JOBS_ADDED_GEN.load() }
+
+/// Whether a commit of this process that may add a job id is under way.
+pub fn jobs_added_committing() -> Bool { SHARED_JOBS_ADDED_COMMITTING.load() > 0 }
+
+/// The `jobs` added generation, none while a commit that may add a job id is under way.
+pub fn capture_jobs_added_gen() -> Option[Int] {
+  if jobs_added_committing() { return None }
+  let g0 = jobs_added_gen()
+  if !jobs_added_committing() && jobs_added_gen() == g0 { Some(g0) } else { None }
+}
+
+/// The current generation and the job-added touches told after `since_gen`: `None` when `since_gen < wipe_gen` (ring
+/// overflow), so the caller clears its absent cache.
+pub fn jobs_added_since(since_gen : Int) -> Option[(Int, ImmArray[JobAddedTouch])] {
+  let mut out : Option[(Int, ImmArray[JobAddedTouch])] = None
+  SHARED_JOBS_ADDED_RING.with_lock(fn(r : JobsAddedRing) -> Unit {
+    if since_gen >= r.gen {
+      out = Some((r.gen, [].to_imm()))
+      return
+    }
+    if since_gen < r.wipe_gen { return }
+    let touches : Array[JobAddedTouch] = []
+    let seen : Map[String, Bool] = Map::new()
+    for e in r.told {
+      let (g, kind, id) = e
+      if g <= since_gen { continue }
+      if kind == 0 {
+        out = Some((r.gen, [JobAddedTouch::All].to_imm()))
+        return
+      }
+      let owned = schema_own_str(id)
+      if !seen.contains(owned) {
+        seen.set(owned, true)
+        touches.push(JobAddedTouch::Id(owned))
+      }
+    }
+    out = Some((r.gen, touches.to_imm()))
+  })
+  out
+}
+
+fn tell_jobs_added(touches : Array[JobAddedTouch]) -> Unit {
+  if touches.length() == 0 { return }
+  SHARED_JOBS_ADDED_RING.with_lock(fn(r : JobsAddedRing) -> Unit {
+    r.gen = r.gen + 1
+    let g = r.gen
+    let mut is_all = false
+    for t in touches {
+      match t {
+        JobAddedTouch::All => {
+          is_all = true
+          break
+        }
+        JobAddedTouch::Id(_) => ()
+      }
+    }
+    if is_all {
+      r.told.push((g, 0, ""))
+    } else {
+      for t in touches {
+        match t {
+          JobAddedTouch::Id(id) => r.told.push((g, 1, schema_own_str(id)))
+          JobAddedTouch::All => ()
+        }
+      }
+    }
+    while r.told.length() > JOBS_ADDED_RING_MOST {
+      let (old_g, _, _) = r.told.remove(0)
+      if old_g > r.wipe_gen { r.wipe_gen = old_g }
+    }
+    SHARED_JOBS_ADDED_GEN.store(g)
+  })
+}
+
+/// Notify that `id` was inserted or upserted into `jobs` by a writer bypassing `sql_db` (e.g. `host_devices`).
+pub fn note_jobs_added_id(id : String) -> Unit {
+  if id == "" {
+    tell_jobs_added([JobAddedTouch::All])
+  } else {
+    tell_jobs_added([JobAddedTouch::Id(id)])
+  }
+}
+
+let JOBS_ADDED_COLUMNS : ImmArray[String] = ["id", "rowid", "_rowid_", "oid"]
+
+/// Whether a single-statement write naming `tbl` alone may introduce a job id into `jobs` or `job_ends`.
+/// `DELETE` never makes an absent id present; plain `UPDATE`s not touching `id`/rowid aliases cannot either.
+fn jobs_added_write_touches(tbl : String, sql : String) -> Bool {
+  if tbl != "jobs" && tbl != "job_ends" { return false }
+  let (w0, _) = tg_next_word(sql, 0)
+  if w0 == "delete" { return false }
+  update_touches_any(sql, JOBS_ADDED_COLUMNS)
+}
+
+/// Whether `sql` is a single-statement `INSERT [OR ...] INTO jobs ... VALUES (...)` with no `SELECT` or SQL comments.
+fn is_job_insert_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("jobs") { return false }
+  let (w0, _) = tg_next_word(sql, 0)
+  if w0 != "insert" { return false }
+  let n = sql.length()
+  let mut i = 0
+  let mut has_values = false
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if u == 39 || u == 34 || u == 96 {
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == u {
+          if i + 1 < n && sql.code_unit_at(i + 1) == u {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    if (u == 45 || u == 47) && i + 1 < n && sql.code_unit_at(i + 1) == (if u == 45 { 45 } else { 42 }) {
+      return false
+    }
+    if tg_is_ident(u) {
+      let start = i
+      while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
+      let w = tg_ascii_lower(sql.slice(start, i))
+      if w == "select" { return false }
+      if w == "values" { has_values = true }
+      continue
+    }
+    i += 1
+  }
+  has_values
+}
+
 // The opened chats view (readops_chats opened_view_cache.pion) reads only `opened_chats` and, of `sessions`, the
 // columns `OPENED_VIEW_SESSIONS_COLUMNS` name. No trigger writes `opened_chats` nor those columns
 // (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
@@ -938,6 +1104,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  tell_jobs_added([JobAddedTouch::All])
   tell_opened_view([OpenedViewTouch::All], true)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
   let _ = SHARED_ANSWERS_GEN.fetch_add(1)
@@ -1067,17 +1234,67 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
   self.end_answers_commit()
   self.end_thread_project_commit()
   self.end_rig_adds_commit()
+  self.end_jobs_added_commit()
   self.end_outflow_commit()
   self.end_usage_15m_commit()
   self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
+}
+
+/// Before SQLite commits what may add a job id: held as committing until it is told.
+fn Db::begin_jobs_added_commit(self : Db) -> Unit {
+  if !self.committing_jobs_added {
+    self.committing_jobs_added = true
+    let _ = SHARED_JOBS_ADDED_COMMITTING.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): no longer held.
+fn Db::end_jobs_added_commit(self : Db) -> Unit {
+  if self.committing_jobs_added {
+    let _ = SHARED_JOBS_ADDED_COMMITTING.fetch_add(-1)
+    self.committing_jobs_added = false
+  }
+}
+
+/// Record a write that may add a job id: the whitelisted id if fewer than `JOBS_ADDED_MAX_PER_COMMIT`, else `All`.
+fn Db::note_jobs_added_write(self : Db) -> Unit {
+  self.pending_jobs_added_write = true
+  if self.pending_jobs_added_all { return }
+  match self.jobs_added_touch {
+    Some(id) => {
+      if self.pending_jobs_added_ids.contains(id) { return }
+      if self.pending_jobs_added_ids.length() < JOBS_ADDED_MAX_PER_COMMIT {
+        self.pending_jobs_added_ids.push(id)
+        return
+      }
+    }
+    None => ()
+  }
+  self.pending_jobs_added_all = true
+  self.pending_jobs_added_ids.clear()
+}
+
+/// Publish this connection's job-added touches to `SHARED_JOBS_ADDED_RING` and advance `SHARED_JOBS_ADDED_GEN`.
+fn Db::publish_jobs_added(self : Db) -> Unit {
+  if !self.pending_jobs_added_write { return }
+  let touches : Array[JobAddedTouch] = []
+  if self.pending_jobs_added_all {
+    touches.push(JobAddedTouch::All)
+  } else {
+    for id in self.pending_jobs_added_ids { touches.push(JobAddedTouch::Id(id)) }
+  }
+  self.pending_jobs_added_write = false
+  self.pending_jobs_added_all = false
+  self.pending_jobs_added_ids.clear()
+  tell_jobs_added(touches)
 }
 
 /// Before SQLite commits what may change `rig_adds`: its generation moved and held as committing.
@@ -1335,6 +1552,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_rig_adds_write = false
     if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
   }
+  self.publish_jobs_added()
   self.publish_opened_view()
   if self.pending_usage_15m_hist_write {
     self.pending_usage_15m_hist_write = false
@@ -1357,6 +1575,9 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_write = true
   self.pending_thread_project_write = true
   self.pending_rig_adds_write = true
+  self.pending_jobs_added_write = true
+  self.pending_jobs_added_all = true
+  self.pending_jobs_added_ids.clear()
   self.pending_opened_view_write = true
   self.pending_opened_view_all = true
   self.pending_opened_view_touches.clear()
@@ -1398,6 +1619,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if thread_project_write_touches(tbl, sql) { self.pending_thread_project_write = true }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
+      if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
       if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
       if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.note_usage_15m_hist(tbl) }
