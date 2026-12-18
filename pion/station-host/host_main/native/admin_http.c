@@ -112,16 +112,34 @@ int64_t host_mem_used(void) {
     return (mt > mf) ? (mt - mf) : 0;
   }
 #elif defined(__APPLE__)
+  uint64_t hw_total = 0;
+  size_t sz = sizeof(hw_total);
   vm_statistics64_data_t vm;
   mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-  mach_port_t host = mach_host_self();
-  kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
-  mach_port_deallocate(mach_task_self(), host);
-  if (kr == KERN_SUCCESS) {
-    int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
-                       + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
-    if (used_pages < 0) used_pages = 0;
-    return used_pages * (int64_t)vm_page_size;
+  if (sysctlbyname("hw.memsize", &hw_total, &sz, NULL, 0) == 0 && hw_total > 0) {
+    mach_port_t host = mach_host_self();
+    kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (kr == KERN_SUCCESS) {
+      uint64_t free_pages = vm.free_count > vm.speculative_count
+                          ? (uint64_t)vm.free_count - (uint64_t)vm.speculative_count
+                          : 0ULL;
+      uint64_t page_sz = (uint64_t)vm_page_size;
+      uint64_t max_pages = page_sz > 0 ? (hw_total / page_sz) : 0ULL;
+      uint64_t avail_b = hw_total;
+      if (page_sz > 0 && free_pages < max_pages) {
+        uint64_t ext = (uint64_t)vm.external_page_count;
+        uint64_t purg = (uint64_t)vm.purgeable_count;
+        if (ext < max_pages - free_pages) {
+          uint64_t sum = free_pages + ext;
+          if (purg < max_pages - sum) {
+            avail_b = (sum + purg) * page_sz;
+            if (avail_b > hw_total) avail_b = hw_total;
+          }
+        }
+      }
+      return (int64_t)(hw_total - avail_b);
+    }
   }
 #endif
   return 0;

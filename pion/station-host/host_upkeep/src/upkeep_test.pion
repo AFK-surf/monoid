@@ -25,6 +25,31 @@ test "memory pressure respects available memory and PSI boundaries" {
   match memory_pressure(512L * 1048576L, 16L * gib, -1.0) { Critical => (); _ => panic("512 MiB free on 16 GiB is critical") }
 }
 
+test "darwin available memory avoids double-counting Metal wired pages" {
+  let gib = 1073741824L
+  let page = 16384L
+  let pages_per_gib = gib / page
+  // Simulate 256 GiB Apple Silicon host with 204 GiB Metal wired shared buffers (counted in both internal and wired),
+  // leaving 40 GiB truly free, 512 MiB speculative (already included in both free_count and external_page_count),
+  // 10 GiB file-backed (external), and 1 GiB purgeable.
+  let spec = pages_per_gib / 2L
+  let avail = upkeep_darwin_available_bytes(
+    256L * gib,
+    page,
+    40L * pages_per_gib + spec,
+    spec,
+    10L * pages_per_gib,
+    1L * pages_per_gib,
+  )
+  debug_assert(avail == 51L * gib, "expected 51 GiB available, not 0")
+  match memory_pressure(avail, 256L * gib, -1.0) { Normal => (); _ => panic("51 GiB available on 256 GiB is normal") }
+  // Edge cases: speculative > free clamps free_pages to 0, sum > hw_total clamps to hw_total, invalid args return 0.
+  debug_assert(upkeep_darwin_available_bytes(16L * gib, page, 10L, 50L, 1L * pages_per_gib, 0L) == 1L * gib, "spec > free")
+  debug_assert(upkeep_darwin_available_bytes(16L * gib, page, 20L * pages_per_gib, 0L, 10L * pages_per_gib, 0L) == 16L * gib, "clamp to hw_total")
+  debug_assert(upkeep_darwin_available_bytes(0L, page, 100L, 0L, 100L, 0L) == 0L, "zero hw_total")
+  debug_assert(upkeep_darwin_available_bytes(16L * gib, 0L, 100L, 0L, 100L, 0L) == 0L, "zero page_size")
+}
+
 test "move page counts all items when the page starts at a cursor" {
   let items : Array[base_codec::Json] = []
   for text in ["{\"id\":\"a\",\"state\":\"there\"}","{\"id\":\"b\",\"state\":\"here\",\"cannot\":\"busy\"}","{\"id\":\"c\",\"state\":\"here\"}"] {

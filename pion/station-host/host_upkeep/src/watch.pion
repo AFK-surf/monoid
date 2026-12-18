@@ -2,6 +2,15 @@ import "host_runtime"
 
 extern "C" fn upkeep_read_memory(meminfo : Ptr, psi : Ptr, available : Ptr, total : Ptr, full : Ptr, some : Ptr, anon : Ptr) -> Unit
 
+extern "C" fn upkeep_darwin_available_bytes(
+  hw_total : Int64,
+  page_size : Int64,
+  free_count : Int64,
+  speculative_count : Int64,
+  external_page_count : Int64,
+  purgeable_count : Int64,
+) -> Int64
+
 pub enum MemoryPressure {
   Unknown
   Normal
