@@ -218,12 +218,12 @@ test "search prefilter: a window past 256 candidate rows keeps the threads read 
   host_native::release_shell()
 }
 
-test "search prefilter: an edit index dropped mid-search fails the search rather than skip a window" (w : World) {
+test "search prefilter: an edit index dropped mid-search reads every later window through merged, no window skipped" (w : World) {
   station_sys::set_world(w)
   let dir = spd_tmp("prefilter-dropped")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let threads : Array[(Int, Int, Int, Bool)] = []
-  for i in 1..<301 { threads.push((i, 1, 1, false)) }
+  for i in 1..<301 { threads.push((i, 1, 1, i % 7 == 0)) }
   let db = spo_seed(threads)
   let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
   let st = builders_search::ReadingStepper::new(dir, "/", Some(["message"]), asker, false, builders_search::terms("needle"), 2000, 0)
@@ -233,15 +233,19 @@ test "search prefilter: an edit index dropped mid-search fails the search rather
     _ => panic("the first window must pause at P2")
   }
   debug_assert(db.exec("DROP INDEX entries_edits").is_ok(), "drop the edit index")
-  let mut failed = ""
+  let mut done = false
   for _ in 0..<5000 {
     match st.step(db, client) {
-      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Finished => { done = true; break }
       builders_search::ReadStepResult::Yielded => ()
-      builders_search::ReadStepResult::Failed(e) => { failed = e; break }
+      builders_search::ReadStepResult::Failed(e) => panic("a dropped edit index fails the search: " + e)
     }
   }
-  debug_assert(failed.contains("no such index"), "want the missing index told, got: " + failed + " / " + st.pages.result_raw().length().to_string())
+  debug_assert(done, "search did not finish")
+  let got = st.pages.result_raw().join(",")
+  let (again, _, _) = spo_run(db, dir, true)
+  debug_assert(got == again, "a search across the drop reads what one after it does:\n" + got + "\n" + again)
+  debug_assert(got.contains("needle 300.1") && got.contains("needle edited 294") && got.contains("needle edited 7"), got)
   db.close()
   host_native::release_shell()
 }
@@ -327,7 +331,8 @@ test "search prefilter: long threads use indexed first and next pages and retain
   for i in 0..<plans.length() {
     let (sql, params) = plans[i]
     let plan = spd_plan(db, sql, params)
-    debug_assert(sql.contains(if i < 3 { "at AS created_at" } else { "FROM merged" }) && sql.contains("n > ?2") == (i % 3 != 0), sql)
+    // An edited thread's page takes its edits from `entries_edits` at once, never `merged`.
+    debug_assert(sql.contains(if i < 3 { "at AS created_at" } else { "ed AS MATERIALIZED" }) && !sql.contains("FROM merged") && sql.contains("n > ?2") == (i % 3 != 0), sql)
     debug_assert(plan.contains("SEARCH") && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), plan)
     // No letter in the store: each page reads `entries_said` alone, with no merge.
     debug_assert(plan.contains("entries_said") && !plan.contains("entries_letters") && !plan.contains("MERGE"), plan)
