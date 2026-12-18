@@ -118,6 +118,13 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
         ],
         "reason": "Cloud enrollment, CAS lock verification, personal/workspace locks, and cloud_entry race ported in host_mesh.",
     },
+    "garden": {
+        "counterparts": [
+            "pion/station-main/packages/station_cloud/src/garden.pion",
+            "pion/station-host/host_upkeep/src/garden.pion",
+        ],
+        "reason": "Workspace Monoid Garden binding parsing, strict origin/token validation, 0600 gitconfig include reconciliation, dynamic sf-garden MCP registration, and single-line prompt hint ported in station_cloud and host_upkeep.",
+    },
     "comma": {
         "counterparts": [
             "pion/station-host/host_connects/src/comma_tasks.pion",

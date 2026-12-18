@@ -626,6 +626,7 @@ pub fn session_instructions(
   auto_project~ : Bool = true,
   comma_memory~ : Option[String] = None,
   extra_instructions~ : Option[String] = None,
+  garden_hint~ : Option[String] = None,
 ) -> String {
   let comma_managed = match comma_memory {
     Some(_) => true
@@ -712,10 +713,14 @@ pub fn session_instructions(
   "- A repository's AGENTS.md (or CLAUDE.md) files, its root's and each directory's down to where you change code, are its rules: read them first (you may be told them as you reach a directory) and keep them true in what you change.\n\n" +
   memory_section
   let with_site = if site == "" { body } else { body + "\n\n" + site }
+  let with_garden = match garden_hint {
+    Some(g) if g != "" => with_site + "\n\n" + g
+    _ => with_site
+  }
   let with_host = if memory == "" {
-    with_site
+    with_garden
   } else {
-    with_site + "\n\n<memory path=\"" + memory_path + "\">\n" + memory + "\n</memory>"
+    with_garden + "\n\n<memory path=\"" + memory_path + "\">\n" + memory + "\n</memory>"
   }
   let with_comma = match comma_memory {
     Some(cm) => {

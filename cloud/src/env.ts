@@ -74,6 +74,8 @@ export interface Env {
   RELAY_URL?: string;
   /** The L4ES service workspaces connect their compute from (l4es.ts): its OAuth issuer, https://l4es.afk.surf by default. */
   L4ES_ORIGIN?: string;
+  /** The Monoid Garden service workspaces connect to (garden.ts): https://monoid.garden by default. */
+  GARDEN_ORIGIN?: string;
   /** Monoid's OAuth client there, a confidential one (l4es.ts): its id and secret, secrets a deploy gives (deploy.py `l4es`). */
   L4ES_CLIENT_ID?: string;
   L4ES_CLIENT_SECRET?: string;

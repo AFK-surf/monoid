@@ -177,6 +177,15 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // (a token sealed in place, directory/l4es.ts sealLegacy, is the same token: not retired)
   db.run(`CREATE TRIGGER l4es_retired_on_replace AFTER UPDATE OF token ON workspace_l4es WHEN old.token IS NOT new.token AND old.token LIKE 'sealed1:%'
     BEGIN INSERT OR IGNORE INTO l4es_retired (token, url, at) VALUES (old.token, old.l4es_url, unixepoch()); END`);
+  db.run(`CREATE TABLE IF NOT EXISTS workspace_garden (
+    workspace TEXT PRIMARY KEY, origin TEXT NOT NULL, tenant_id TEXT NOT NULL, tenant_slug TEXT NOT NULL,
+    principal_id TEXT NOT NULL, handle TEXT NOT NULL, token_id TEXT NOT NULL, token TEXT NOT NULL,
+    updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS garden_grants (
+    workspace TEXT PRIMARY KEY, sub TEXT NOT NULL, origin TEXT NOT NULL, device_code TEXT NOT NULL,
+    user_code TEXT NOT NULL, expires_at INTEGER NOT NULL
+  )`);
   db.run(`CREATE TABLE IF NOT EXISTS hub_wake_jtis (
     jti TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL

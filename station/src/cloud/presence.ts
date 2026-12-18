@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, cloudHubOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
+import { type Cloud as CloudState, type CloudGarden, type RigSelf, MODE_PENDING_S, cloudGardenOf, cloudHubOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import type { StationKey } from "./key.ts";
 import type { CloudSaid } from "./plane.ts";
@@ -761,15 +761,18 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         }
         const listedByWs = new Map<string, string | null>();
         const rawRigsByWs = new Map<string, ReturnType<typeof rigsOf>>();
+        const rawGardenByWs = new Map<string, CloudGarden | null>();
         if (!wrongHome && st.workspace) {
           listedByWs.set(st.workspace, listedRigOf(body.rig));
           rawRigsByWs.set(st.workspace, rigsOf(body.rigs));
+          rawGardenByWs.set(st.workspace, body.access === "oneway" ? null : cloudGardenOf(body.garden));
         }
         if (Array.isArray(body.workspaces)) {
           for (const j of body.workspaces) {
             if (typeof j?.workspace === "string" && j.workspace !== "" && (!wrongHome || j.workspace !== st.workspace)) {
               listedByWs.set(j.workspace, listedRigOf(j.rig));
               rawRigsByWs.set(j.workspace, rigsOf(j.rigs));
+              rawGardenByWs.set(j.workspace, j.access === "oneway" ? null : cloudGardenOf(j.garden));
             }
           }
         }
@@ -834,16 +837,22 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         };
         if (!wrongHome && st.workspace) checkMode(st.workspace, st.rig !== undefined, () => { delete st.rig; });
         for (const j of st.joined ?? []) checkMode(j.workspace, j.rig !== undefined, () => { delete j.rig; });
-        // Assign `rigs` per workspace after mode transitions so `rig -> full` retains this frame's `rigs`.
+        // Assign `rigs` and `garden` per workspace after mode transitions so `rig -> full` retains them and rigs never keep `garden`.
         if (!wrongHome) {
           const homeRigs = rawRigsByWs.get(st.workspace) ?? rigsOf(body.rigs);
           if (homeRigs.length > 0 && st.rig === undefined) st.rigs = homeRigs;
           else delete st.rigs;
+          const homeGarden = rawGardenByWs.get(st.workspace) ?? null;
+          if (homeGarden !== null && st.rig === undefined) st.garden = homeGarden;
+          else delete st.garden;
         }
         for (const j of st.joined ?? []) {
           const jr = rawRigsByWs.get(j.workspace) ?? [];
           if (jr.length > 0 && j.rig === undefined) j.rigs = jr;
           else delete j.rigs;
+          const jg = rawGardenByWs.get(j.workspace) ?? null;
+          if (jg !== null && j.rig === undefined) j.garden = jg;
+          else delete j.garden;
         }
       });
     } catch (error) {

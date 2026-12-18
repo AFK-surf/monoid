@@ -184,6 +184,7 @@ fn make_disable_entry(ws : String, seq : Double, prev : String, at : Double) -> 
 fn sample_cloud_state(ws : String) -> CloudState {
   CloudState::{ org: None, access: "full", vault_allow: false,
     hub: None,
+    garden: None,
     provider: None,
     origin: "https://app.still.fail",
     station: test_station_pub,
@@ -887,6 +888,7 @@ test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" 
         rigs: None,
         ways: None,
         rig: Some(RigSelf::{ owner: "u2", owner_email: "b@e", owner_name: "B", person: test_owner_pub }),
+        garden: None,
       })
     }
     None => assert_true(false)
@@ -2516,7 +2518,7 @@ test "organization policy and directional access survive restart" {
   st.rigs = [Rig::{ managed: Some("org"), pool_id: Some("p1"), pool_name: Some("GPU"), isolation_mode: Some("sandboxed"), vault_allow: true,
     id: test_station3_pub, name: "remote", owner: "org:org", owner_email: "", owner_name: "Team", version: None }]
   st.joined.push(Joined::{ workspace: "client", workspace_name: "Client", workspace_emoji: None, workspace_icon: None,
-    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, access: "oneway", vault_allow: true })
+    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, garden: None, access: "oneway", vault_allow: true })
   let text = serialize_cloud_state(st)
   assert_true(!text.contains("\"caps\""))
   let saved = match parse_cloud_state(text) { Ok(s) => s; Err(e) => panic(e) }
@@ -2634,9 +2636,9 @@ test "rig_in and rigs_named say nothing of a workspace an organization's mode do
   let me = RigSelf::{ owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: pl_repeat("aa", 32) }
   st.rigs = [rig]
   st.joined = [Joined::{ workspace: "w2", workspace_name: "w2", workspace_emoji: None, workspace_icon: None, name: "here", peers: [],
-    revocations: [], locked: false, rigs: Some([rig]), ways: None, access: "full", vault_allow: false, rig: None },
+    revocations: [], locked: false, rigs: Some([rig]), ways: None, access: "full", vault_allow: false, rig: None, garden: None },
   Joined::{ workspace: "w3", workspace_name: "w3", workspace_emoji: None, workspace_icon: None, name: "here", peers: [],
-    revocations: [], locked: false, rigs: None, ways: None, access: "full", vault_allow: false, rig: Some(me) }]
+    revocations: [], locked: false, rigs: None, ways: None, access: "full", vault_allow: false, rig: Some(me), garden: None }]
   let org = match st.org { Some(o) => o; None => panic("org") }
   assert_true(store.rigs_named().length() == 1 && store.rigs_named(ws=Some("w2")).length() == 1 && store.rig_in("w3").is_some())
   st.org = Some(OrgPolicy::{ ..org, mode: "agent" })

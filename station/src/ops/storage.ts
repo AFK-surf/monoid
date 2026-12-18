@@ -241,6 +241,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "share", class: "authoritative", what: "the memory's versions shared between stations" },
   { name: "xshare", class: "authoritative", what: "chats shared with other workspaces" },
   { name: "mesh", class: "authoritative", what: "the station's key and what the cloud said" },
+  { name: "garden", class: "bounded-ephemeral", what: "per-workspace Monoid Garden gitconfig include files (garden/index.ts)", maxBytes: MiB, reclaim: "GardenSync reconciles on cloud state changes" },
   { name: "rescue", class: "authoritative", what: "offline rescue plane identity, trust snapshot, peer cache, and audit log (rescue/)" },
   { name: "vault", class: "authoritative", what: "the vault's state" },
   { name: "logins", class: "authoritative", what: "logins in progress and kept" },
