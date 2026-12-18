@@ -1,0 +1,64 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+#derive(Eq)
+pub struct VaultUseRow {
+  pub chat_title : String
+  pub session : String
+  pub station : String
+  pub workspace : String
+  pub workspace_name : String
+  pub denied : Bool
+  pub how_text : String
+  pub has_command : Bool
+  pub at_full : String
+  pub at_ago : String
+}
+
+/// Sensitive values have no last_said entry.
+pub fn vault_uses_typed_of(v : codec::Json) -> Option[core_bus::TypedVaultUsesView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::VaultUses(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+pub fn vault_uses_of(v : Option[codec::Json]) -> Array[VaultUseRow] {
+  let out : Array[VaultUseRow] = []
+  if v is Some(head) && vault_uses_typed_of(head) is Some(snap) {
+    for i in 0..<snap.uses.length() {
+      let u = snap.uses[i]
+      out.push(VaultUseRow::{
+        chat_title: u.chat_title,
+        session: u.session,
+        station: u.station,
+        workspace: u.workspace,
+        workspace_name: u.workspace_name,
+        denied: u.denied,
+        how_text: u.how_text,
+        has_command: u.has_command,
+        at_full: u.at_full,
+        at_ago: u.at_ago,
+      })
+    }
+    return out
+  }
+  for row in settings::items(v, "uses") {
+    let uv = Some(row)
+    let at = settings::field(uv, "at")
+    out.push(VaultUseRow::{
+      chat_title: settings::text(uv, "chatTitle"),
+      session: settings::text(uv, "session"),
+      station: settings::text(uv, "station"),
+      workspace: settings::text(uv, "workspace"),
+      workspace_name: settings::text(uv, "workspaceName"),
+      denied: settings::flag(uv, "denied"),
+      how_text: settings::text(uv, "howText"),
+      has_command: settings::opt_text(uv, "command") is Some(_),
+      at_full: settings::text(at, "full"),
+      at_ago: settings::text(at, "ago"),
+    })
+  }
+  out
+}
