@@ -22,33 +22,10 @@ extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 extern "C" fn hc_ignore_sigpipe() -> Unit
 extern "C" fn hc_disable_adb_if_unset() -> Unit
 
-fn fail(w : World, msg : String) -> Int {
-  io_eprintln(w, "FAIL: " + msg)
-  1
-}
-
-fn run_e2e_step(w : World, label : String, res : Result[Unit, String]) -> Result[Unit, String] {
-  match res {
-    Ok(_) => {
-      io_println(w, "PASS: " + label)
-      Ok(())
-    }
-    Err(e) => Err(e)
-  }
-}
-
 // Duplex terminal E2E test lives in `terminal_duplex_e2e.pion`.
 // Farview, SignInCardSink, and Drive inotify E2E tests live in `farview_signin_drive_e2e.pion`.
 
 // ── 4b. Terminal Dual-Workspace Isolation + 512 KiB Slow-Reader Backpressure Zero-Drop ──
-
-fn count_char_x(s : String) -> Int {
-  let mut n = 0
-  for i in 0..<s.length() {
-    if s.code_unit_at(i) == 88 { n = n + 1 }
-  }
-  n
-}
 
 fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
@@ -788,4 +765,20 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
   run_terminal_hub_tail(w, base)
+}
+
+// (--terminal-hub-core-a leaves out exactly these, in this order)
+fn run_terminal_hub_core_b(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  0
+}
+
+fn run_terminal_hub_tail(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
+  run_tail_e2e_suite(w, base)
 }

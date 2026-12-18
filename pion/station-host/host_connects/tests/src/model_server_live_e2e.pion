@@ -25,18 +25,25 @@ fn run_tail_e2e_suite(w : World, base : String, include_x11 : Bool = true) -> In
   0
 }
 
-// (--terminal-hub-core-a leaves out exactly these, in this order)
-fn run_terminal_hub_core_b(w : World, base : String) -> Int {
-  if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
-  0
+fn fail(w : World, msg : String) -> Int {
+  io_eprintln(w, "FAIL: " + msg)
+  1
 }
 
-fn run_terminal_hub_tail(w : World, base : String) -> Int {
-  if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
-  run_tail_e2e_suite(w, base)
+fn run_e2e_step(w : World, label : String, res : Result[Unit, String]) -> Result[Unit, String] {
+  match res {
+    Ok(_) => {
+      io_println(w, "PASS: " + label)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn count_char_x(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 88 { n = n + 1 }
+  }
+  n
 }
