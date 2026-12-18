@@ -58,12 +58,12 @@ fn ap_page(ids : Array[String], prev_ord : Option[Double]) -> ArchivedPage {
   ArchivedPage::{ rows: archived_rows_in_words(rows), seen: Map::new(), prev_ord, upper: None, lower: None, clear: false, done: false }
 }
 
-/// The page put; how many times the rows after it were moved.
-fn ap_put_page(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage) -> Int {
+/// The page put; how many times the rows after it were moved, and the page's last placed `ord`.
+fn ap_put_page_last(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage) -> (Int, Option[Double]) {
   let at = s.ran.length()
-  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { archive_page_put(b, AP_ST, page, 5000L, StationSearches::new(fn() -> Unit { })) }) {
+  let last = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { archive_page_put(b, AP_ST, page, 5000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Err(e) => panic("archived_page_ord_test: put: " + e.message)
-    _ => ()
+    sql::SqlResult::Ok(put) => put.last
   }
   let mut shifts = 0
   for i in at..<s.ran.length() {
@@ -71,7 +71,12 @@ fn ap_put_page(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage
       shifts += 1
     }
   }
-  shifts
+  (shifts, last)
+}
+
+/// The page put; how many times the rows after it were moved.
+fn ap_put_page(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage) -> Int {
+  ap_put_page_last(s, db, page).0
 }
 
 /// Every archived row by its place: their number, each strictly after the one before.
@@ -183,6 +188,129 @@ test "a page whose gap holds no double moves the rows after it once, every place
   ap_must(ids.length() == 205, "every row: " + ids.length().to_string())
   ap_must(ids[0] == "p" && ids[1] == "a" && ids[2] == "n" && ids[3] == "b" && ids[4] == "u" && ids[5] == "t0", "the page after the one before, the rest after it")
   ap_must(ap_ord(ords, "a") == 2.0 && ap_ord(ords, "b") == 4.0, "integer places: " + ap_ord(ords, "a").to_string())
+  s.dispose()
+}
+
+test "60 consecutive new archive pages before existing rows at ord 100.. never shift the table" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = ap_db(s, "acct-ap-60pages")
+  for i in 0..<200 {
+    ap_put(db, "o" + i.to_string(), 100.0 + i.to_double())
+  }
+  let mut prev : Option[Double] = None
+  let mut total_shifts = 0
+  let expected : Array[String] = []
+  for p in 0..<60 {
+    let page_ids : Array[String] = []
+    for k in 0..<25 {
+      let id = "n-" + p.to_string() + "-" + k.to_string()
+      page_ids.push(id)
+      expected.push(id)
+    }
+    let (sh, last) = ap_put_page_last(s, db, ap_page(page_ids, prev))
+    total_shifts += sh
+    prev = last
+  }
+  for i in 0..<200 {
+    expected.push("o" + i.to_string())
+  }
+  ap_must(total_shifts == 0, "expected 0 shifts across 60 pages, got " + total_shifts.to_string())
+  let (ids, ords) = ap_order(db)
+  ap_must(ids.length() == expected.length(), "row count: " + ids.length().to_string())
+  for i in 0..<expected.length() {
+    ap_must(ids[i] == expected[i], "order mismatch at " + i.to_string() + ": " + ids[i] + " vs " + expected[i])
+  }
+  for i in 0..<200 {
+    ap_must(ap_ord(ords, "o" + i.to_string()) == 100.0 + i.to_double(), "untouched o" + i.to_string())
+  }
+  s.dispose()
+}
+
+test "a legacy db at the ULP limit shifts once and then syncs 30 pages with zero further shifts" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = ap_db(s, "acct-ap-legacy-ulp")
+  ap_put(db, "p", 100.0)
+  let first = 100.000000000000014
+  ap_must(ap_crowded(100.0, first), "no double between 100 and the next")
+  ap_put(db, "u", first)
+  for i in 0..<200 {
+    ap_put(db, "o" + i.to_string(), 101.0 + i.to_double())
+  }
+  let mut prev : Option[Double] = Some(100.0)
+  let mut total_shifts = 0
+  let expected : Array[String] = ["p"]
+  for p in 0..<30 {
+    let page_ids : Array[String] = []
+    for k in 0..<25 {
+      let id = "l-" + p.to_string() + "-" + k.to_string()
+      page_ids.push(id)
+      expected.push(id)
+    }
+    let (sh, last) = ap_put_page_last(s, db, ap_page(page_ids, prev))
+    if p == 0 {
+      ap_must(sh == 1, "first page at ULP limit must shift once, got " + sh.to_string())
+    } else {
+      ap_must(sh == 0, "page " + p.to_string() + " must not shift, got " + sh.to_string())
+    }
+    total_shifts += sh
+    prev = last
+  }
+  expected.push("u")
+  for i in 0..<200 {
+    expected.push("o" + i.to_string())
+  }
+  ap_must(total_shifts == 1, "expected 1 total shift, got " + total_shifts.to_string())
+  let (ids, _ords) = ap_order(db)
+  ap_must(ids.length() == expected.length(), "row count: " + ids.length().to_string())
+  for i in 0..<expected.length() {
+    ap_must(ids[i] == expected[i], "order mismatch at " + i.to_string() + ": " + ids[i] + " vs " + expected[i])
+  }
+  s.dispose()
+}
+
+test "an anchored page with a 24-row unanchored tail next to existing rows followed by 30 pages never shifts" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = ap_db(s, "acct-ap-anchor-tail")
+  ap_put(db, "a0", 100.0)
+  for i in 0..<200 {
+    ap_put(db, "o" + i.to_string(), 101.0 + i.to_double())
+  }
+  let expected : Array[String] = ["a0"]
+  let first_page_ids : Array[String] = ["a0"]
+  for k in 1..<25 {
+    let id = "t0-" + k.to_string()
+    first_page_ids.push(id)
+    expected.push(id)
+  }
+  let (sh0, last0) = ap_put_page_last(s, db, ap_page(first_page_ids, None))
+  let mut total_shifts = sh0
+  let mut prev = last0
+  for p in 1..<31 {
+    let page_ids : Array[String] = []
+    for k in 0..<25 {
+      let id = "t" + p.to_string() + "-" + k.to_string()
+      page_ids.push(id)
+      expected.push(id)
+    }
+    let (sh, last) = ap_put_page_last(s, db, ap_page(page_ids, prev))
+    total_shifts += sh
+    prev = last
+  }
+  for i in 0..<200 {
+    expected.push("o" + i.to_string())
+  }
+  ap_must(total_shifts == 0, "expected 0 shifts across anchor tail + 30 pages, got " + total_shifts.to_string())
+  let (ids, ords) = ap_order(db)
+  ap_must(ids.length() == expected.length(), "row count: " + ids.length().to_string())
+  for i in 0..<expected.length() {
+    ap_must(ids[i] == expected[i], "order mismatch at " + i.to_string() + ": " + ids[i] + " vs " + expected[i])
+  }
+  for i in 0..<200 {
+    ap_must(ap_ord(ords, "o" + i.to_string()) == 101.0 + i.to_double(), "untouched o" + i.to_string())
+  }
   s.dispose()
 }
 
