@@ -85,6 +85,8 @@ struct RuntimeSession {
   /// What this session's chats were read typed as lately, whichever chat (`core_bus::ChatEmitCache`, `emit_typed`): a
   /// chat opened again reads none of it again. Let go of as the account mounted changes and as the session stops.
   chat_emit_cache : core_bus::ChatEmitCache
+  /// What went typed of its router's subscriptions (`bus_out.pion` `install_bus_sinks`).
+  router_typed : RouterTyped
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
@@ -536,6 +538,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   stop_other_slots(sess)
   sess.stopped = true
   sess.chat_emit_cache.clear()
+  sess.router_typed.forget(None)
   wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
   sess.startup_trace = None
@@ -639,6 +642,7 @@ fn new_runtime_session(
     station_online: Map::new(),
     runtime_subs: protocol::Subscriptions::new(),
     chat_emit_cache: core_bus::ChatEmitCache::new(),
+    router_typed: RouterTyped::{ job_logs: Map::new() },
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     asleep_calls: Map::new(),

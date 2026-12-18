@@ -158,6 +158,19 @@ pub fn ClientCore::set_event_sink(
   self.event_sink = Some(sink)
 }
 
+/// Register the host's sink of a subscription's frames by topic (`core_runtime`'s typed `jobLog`), offered each first.
+pub fn ClientCore::set_sub_event_sink(self : ClientCore, sink : (protocol::Topic, protocol::CoreEvent, protocol::WireOutGen) -> Bool) -> Unit {
+  self.sub_event_sink = Some(sink)
+}
+
+/// Whether the host's sink by topic took frame `ev` of `topic` (`set_sub_event_sink`).
+pub fn ClientCore::try_sub_event_sink(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Bool {
+  match self.sub_event_sink {
+    Some(sink) => sink(topic, ev, self.auth.wire_out_gen(topic))
+    None => false
+  }
+}
+
 /// The `WireOutGen` a subscription's frame of `topic` is stamped with (`encode_sub_event`'s).
 pub fn ClientCore::sub_wire_out_gen(self : ClientCore, topic : protocol::Topic) -> protocol::WireOutGen {
   self.auth.wire_out_gen(topic)
@@ -177,6 +190,9 @@ pub fn ClientCore::call_wire_gen_out(self : ClientCore, ev : protocol::CoreEvent
 /// Subscription frame `ev` of `topic` sent the app: to the host's event sink where it takes it, else encoded
 /// (`encode_sub_event`) and sent as JSON (`emit_wire_out`).
 pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
+  if self.try_sub_event_sink(topic, ev) {
+    return
+  }
   match self.event_sink {
     Some(sink) => if sink(ev, Some(self.auth.wire_out_gen(topic))) { return }
     None => ()

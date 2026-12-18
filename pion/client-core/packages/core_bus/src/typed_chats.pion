@@ -14,10 +14,12 @@
 
 import "base_codec"
 
-/// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`).
+/// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
+/// (`typed_job_log.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
+  JobLog(TypedJobLogView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -713,13 +715,13 @@ fn interrupted_of(items : Array[base_codec::Json]) -> ImmArray[TypedInterruptedS
   out.take_imm()
 }
 
-/// The list's value without its rows' days and groups, as it crosses (`TypedChatsView.head`).
-fn head_of_value(j : base_codec::Json) -> BusJson {
+/// A value without its fields `rows` (a list's days and groups, an output's lines), as it crosses (`head`).
+fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {
   match j {
     base_codec::Json::Obj(fields) => {
       let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
       for f in fields {
-        if f.0 == "days" || f.0 == "groups" {
+        if rows.contains(f.0) {
           continue
         }
         out.push((f.0, from_base(f.1)))
@@ -833,7 +835,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
     grouped,
     more: bnumber(s, "more").to_int(),
     rows: next.length(),
-    head: head_of_value(j),
+    head: head_of_value(j, ["days", "groups"]),
   }
 }
 
