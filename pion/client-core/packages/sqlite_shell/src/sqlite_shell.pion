@@ -3,10 +3,10 @@
 // storage class, what a broken row reads as) instead of a stand-in that only recognises the statements it was written
 // for. Test support only (`[dev-dependencies]`).
 //
-// A named database lives as long as the test's `SqliteShell`: each one is a shared in-memory database a connection of
+// A named database lives as long as the test's `SqliteShell`. By default it is a shared in-memory database a connection of
 // the shell's own keeps open, so a database closed and opened again by its name (an app started again on the same
 // account) finds what was written, until `sql.delete` or `dispose`. `:memory:` is one of its own, gone as it is closed.
-// What sql_native does with a file (WAL, an exclusive lock, a busy wait) has no meaning in memory and is left out.
+// Tests of checkpoints can put a named database on disk with `keep_wal_file`.
 
 import "base_codec"
 import "effect"
@@ -189,6 +189,18 @@ fn SqliteShell::uri_of(self : SqliteShell, name : String) -> String {
   "file:sqlite-shell-" + self.serial.to_string() + "-" + name + "?mode=memory&cache=shared"
 }
 
+/// The caller owns the temporary file and removes it after dispose.
+pub fn SqliteShell::keep_wal_file(self : SqliteShell, name : String, path : String) -> Unit {
+  if self.has(name) || name == ":memory:" { panic("expected a new named database") }
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  if db.exec("PRAGMA journal_mode = WAL") is Err(e) { panic(e.message) }
+  self.kept.set(name, (db, path))
+}
+
 /// A connection to `name`, its database kept from now on.
 fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[sqlite_ffi::Db, String] {
   let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
@@ -198,11 +210,15 @@ fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[sqlite_ffi:
       Err(e) => Err(e.message)
     }
   }
-  let uri = self.uri_of(name)
-  if self.kept.get(name).is_none() {
-    match sqlite_ffi::Db::open(uri, flags, busy_timeout_ms=0) {
-      Ok(keeper) => self.kept.set(name, (keeper, uri))
-      Err(e) => return Err(e.message)
+  let uri = match self.kept.get(name) {
+    Some((_, path)) => path
+    None => {
+      let path = self.uri_of(name)
+      match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+        Ok(keeper) => self.kept.set(name, (keeper, path))
+        Err(e) => return Err(e.message)
+      }
+      path
     }
   }
   match sqlite_ffi::Db::open(uri, flags, busy_timeout_ms=0) {

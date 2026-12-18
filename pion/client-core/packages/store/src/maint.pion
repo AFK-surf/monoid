@@ -248,10 +248,9 @@ fn maint_checkpoint(db : sql::Sql) -> Unit {
   }
 }
 
-/// A checkpoint's row read: one not held back (`busy` 0, or no row from a shell that says none) gave the WAL back, so
-/// no quiet `PASSIVE` one is owed for the writes before it (`Sql::clear_wal_dirty_writes`).
+/// A missing or partial result leaves the writes owed for the next quiet checkpoint.
 pub fn wal_checkpoint_answered(db : sql::Sql, rows : Array[Array[base_codec::Json]]) -> Unit {
-  if rows.length() == 0 || sql::col_int64(rows[0], 0) == 0L {
+  if rows.length() == 1 && sql::SqlRow::of_json(rows[0]).wal_checkpoint() is sql::WalCheckpoint::Complete(_) {
     db.clear_wal_dirty_writes()
   }
 }

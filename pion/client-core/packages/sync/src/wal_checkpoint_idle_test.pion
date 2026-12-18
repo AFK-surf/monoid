@@ -157,6 +157,7 @@ fn WciShell::answer(self : WciShell, op : String, args : base_codec::Json) -> sh
     self.ran.push(sql)
     if op == "sql.all" && sql.starts_with("PRAGMA wal_checkpoint(") {
       match self.ckpt {
+        Some(Ok(row)) if row.length() == 0 => return shell::AskResult::Ok(base_codec::json_arr([]))
         Some(Ok(row)) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr(row)]))
         Some(Err(m)) => return wci_err(m)
         None => ()
@@ -733,5 +734,43 @@ test "the trickle a desktop writes stays below every bytes threshold" {
     Some(ms) => wci_must(ms == store::MAINT_IDLE_MS, "1499 writes shown: the steady 30 s " + ms.to_string())
     None => wci_must(false, "1499 writes shown: due")
   }
+  s.dispose()
+}
+
+test "a partial checkpoint retries, while missing, invalid and non-WAL answers arm no timer" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  wci_write(db, 128)
+  let bytes = db.wal_dirty_bytes()
+  let z = base_codec::json_int(0)
+  let n = base_codec::json_int(9)
+  let m = base_codec::json_int(-1)
+  core.maint.asked = 5000000L
+  let mut at = core.maint.asked + 5000L
+  for row in [[z, n, base_codec::json_int(8)], [base_codec::json_int(1), n, n]] {
+    s.ckpt = Some(Ok(row))
+    let wait = core.wal_checkpoint_turn(at, true, false)
+    wci_must(wait.unwrap_or(0L) == WAL_CKPT_BUSY_BACKOFF_MS, "retry after backoff")
+    wci_must(!core.wal_checkpoint_hidden_ready(at + 1L, false), "no immediate retry")
+    wci_must(db.wal_dirty_writes() == 128L && db.wal_dirty_bytes() == bytes, "unfinished")
+    at += WAL_CKPT_BUSY_BACKOFF_MS
+  }
+  for row in [[z, m, m], [], [z], [z, n], [z, n, base_codec::json_num(9.5)], [base_codec::json_null(), n, n], [z, z, n]] {
+    s.ckpt = Some(Ok(row))
+    wci_must(core.wal_checkpoint_turn(at, true, false).is_none() && core.wal_checkpoint_ran(), "no timer")
+    wci_must(core.wal_checkpoint_turn(at + 1L, true, false).is_none() && !core.wal_checkpoint_ran(), "no spin")
+    wci_must(db.wal_dirty_writes() == 128L && db.wal_dirty_bytes() == bytes, "keep both counts")
+    at += WAL_CKPT_BUSY_BACKOFF_MS
+  }
+  store::wal_checkpoint_answered(db, [])
+  store::wal_checkpoint_answered(db, [[z, n, z]])
+  store::wal_checkpoint_answered(db, [[z, n, n], [z, n, n]])
+  wci_must(db.wal_dirty_writes() == 128L && db.wal_dirty_bytes() == bytes, "no complete TRUNCATE")
+  s.ckpt = Some(Ok([z, n, n]))
+  wci_must(core.wal_checkpoint_turn(at, true, false).is_none() && core.wal_checkpoint_ran(), "completed")
+  wci_must(db.wal_dirty_writes() == 0L && db.wal_dirty_bytes() == 0L, "both cleared")
   s.dispose()
 }
