@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "sfbase"
 import "sffixture"
@@ -28,7 +29,7 @@ test "R2-G10: Web share_entry falls back to keep_now download when ui::share ret
     },
   }
   let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some("r1"), path: "" }
-  let e = sfbase::DvEntry::{ name: "notes.txt", dir: false, size: 5.0, mtime: 100.0, mime: "text/plain", kind: "text", size_text: "5 B", time_text: "" }
+  let e = core_bus::TypedDriveEntry::{ name: "notes.txt", dir: false, size: 5.0, mtime: 100.0, mime: "text/plain", kind: "text", size_text: "5 B", time_text: "" }
   share_entry(src, at, e)
   let kept = t.kept()
   if kept.length() != 1 || kept[0].0 != "notes.txt" || kept[0].1 != "text/plain" || kept[0].2.length() != 5 {

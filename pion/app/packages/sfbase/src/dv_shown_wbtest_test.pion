@@ -1,8 +1,8 @@
-import "collections"
+import "core_bus"
 
 ///|
-fn dv_named(name : String) -> DvEntry {
-  DvEntry::{
+fn dv_named(name : String) -> core_bus::TypedDriveEntry {
+  core_bus::TypedDriveEntry::{
     name: name,
     dir: false,
     size: 1.0,
@@ -18,8 +18,8 @@ fn dv_named(name : String) -> DvEntry {
 test "a folder's entries stay as shown while its place is said before its order: never none between" {
   dv_orders_reset()
   let key = "s|/root|"
-  let entries = [dv_named("b.txt"), dv_named("a"), dv_named("c.md")]
-  let names = fn(out : Option[Array[DvEntry]]) { collections::arr_map(out.unwrap_or([]), fn(e) { e.name }) }
+  let entries = [dv_named("b.txt"), dv_named("a"), dv_named("c.md")].take_imm()
+  let names = fn(out : Option[ImmArray[core_bus::TypedDriveEntry]]) { dv_names(out.unwrap_or([])) }
   // (the place not said yet: as the station lists them)
   if !(names(dv_shown_of(key, Option::None, entries)) == ["b.txt", "a", "c.md"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:22") }
   // (the place said, naming no order of this folder yet: as it was last shown, not none)
@@ -29,6 +29,6 @@ test "a folder's entries stay as shown while its place is said before its order:
   // (said again without it: as last shown, in that order)
   if !(names(dv_shown_of(key, Some(Option::None), entries)) == ["a", "b.txt", "c.md"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:28") }
   // (a folder never shown, its place said without its order: its entries as the station lists them)
-  if !(names(dv_shown_of("s|/root|other", Some(Option::None), [dv_named("x")])) == ["x"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:30") }
+  if !(names(dv_shown_of("s|/root|other", Some(Option::None), [dv_named("x")].take_imm())) == ["x"]) { panic("assert_eq failed at dv_shown_wbtest.mbt:30") }
   dv_orders_reset()
 }

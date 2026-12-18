@@ -14,6 +14,7 @@ test "drive entries read typed agree with JSON field for field, a missing kind b
   chats_typed_lookup.v = was
   if !found || drive_typed_of(head) is Some(_) { panic("typed lookup") }
   if typed.length() != 5 || typed != plain { panic("different drive entries") }
+  if !physical_equal(typed, snap.entries) || physical_equal(plain, snap.entries) { panic("typed entries copied") }
   if typed[1].kind != "folder" || typed[2].kind != "other" || typed[3].kind != "other" || typed[4].kind != "folder" || !typed[4].dir { panic("kind") }
   if typed[0].size != 1024.0 || typed[0].mime != "application/pdf" || typed[0].time_text != "10/01" || typed[4].size != 1.5 { panic("fields") }
   if !settings::flag(Some(head), "truncated") || settings::number(Some(head), "files") != 3.0 { panic("head") }

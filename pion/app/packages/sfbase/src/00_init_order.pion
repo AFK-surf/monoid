@@ -386,7 +386,7 @@ let browse_read : Derived[Option[BrowseView]] = Derived::new("driveBrowse", fn(v
 })
 
 // origin: browse.mbt:236:1:52:71
-let dv_orders_held : collections::OrderedMap[String, Array[DvEntry]] = collections::ordered_map_new()
+let dv_orders_held : collections::OrderedMap[String, ImmArray[core_bus::TypedDriveEntry]] = collections::ordered_map_new()
 
 // origin: chat_images.mbt:62:1:32:32
 let chat_images_budget : Int = 64 * 1024 * 1024
@@ -1091,7 +1091,7 @@ let init_drawable_data : Unit = {
 }
 
 // origin: drive.mbt:84:1:49:49
-let dv_entries_read : Derived[Array[DvEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
+let dv_entries_read : Derived[ImmArray[core_bus::TypedDriveEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
 
 // origin: drive_keep.mbt:14:5:28:28
 pub let drive_part : Int = 4 * 1024 * 1024
