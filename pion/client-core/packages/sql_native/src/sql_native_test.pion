@@ -43,6 +43,9 @@ fn rig_tmpdir() -> String {
 
 fn rig(under : String = "") -> Rig {
   install()
+  // (`SQN_FORCE_WAL_WORKER=1`: every test's databases on the worker, the SQLite linked whatever its version)
+  let forced = rig_getenv(str_data_ptr("SQN_FORCE_WAL_WORKER\u{0}"))
+  if !ptr_is_null(forced) && rig_strlen(forced) == 1L && bytes_from_ptr(forced, 1)[0].to_int() == 49 { force_wal_worker(true) }
   let asked : Array[String] = []
   let dir = rig_tmpdir() + "/sql-native-test-" + rig_getpid().to_string() + "-" + clock_monotonic_us().to_string() + under
   let sh = shell::Shell::with_hooks(
@@ -563,7 +566,11 @@ test "an account's database made new keeps its free pages at its end from its fi
   must(sql::col_int(rows[0], 0) == 2, "made INCREMENTAL: " + sql::col_int(rows[0], 0).to_string())
   must(sql::col_text(ok(fresh.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
   must(sql::col_int(ok(fresh.all("PRAGMA synchronous"))[0], 0) == 1, "normal sync")
-  must(sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0) == "exclusive", "exclusive")
+  // (held from other processes either way: `EXCLUSIVE`, or `unix-excl` where the worker gives the WAL back, which
+  // wal_worker_test.pion holds to its contract)
+  let locking = sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0)
+  must(locking == (if wal_worker_of(fresh.id) > 0L { "normal" } else { "exclusive" }), "locking mode " + locking)
+  must((wal_worker_of(fresh.id) > 0L) == wal_worker_usable(), "the worker where the SQLite linked can")
   must(sql::col_int(ok(fresh.all("PRAGMA recursive_triggers"))[0], 0) == 0, "recursive triggers off")
   let _ = ok(fresh.exec("CREATE TABLE t (n INTEGER)"))
   must(sql::col_int(ok(fresh.all("PRAGMA auto_vacuum"))[0], 0) == 2, "kept so once written")
@@ -645,11 +652,24 @@ test "a PASSIVE checkpoint read as rows moves the file's log into the database a
   must(kept >= 2, "kept " + kept.to_string())
   // (busy, frames in the log, frames moved into the database)
   let said : Array[(Int, Int, Int)] = []
-  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
-    said.push((row.col_int(0), row.col_int(1), row.col_int(2)))
-    true
-  }))
+  let ask = fn() -> Unit {
+    let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
+      said.push((row.col_int(0), row.col_int(1), row.col_int(2)))
+      true
+    }))
+  }
+  ask()
   must(said.length() == 1, "one row")
+  // (where the worker gives the WAL back: busy, answered with no statement, while it is at it; asked again after)
+  let h = wal_worker_of(db.id)
+  if h > 0L {
+    let (b0, l0, _) = said[0]
+    must(b0 == 1 && l0 > 0 && kept_count(db.id) == kept, "busy, no statement kept for it")
+    must(ww_settle(h, 1) == 1, "the worker gave it back")
+    said.clear()
+    ask()
+    must(said.length() == 1, "one row again")
+  }
   let (busy, log, moved) = said[0]
   must(busy == 0 && log > 0 && moved == log, "the log moved whole: " + busy.to_string() + " " + log.to_string() + " " + moved.to_string())
   must(kept_count(db.id) == kept + 1, "every statement kept, the checkpoint's too: " + kept_count(db.id).to_string())
@@ -703,7 +723,7 @@ test "WAL samples count bound bytes across commits until a checkpoint and expire
     _ => panic("missing writeTop")
   }
   must(field(ok(sql::meter(r.sh)), "writeTop") == "", "empty after take")
-  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(_r : sql::SqlRow) -> Bool { true }))
+  ww_passive_home(db)
   let _ = ok(db.exec("BEGIN IMMEDIATE"))
   let _ = ok(db.exec("COMMIT"))
   must(n(take(), "walWrittenKb") == 0L, "checkpoint")

@@ -5,6 +5,14 @@
 // Each connection keeps its statements prepared (`KEPT_MOST`, kept.pion), reset and their bindings cleared as each
 // call ends, however it ends. Rows are read where they stand (`query_each`), or made into the JSON rows the shell gives
 // (`all`). Every connection is the core thread's own (SQLITE_OPEN_NO_MUTEX), as the shell's are its own.
+//
+// An account's database gives its WAL back on a thread of its own (native/sql_native_wal_worker.c) where the SQLite
+// linked can (`wal_worker_usable`: Unix, 3.51.3 or later, `unix-excl`): opened on `unix-excl` (its WAL index in this
+// process's memory, other processes kept out as `EXCLUSIVE` kept them) with `locking_mode = NORMAL`, so the worker's
+// connection reads it beside this one, and SQLite's own checkpoint after commits off. Anywhere else (Windows, an older
+// SQLite, the worker not attached, a database in memory or attached) it stays `EXCLUSIVE` with SQLite's own after
+// 4000 frames. The core's checkpoints go through the worker (`statement`): its quiet PASSIVE is answered busy while
+// the worker is at it, and a TRUNCATE, FULL or RESTART runs with the worker paused.
 
 import "base_codec"
 import "shell_native"
@@ -18,6 +26,13 @@ extern "C" fn sqn_mkdir_p(path : Ptr) -> Int
 extern "C" fn sqn_unlink_if_exists(path : Ptr) -> Int
 extern "C" fn sqn_open_wait_ms() -> Int
 extern "C" fn sqn_utf8_valid(p : Ptr, len : Int64) -> Int
+extern "C" fn sqn_wal_supported() -> Int
+extern "C" fn sqn_wal_attach(db : Int64, uri : Ptr) -> Int64
+extern "C" fn sqn_wal_detach(h : Int64) -> Int
+extern "C" fn sqn_wal_pause(h : Int64) -> Int
+extern "C" fn sqn_wal_resume(h : Int64, whole : Int) -> Int
+extern "C" fn sqn_wal_kick(h : Int64, out_frames : Ptr, out_done : Ptr) -> Int
+extern "C" fn sqn_wal_shutdown() -> Unit
 
 /// The statements a connection keeps prepared: 128 at 256 connections would still leave SQLite FFI's 4096 slots
 /// (`STQ_MAX_STMTS`, the process's) to the rest.
@@ -33,7 +48,17 @@ let DB_WAIT_MS : Int = 5000
 /// timeout still applies while SQLite switches to WAL.
 /// `recursive_triggers` OFF is said outright: a REPLACE's delete then runs no DELETE trigger, which the counts kept of a
 /// log (`log_bytes_entry_was`, `entry_span_was`) take off in their own BEFORE INSERT trigger instead.
-let OPEN_PRAGMAS : String = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY; PRAGMA recursive_triggers = OFF;"
+let OPEN_PRAGMAS : String = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY; PRAGMA recursive_triggers = OFF;"
+
+/// SQLite's own checkpoint after commits where no worker gives the WAL back (`wal_autocheckpoint`).
+let OWN_CHECKPOINT_FRAMES : Int = 4000
+
+/// The SQLite a worker may checkpoint beside a writer on (`sqlite3_libversion_number`): 3.51.3 fixed a checkpoint
+/// racing a WAL reset, which could lose a commit.
+let WAL_WORKER_MIN_VERSION : Int = 3051003
+
+// (a test's: the version check passed over, for the SQLite a test links)
+let WAL_WORKER_FORCED : Array[Bool] = []
 
 struct Print {
   print : sqlite_ffi::Print
@@ -69,6 +94,8 @@ struct Conn {
   mut peak_commit_wal_bytes : Int64
   mut peak_commit_has_db_growth : Bool
   mut peak_commit_db_growth : Int64
+  // (its slot with the WAL's worker: 0 none, SQLite's own checkpoint after commits)
+  wal_worker : Int64
 }
 
 let WRITE_METER_MOST : Int = 256
@@ -105,7 +132,7 @@ fn conn_of(id : Int) -> Result[Conn, shell::ShellError] {
   }
 }
 
-fn keep_conn(db : sqlite_ffi::Db, path : Option[String]) -> Int {
+fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> Int {
   let st = state()
   let id = st.next
   st.next += 1
@@ -119,6 +146,7 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String]) -> Int {
     last_db_bytes,
     last_commit_ended: 0L, last_commit_us: 0L, last_commit_written: 0L, last_commit_wal_bytes: -1L, last_commit_has_db_growth: false, last_commit_db_growth: 0L,
     peak_commit_ended: 0L, peak_commit_us: 0L, peak_commit_written: 0L, peak_commit_wal_bytes: -1L, peak_commit_has_db_growth: false, peak_commit_db_growth: 0L,
+    wal_worker,
   })
   id
 }
@@ -126,6 +154,12 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String]) -> Int {
 fn Conn::close(self : Conn) -> Unit {
   let missed = self.db.cache_misses()
   if missed > 0L { state().closed_cache_misses += missed }
+  // (no commit wakes the worker from here, and it holds nothing of the file once let go of: what closes or removes it
+  // next has it alone)
+  if self.wal_worker > 0L {
+    let _ = self.db.wal_hook_clear()
+    let _ = sqn_wal_detach(self.wal_worker)
+  }
   self.kept.drop_all()
   self.prints.clear()
   let _ = self.db.close()
@@ -147,8 +181,24 @@ fn pragma_int(db : sqlite_ffi::Db, sql : String) -> Result[Option[Int64], sqlite
   result
 }
 
-fn configure_db(db : sqlite_ffi::Db) -> Result[Unit, sqlite_ffi::SqliteError] {
-  db.exec("PRAGMA locking_mode = EXCLUSIVE;")?
+fn pragma_text(db : sqlite_ffi::Db, sql : String) -> Result[String, sqlite_ffi::SqliteError] {
+  let stmt = db.prepare(sql)?
+  let rc = stmt.step()
+  let result : Result[String, sqlite_ffi::SqliteError] = if rc == sqlite_ffi::SQLITE_ROW {
+    Ok(stmt.column_text(0))
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    Ok("")
+  } else {
+    Err(sqlite_ffi::SqliteError::{ code: rc, message: db.errmsg() })
+  }
+  let _ = stmt.finalize()
+  result
+}
+
+/// `db` set as an account's database is: true where it is in WAL mode as the worker (`worker`) needs it, false where
+/// it is to keep SQLite's own checkpoint (`own_checkpoint`).
+fn configure_db(db : sqlite_ffi::Db, worker : Bool) -> Result[Bool, sqlite_ffi::SqliteError] {
+  db.exec(if worker { "PRAGMA locking_mode = NORMAL;" } else { "PRAGMA locking_mode = EXCLUSIVE;" })?
   // Setting INCREMENTAL again can write page 1 and sync the WAL before synchronous=NORMAL.
   // Set it before WAL writes the first page of a new file. FULL can switch in place, but
   // a file with pages in NONE mode needs VACUUM to change its format.
@@ -161,7 +211,53 @@ fn configure_db(db : sqlite_ffi::Db) -> Result[Unit, sqlite_ffi::SqliteError] {
     _ => true
   }
   if set_mode { db.exec("PRAGMA auto_vacuum = INCREMENTAL;")? }
-  db.exec(OPEN_PRAGMAS + " PRAGMA busy_timeout = " + DB_WAIT_MS.to_string() + ";")
+  // (0 lets SQLite's own hook go: the worker's is set after it, which another `wal_autocheckpoint` would replace)
+  let own = if worker { 0 } else { OWN_CHECKPOINT_FRAMES }
+  db.exec(OPEN_PRAGMAS + " PRAGMA wal_autocheckpoint = " + own.to_string() + "; PRAGMA busy_timeout = " + DB_WAIT_MS.to_string() + ";")?
+  if !worker { return Ok(false) }
+  let mode = pragma_text(db, "PRAGMA journal_mode")?
+  Ok(mode == "wal" || mode == "WAL")
+}
+
+/// `db` as it is where no worker gives its WAL back: `EXCLUSIVE`, SQLite's own checkpoint after commits.
+fn own_checkpoint(db : sqlite_ffi::Db) -> Result[Int64, sqlite_ffi::SqliteError] {
+  db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA wal_autocheckpoint = " + OWN_CHECKPOINT_FRAMES.to_string() + ";")?
+  Ok(0L)
+}
+
+/// Whether an account's database here gives its WAL back on the worker's thread (the file's head).
+pub fn wal_worker_usable() -> Bool {
+  sqn_wal_supported() != 0 && (sqlite_ffi::libversion_number() >= WAL_WORKER_MIN_VERSION || WAL_WORKER_FORCED.length() > 0) && sqlite_ffi::has_vfs("unix-excl")
+}
+
+/// (a test's) The worker used with the SQLite the test links, whatever its version.
+pub fn force_wal_worker(on : Bool) -> Unit {
+  WAL_WORKER_FORCED.clear()
+  if on { WAL_WORKER_FORCED.push(true) }
+}
+
+/// `path` as the URI SQLite opens on `unix-excl` (the worker's connection opens the same): `%`, `?` and `#` escaped,
+/// every other byte as it is; the path itself stays what is sized and removed.
+pub fn excl_uri(path : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(if path.starts_with("/") { "file://" } else { "file:" })
+  let bytes = path.to_bytes()
+  for i in 0..<bytes.length() {
+    let b = bytes[i]
+    let c = b.to_int()
+    if c == 37 { sb.write_string("%25") } else if c == 63 { sb.write_string("%3F") } else if c == 35 { sb.write_string("%23") } else { sb.write_byte(b) }
+  }
+  sb.write_string("?vfs=unix-excl")
+  sb.to_string()
+}
+
+/// `db` (configured for the worker) handed to it: its slot, or 0 where it could not be, the database then as it is
+/// anywhere else (`EXCLUSIVE`, SQLite's own checkpoint).
+fn attach_worker(db : sqlite_ffi::Db, uri : String) -> Result[Int64, sqlite_ffi::SqliteError] {
+  let h = sqn_wal_attach(db.handle, uri.as_cstr())
+  let _ = uri.length()
+  if h > 0L { return Ok(h) }
+  own_checkpoint(db)
 }
 
 /// `sql.open`: `:memory:`, or `<dir>/databases/<name>.db`, waited for as it opens, its PRAGMAs set.
@@ -181,12 +277,19 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     }
     Some(databases + "/" + name + ".db")
   }
-  let db = match sqlite_ffi::Db::open(path.unwrap_or(":memory:"), flags, busy_timeout_ms=sqn_open_wait_ms()) {
+  let worker = path.is_some() && wal_worker_usable()
+  let uri = match path { Some(p) if worker => excl_uri(p); _ => "" }
+  let db = match sqlite_ffi::Db::open(if worker { uri } else { path.unwrap_or(":memory:") }, flags, busy_timeout_ms=sqn_open_wait_ms()) {
     Ok(db) => db
     Err(e) => return fail(e.message)
   }
-  match configure_db(db) {
-    Ok(_) => Ok(keep_conn(db, path))
+  let made = match configure_db(db, worker) {
+    Ok(true) => attach_worker(db, uri)
+    Ok(false) => if worker { own_checkpoint(db) } else { Ok(0L) }
+    Err(e) => Err(e)
+  }
+  match made {
+    Ok(h) => Ok(keep_conn(db, path, h))
     Err(e) => {
       let _ = db.close()
       fail(e.message)
@@ -203,7 +306,7 @@ fn attach_db(path : String, create : Bool, wait_ms : Int) -> Result[Int, shell::
     Err(e) => return fail(e.message)
   }
   match db.exec("PRAGMA synchronous = NORMAL;") {
-    Ok(_) => Ok(keep_conn(db, None))
+    Ok(_) => Ok(keep_conn(db, None, 0L))
     Err(e) => {
       let _ = db.close()
       fail(e.message)
@@ -232,6 +335,8 @@ fn close_all() -> Unit {
   for id in ids {
     close_db(id)
   }
+  // (its thread joined, none attached now: the next commit past its threshold starts it again)
+  sqn_wal_shutdown()
 }
 
 /// `sql.delete`: database `name`'s connections closed and its files removed (none there is no failure).
@@ -546,9 +651,113 @@ fn armed_of(b : sql::Budget) -> (Int64, Int64, Bool) {
   (b.steps.unwrap_or(-1L), b.ms.unwrap_or(-1L), b.give_way)
 }
 
+fn ascii_space(c : Int) -> Bool {
+  c == 32 || (c >= 9 && c <= 13)
+}
+
+/// Whether `b` holds `word` (lowercase ASCII) at `at`, in either case.
+fn word_at(b : Bytes, at : Int, word : String) -> Bool {
+  let w = word.to_bytes()
+  if at + w.length() > b.length() { return false }
+  for i in 0..<w.length() {
+    let c = b[at + i].to_int()
+    let lc = if c >= 65 && c <= 90 { c + 32 } else { c }
+    if lc != w[i].to_int() { return false }
+  }
+  true
+}
+
+/// What a statement asks of a database the worker gives the WAL back of, read as SQLite reads its words (any case,
+/// any space between): 1 the quiet `PRAGMA wal_checkpoint(PASSIVE)` alone (a `;` after it or not), 2 another
+/// `PRAGMA wal_checkpoint` (it then has the database alone), 0 none.
+fn checkpoint_asked(sql : String) -> Int {
+  let b = sql.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n && ascii_space(b[i].to_int()) { i += 1 }
+  if !word_at(b, i, "pragma") { return 0 }
+  i += 6
+  let spaced = i
+  while i < n && ascii_space(b[i].to_int()) { i += 1 }
+  if i == spaced || !word_at(b, i, "wal_checkpoint") { return 0 }
+  i += 14
+  // (the pragma's name ends there: `wal_checkpoint_x` is another)
+  if i < n && !ascii_space(b[i].to_int()) && b[i].to_int() != 40 && b[i].to_int() != 59 { return 0 }
+  let mut end = n
+  while end > i && ascii_space(b[end - 1].to_int()) { end -= 1 }
+  if end > i && b[end - 1].to_int() == 59 { end -= 1 }
+  while end > i && ascii_space(b[end - 1].to_int()) { end -= 1 }
+  while i < end && ascii_space(b[i].to_int()) { i += 1 }
+  // `( passive )`, spaces inside or not
+  if i >= end || b[i].to_int() != 40 || b[end - 1].to_int() != 41 { return 2 }
+  i += 1
+  end -= 1
+  while i < end && ascii_space(b[i].to_int()) { i += 1 }
+  while end > i && ascii_space(b[end - 1].to_int()) { end -= 1 }
+  if end - i == 7 && word_at(b, i, "passive") { 1 } else { 2 }
+}
+
 /// `sql.exec`, `sql.run` or `sql.all` (or rows read where they stand), measured; under its `budget`, or the step's, or
-/// a test's ceiling.
+/// a test's ceiling. A checkpoint of a database the worker gives back goes through the worker (the file's head): the
+/// quiet one answered as SQLite answers it while another connection checkpoints (busy, the WAL's frames, those given
+/// back) where the worker is at it, run where every commit is home already (nothing to copy) or the worker cannot;
+/// any other with the worker paused.
 fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam], own : Option[sql::Budget], sink : Sink) -> Result[Int, shell::ShellError] {
+  let h = match state().conns.get(id) { Some(c) => c.wal_worker; None => 0L }
+  if h <= 0L { return run_statement(id, op, sql, params, own, sink, 0L) }
+  let asked = checkpoint_asked(sql)
+  if asked == 2 {
+    let _ = sqn_wal_pause(h)
+    // (whether it gave every frame back, as its row says: where it is not read, the worker looks again)
+    let mut whole = false
+    let watched = match sink {
+      Sink::Write => sink
+      Sink::Rows(_) => sink
+      Sink::Each(on_row) => Sink::Each(fn(row : sql::SqlRow) -> Bool {
+        whole = row.wal_checkpoint() is sql::WalCheckpoint::Complete(_)
+        on_row(row)
+      })
+    }
+    let r = run_statement(id, op, sql, params, own, watched, 0L)
+    match sink {
+      Sink::Rows(out) => whole = out.length() == 1 && sql::SqlRow::of_json(out[0]).wal_checkpoint() is sql::WalCheckpoint::Complete(_)
+      _ => ()
+    }
+    let _ = sqn_wal_resume(h, if r is Ok(_) && whole { 1 } else { 0 })
+    return r
+  }
+  run_statement(id, op, sql, params, own, sink, if asked == 1 && !(sink is Sink::Write) && params.length() == 0 { h } else { 0L })
+}
+
+/// The worker's answer to the quiet checkpoint of slot `h`: its frames and those given back where it is at it (busy,
+/// as SQLite answers while another connection checkpoints), none where the core's own PASSIVE is to run.
+fn kicked(h : Int64) -> Option[(Int, Int)] {
+  let out = ptr_alloc(8L)
+  let at = sqn_wal_kick(h, out, ptr_offset(out, 4L))
+  let frames = ptr_read_i32(out, 0L)
+  let done = ptr_read_i32(out, 4L)
+  ptr_free(out)
+  if at == 0 { Some((frames, done)) } else { None }
+}
+
+/// The busy row of a quiet checkpoint handed as a statement's row is (`kicked`): one row, no statement prepared.
+fn Conn::answer_busy(self : Conn, p : Print, sink : Sink, frames : Int, done : Int, t0 : Int64) -> Result[(Int, Int64), Failed] {
+  let row = [base_codec::json_num(1.0), base_codec::json_num(frames.to_double()), base_codec::json_num(done.to_double())]
+  match sink {
+    Sink::Write => ()
+    Sink::Rows(out) => out.push(row)
+    Sink::Each(on_row) => { let _ = on_row(sql::SqlRow::of_json(row)) }
+  }
+  let ended = clock_monotonic_us()
+  let noted = self.db.meter_note_exec(p.entry, 0L, ended - t0, ended, false)
+  if noted == sqlite_ffi::METER_STALE {
+    p.entry = self.db.meter_entry(p.print)
+    let _ = self.db.meter_note_exec(p.entry, 0L, ended - t0, ended, false)
+  }
+  Ok((0, 0L))
+}
+
+fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam], own : Option[sql::Budget], sink : Sink, kick : Int64) -> Result[Int, shell::ShellError] {
   let c = match conn_of(id) {
     Ok(c) => c
     Err(e) => return Err(e)
@@ -604,6 +813,11 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
       noted = db.meter_note_exec(p.entry, if measured { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     }
     r
+  } else if kick > 0L {
+    match kicked(kick) {
+      Some((frames, done)) => c.answer_busy(p, sink, frames, done, t0)
+      None => c.step_through(sql, params, sink, t0, measured)
+    }
   } else {
     c.step_through(sql, params, sink, t0, measured)
   }
@@ -996,6 +1210,14 @@ pub fn kept_count(id : Int) -> Int {
   match state().conns.get(id) {
     Some(c) => c.kept.live
     None => -1
+  }
+}
+
+/// Connection `id`'s slot with the WAL's worker (0: none), for a test.
+pub fn wal_worker_of(id : Int) -> Int64 {
+  match state().conns.get(id) {
+    Some(c) => c.wal_worker
+    None => 0L
   }
 }
 

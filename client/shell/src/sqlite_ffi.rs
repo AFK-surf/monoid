@@ -17,6 +17,7 @@ use libsqlite3_sys::{self as ffi, sqlite3, sqlite3_backup, sqlite3_destructor_ty
 type ExecCallback = Option<unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int>;
 type ProgressCallback = Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
 type BusyCallback = Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
+type WalCallback = Option<unsafe extern "C" fn(*mut c_void, *mut sqlite3, *const c_char, c_int) -> c_int>;
 
 // (the bundled SQLite defines it, but `libsqlite3-sys` leaves it out of the bindings it generates)
 unsafe extern "C" {
@@ -175,6 +176,18 @@ pub unsafe extern "C" fn sf_sqlite3_column_blob(stmt: *mut sqlite3_stmt, i: c_in
 pub unsafe extern "C" fn sf_sqlite3_column_bytes(stmt: *mut sqlite3_stmt, i: c_int) -> c_int {
     unsafe { ffi::sqlite3_column_bytes(stmt, i) }
 }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_sqlite3_libversion_number() -> c_int {
+    unsafe { ffi::sqlite3_libversion_number() }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_sqlite3_vfs_find(name: *const c_char) -> *mut c_void {
+    unsafe { ffi::sqlite3_vfs_find(name) as *mut c_void }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_sqlite3_wal_hook(db: *mut sqlite3, cb: WalCallback, arg: *mut c_void) -> *mut c_void {
+    unsafe { ffi::sqlite3_wal_hook(db, cb, arg) }
+}
 
 #[cfg(test)]
 mod tests {
@@ -194,6 +207,141 @@ mod tests {
             assert!(ffi::sqlite3_libversion_number() >= 3051003);
             #[cfg(unix)]
             assert!(!ffi::sqlite3_vfs_find(c"unix-excl".as_ptr()).is_null());
+        }
+    }
+
+    unsafe extern "C" fn note_frames(arg: *mut c_void, _db: *mut sqlite3, name: *const c_char, frames: c_int) -> c_int {
+        if unsafe { CStr::from_ptr(name) }.to_bytes() == b"main" {
+            unsafe { *(arg as *mut c_int) = frames };
+        }
+        ffi::SQLITE_OK
+    }
+
+    fn scratch_dir(what: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sf-sqlite-{what}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    unsafe fn exec_ok(db: *mut sqlite3, sql: &str) {
+        let c = CString::new(sql).unwrap();
+        let rc = unsafe { sf_sqlite3_exec(db, c.as_ptr(), None, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(rc, ffi::SQLITE_OK, "{sql}: {}", unsafe { CStr::from_ptr(sf_sqlite3_errmsg(db)) }.to_string_lossy());
+    }
+
+    unsafe fn text_of(db: *mut sqlite3, sql: &str) -> String {
+        let c = CString::new(sql).unwrap();
+        let mut stmt: *mut sqlite3_stmt = ptr::null_mut();
+        assert_eq!(unsafe { sf_sqlite3_prepare_v2(db, c.as_ptr(), -1, &mut stmt, ptr::null_mut()) }, ffi::SQLITE_OK);
+        assert_eq!(unsafe { sf_sqlite3_step(stmt) }, ffi::SQLITE_ROW);
+        let t = unsafe { sf_sqlite3_column_text(stmt, 0) };
+        let n = unsafe { sf_sqlite3_column_bytes(stmt, 0) } as usize;
+        let out = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(t, n) }).into_owned();
+        assert_eq!(unsafe { sf_sqlite3_finalize(stmt) }, ffi::SQLITE_OK);
+        out
+    }
+
+    #[test]
+    fn sqlite_ffi_names_the_version_the_vfs_and_the_wal_hook() {
+        unsafe {
+            assert_eq!(sf_sqlite3_libversion_number(), ffi::sqlite3_libversion_number());
+            assert!(sf_sqlite3_libversion_number() >= 3051003);
+            assert!(sf_sqlite3_vfs_find(c"no-such-vfs".as_ptr()).is_null());
+            assert!(!sf_sqlite3_vfs_find(ptr::null()).is_null(), "NULL names the default VFS");
+            #[cfg(unix)]
+            assert!(!sf_sqlite3_vfs_find(c"unix-excl".as_ptr()).is_null());
+
+            let dir = scratch_dir("hook");
+            let path = CString::new(dir.join("h.db").to_str().unwrap()).unwrap();
+            let mut db: *mut sqlite3 = ptr::null_mut();
+            let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE | ffi::SQLITE_OPEN_NOMUTEX;
+            assert_eq!(sf_sqlite3_open_v2(path.as_ptr(), &mut db, flags, ptr::null()), ffi::SQLITE_OK);
+            exec_ok(db, "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (v)");
+            let mut frames: c_int = -1;
+            let arg = &mut frames as *mut c_int as *mut c_void;
+            assert!(sf_sqlite3_wal_hook(db, Some(note_frames), arg).is_null(), "no hook before (autocheckpoint 0)");
+            exec_ok(db, "INSERT INTO t VALUES (zeroblob(20000))");
+            assert!(frames >= 5, "frames told after the commit: {frames}");
+            let told = frames;
+            exec_ok(db, "INSERT INTO t VALUES (1)");
+            assert!(frames > told, "the WAL's frames, growing: {frames}");
+            assert_eq!(sf_sqlite3_wal_hook(db, None, ptr::null_mut()), arg, "the hook replaced gives its argument back");
+            frames = -1;
+            exec_ok(db, "INSERT INTO t VALUES (2)");
+            assert_eq!(frames, -1, "none told once let go of");
+            assert_eq!(sf_sqlite3_close_v2(db), ffi::SQLITE_OK);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    // The bundled SQLite as sql_native's background checkpointer uses it (its native
+    // `sql_native_wal_worker_test.c` runs that file on this same version): two connections of this process on
+    // `unix-excl` with `locking_mode = NORMAL`, one writing and a thread's own checkpointing PASSIVE after each batch
+    // (the two taking turns by channel, so every checkpoint finds the batch before it and nothing after), the WAL index
+    // in the process's memory (no `-shm`), every row kept and the file whole.
+    #[cfg(unix)]
+    #[test]
+    fn bundled_sqlite_checkpoints_passive_on_a_thread_beside_a_writer_on_unix_excl() {
+        use std::sync::mpsc;
+        unsafe {
+            let dir = scratch_dir("excl");
+            let file = dir.join("a.db");
+            let uri = CString::new(format!("file://{}?vfs=unix-excl", file.to_str().unwrap())).unwrap();
+            let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE | ffi::SQLITE_OPEN_URI | ffi::SQLITE_OPEN_NOMUTEX;
+            let mut db: *mut sqlite3 = ptr::null_mut();
+            assert_eq!(sf_sqlite3_open_v2(uri.as_ptr(), &mut db, flags, ptr::null()), ffi::SQLITE_OK);
+            exec_ok(db, "PRAGMA locking_mode = NORMAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)");
+            assert_eq!(text_of(db, "PRAGMA locking_mode"), "normal");
+
+            const BATCHES: i64 = 6;
+            let (go_tx, go_rx) = mpsc::channel::<bool>();
+            let (said_tx, said_rx) = mpsc::channel::<(c_int, c_int, c_int)>();
+            let worker = {
+                let uri = uri.clone();
+                std::thread::spawn(move || {
+                    let mut w: *mut sqlite3 = ptr::null_mut();
+                    let wflags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_URI | ffi::SQLITE_OPEN_NOMUTEX;
+                    assert_eq!(sf_sqlite3_open_v2(uri.as_ptr(), &mut w, wflags, ptr::null()), ffi::SQLITE_OK);
+                    exec_ok(w, "PRAGMA busy_timeout = 0; PRAGMA synchronous = NORMAL");
+                    // (opened: the writer may begin)
+                    said_tx.send((ffi::SQLITE_OK, 0, 0)).unwrap();
+                    while go_rx.recv().unwrap() {
+                        let (mut log, mut done) = (-1, -1);
+                        let rc = sf_sqlite3_wal_checkpoint_v2(w, c"main".as_ptr(), ffi::SQLITE_CHECKPOINT_PASSIVE, &mut log, &mut done);
+                        said_tx.send((rc, log, done)).unwrap();
+                    }
+                    assert_eq!(sf_sqlite3_close_v2(w), ffi::SQLITE_OK);
+                })
+            };
+            assert_eq!(said_rx.recv().unwrap().0, ffi::SQLITE_OK);
+            let ins = CString::new("INSERT INTO t (k, v) VALUES (?, zeroblob(3000))").unwrap();
+            let mut stmt: *mut sqlite3_stmt = ptr::null_mut();
+            assert_eq!(sf_sqlite3_prepare_v2(db, ins.as_ptr(), -1, &mut stmt, ptr::null_mut()), ffi::SQLITE_OK);
+            for b in 0..BATCHES {
+                for k in b * 500..(b + 1) * 500 {
+                    assert_eq!(sf_sqlite3_bind_int64(stmt, 1, k), ffi::SQLITE_OK);
+                    assert_eq!(sf_sqlite3_step(stmt), ffi::SQLITE_DONE);
+                    assert_eq!(sf_sqlite3_reset(stmt), ffi::SQLITE_OK);
+                }
+                go_tx.send(true).unwrap();
+                let (rc, log, done) = said_rx.recv().unwrap();
+                assert_eq!(rc, ffi::SQLITE_OK, "batch {b}: PASSIVE");
+                assert!(log > 0 && done == log, "batch {b}: every frame given back by the thread: {done}/{log}");
+            }
+            assert_eq!(sf_sqlite3_finalize(stmt), ffi::SQLITE_OK);
+            go_tx.send(false).unwrap();
+            worker.join().unwrap();
+            let mut sidecar = file.clone().into_os_string();
+            sidecar.push("-shm");
+            assert!(!std::path::Path::new(&sidecar).exists(), "unix-excl keeps the WAL index in memory");
+            let (mut log, mut done) = (-1, -1);
+            assert_eq!(sf_sqlite3_wal_checkpoint_v2(db, c"main".as_ptr(), ffi::SQLITE_CHECKPOINT_PASSIVE, &mut log, &mut done), ffi::SQLITE_OK);
+            assert_eq!(log, done, "all given back");
+            assert_eq!(text_of(db, "SELECT count(*) FROM t"), (BATCHES * 500).to_string());
+            assert_eq!(text_of(db, "PRAGMA integrity_check"), "ok");
+            assert_eq!(sf_sqlite3_close_v2(db), ffi::SQLITE_OK);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
