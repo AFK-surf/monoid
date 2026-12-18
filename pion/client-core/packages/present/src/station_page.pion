@@ -69,7 +69,7 @@ fn sp_link(input : StationPageIn) -> base_codec::Json {
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
 /// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
 /// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock), and
-/// `station_overview` where it holds that put through the page's shape too (`station_overview_shaped` of `decorated`),
+/// `station_overview` where it holds that put through the page's shape too (`station_overview_from_overview` of `decorated`),
 /// and `profile_summary` its `station_profile_summary` for this page's stations and language.
 pub fn station_page_view(
   input : StationPageIn,
@@ -226,7 +226,7 @@ pub fn station_page_view(
   let timed = present_times(cj_without(base_codec::json_obj(out), "overview"), c)
   let shaped = match station_overview {
     Some(o) if read.is_some() && decorated.is_some() => o
-    _ => station_overview_shaped(shown)
+    _ => station_overview_from_overview(shown)
   }
   match (shaped, conform_ty(SchTy::Opt(SchTy::Named("StationView")), timed)) {
     (Some(base_codec::Json::Null), Some(v)) => v
@@ -243,6 +243,15 @@ pub fn station_page_view(
 /// (`StationView`'s `StationOverview`): `None` where it does not fit, which leaves the page none.
 pub fn station_overview_shaped(shown : base_codec::Json) -> Option[base_codec::Json] {
   conform_ty(SchTy::Opt(SchTy::Named("StationOverview")), shown)
+}
+
+/// `station_overview_shaped` of what `overview_shown` answered (`Overview`'s shape, or none): what the two shapes have
+/// of the same type is kept as it is, only the rest walked (`project_shaped`).
+pub fn station_overview_from_overview(shown : base_codec::Json) -> Option[base_codec::Json] {
+  match shown {
+    base_codec::Json::Obj(_) => project_shaped("Overview", "StationOverview", shown)
+    _ => station_overview_shaped(shown)
+  }
 }
 
 /// A shaped page with its `overview` in its shape's place, after `runtimes` (a field every shaped page has; none

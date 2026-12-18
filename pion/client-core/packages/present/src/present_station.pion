@@ -366,7 +366,12 @@ pub fn decorate_overview(value : base_codec::Json, c : PresentClock, station : O
   if !cj_is_obj(value) {
     return present_times(value, c)
   }
-  present_times(present_overview(value, c, station), c)
+  let pre = present_overview(value, c, station)
+  // (a station's accounts of one runtime share their catalogs: of several, each made beside the one before)
+  match cj_at(pre, "profiles") {
+    base_codec::Json::Arr(ps) => if ps.length() >= 2 { present_times_siblings(pre, c) } else { present_times(pre, c) }
+    _ => present_times(pre, c)
+  }
 }
 
 /// `#stationShownOf`'s `full`: a station's overview decorated and put through `Overview` (none where this core cannot
