@@ -158,6 +158,7 @@ extern int sqlite3_config(int, ...);
 extern int64_t sqlite3_memory_used(void);
 extern int64_t sqlite3_memory_highwater(int resetFlag);
 extern int sqlite3_db_release_memory(sqlite3 *db);
+extern int sqlite3_db_config(sqlite3 *db, int op, ...);
 #endif
 extern int sqlite3_bind_parameter_count(sqlite3_stmt *stmt);
 extern int sqlite3_bind_null(sqlite3_stmt *stmt, int i);
@@ -1323,6 +1324,14 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
     if (busy_timeout_ms > 0) {
         sqlite3_busy_timeout(db, (int)busy_timeout_ms);
     }
+#ifndef STQ_USE_SF_SQLITE3
+    // Plans depend on a statement's text alone (SQLITE_DBCONFIG_ENABLE_QPSG). Without it SQLite marks a statement to be
+    // prepared again whenever a parameter it planned by is bound (`LIMIT ?`, `LIKE ?`, one compared with a partial
+    // index's literal or STAT4 samples), the same value too, so `sql_db`'s cached statements were compiled again on
+    // every run. A read whose index only a bound value would choose names it (`INDEXED BY`).
+    enum { SQLITE_DBCONFIG_ENABLE_QPSG = 1007 };
+    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, (int *)NULL);
+#endif
 
     int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);

@@ -42,6 +42,7 @@ struct sqlite3 {
     int released;
     int schema_grown; // bytes its schema holds past 2 KiB
     int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
+    int qpsg;         // `SQLITE_DBCONFIG_ENABLE_QPSG` set
 };
 
 struct sqlite3_stmt {
@@ -68,6 +69,20 @@ int sqlite3_config(int op, ...) {
     int enabled = va_arg(args, int);
     va_end(args);
     REQUIRE(enabled == 0);
+    return 0;
+}
+
+int sqlite3_db_config(sqlite3 *db, int op, ...) {
+    REQUIRE(op == 1007); // SQLITE_DBCONFIG_ENABLE_QPSG
+    va_list args;
+    va_start(args, op);
+    int on = va_arg(args, int);
+    int *out = va_arg(args, int *);
+    va_end(args);
+    db->qpsg = on;
+    if (out != NULL) {
+        *out = on;
+    }
     return 0;
 }
 
@@ -583,6 +598,8 @@ static void test_budgets(void) {
     REQUIRE(db > 0);
     sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
     REQUIRE(conn != NULL && conn->progress == NULL);
+    // Every connection plans by a statement's text alone: no bound value makes it prepared again.
+    REQUIRE(conn->qpsg == 1);
     // No budget armed: no handler, nothing interrupted.
     REQUIRE(run_steps(conn, 100000) == -1);
     // Steps: 100, looked at every 12 (an eighth of it): interrupted at the first look past 100.

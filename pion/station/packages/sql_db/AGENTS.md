@@ -10,6 +10,9 @@
   `Out`, never what it made of a half-read snapshot. Never arm a budget by hand (`sqlite_ffi::Db::budget_arm`).
 - A connection stopped on a word (`Db::stop_on`) is looked at by the same handler as a budget, armed or not: arming and
   letting go of a budget never drops it, nor the busy timeout it read.
+- Every connection plans by a statement's text alone (`stq_open` sets QPSG), so a cached statement is never compiled
+  again for the values bound to it. A read whose index only a value would choose (a partial index's literal, a `LIKE`
+  prefix, statistics) names its index (`INDEXED BY`) or writes the literal into its text.
 - Every statement is measured into `sqlite_ffi`'s meter by its fingerprint (literals and parameters made `?`): never
   put a value it was given in what the meter says.
 - Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection

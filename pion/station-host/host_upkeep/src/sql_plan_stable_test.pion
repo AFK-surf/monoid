@@ -1,0 +1,78 @@
+// Every station connection plans by a statement's text alone (`stq_open`'s SQLITE_DBCONFIG_ENABLE_QPSG): a cached
+// statement bound again with other values runs as it was prepared, never compiled again (SQLITE_STMTSTATUS_REPREPARE).
+
+import "sqlite_ffi"
+
+fn sps_ok(rc : Int, what : String) -> Unit {
+  if rc != 0 { panic(what + ": rc " + rc.to_string()) }
+}
+
+fn sps_db() -> sqlite_ffi::Db {
+  let db = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open: " + e.message)
+  }
+  let ddl = "CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT NOT NULL, kind TEXT NOT NULL);" +
+  "CREATE INDEX t_b ON t (b);" +
+  "CREATE INDEX t_live ON t (a) WHERE kind = 'live';" +
+  "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200) " +
+  "INSERT INTO t SELECT x, 'v' || x, CASE WHEN x % 2 = 0 THEN 'live' ELSE 'gone' END FROM c;" +
+  "ANALYZE;"
+  match db.exec(ddl) { Ok(_) => (); Err(e) => panic("schema: " + e.message) }
+  db
+}
+
+fn sps_ints(xs : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in xs { parts.push(x.to_string()) }
+  "[" + parts.join(",") + "]"
+}
+
+/// Rows `st` gives bound by `bind`, each run on the one prepared statement; then how often it was prepared again.
+fn sps_runs(st : sqlite_ffi::Stmt, runs : Int, bind : (Int) -> Unit) -> (Array[Int], Int) {
+  let counts : Array[Int] = []
+  for i in 0..<runs {
+    bind(i)
+    let mut n = 0
+    let mut rc = st.step()
+    while rc == sqlite_ffi::SQLITE_ROW {
+      n = n + 1
+      rc = st.step()
+    }
+    debug_assert(rc == sqlite_ffi::SQLITE_DONE, "step: rc " + rc.to_string())
+    sps_ok(st.reset(), "reset")
+    counts.push(n)
+  }
+  (counts, st.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, false))
+}
+
+test "a cached LIMIT ?, LIKE ? or partial-index read bound again is never prepared again" {
+  let db = sps_db()
+  let limit = match db.prepare("SELECT a FROM t WHERE a > ?1 ORDER BY a LIMIT ?2") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let (lc, lr) = sps_runs(limit, 8, fn(i : Int) -> Unit {
+    sps_ok(limit.bind_int64(1, (i * 10).to_int64()), "bind")
+    sps_ok(limit.bind_int64(2, (i + 1).to_int64()), "bind")
+  })
+  debug_assert(lc == [1, 2, 3, 4, 5, 6, 7, 8], "LIMIT ? rows: " + sps_ints(lc))
+  debug_assert(lr == 0, "LIMIT ? prepared again " + lr.to_string() + " times")
+  let like = match db.prepare("SELECT a FROM t WHERE b LIKE ?1") { Ok(s) => s; Err(e) => panic(e.message) }
+  let (kc, kr) = sps_runs(like, 6, fn(i : Int) -> Unit {
+    sps_ok(like.bind_text(1, "v1" + i.to_string() + "%"), "bind")
+  })
+  debug_assert(kc == [11, 11, 11, 11, 11, 11], "LIKE ? rows: " + sps_ints(kc))
+  debug_assert(kr == 0, "LIKE ? prepared again " + kr.to_string() + " times")
+  let part = match db.prepare("SELECT a FROM t WHERE kind = ?1 AND a <= ?2") { Ok(s) => s; Err(e) => panic(e.message) }
+  let (pc, pr) = sps_runs(part, 6, fn(i : Int) -> Unit {
+    sps_ok(part.bind_text(1, if i % 2 == 0 { "live" } else { "gone" }), "bind")
+    sps_ok(part.bind_int64(2, 20L), "bind")
+  })
+  debug_assert(pc == [10, 10, 10, 10, 10, 10], "partial-index rows: " + sps_ints(pc))
+  debug_assert(pr == 0, "partial-index read prepared again " + pr.to_string() + " times")
+  let _ = limit.finalize()
+  let _ = like.finalize()
+  let _ = part.finalize()
+  let _ = db.close()
+}
