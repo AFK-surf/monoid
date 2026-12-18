@@ -52,9 +52,16 @@ pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,
     let sessions : Array[String] = []
     for k in targets { push_new_str(sessions,k) }
     let threads : Array[Int64] = []
+    // By the thread's id: `Json` has no `Eq`, so `Array::contains` took every other number for the first.
     let births : Array[base_codec::Json] = []
+    let birth_ids : Array[Int64] = []
     for m in targets {
-      for tid in station_conv::birth_threads_of(t,m)? { if !births.contains(tid) { births.push(tid) } }
+      for tid in station_conv::birth_threads_of(t,m)? {
+        match row_id(tid) {
+          Some(n) => if !birth_ids.contains(n) { birth_ids.push(n); births.push(tid) }
+          None => ()
+        }
+      }
     }
     for tid in births {
       let (ss,ts) = station_conv::settle_conversation_in_tx(t,tid,sql_db::int64_to_json(now))?
