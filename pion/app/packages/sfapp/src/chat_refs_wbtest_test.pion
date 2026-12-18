@@ -1203,16 +1203,65 @@ test "composer @ keeps keyboard highlight on original chat when workspace member
   if t.find("首个候选对话") is Option::None || t.find("Ana") is Some(_) {
     panic("expected only chat offer before workspace roster arrives")
   }
-  // Members arrive and prepend above chats; Enter must still select the originally highlighted chat.
+  // Members arrive after chats; Enter must still select the originally highlighted chat.
   roster_loaded.set(true)
   t.run_for(ui::move_most_ms)
   if t.find("Ana") is Option::None {
     panic("expected Ana to appear after roster arrives")
   }
+  let (_, chat_y, _, _) = t.get(.Option, label="首个候选对话").rect
+  let (_, member_y, _, _) = t.get(.Option, label="Ana").rect
+  if !(chat_y < member_y) {
+    panic("expected chat offers above member offers: chat_y=" + dmath::format_double_shortest(chat_y) + " member_y=" + dmath::format_double_shortest(member_y))
+  }
   t.key(ui::key_code_enter)
   t.draw()
   if t.ime().1 != "@首个候选对话 " {
     panic("late-arriving members shifted keyboard highlight away from original chat: got " + t.ime().1)
+  }
+}
+
+///|
+test "composer @ places chats above members by default and waits for chatSearch before opening" {
+  let search_loaded = signals::signal(false)
+  let chat_rows : Array[codec::Json] = [
+    sffixture::row("ref-first", "首个候选对话", "ws1/st1", "刚才", collections::ordered_map_new()),
+  ]
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name == "chatSearch" {
+      if search_loaded.get() {
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(chat_rows))]))) }
+      } else {
+        sfbase::Topic::{ ..topic, value: Option::None, error: Option::None }
+      }
+    } else {
+      topic
+    }
+  })
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.draw()
+  // Before chatSearch answers (and before wait_long), the menu must not flash members on top.
+  if t.find("成员") is Some(_) || t.find("Ana") is Some(_) {
+    panic("menu must wait for chatSearch instead of flashing members first")
+  }
+  search_loaded.set(true)
+  t.run_for(ui::move_most_ms)
+  let (_, chat_head_y) = collections::opt_unwrap(t.find("引用对话"))
+  let (_, member_head_y) = collections::opt_unwrap(t.find("成员"))
+  if !(chat_head_y < member_head_y) {
+    panic("expected 引用对话 section above 成员 section")
+  }
+  let (_, chat_y, _, _) = t.get(.Option, label="首个候选对话").rect
+  let (_, member_y, _, _) = t.get(.Option, label="Ana").rect
+  if !(chat_y < member_y) {
+    panic("expected chat row above member row by default")
+  }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@首个候选对话 " {
+    panic("Enter on default @ must pick the top chat, got: " + t.ime().1)
   }
 }
 
