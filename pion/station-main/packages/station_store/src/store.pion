@@ -432,7 +432,7 @@ pub fn touch_session(db : sql_db::Db, key : String, now : Int64) -> Result[Unit,
 // `retryPending`). `MAX` keeps a message given late from moving the chat back. Answers whether it was added.
 pub fn deliver_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session : String, now : Int64, retry_pending : Bool = false) -> Result[Bool, sql_db::SqlError] {
   let key = base_codec::json_str(session)
-  let added = t.run("INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key])? > 0
+  let added = t.run_thread_entry("INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key], thread)? > 0
   let waiting = if added || !retry_pending { false } else {
     t.first("SELECT 1 AS w FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key])?.is_some()
   }
@@ -851,9 +851,10 @@ pub fn Store::withdraw_card(
       Err(e) => return Err(e)
     }
     let msg_n = row_i64(row, "n")
-    match t.run(
+    match t.run_thread_entry(
       "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
       [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n), base_codec::json_str(agent), sql_db::int64_to_json(at_ms)],
+      thread_id,
     ) {
       Ok(_) => Ok(Some(msg_n))
       Err(e) => Err(e)
@@ -1113,7 +1114,7 @@ pub fn insert_message_in_tx(
     }
     None => (None, None, None, None)
   }
-  match t.run(ENTRY_INSERT_SQL,
+  match t.run_thread_entry(ENTRY_INSERT_SQL,
     [
       tid_j,
       sql_db::int64_to_json(next_n),
@@ -1136,6 +1137,7 @@ pub fn insert_message_in_tx(
       opt_str_to_json(n_code),
       if from_bot { base_codec::json_int(1) } else { base_codec::json_null() },
     ],
+    msg.thread,
   ) {
     Ok(_) => ()
     Err(e) => return Err(e)

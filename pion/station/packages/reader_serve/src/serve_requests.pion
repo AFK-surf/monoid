@@ -713,9 +713,10 @@ fn enqueue_say(
     if !seen {
       return Err("chat changed; retry the write")
     }
-    match tx.run(
+    match tx.run_thread_entry_json(
       "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?, ?, ?, ?)",
       [pending.thread, n, key, delivered],
+      pending.thread,
     ) {
       Ok(1) => ()
       Ok(_) => return Err("delivery was not written")
@@ -873,7 +874,7 @@ fn ServeRunner::finish_say_claim(
         Err(e) => return Err(e.message)
       }
       let k = sql_db::double_to_json(last + 1.0)
-      match tx.run(
+      match tx.run_thread_entry_json(
         "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change) VALUES (?, ?, 'message', NULL, ?, 'person', ?, ?, NULL, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL)",
         [
           pending.thread,
@@ -885,6 +886,7 @@ fn ServeRunner::finish_say_claim(
           pending.client,
           at_j,
         ],
+        pending.thread,
       ) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
