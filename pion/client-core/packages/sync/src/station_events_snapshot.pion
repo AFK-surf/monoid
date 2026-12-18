@@ -829,7 +829,7 @@ fn StationEvents::shared_listing_prep_in_burst(
   match self.shared_identity_changed(b, viewer) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(false) if self.shared_visibility_in_burst(b) == (viewer.hidden_known, viewer.muted_known) => {
-      let skip = self.listing_skip(viewer, MarkTargets::{ sessions: [], threads: [] })
+      let skip = self.listing_skip(viewer, listing.targets)
       match self.dirty_listing(b, rows, skip, listing.skipped) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
