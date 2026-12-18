@@ -95,13 +95,18 @@ export function addedLines(diff: string): Map<string, Set<number>> {
   return out;
 }
 
+/// The git-show object spec for `file` at `rev` (`:` reads the index as `:<file>`, not `::<file>`).
+export function gitShowSpec(rev: string, file: string): string {
+  return rev === ":" ? `:${file}` : `${rev}:${file}`;
+}
+
 if (import.meta.main) {
   // A diff on stdin; each file read whole as the change left it (`--at <rev>`, `:` for the index; the work tree without).
   const at = process.argv.indexOf("--at");
   const rev = at >= 0 ? process.argv[at + 1] : undefined;
   const found: string[] = [];
   for (const [file, added] of addedLines(readFileSync(0, "utf8"))) {
-    const code = rev === undefined ? readFileSync(file, "utf8") : execFileSync("git", ["show", `${rev}:${file}`], { encoding: "utf8", maxBuffer: 1 << 28 });
+    const code = rev === undefined ? readFileSync(file, "utf8") : execFileSync("git", ["show", gitShowSpec(rev, file)], { encoding: "utf8", maxBuffer: 1 << 28 });
     for (const l of untoldIn(code, added)) found.push(`${file}:${l}`);
   }
   for (const l of found) console.log(l);
