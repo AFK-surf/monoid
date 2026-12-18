@@ -206,7 +206,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
         }
         ways
       }
-      _ => if plan() { ["plan"] } else { ["form"] }
+      _ => if plan() || install() is Some(codec::Json::Object(_)) { ["plan"] } else { ["form"] }
     }
   }, fn(b, key) {
     match key {

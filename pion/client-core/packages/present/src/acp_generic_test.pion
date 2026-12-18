@@ -221,15 +221,30 @@ test "Qoder editions install separately and bind a new chat to the selected acco
       ("canManageAcp", base_codec::json_bool(true)),
       ("updates", base_codec::json_arr([software("acp", true), software(edition, false)])),
     ])
-    acp_must(fm_find_tile(fm_groups_of(cj_with(missing, "canManageAcp", base_codec::json_bool(false)), "en"), edition).is_none(), "only a home manager can add this local account")
+    acp_must(fm_find_tile(fm_groups_of(cj_with(missing, "canManageAcp", base_codec::json_bool(false)), "en"), "qoder").is_none(), "only a home manager can add this local account")
     let draft = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
-    let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str(edition))]), "en")
+    let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str("qoder"))]), "en")
     let view = fm_profile_view("ws/st", draft.value, missing, true, draft.rev, "en")
+    acp_must(cj_string(view, "region") == Some(edition) && cj_arr(view, "regions").length() == 1, "use the edition this station offers")
     acp_must(cj_string(cj_at(view, "install"), "runtime") == Some(edition) && !cj_true(view, "canSubmit"), "install the selected edition first")
-    let installed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software(edition, true)]))
+    let other = if edition == "qoder" { "qodercn" } else { "qoder" }
+    let mixed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software(other, true), software(edition, false)]))
+    let initial = fm_profile_view("ws/st", draft.value, mixed, true, draft.rev, "en")
+    acp_must(cj_string(initial, "region") == Some(other) && cj_true(initial, "canSubmit"), "prefer the installed edition")
+    let selected = cj_with(draft.value, "region", base_codec::json_str(edition))
+    let to_install = fm_profile_view("ws/st", selected, mixed, true, draft.rev, "en")
+    acp_must(cj_string(cj_at(to_install, "install"), "runtime") == Some(edition) && !cj_true(to_install, "canSubmit"), "install only the selected region")
+    let installed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software("qoder", true), software("qodercn", true)]))
+    acp_must(fm_find_tile(fm_groups_of(installed, "en"), "qodercn").is_none(), "only one Qoder tile for both editions")
+    let patch = base_codec::json_obj([("region", base_codec::json_str(edition))])
+    acp_must(fm_profile_edit(draft, installed, patch, "en").is_ok(), "switch region")
+    let switched = fm_profile_view("ws/st", draft.value, installed, true, draft.rev, "en")
+    acp_must(cj_arr(switched, "regions").length() == 2 && cj_string(switched, "region") == Some(edition), "active region")
+    acp_must(fm_str(switched, "hint").contains(command + " login") && fm_str(switched, "usesLine").contains(runtime_label(edition)), "region-specific login and account use")
     let payload = match fm_profile_begin(draft, "ws/st", installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
     acp_must(cj_string(payload, "runtime") == Some("acp") && qoder_profile_edition(payload) == Some(edition), "built-in ACP account")
     acp_must(cj_string(cj_at(payload, "acp"), "command") == Some(command), "edition-specific executable")
+    acp_must(cj_string(payload, "name") == Some(runtime_label(edition)), "name the saved account by edition")
     let profile = cj_with(cj_with(payload, "id", base_codec::json_str(edition)), "runtimes", ch_str_arr(["acp"]))
     profiles.push(cj_with(cj_with(profile, "models", ch_str_arr(["shared-model"])), "enabled", base_codec::json_bool(true)))
   }

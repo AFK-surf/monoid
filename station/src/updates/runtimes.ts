@@ -263,6 +263,9 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env, data?:
   const brew = () => brewOf(env, name);
   const using = (program: string | Unable, args: string[]): How | Unable => (program instanceof Unable ? program : { program, args });
   const pkg = `${kindPackage(kind)}@latest`;
+  if (isQoder(kind) && (realPath.includes("/Caskroom/") || realPath.includes("/Cellar/"))) {
+    return new Unable("station.updates.brewManaged", { name, path: realPath });
+  }
   // Homebrew has Claude Code and Codex (DeepSeek Harness, Grok Build and Pi are npm's only here).
   const npmOnly = isQoder(kind) || kind === "dsh" || kind === "grok" || kind === "pi";
   if (!npmOnly && realPath.includes("/Caskroom/")) return using(await brew(), ["upgrade", "--cask", kind === "claude" ? "claude-code" : "codex"]);

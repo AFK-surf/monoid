@@ -2022,6 +2022,12 @@ test("Qoder editions locate the CLI and install the matching package", async () 
     assert.ok(!(plan instanceof Unable));
     assert.deepEqual(plan.args, ["install", "-g", pkg + "@latest", "--prefix", own.global]);
     if (!WINDOWS) {
+      for (const root of ["Cellar", "Caskroom"]) {
+        const path = "/opt/homebrew/" + root + "/" + id + "/1.0/bin/" + command;
+        const managed = await howToUpdateSoon(id, { onPath: path, real: path }, {});
+        assert.ok(managed instanceof Unable);
+        assert.equal(managed.key, "station.updates.brewManaged");
+      }
       const bin = "/home/user/.local/bin/" + command;
       assert.deepEqual(await howToUpdateSoon(id, { onPath: bin, real: bin }, {}), { program: bin, args: ["update"] });
     }

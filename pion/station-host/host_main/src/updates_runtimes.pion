@@ -158,6 +158,9 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   let brew = fn() -> Result[String, Plan] { match find_command_for_os(path, "brew", os) { Some(f) => Ok(f.on_path); None => Err(Plan::Unable("station.updates.noBrew", [("name", name)])) } }
   let npm_only = is_qoder(kind) || kind == "dsh" || kind == "grok" || kind == "pi"
   let formula = if kind == "claude" { "claude-code" } else { "codex" }
+  if is_qoder(kind) && (real.contains("/Caskroom/") || real.contains("/Cellar/")) {
+    return Plan::Unable("station.updates.brewManaged", [("name", name), ("path", real)])
+  }
   if !npm_only && real.contains("/Caskroom/") { return using(brew(), ["upgrade", "--cask", formula]) }
   if !npm_only && real.contains("/Cellar/") { return using(brew(), ["upgrade", formula]) }
   if real.contains("/node_modules/") {
