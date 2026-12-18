@@ -290,8 +290,9 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   |> ignore
   // switched to another chat (its page come to show from another's): the cursor in it with keyboard and mouse, before
   // it is first drawn; not taken from a field in use (the switcher's, a dialog's); a new chat's again as its station
-  // comes or another is picked (as a composer made for it would: its cursor where it was, taken where it was none's)
-  v.reacts(fn() { (shows(), if made is Some(_) { station_at() } else { "" }) }, fn(said) {
+  // comes, another is picked or it is let open (as a composer made for it would: its cursor where it was, taken where
+  // it was none's)
+  v.reacts(fn() { (shows(), if made is Some(_) { (station_at(), locked()) } else { ("", false) }) }, fn(said) {
     let on = said.0
     // (a chat's history shown in its composer: let go as its page stops showing (another chat in its pane, its node
     // kept to come back to), its draft's own words back; showing, any other chat's left so let go too
@@ -2797,7 +2798,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                     b.flies_apart(loc="src/sfpages/composer_node.pion@stillfail") |> ignore
                   }
                   // (a message's video on the station: its still, as a message's file shows it: video_still_node)
-                  let still = quote_still_node(b, src, station_at(), v)
+                  let still = quote_still_node(b, src, station_at, v)
                   let tile = waiting_tile_of(b, fn() {
                     match collections::opt_map(quote_picture_now(src, w, station_at(), v()), fn(p) { p.0 }) {
                       Some("") => still()
@@ -3020,18 +3021,18 @@ fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String
 }
 
 ///|
-/// The first frame of quote `q`'s own video where it is a message's on the station (its `done` with its session
-/// `owner`), for its tile in node `b` (video_still_node: as a message's file shows it), "" while it is not made or
-/// where it is none such. Followed as the quote comes to be one (its own video gone up while it is quoted): made again
-/// for the message it names.
-fn quote_still_node(b : view::View, src : sfbase::Source, station : String, q : () -> Option[codec::Json]) -> () -> String {
+/// The first frame of quote `q`'s own video where it is a message's on the station `station_at` says now (its `done`
+/// with its session `owner`), for its tile in node `b` (video_still_node: as a message's file shows it), "" while it is
+/// not made or where it is none such. Followed as the quote comes to be one (its own video gone up while it is quoted),
+/// or its station another: made again for the message it names.
+fn quote_still_node(b : view::View, src : sfbase::Source, station_at : () -> String, q : () -> Option[codec::Json]) -> () -> String {
   let still : signals::Signal[String] = signals::signal("")
-  let named = fn() -> Option[(String, String)] {
+  let named = fn() -> Option[(String, String, String)] {
     let own = settings::field(q(), "own")
     let done = settings::field(own, "done")
     let owner = settings::text(done, "owner")
     if done is Some(_) && owner != "" && file_kind(settings::text(own, "name")) == "video" {
-      Some((owner, settings::text(done, "path")))
+      Some((station_at(), owner, settings::text(done, "path")))
     } else {
       Option::None
     }
@@ -3039,7 +3040,7 @@ fn quote_still_node(b : view::View, src : sfbase::Source, station : String, q : 
   b.pick(at_once=true, named, fn(p, which) {
     p.over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail").presses(.Is(false)) |> ignore
     match (which, settings::field(settings::field(signals::untracked(q), "own"), "done")) {
-      (Some((owner, _)), Some(j)) => {
+      (Some((station, owner, _)), Some(j)) => {
         let a = sfbase::attachment_of(j)
         let made = sfbase::video_still_node(p, src, station, owner, a, station + "/" + owner + "/" + a.path)
         p.reacts(made, fn(k) { still.set(k) })
