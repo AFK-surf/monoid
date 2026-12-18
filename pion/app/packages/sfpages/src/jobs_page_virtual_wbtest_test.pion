@@ -688,3 +688,35 @@ test "后台任务: each chat's 全部停止 read out by its chat's title" {
     panic("全部停止 not read out by its chat: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(r) { r.role == view::Role::Button }), fn(r) { r.label }).join("|"))
   }
 }
+
+///|
+test "unified schedule: paused and failed jobs, one summary line and stops aligned with the chat" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let chat = so_obj([("id", s("c")), ("title", s("用量日报")), ("station", s("ws1/m0"))])
+  let job = fn(name : String, status : String) {
+    so_obj([("station", s("ws1/m0")), ("name", s(name)), ("id", s(name)), ("kind", s("schedule")), ("state", s(if status == "paused" { "paused" } else { "running" })), ("chat", chat), ("scheduleView", so_obj([("status", s(status)), ("cadenceText", s("每 2 小时")), ("nextText", s("下次 16:05"))]))])
+  }
+  let paused = job("同步报告", "paused")
+  let failed = job("检查构建", "lastFailed")
+  let v = so_obj([("groups", codec::Json::Array([jpv_group("watches", "定时与监控", [paused, failed])]))])
+  let t = jpv_open(2, 1000.0, 800.0, 0, view=v)
+  if job_dot_of(Some(paused)) != "waiting" || job_said_as(Some(paused)) != "同步报告 已暂停" { panic("paused") }
+  if !job_trouble(Some(failed)).1 || !job_troubled(Some(failed)) { panic("missing failure") }
+  if (jpv_y(t, "同步报告") - jpv_y(t, "已暂停")).abs() > 3.0 { panic("paused wrapped") }
+  if t.find("每 2 小时  下次 16:05") is Option::None || t.find("每 2 小时") is Option::None { panic("schedule summaries") }
+  let (x, _, w, _) = collections::opt_unwrap(t.rect_of("全部停止"))
+  let stops = collections::arr_filter(t.words(), fn(a) { a.0 == "停止" && a.5 > 0.0 })
+  if stops.length() != 2 { panic("stops") }
+  for a in stops {
+    if (x + w - a.1 - a.3).abs() > 0.5 { panic("misaligned stop") }
+  }
+}
+
+///|
+test "unified schedule: narrow English jobs page at large type" {
+  let t = setting_tester(.Jobs, 320.0, h=568.0, platform=2, mode="settings-jobs-unified", env=[("STILLFAIL_LOCALE", "en")], host=fn(t) { t.set_font_scale(1.3) })
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="Run now") is Option::None { panic("schedule action missing") }
+  if !t.corner_faults().is_empty() { panic("corners") }
+  if !t.audit().is_empty() { panic(t.audit().join("|")) }
+}

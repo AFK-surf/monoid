@@ -327,14 +327,14 @@ fn jobs_page_chat_node(b : view::View, core : settings::Core, piece : () -> sf::
       }, loc="src/sfpages/jobs_page.pion@stillfail")
       |> ignore
     })
-    r.title(tone=.RowStrong, cut=false)
+    r.title(tone=.RowStrong, cut=true)
     r.tail(fn(t) {
       t.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
       // (where it runs and what it is doing, or how many where it is the jobs of no chat; their end where a stop's
       // word ends, a button's padding in, where no button is at it)
       t.box(fn(w) {
         w.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").padding(.By(fn() { (0.0, 0.0, if stops_all() { 0.0 } else { sf::button_padx }, 0.0) }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
-        w.show(fn() { !(state() is .Alone) && settings::text(cv(), "host") != "" }, fn(h) {
+        w.show(fn() { !(state() is .Alone) && (!stops_all() || b.window_w() >= 360.0) && settings::text(cv(), "host") != "" }, fn(h) {
           // (a station's name at most so wide, cut there: the chat's title the head's to keep)
           h.max_width(.Is(Some(jobs_page_host_most)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
           sf::words_node(h, fn() { settings::text(cv(), "host") }, fn() { jobs_page_host_words }, loc="src/sfpages/jobs_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/jobs_page.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
@@ -384,7 +384,7 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, src : Option[sfbase
   }
   let alone = fn() { settings::flag(jv(), "chatAlone") }
   // (one waiting for room read out so, its row's words beside its name not read with it)
-  b.says(.By(fn() { if job_is_queued(jv()) { Some(view::said(.Group, label=job_said_as(jv()))) } else { Option::None } }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+  b.says(.By(fn() { if job_is_queued(jv()) || job_is_paused(jv()) { Some(view::said(.Group, label=job_said_as(jv()))) } else { Option::None } }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
   let body = fn(r : sf::RowScope) {
     // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon; its
     // dot where its chat's head's title starts, past the marks' column)
@@ -396,22 +396,21 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, src : Option[sfbase
       |> ignore
     })
     // (after its name: how it is doing where not well)
-    r.title(cut=false, after=fn(a) {
+    r.title(cut=true, after=fn(a) {
       a.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
       job_marks_node(a, jv)
-    }, after_shown=fn() { job_troubled(jv()) || job_is_queued(jv()) })
+    }, after_shown=fn() { job_troubled(jv()) || job_is_queued(jv()) || job_is_paused(jv()) })
     // (under it: what it last said, where it runs where its chat's head does not say it)
     r.below(fn(u) {
       // (its lines where its title starts: past its dot and the 6 a lead stands from its title; their ends where its
       // stop's word ends, a button's padding in)
       u.row(.Is(false), loc="src/sfpages/jobs_page.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/jobs_page.pion@stillfail").padding(.Is((jobs_page_lines_in, 2.0, sf::button_padx, 0.0)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
-      job_schedule_info_node(u, jv)
       u.pick(fn() { if alone() { 1 } else { 0 } }, fn(p, which) {
         p.width_share(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
         if which == 1 {
           job_source_node(p, jv)
         } else {
-          job_child_line_node(p, jv, fn() { settings::text(jv(), "chatHost") })
+          job_child_line_node(p, jv, fn() { settings::text(jv(), "chatHost") }, show_cadence=true)
         }
       }, loc="src/sfpages/jobs_page.pion@stillfail")
     })

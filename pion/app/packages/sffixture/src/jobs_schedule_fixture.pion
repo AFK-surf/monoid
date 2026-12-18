@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "settings"
 import "sf"
 import "signals"
 
@@ -160,8 +161,8 @@ pub fn fix_schedule_call(name : String, id : String) -> Option[Result[codec::Jso
 }
 
 /// The same chat on the task tab, its sheet and the workspace's two job lists.
-fn unified_jobs(every : Bool) -> codec::Json {
-  let chat = js_obj([("id", js_str("s-c1")), ("station", js_str("ws1/st1")), ("title", js_str(js_w("发布准备", "Release checks")))])
+pub fn unified_jobs(every : Bool) -> codec::Json {
+  let chat = js_obj([("id", js_str("s-c1")), ("station", js_str("ws1/st1")), ("working", codec::Json::True), ("title", js_str(js_w("整理发布清单", "Release checklist")))])
   let owned = fn(job : codec::Json, name : String, remote : Bool) {
     wf_with(job, [("chat", chat), ("name", js_str(name)), ("station", js_str(if remote { "ws1/st2" } else { "ws1/st1" })), ("stationName", js_str(if remote { "Cedar" } else { "Maple" }))])
   }
@@ -176,7 +177,21 @@ fn unified_jobs(every : Bool) -> codec::Json {
   if !every {
     return js_obj([("jobs", codec::Json::Array([web, first, task])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("backgroundCount", js_num(2.0))])
   }
-  let second = owned(fix_schedule_job(sync=true), js_w("同步报告", "Sync reports"), false)
+  let first = if fix_schedule_manual.v > 0 {
+    wf_with(first, [("notices", codec::Json::Array([js_obj([("text", js_str(js_w("构建通过", "Build passed"))), ("ago", js_str(js_w("刚刚", "now")))])]))])
+  } else { first }
+  let archived = js_obj([("id", js_str("s-usage")), ("station", js_str("ws1/st1")), ("title", js_str(js_w("用量日报", "Daily usage"))), ("archived", codec::Json::True)])
+  let second = wf_with(owned(fix_schedule_job(sync=true), js_w("同步报告", "Sync reports"), false), [("chat", archived)])
+  let export_job = wf_with(owned(fix_build_task(), js_w("导出明细", "Export data"), false), [
+    ("chat", archived), ("id", js_str("j-export")), ("age", js_str(js_w("6 分钟", "6 min"))), ("outputAgo", js_str(js_w("刚刚", "now"))),
+  ])
+  let sim = wf_with(long_screen("screen:simulator:A", "Demo iPhone", js_w("iOS 模拟器", "iOS simulator"), js_w("1 小时", "1 h"), "screen.close", "simulator:A", "", js_w("关闭", "Close")), [("stationName", js_str("Maple"))])
+  let other = wf_with(owned(fix_build_task(), js_w("索引重建", "Rebuild index"), false), [
+    ("chat", js_obj([("id", js_str("s-search")), ("title", js_str(js_w("搜索优化", "Search improvements")))])),
+    ("id", js_str("j-index")), ("age", js_str(js_w("15 分钟", "15 min"))),
+  ])
   let group = fn(key : String, jobs : Array[codec::Json]) { js_obj([("key", js_str(key)), ("jobs", codec::Json::Array(jobs))]) }
-  js_obj([("groups", codec::Json::Array([group("services", [web]), group("watches", [first, second]), group("jobs", [task])])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])
+  let own = [group("services", [web]), group("watches", [first, second]), group("jobs", [task, export_job]), group("simulators", [sim])]
+  let ids = collections::arr_map([web, first, task, second, export_job, sim], fn(j) { js_str(settings::text(Some(j), "station") + "/" + settings::text(Some(j), "id")) })
+  js_obj([("groups", codec::Json::Array(own)), ("lit", codec::Json::True), ("ids", codec::Json::Array(ids)), ("otherGroups", codec::Json::Array([group("jobs", [other])])), ("otherCount", js_num(1.0))])
 }
