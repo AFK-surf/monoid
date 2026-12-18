@@ -286,8 +286,8 @@ fn nr_mention_row(id : String, thread : Int, state : String, seq : Int, unread :
   let base = nr_row(id, thread, state, seq, unread, by, text)
   let with_mine = if mine { base } else { base.replace("\"mine\":true", "\"mine\":false") }
   let extra = (if muted { ",\"muted\":true" } else { "" }) +
-    (if mentioned_seq > 0 { ",\"mentionedSeq\":" + mentioned_seq.to_string() } else { "" }) +
-    (if read_seq > 0 { ",\"readSeq\":" + read_seq.to_string() } else { "" })
+  (if mentioned_seq > 0 { ",\"mentionedSeq\":" + mentioned_seq.to_string() } else { "" }) +
+  (if read_seq > 0 { ",\"readSeq\":" + read_seq.to_string() } else { "" })
   with_mine.slice(0, with_mine.length() - 1) + extra + "}"
 }
 
