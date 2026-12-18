@@ -677,7 +677,10 @@ let INSERT_COMPACT_SQL : String = "INSERT INTO usage (id, at, session, turn, thr
 
 let INSERT_PLAIN_SQL : String = "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output, rollup_counted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, CASE WHEN ?20 > 0 THEN ?16 ELSE 0 END, 1) ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), gen_ms = MAX(gen_ms, excluded.gen_ms), gen_output = CASE WHEN MAX(gen_ms, excluded.gen_ms) > 0 THEN MAX(output, excluded.output) ELSE 0 END"
 
-let UPDATE_COMPACT_SQL : String = "UPDATE usage SET output = MAX(output, ?1), gen_ms = MAX(gen_ms, ?3), gen_output = CASE WHEN MAX(gen_ms, ?3) > 0 THEN MAX(output, ?1) ELSE 0 END WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)"
+/// A call recorded before grown in place (its output, its time and what it wrote then), on every store alike: an upsert's
+/// INSERT would run `usage_cache_dirty_replace` (BEFORE INSERT, before its conflict is found) and note the session to be
+/// made again whole for columns its cache statistic never reads.
+let UPDATE_GROWN_SQL : String = "UPDATE usage SET output = MAX(output, ?1), gen_ms = MAX(gen_ms, ?3), gen_output = CASE WHEN MAX(gen_ms, ?3) > 0 THEN MAX(output, ?1) ELSE 0 END WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)"
 
 let UPSERT_USAGE_FILE_SQL : String = "INSERT INTO usage_files (path, session, offset, model, counter_cutoff, counter_anchor, speed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (path) DO UPDATE SET session = excluded.session, offset = excluded.offset, model = excluded.model, counter_cutoff = COALESCE(excluded.counter_cutoff, usage_files.counter_cutoff), counter_anchor = CASE WHEN excluded.counter_cutoff IS NULL THEN usage_files.counter_anchor ELSE excluded.counter_anchor END, speed = excluded.speed WHERE usage_files.session IS NOT excluded.session OR usage_files.offset IS NOT excluded.offset OR usage_files.model IS NOT excluded.model OR usage_files.speed IS NOT excluded.speed OR (excluded.counter_cutoff IS NOT NULL AND (usage_files.counter_cutoff IS NOT excluded.counter_cutoff OR usage_files.counter_anchor IS NOT excluded.counter_anchor))"
 
@@ -864,9 +867,9 @@ pub fn record_calls(
           Some(_) => true
           None => false
         }
-        if is_existing && compact {
+        if is_existing {
           match db.run(
-            UPDATE_COMPACT_SQL,
+            UPDATE_GROWN_SQL,
             [base_codec::json_num(c.output), base_codec::json_str(c.id), base_codec::json_num(c.gen_ms)],
           ) {
             Ok(_) => ()

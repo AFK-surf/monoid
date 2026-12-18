@@ -598,18 +598,40 @@ fn uc_fill_step_in(t : sql_db::Db, limit : Int) -> Result[Bool, sql_db::SqlError
 }
 
 /// `usage-cache.ts` `usageCacheStep`'s body, in the caller's write: while the fill is under way, up to `limit` usage
-/// rows from before looked at and their main calls' sessions noted; up to min(`limit`, USAGE_CACHE_STEP_SESSIONS) noted
-/// sessions made again; the quarters past USAGE_CACHE_KEEP_MS let go of. `true` once all is looked at and none is left
-/// noted.
+/// rows from before looked at and their main calls' sessions noted; the quarters past USAGE_CACHE_KEEP_MS let go of;
+/// up to min(`limit`, USAGE_CACHE_STEP_SESSIONS) noted sessions made again, each only added to since it was noted from
+/// its note's quarter on (`uc_write_session_planned_in`). `true` once all is looked at and none is left noted.
 pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Result[Bool, sql_db::SqlError] {
   let filled = uc_fill_step_in(t, limit)?
+  // (the quarters slid out let go of before the sessions are made: a long session the window slid past is then kept
+  // from no earlier than the first quarter kept, and made from its note's quarter on, not whole)
+  let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(usage_cache_kept_from(now_ms) - 1L)])?
   let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
   let sessions = uc_sessions(t, most)?
   for s in sessions {
-    usage_cache_write_session(t, s, now_ms)?
+    uc_write_session_planned_in(t, s, now_ms, true)?
   }
-  let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(usage_cache_kept_from(now_ms) - 1L)])?
   Ok(filled && sessions.length() < most)
+}
+
+/// A noted session made again in the caller's write as `uc_plan_session` plans it there: only added to since it was
+/// noted (`may_part`, the note says `since_at`), from its note's quarter on, its quarters before kept as they are; else
+/// whole (`usage_cache_write_session`). A session no longer noted is left as it is.
+fn uc_write_session_planned_in(t : sql_db::Db, session : String, now_ms : Int64, may_part : Bool) -> Result[Unit, sql_db::SqlError] {
+  if !may_part || !uc_has_dirty_meta(t)? {
+    return usage_cache_write_session(t, session, now_ms)
+  }
+  let since = match t.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
+    Some(r) => uc_i64_opt(r, "since_at")
+    None => return Ok(())
+  }
+  let plan = uc_plan_session(t, session, usage_cache_kept_from(now_ms), true, true, since)?
+  if !plan.incremental {
+    return usage_cache_write_session(t, session, now_ms)
+  }
+  let rows = usage_cache_of_session(t, session, plan.from_q * USAGE_CACHE_QUARTER_MS)?
+  let diff = uc_diff_session_rows(uc_existing_session_rows_from(t, session, plan.from_q)?, rows)
+  uc_write_diff_in(t, session, rows, diff, true)
 }
 
 /// Where a noted session is made again from (`uc_plan_session`): `from_q` on, its quarters before kept as they are
@@ -622,7 +644,8 @@ struct UcPlan {
 /// The quarter a noted session is made again from. Only added to since it was noted (`since_at`), every quarter
 /// before since_at's is as kept: each depends on its own calls and the one before them alone. So from since_at's
 /// quarter on alone, where the fill is done, since_at is past the first quarter kept, and the session is kept from no
-/// earlier (nothing slid out to let go of); else whole from the first quarter kept. `meta`: whether the note says
+/// earlier (nothing slid out to let go of: `usage_cache_step` lets those go before it makes any session, so only a step
+/// of a session alone meets them); else whole from the first quarter kept. `meta`: whether the note says
 /// `since_at` (`uc_has_dirty_meta`), `since` the note's as the caller's snapshot read it; `may_part` false: whole.
 fn uc_plan_session(
   db : sql_db::Db,
@@ -777,8 +800,10 @@ fn uc_write_sig_check(t : sql_db::Db, session : String, from_q : Int64, want : U
 ///    change is written as made. Else, on the first mismatch, release the zero-write transaction immediately and retry
 ///    the lockless snapshot once while the session's B-tree pages are warm in cache: whole, but where only calls were
 ///    added (`UcSigCheck::CallsMoved`: a main call after the note's `since_at`, or a subagent's) from the quarter the
-///    note says again; only if the warm retry also collides, recompute this single session whole inside `BEGIN
-///    IMMEDIATE` so progress is guaranteed without livelock.
+///    note says again; only if the warm retry also collides, recompute this single session inside `BEGIN IMMEDIATE` so
+///    progress is guaranteed without livelock: where its calls alone were added again, as the note plans it there
+///    (`uc_write_session_planned_in`: a hot session's two calls between read its last quarter, not its days of calls,
+///    under the writer's lock); else whole.
 /// Returns `(attempts, fell_back)` for deterministic concurrency testing (`on_after_snapshot` runs inside each lockless
 /// snapshot right after reading `data_version`, before `BEGIN IMMEDIATE`).
 pub fn uc_step_session_observed(
@@ -842,6 +867,7 @@ pub fn uc_step_session_observed(
           uc_write_diff_in(t, session, rows, diff, incremental)?
           return Ok(1)
         }
+        let mut calls_only = false
         match read_sig {
           Some(want) => match uc_write_sig_check(t, session, from_q, want)? {
             UcSigCheck::Gone => return Ok(1)
@@ -850,14 +876,19 @@ pub fn uc_step_session_observed(
               return Ok(1)
             }
             UcSigCheck::Moved => ()
-            UcSigCheck::CallsMoved => if !last_attempt { return Ok(3) }
+            UcSigCheck::CallsMoved => {
+              if !last_attempt {
+                return Ok(3)
+              }
+              calls_only = true
+            }
           }
           None => if !uc_is_dirty(t, session)? { return Ok(1) }
         }
         if !last_attempt {
           return Ok(0)
         }
-        usage_cache_write_session(t, session, now_ms)?
+        uc_write_session_planned_in(t, session, now_ms, calls_only && may_part)?
         Ok(2)
       },
       fn(e : sql_db::SqlError) { e },
@@ -911,11 +942,8 @@ pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> 
   } else {
     true
   }
-  let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
-  let sessions = uc_sessions(db, most)?
-  for s in sessions {
-    uc_step_session(db, s, now_ms)?
-  }
+  // (the quarters slid out let go of before the sessions are made: a long session the window slid past this quarter is
+  // then kept from no earlier than the first quarter kept, and made from its note's quarter on, not whole)
   let old_cutoff = usage_cache_kept_from(now_ms) - 1L
   let has_old = match db.first(
     "SELECT EXISTS (SELECT 1 FROM usage_cache_15m INDEXED BY usage_cache_15m_quarter WHERE quarter <= ?1) AS any_old",
@@ -932,6 +960,11 @@ pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> 
       },
       fn(e : sql_db::SqlError) { e },
     )?
+  }
+  let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
+  let sessions = uc_sessions(db, most)?
+  for s in sessions {
+    uc_step_session(db, s, now_ms)?
   }
   Ok(filled && sessions.length() < most)
 }
