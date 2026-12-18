@@ -436,7 +436,7 @@ fn alpha_at(t : ui::Tester, left : Double, y : Double) -> Double {
 fn drop_target_drawn(t : ui::Tester) -> Bool {
   t.draw()
   let accent = sf::theme().p.accent
-  collections::arr_iter(t.drawn_rects()).any(fn(r) { (r.4 == accent && r.2 > 100.0 && r.3 == 2.0) || r.4 == sf::alpha(accent, 0.08) })
+  collections::arr_iter(t.drawn_rects()).any(fn(r) { (r.4 == accent && r.2 > 100.0 && r.3 == 2.0) || lit_ink(r.4) })
 }
 
 ///|
@@ -692,5 +692,498 @@ test "folders: a lifted folder's card names it as the list does, not by its id" 
     if collections::arr_iter(t.words()).any(fn(w) { w.0 == "monoid" && w.5 > 0.0 }) { panic("card names the folder's id in \{mode}") }
     lifted_card(t, "工作区", x) |> ignore
     t.touch(3, x, y)
+  }
+}
+
+///|
+/// What `o` holds, or a failure naming what was looked for.
+fn found_or[T](o : Option[T], what : String) -> T {
+  match o {
+    Some(v) => v
+    None => panic("not found: \{what}")
+  }
+}
+
+///|
+/// The box a drop into a group lights (its heading's: drawn by the heading in the list), as the last frame drew it.
+fn drop_lit_rect(t : ui::Tester) -> Option[(Double, Double, Double, Double, Int64)] {
+  collections::arr_iter(t.drawn_rects()).find_first(fn(r) { lit_ink(r.4) })
+}
+
+///|
+/// The ground of what a drop into the unclassified lights (lighter than a heading's, over half the list).
+fn loose_ink() -> Int64 {
+  sf::alpha(sf::theme().p.accent, if sf::theme().dark { 0.06 } else { 0.04 })
+}
+
+///|
+/// Whether `c` is the ground of what a drop lights: a folder's heading's, or the unclassified's.
+fn lit_ink(c : Int64) -> Bool {
+  c == sf::alpha(sf::theme().p.accent, 0.08) || c == loose_ink()
+}
+
+///|
+/// What a drop into the unclassified lights, as the last frame drew it, with its corners.
+fn loose_lit_drawn(t : ui::Tester) -> Option[(Double, Double, Double, Double, Int64, (Double, Double, Double, Double))] {
+  collections::arr_iter(t.drawn_rect_corners()).find_first(fn(r) { r.4 == loose_ink() })
+}
+
+///|
+/// The corners of what a drop into the unclassified lights where it begins in the list: the rows' and 4pt round them.
+fn loose_lit_round() -> Double {
+  (if sf::comma_look_now() { sf::comma_control_corner } else { sf::small_corner }) + 4.0
+}
+
+///|
+/// What the unclassified's lit is in the sidebar's list `list`, as the last frame drew it (`lit`): its top on the
+/// hairline `rule` (hidden as it is lit: no line doubled), 4pt in from the list's sides (4pt wider than a chat's row
+/// `row` each side) and foot, its corners the rows' and 4pt round them, the heading's words over it saying 未归类. A
+/// failure says `at`.
+fn check_loose_lit(t : ui::Tester, lit : (Double, Double, Double, Double, Int64), rule : (Double, Double, Double, Double, Int64), row : (Double, Double, Double, Double), list : (Double, Double, Double, Double), at : String) -> Unit {
+  if lit.4 != loose_ink() { panic("lit ground \{lit.4} not the unclassified's light one: \{at}") }
+  if (lit.1 - rule.1).abs() > 0.01 { panic("lit top \{lit.1} not on the rule's \{rule.1}: \{at}") }
+  let rule_ink = sf::alpha(sf::theme().p.text, 0.08)
+  if collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == rule_ink && r.3 <= 1.01 && r.0 < 400.0 && (r.1 - rule.1).abs() <= 0.5 }) { panic("the rule still drawn under the lit's edge: \{at}") }
+  if (lit.0 - (row.0 - 4.0)).abs() > 0.5 || (lit.0 + lit.2 - (row.0 + row.2 + 4.0)).abs() > 0.5 { panic("lit \{lit.0}+\{lit.2} not 4pt round a chat's row \{row.0}+\{row.2}: \{at}") }
+  let foot = list.1 + list.3
+  if (lit.1 + lit.3 - (foot - 4.0)).abs() > 0.5 || lit.3 < 60.0 { panic("lit \{lit.1}+\{lit.3} not 4pt over the list's foot \{foot}: \{at}") }
+  let round = loose_lit_round()
+  match loose_lit_drawn(t) {
+    Some(r) if (r.5.0 - round).abs() <= 0.01 && (r.5.1 - round).abs() <= 0.01 && r.5.2 >= round - 0.01 && r.5.3 >= round - 0.01 => ()
+    Some(r) => panic("lit corners \{r.5.0},\{r.5.1},\{r.5.2},\{r.5.3}, the rows' and 4pt \{round}: \{at}")
+    None => panic("lit corners not drawn: \{at}")
+  }
+  if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "未归类" && w.1 < 400.0 && w.5 > 0.99 && w.2 >= lit.1 && w.2 + w.4 <= lit.1 + lit.3 }) { panic("the unclassified's heading not saying 未归类 in what is lit: \{at}") }
+}
+
+///|
+/// The heading row of folder `name` in the sidebar (its pressable box, padding in, the room under it out).
+fn folder_head_rect(t : ui::Tester, name : String) -> (Double, Double, Double, Double) {
+  found_or(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.label.starts_with(name + " ") && s.rect.0 < 400.0 }), "\{name}'s heading").rect
+}
+
+///|
+/// The words `s` in the sidebar, whole (x, y).
+fn side_words(t : ui::Tester, s : String) -> (Double, Double) {
+  let w = found_or(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == s && w.5 > 0.99 && w.1 < 400.0 }), "the words \{s} in the sidebar")
+  (w.1, w.2)
+}
+
+///|
+test "folders: a drop's lit heading is the heading row itself, in both looks, light and dark, at either size of words" {
+  for look in ["glass", "comma"] {
+    for dark in [false, true] {
+      for size in [(1280.0, 800.0, 1.0), (1280.0, 800.0, 1.3), (768.0, 1024.0, 1.0)] {
+        new_run()
+        let env : Array[(String, String)] = []
+        if look == "comma" { env.push(("STILLFAIL_LOOK", "comma")) }
+        if dark { env.push(("STILLFAIL_DARK", "1")) }
+        // (the fixture made under the Tester's env: its experimental switches, Comma's look among them, read as it is)
+        let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+        let src = fn() {
+          match made.v {
+            Some(s) => s
+            None => {
+              let s = fixture_app("projects-arc")
+              made.v = Some(s)
+              s
+            }
+          }
+        }
+        let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=size.0, h=size.1, dark=dark, env=env, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:713@stillfail")
+        t.set_font_scale(size.2)
+        t.run_for(first_page_ms + ui::move_most_ms)
+        let at = "\{look} dark \{dark} \{size.0}x\{size.1} at \{size.2}"
+        if sf::comma_look_now() != (look == "comma") { panic("look not set: \{at}") }
+        let corner = if look == "comma" { sf::comma_control_corner } else { sf::small_corner }
+        if drop_lit_rect(t) is Some(_) { panic("lit with nothing held: \{at}") }
+        // (a chat over a folder's heading: its row lit whole, as wide as its chats' rows, none of the room under it)
+        let held = "周报的模板"
+        let (x, y) = found_or(t.find(held), "\{held}: \{at}")
+        let board_words = side_words(t, "board")
+        let (hx, hy) = found_or(t.find("board"), "board: \{at}")
+        t.hold_drag(x, y, hx, hy, steps=12)
+        t.draw()
+        if sfpages::fdrag_over_group() != "folder:board" || sfpages::fdrag_seam_now() is Some(_) { panic("not over board: \{sfpages::fdrag_over_group()} \{at}") }
+        let row = folder_head_rect(t, "board")
+        guard drop_lit_rect(t) is Some(lit) else { panic("board not lit: \{at}") }
+        if (lit.0 - row.0).abs() > 0.01 || (lit.1 - row.1).abs() > 0.01 || (lit.2 - row.2).abs() > 0.01 || (lit.3 - row.3).abs() > 0.01 {
+          panic("lit \{lit.0},\{lit.1},\{lit.2},\{lit.3} not board's row \{row.0},\{row.1},\{row.2},\{row.3}: \{at}")
+        }
+        let chat = t.get(.Link, label="首页的列表改成按天分组").rect
+        if (lit.0 - chat.0).abs() > 0.5 || (lit.0 + lit.2 - chat.0 - chat.2).abs() > 0.5 { panic("lit \{lit.0}+\{lit.2} not as wide as a chat's row \{chat.0}+\{chat.2}: \{at}") }
+        if chat.1 - (lit.1 + lit.3) < 1.5 { panic("lit reaches the room under the heading: \{lit.1 + lit.3} to \{chat.1}: \{at}") }
+        match collections::arr_iter(t.drawn_rect_corners()).find_first(fn(r) { r.4 == sf::alpha(sf::theme().p.accent, 0.08) }) {
+          Some(r) if (r.5.0 - corner).abs() <= 0.01 && (r.5.1 - corner).abs() <= 0.01 && (r.5.2 - corner).abs() <= 0.01 && (r.5.3 - corner).abs() <= 0.01 => ()
+          Some(r) => panic("lit corners \{r.5.0},\{r.5.1},\{r.5.2},\{r.5.3}, rows' \{corner}: \{at}")
+          None => panic("lit corners not drawn: \{at}")
+        }
+        if side_words(t, "board") != board_words { panic("board's words moved as it was lit: \{at}") }
+        let faults = t.corner_faults()
+        if !faults.is_empty() { panic("corner faults lit: \{faults.join(" | ")}: \{at}") }
+        // (over an empty folder's line saying what to do: its heading lit)
+        let (_, dy) = side_words(t, "design-review")
+        let hint = found_or(collections::arr_iter(t.words()).find_first(fn(w) { (w.0.starts_with("拖入对话") || w.0 == "新建对话") && w.2 > dy && w.2 < dy + 60.0 && w.1 < 400.0 }), "the empty folder's hint under \{dy}: \{at}; side: \{collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.1 < 400.0 && w.2 > dy - 10.0 }), fn(w) { "\{w.0}@\{w.2}" }).join(" | ")}")
+        t.hold_move(hint.1 + hint.3 / 2.0, hint.2 + hint.4 / 2.0)
+        t.draw()
+        if sfpages::fdrag_over_group() != "folder:design-review" { panic("not over design-review: \{sfpages::fdrag_over_group()} \{at}") }
+        let row = folder_head_rect(t, "design-review")
+        guard drop_lit_rect(t) is Some(lit) else { panic("design-review not lit: \{at}") }
+        if (lit.0 - row.0).abs() > 0.01 || (lit.1 - row.1).abs() > 0.01 || (lit.2 - row.2).abs() > 0.01 || (lit.3 - row.3).abs() > 0.01 {
+          panic("lit \{lit.0},\{lit.1},\{lit.2},\{lit.3} not design-review's row \{row.0},\{row.1},\{row.2},\{row.3}: \{at}")
+        }
+        t.touch(3, hint.1, hint.2)
+        t.draw()
+        if drop_lit_rect(t) is Some(_) { panic("lit left after cancel: \{at}") }
+        if side_words(t, "board") != board_words { panic("board's words moved after: \{at}") }
+        // (a filed chat over the unclassified's heading: the unclassified lit whole under the rule above it, never the rule)
+        // (the list wheeled on till the unclassified's heading shows whole, clear of the list's foot, where larger words
+        // or a shorter window keep it under; a filed chat still in view over it taken)
+        let mut wheeled = 0
+        while wheeled < 30 && !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "未归类" && w.5 > 0.99 && w.1 < 400.0 && w.2 + w.4 < size.1 - 60.0 })) {
+          t.wheel(160.0, size.1 / 2.0, 60.0)
+          t.run_for(ui::move_most_ms)
+          wheeled = wheeled + 1
+        }
+        let filed = found_or(collections::arr_iter(["整理发布清单", "和 Ana 一起看新版的引导页", "夜里的构建又失败了", "把旧的截图都换成新的"]).find_first(fn(n) {
+          collections::arr_iter(t.words()).any(fn(w) { w.0 == n && w.5 > 0.99 && w.1 < 400.0 && w.2 > 60.0 })
+        }), "a filed chat in view over the unclassified: \{at}")
+        let (fx, fy) = found_or(t.find(filed), "\{filed}: \{at}")
+        let loose_words = side_words(t, "未归类")
+        let (lx, ly) = found_or(t.find("未归类"), "the unclassified: \{at}")
+        let rule_ink = sf::alpha(sf::theme().p.text, 0.08)
+        guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == rule_ink && r.3 <= 1.01 && r.1 < ly && r.1 > ly - 30.0 && r.0 < 400.0 }) is Some(rule) else { panic("no rule over the unclassified: \{at}") }
+        t.hold_drag(fx, fy, lx, ly, steps=12)
+        t.draw()
+        if sfpages::fdrag_over_group() != "unclassified" || sfpages::fdrag_seam_now() is Some(_) { panic("not over the unclassified: \{sfpages::fdrag_over_group()} \{at}") }
+        guard drop_lit_rect(t) is Some(lit) else { panic("unclassified not lit: \{at}") }
+        // (lit whole from the rule (its blue line laid on it) to the list's foot, under what the list draws)
+        let words = found_or(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "未归类" && w.1 < 400.0 && w.5 > 0.99 }), "the unclassified's words: \{at}")
+        if words.2 < lit.1 || words.2 + words.4 > lit.1 + lit.3 + 0.01 { panic("unclassified's words out of what is lit: \{at}") }
+        let tree = found_or(ui::view_tree(), "the tree")
+        let scrollers = []
+        fill_basis_collect_scrollers(tree, tree.root(), scrollers)
+        let list = found_or(collections::arr_iter(scrollers).find_first(fn(v) {
+          let (sx, sy, sw, sh) = v.placed_window_now()
+          lx >= sx && lx < sx + sw && ly >= sy && ly < sy + sh && sw <= 400.0
+        }), "the sidebar's list: \{at}").placed_window_now()
+        check_loose_lit(t, lit, rule, chat, list, at)
+        if side_words(t, "未归类") != loose_words { panic("the unclassified's words moved as it was lit: \{at}") }
+        let faults = t.corner_faults()
+        if !faults.is_empty() { panic("corner faults over the unclassified: \{faults.join(" | ")}: \{at}") }
+        t.touch(3, lx, ly)
+        t.draw()
+        t.set_font_scale(1.0)
+        sf::set_comma_look(false)
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "folders: a narrow window's list lights a drop's heading too, its row whole and square" {
+  new_run()
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let src = fn() {
+    match made.v {
+      Some(s) => s
+      None => {
+        let s = fixture_app("projects-arc-compact")
+        made.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=360.0, h=640.0, env=[("STILLFAIL_LOOK", "comma")], platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:836@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !sf::comma_look_now() { panic("Comma's look not on") }
+  if drop_lit_rect(t) is Some(_) { panic("lit with nothing held") }
+  let held = "周报的模板"
+  let (x, y) = found_or(t.find(held), held)
+  let board_words = side_words(t, "board")
+  let (hx, hy) = found_or(t.find("board"), "board")
+  t.hold_drag(x, y, hx, hy, steps=12)
+  t.draw()
+  if sfpages::fdrag_over_group() != "folder:board" || sfpages::fdrag_seam_now() is Some(_) { panic("not over board: \{sfpages::fdrag_over_group()}") }
+  let row = folder_head_rect(t, "board")
+  guard drop_lit_rect(t) is Some(lit) else { panic("board not lit in a narrow window") }
+  if (lit.0 - row.0).abs() > 0.01 || (lit.1 - row.1).abs() > 0.01 || (lit.2 - row.2).abs() > 0.01 || (lit.3 - row.3).abs() > 0.01 {
+    panic("lit \{lit.0},\{lit.1},\{lit.2},\{lit.3} not board's row \{row.0},\{row.1},\{row.2},\{row.3}")
+  }
+  match collections::arr_iter(t.drawn_rect_corners()).find_first(fn(r) { r.4 == sf::alpha(sf::theme().p.accent, 0.08) }) {
+    Some(r) if r.5.0 <= 0.01 && r.5.1 <= 0.01 && r.5.2 <= 0.01 && r.5.3 <= 0.01 => ()
+    Some(r) => panic("lit corners \{r.5.0},\{r.5.1},\{r.5.2},\{r.5.3} in a narrow window's square rows")
+    None => panic("lit corners not drawn")
+  }
+  if side_words(t, "board") != board_words { panic("board's words moved as it was lit") }
+  let faults = t.corner_faults()
+  if !faults.is_empty() { panic("corner faults lit: \{faults.join(" | ")}") }
+  t.touch(3, hx, hy)
+  t.draw()
+  if drop_lit_rect(t) is Some(_) { panic("lit left after cancel") }
+  sf::set_comma_look(false)
+  t.dispose()
+}
+
+///|
+/// The sidebar's list's viewport in `t` holding (x, y), as last placed.
+fn side_list_at(t : ui::Tester, x : Double, y : Double) -> (Double, Double, Double, Double) {
+  let tree = found_or(ui::view_tree(), "the tree")
+  let scrollers = []
+  fill_basis_collect_scrollers(tree, tree.root(), scrollers)
+  found_or(collections::arr_iter(scrollers).find_first(fn(v) {
+    let (sx, sy, sw, sh) = v.placed_window_now()
+    x >= sx && x < sx + sw && y >= sy && y < sy + sh && sw <= 400.0
+  }), "the sidebar's list at \{x},\{y}").placed_window_now()
+}
+
+///|
+/// The hairline over the unclassified's heading in the sidebar's list `list`, as this frame draws it (the lowest one).
+fn loose_rule_drawn(t : ui::Tester, list : (Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double, Int64)] {
+  let ink = sf::alpha(sf::theme().p.text, 0.08)
+  let mut found : Option[(Double, Double, Double, Double, Int64)] = None
+  for r in t.drawn_rects() {
+    if r.4 == ink && r.3 <= 1.01 && r.2 > 100.0 && r.0 < 400.0 && r.1 >= list.1 && r.1 < list.1 + list.3 {
+      match found {
+        Some(f) if f.1 >= r.1 => ()
+        _ => found = Some(r)
+      }
+    }
+  }
+  found
+}
+
+///|
+test "folders: a drop into an unclassified with no words lights it whole under its rule, and past its heading the list's top down" {
+  // (as the desktop app has it: the unclassified's heading saying nothing, its end hidden while a chat is held)
+  new_run()
+  let src = fixture_app("projects-arc-bare-mine")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:880@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let filed = "整理发布清单"
+  let (fx, fy) = found_or(t.find(filed), filed)
+  let list = side_list_at(t, fx, fy)
+  guard loose_rule_drawn(t, list) is Some(rule) else { panic("no rule over the unclassified") }
+  let row = t.get(.Link, label=filed).rect
+  let says_loose = fn() { collections::arr_iter(t.words()).any(fn(w) { w.0 == "未归类" && w.1 < 400.0 }) }
+  if says_loose() { panic("the bare unclassified says 未归类 with nothing held") }
+  let (tx, ty) = (fx, rule.1 + 24.0)
+  t.hold_drag(fx, fy, tx, ty, steps=12)
+  t.draw()
+  if sfpages::fdrag_over_group() != "unclassified" { panic("not over the unclassified at \{ty}: \{sfpages::fdrag_over_group()}") }
+  guard drop_lit_rect(t) is Some(lit) else { panic("the unclassified not lit") }
+  check_loose_lit(t, lit, rule, row, list, "bare 1280x900")
+  let faults = t.corner_faults()
+  if !faults.is_empty() { panic("corner faults: \{faults.join(" | ")}") }
+  t.touch(3, tx, ty)
+  t.draw()
+  if drop_lit_rect(t) is Some(_) { panic("lit left after cancel") }
+  if says_loose() { panic("the bare unclassified still says 未归类 after cancel") }
+  if loose_rule_drawn(t, list) != Some(rule) { panic("the rule not back after cancel") }
+  t.dispose()
+  // (a short window, a chat held at the list's foot: the list goes on under it past the unclassified's heading, what is
+  // lit the list's top down once that is gone above it)
+  new_run()
+  let src = fixture_app("projects-arc-bare-mine")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=150.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:913@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let title = "盯着 CI，绿了告诉我"
+  let (x, y) = found_or(t.find(title), title)
+  let list = side_list_at(t, x, y)
+  let edge = 132.0
+  t.hold_drag(x, y, x, edge, steps=10)
+  t.draw()
+  let mut past = 0
+  let mut words_off : Option[Double] = None
+  let mut py = edge
+  let mut over = 0
+  let mut last = ""
+  let mut elapsed = 0.0
+  while elapsed < 6000.0 && past < 3 {
+    t.run_for(1000.0 / 60.0)
+    elapsed = elapsed + 1000.0 / 60.0
+    t.draw()
+    if sfpages::fdrag_over_group() != "unclassified" {
+      last = "over \{sfpages::fdrag_over_group()} at \{elapsed}ms (pointer \{py})"
+      // (the list at its end, the pointer past its last row: brought up over its rows again)
+      if over > 0 && py > list.1 + 70.0 {
+        py = py - 12.0
+        t.hold_move(x, py)
+      }
+      continue
+    }
+    over = over + 1
+    guard drop_lit_rect(t) is Some(lit) else {
+      // (none where its rule is at the list's foot, nothing of the unclassified in it under the rule yet)
+      match loose_rule_drawn(t, list) {
+        Some(rule) if rule.1 > list.1 + list.3 - 40.0 => continue
+        r => panic("the unclassified not lit at \{elapsed}ms (rule \{collections::opt_map_or(r, "none", fn(r) { r.1.to_string() })}, pointer \{py})")
+      }
+    }
+    last = "lit \{lit.1}+\{lit.3}, rule \{collections::opt_map_or(loose_rule_drawn(t, list), "none", fn(r) { r.1.to_string() })}, list \{list.1}+\{list.3} at \{elapsed}ms"
+    if lit.1 < list.1 - 0.5 || lit.1 + lit.3 > list.1 + list.3 + 0.5 { panic("lit \{lit.1}+\{lit.3} out of the list \{list.1}+\{list.3} at \{elapsed}ms") }
+    if (lit.1 + lit.3 - (list.1 + list.3 - 4.0)).abs() > 0.5 { panic("lit \{lit.1}+\{lit.3} not 4pt over the list's foot at \{elapsed}ms") }
+    guard loose_lit_drawn(t) is Some(drawn) else { panic("lit corners not drawn at \{elapsed}ms") }
+    // (its heading's words, 未归类 while it is lit, where they are this frame)
+    let words = collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "未归类" && w.1 < 400.0 && w.5 > 0.99 })
+    if drawn.5.0 > 0.01 {
+      // (its top in the list, on its hidden rule: rounded as the rows and 4pt, its heading's words the same way under
+      // it each frame as the list goes)
+      if (drawn.5.0 - loose_lit_round()).abs() > 0.01 { panic("lit top corner \{drawn.5.0} at \{elapsed}ms") }
+      guard words is Some(w) else { panic("lit's heading not saying 未归类 at \{elapsed}ms") }
+      let off = w.2 - lit.1
+      match words_off {
+        Some(was) if (off - was).abs() > 0.5 => panic("the unclassified's words \{off} under its lit's top, \{was} before, at \{elapsed}ms")
+        Some(_) => ()
+        None => words_off = Some(off)
+      }
+      if loose_rule_drawn(t, list) is Some(r) && (r.1 - lit.1).abs() <= 0.5 { panic("the rule drawn under the lit's edge at \{elapsed}ms") }
+    } else {
+      // (its heading gone above the list's top: lit from the list's top, under the bar over it, to its foot, square
+      // there; its words, if drawn, above where they stood under its top)
+      if lit.1 < list.1 - 0.5 || lit.1 > list.1 + 80.0 { panic("lit \{lit.1}+\{lit.3} not from the list's top \{list.1} past its heading at \{elapsed}ms") }
+      if drawn.5.1 > 0.01 { panic("lit's top corners \{drawn.5.0},\{drawn.5.1} not square on the list's top at \{elapsed}ms") }
+      match (words, words_off) {
+        (Some(w), Some(off)) if w.2 - lit.1 > off - 0.5 => panic("lit's top left its heading's words (\{w.2 - lit.1} under it, \{off} where it stood) at \{elapsed}ms")
+        _ => ()
+      }
+      past = past + 1
+    }
+  }
+  if past == 0 { panic("the list never went past the unclassified's heading with it lit (\{over} frames over it; last: \{last})") }
+  t.touch(3, x, edge)
+  t.dispose()
+}
+
+///|
+/// The sidebar's words drawn whole in the list's viewport `vp` (each said once there): their y.
+fn list_words_once(t : ui::Tester, vp : (Double, Double, Double, Double)) -> Array[(String, Double)] {
+  let all = collections::arr_filter(t.words(), fn(w) { w.5 > 0.99 && w.1 >= vp.0 && w.1 < vp.0 + vp.2 && w.2 >= vp.1 && w.2 + w.4 <= vp.1 + vp.3 })
+  let out = []
+  for w in all {
+    if collections::arr_filter(all, fn(o) { o.0 == w.0 }).length() == 1 { out.push((w.0, w.2)) }
+  }
+  out
+}
+
+///|
+test "folders: edge scrolling under a pointer at rest carries the lit heading and the seam with their rows, frame by frame" {
+  for rate in [1000.0 / 60.0, 1000.0 / 120.0] {
+    new_run()
+    let src = fixture_app("projects-arc")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=300.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:812@stillfail")
+    t.set_frame_period(rate)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let title = "盯着 CI，绿了告诉我"
+    let (x, y) = found_or(t.find(title), title)
+    let tree = found_or(ui::view_tree(), "the tree")
+    let scrollers = []
+    fill_basis_collect_scrollers(tree, tree.root(), scrollers)
+    let vp = collections::opt_unwrap(collections::arr_iter(scrollers).find_first(fn(v) {
+      let (sx, sy, sw, sh) = v.placed_window_now()
+      x >= sx && x < sx + sw && y >= sy && y < sy + sh && sw <= 400.0
+    })).placed_window_now()
+    let edge = 276.0
+    t.hold_drag(x, y, x, edge, steps=10)
+    t.draw()
+    let mut words = list_words_once(t, vp)
+    let mut lit_was : Option[(String, Double, Double)] = None
+    let mut group_was = ""
+    let mut loose_off_was : Option[Double] = None
+    let mut loose_moved = 0
+    let mut seam_was : Option[((String, Bool), Double)] = None
+    let mut lit_moved = 0
+    let mut seam_moved = 0
+    let mut elapsed = 0.0
+    while elapsed < 2600.0 {
+      t.run_for(rate)
+      elapsed = elapsed + rate
+      let now = list_words_once(t, vp)
+      // (how far the list went this frame: what its words that stayed in it moved, the least of them)
+      let shifts = []
+      for n in now {
+        if collections::arr_iter(words).find_first(fn(o) { o.0 == n.0 }) is Some(was) { shifts.push(n.1 - was.1) }
+      }
+      words = now
+      if shifts.is_empty() { continue }
+      collections::arr_sort_by(shifts, fn(a, b) { a.compare(b) })
+      let shift = shifts[shifts.length() / 2]
+      let group = sfpages::fdrag_over_group()
+      let seam = sfpages::fdrag_seam_now()
+      let lit = drop_lit_rect(t)
+      // (the frame drawn before the place was said again for where the list went: a target changed this frame is drawn
+      // the next)
+      let settled = group == group_was
+      group_was = group
+      match (lit, seam) {
+        (Some(_), None) if group != "" && !settled => {
+          lit_was = None
+          loose_off_was = None
+        }
+        (Some(r), None) if group == "unclassified" => {
+          // (the unclassified lit whole: in the list, and where the rule over it shows, just under it as it goes, the
+          // same frame)
+          lit_was = None
+          if r.1 < vp.1 - 0.5 || r.1 + r.3 > vp.1 + vp.3 + 0.5 { panic("unclassified lit \{r.1}+\{r.3} out of the list \{vp.1}+\{vp.3} at \{elapsed}ms") }
+          // (its top rounded where it begins in the list, its heading's words under it)
+          let begun = collections::opt_map_or(loose_lit_drawn(t), false, fn(d) { d.5.0 > 0.01 })
+          match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "未归类" && w.1 < 400.0 && w.5 > 0.99 && begun }) {
+            Some(w) => {
+              let off = w.2 - r.1
+              match loose_off_was {
+                Some(was) if (off - was).abs() > 0.5 => panic("unclassified lit \{off} over its heading's words, \{was} the frame before, at \{elapsed}ms (\{rate})")
+                Some(_) => if shift.abs() > 0.5 { loose_moved = loose_moved + 1 }
+                None => ()
+              }
+              loose_off_was = Some(off)
+            }
+            None => loose_off_was = None
+          }
+        }
+        (Some(r), None) if group != "" => {
+          loose_off_was = None
+          if r.1 < vp.1 - 0.5 { panic("lit \{r.1} over the list's top \{vp.1} at \{elapsed}ms") }
+          // (the heading's own words in it, where they are this frame: a heading docked at the list's top stays as the
+          // list goes under it, and its box with it)
+          let name = if group.starts_with("folder:") { utf16::exact_view(group, start=7) } else { "未归类" }
+          guard collections::arr_iter(t.words()).find_first(fn(w) { w.0 == name && w.1 < 400.0 && w.2 >= r.1 - 0.5 && w.2 + w.4 <= r.1 + r.3 + 0.5 }) is Some(w) else {
+            let was_s = match lit_was { Some(l) => l.0 + " " + l.1.to_string() + " " + l.2.to_string(); None => "none" }
+            let near = collections::arr_filter(t.words(), fn(w) { w.1 < 400.0 && w.2 + w.4 > r.1 - 40.0 && w.2 < r.1 + r.3 + 40.0 })
+            panic("lit \{r.0},\{r.1} \{r.2}x\{r.3} of \{group} not round its words at \{elapsed}ms (\{rate}); lit rects \{collections::arr_filter(t.drawn_rects(), fn(d) { d.4 == sf::alpha(sf::theme().p.accent, 0.08) }).length()}; near: \{collections::arr_map(near, fn(w) { "\{w.0}@\{w.1},\{w.2} a\{w.5}" }).join(" | ")}; was \{was_s}; vp \{vp.1}+\{vp.3}; sem: \{collections::arr_map(collections::arr_filter(t.semantics(), fn(m) { m.rect.0 < 400.0 && m.rect.1 + m.rect.3 > r.1 - 40.0 && m.rect.1 < r.1 + r.3 + 40.0 }), fn(m) { "\{m.label}@\{m.rect.1}+\{m.rect.3} h\{m.hidden}" }).join(" | ")}")
+          }
+          match lit_was {
+            Some((g, was, off)) if g == group => {
+              if (w.2 - r.1 - off).abs() > 0.5 { panic("lit of \{group} went \{r.1 - was}, its words \{w.2 - r.1 - off + r.1 - was} at \{elapsed}ms (\{rate})") }
+              if (r.1 - was).abs() > 0.5 && (r.1 - was - shift).abs() <= 0.5 { lit_moved = lit_moved + 1 }
+            }
+            _ => ()
+          }
+          lit_was = Some((group, r.1, w.2 - r.1))
+        }
+        _ => {
+          lit_was = None
+          loose_off_was = None
+        }
+      }
+      let accent = sf::theme().p.accent
+      match (seam, collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == accent && r.2 > 100.0 && r.3 == 2.0 })) {
+        (Some(k), Some(line)) => {
+          if line.1 < vp.1 - 0.5 { panic("seam \{line.1} over the list's top \{vp.1} at \{elapsed}ms") }
+          match seam_was {
+            Some((was_k, was)) if was_k == k => {
+              if (line.1 - was - shift).abs() > 0.5 { panic("seam went \{line.1 - was}, the list \{shift} at \{elapsed}ms (\{rate})") }
+              if shift.abs() > 0.5 { seam_moved = seam_moved + 1 }
+            }
+            _ => ()
+          }
+          seam_was = Some((k, line.1))
+        }
+        _ => seam_was = None
+      }
+    }
+    if lit_moved == 0 || seam_moved == 0 || loose_moved == 0 { panic("edge scrolling carried no lit heading (\{lit_moved}), seam (\{seam_moved}) or unclassified (\{loose_moved}) at \{rate}") }
+    t.touch(3, x, edge)
+    t.dispose()
   }
 }

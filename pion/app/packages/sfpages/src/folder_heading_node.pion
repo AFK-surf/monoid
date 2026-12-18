@@ -52,6 +52,9 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       }
       let loose = fn() { kind == 1 }
       let finger = fn() { ui::pointing() is .Finger }
+      // (a chat held over the unclassified, lit by its list: its rule hidden under the lit's edge, its heading saying
+      // its name where it says nothing else)
+      let loose_lit = fn() { loose() && !finger() && fdrag_lit_target(ws, "unclassified") }
       // (what its end holds by what the list is (its size and place stay as a drag hides its keys), and what it shows now)
       let loose_has_offers = fn() { organizes && loose() && (finger() || folder_has_top(days())) && folders_writable(src, ws) }
       let loose_has_plus = fn() { new_chat && loose() && !finger() }
@@ -66,7 +69,9 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         let bare = fn() { label() == "" && !loose_has_end() }
         sf::style_node(rw, fn() { sf::list_row_in(at).then(if at == .Whole { if bare() { folder_rule_whole_even } else { folder_rule_whole } } else if bare() { folder_rule_side_even } else { folder_rule_side }) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         rw.box(fn(rule) {
-          rule.height(.Is(Some(1.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.08) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          // (where a drop into the unclassified lights it from: this hairline's own line, its blue edge laid on it)
+          fdrag_note_loose_rule(line, rule)
+          rule.height(.Is(Some(1.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { if loose_lit() { 0L } else { sf::alpha(sf::theme().p.text, 0.08) } }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/folder_heading_node.pion@stillfail")
@@ -85,6 +90,20 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         // (its chevron centred in the rows' end column, where their last marks stand)
         // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
         // name; its end quiet but for what a pointer is offered, or a closed folder's count)
+        // (a folder's lit as the heading what is held would go into: under its mark and words, over the row's whole box
+        // (never the room under it), its corners the rows' (square across a narrow window's whole width); the
+        // unclassified's lit whole by its list instead: fdrag_unclassified_zone_node)
+        let drop_lit = fn() { !loose() && !finger() && fdrag_lit_target(ws, gkey()) }
+        row.show(at_once=true, drop_lit, fn(lit) {
+          lit
+          .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .points(.Is(false))
+          .presses(.Is(false))
+          .radius(.By(fn() { if at != .Whole { compact_outer_corner() } else { 0.0 } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .ground(.By(fn() { sf::alpha(sf::theme().p.accent, 0.08) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .edge(.By(fn() { (1.0, sf::alpha(sf::theme().p.accent, 0.55)) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         sf::style_node(row, fn() {
           (if finger() && loose_has_offers() { ui::css("row w=Full align=ACenter") } else if at == .Whole && (finger() || (loose() && !loose_has_end())) { folder_head_whole } else { folder_head_side })
           .then(sf::list_row_in(at))
@@ -159,7 +178,9 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           }
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         // (a folder's name, as large as its chats' and a little heavier; the unclassified's a quiet section's)
-        sf::words_node(row, label, fn() { if loose() { folder_loose_words } else { folder_heading_words } }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        sf::words_node(row, fn() { if label() == "" && loose_lit() { sf::t("web-main.projects.unclassified") } else { label() } }, fn() {
+          if loose_lit() { folder_loose_words.then(ui::text_style(color=.Exact(sf::alpha(sf::theme().p.accent, 0.72)))) } else if loose() { folder_loose_words } else { folder_heading_words }
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         .words_optical_ink(.Is(true))
         .shrink(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
