@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -327,17 +328,26 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     let unread = fn() { attention_unread_in(flat_c.get().0) }
     let read = fn() { attention_read_in(flat_c.get().0) }
     attention_head_node(q, src, w, tips, at, unread, read)
-    // the list: one stream, newest first, straight to the bottom with 12pt breathing room
+    // Keep notice data by key. PlaceLine needs only the keys for layout.
+    let history = q.keyed_by(fn() {
+      let rows : Array[(String, core_bus::TypedNotice)] = []
+      if wide.attention_tab.get() == "history" {
+        for idx, n in attention_history_items(src, w) {
+          let nid = match n.id {
+            "" => n.tag + "@" + n.at.to_int64().to_string() + "#" + idx.to_string()
+            s => s
+          }
+          rows.push(("h/" + nid, n))
+        }
+      }
+      rows
+    }, fn(x) { x.0 }, same=fn(a, b) { a == b })
     let lines = fn() -> Array[PlaceLine] {
       let out : Array[PlaceLine] = []
       let tab = wide.attention_tab.get()
       if tab == "history" {
-        for idx, n in attention_history_items(src, w) {
-          let nid = match settings::text(Some(n), "id") {
-            "" => settings::text(Some(n), "tag") + "@" + settings::number(Some(n), "at").to_int64().to_string() + "#" + idx.to_string()
-            s => s
-          }
-          out.push(PlaceLine::{ key: "h/" + nid, data: Some(n) })
+        for key in history.keys() {
+          out.push(PlaceLine::{ key, data: Option::None })
         }
         if out.length() == 0 {
           out.push(PlaceLine::{ key: "none", data: Option::None })
@@ -451,27 +461,12 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
               })
             }
             3 => {
-              let last_n : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Object(collections::ordered_map_new()))
+              let last_n = signals::ref_new(sfbase::notice_item_empty())
               let notice_now = fn() {
-                match collections::opt_bind(line(), fn(pl) { pl.data }) {
-                  Some(n) => last_n.v = n
-                  Option::None => ()
-                }
+                if history.get(key()) is Some(pair) { last_n.v = pair.1 }
                 last_n.v
               }
-              let mapped = fn() {
-                let n = notice_now()
-                let nv = Some(n)
-                let nk = settings::text(nv, "kind")
-                let mapped_kind = if nk == "alert" || nk == "failed" || nk == "connect_error" || nk == "profile_login" { "alert" } else if nk == "wait" || nk == "block" || nk == "billed" || nk == "invite" { "wait" } else { "done" }
-                codec::Json::Object(collections::ordered_map_from_array([
-                  ("kind", codec::Json::String(mapped_kind)),
-                  ("title", codec::Json::String(settings::text(nv, "title"))),
-                  ("what", codec::Json::String(settings::text(nv, "body"))),
-                  ("at", match settings::field(nv, "at") { Some(a) => a, Option::None => codec::Json::Number(0.0, Option::None) }),
-                ]))
-              }
-              attention_item_node(b, src, mapped, now_at=minute, history=true, tips=tips, at=list_at, more=more, fn() {
+              attention_item_node(b, src, fn() { codec::Json::Null }, now_at=minute, history=notice_now, tips=tips, at=list_at, more=more, fn() {
                 attention_open_history(src, w, signals::untracked(notice_now))
               })
             }

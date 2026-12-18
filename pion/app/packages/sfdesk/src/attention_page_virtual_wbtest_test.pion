@@ -435,10 +435,15 @@ test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened
   wide.attention_tab.set("history")
   t.run_for(ui::move_most_ms)
   if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("记录 lists the inbox or not its notices") }
-  t.tap_text("记录里的一条")
+  s.notices.set(apv_obj([("items", codec::Json::Array([
+    apv_obj([("id", apv_s("n1")), ("kind", apv_s("wait")), ("title", apv_s("更新的一条")), ("body", apv_s("新的内容")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n2")), ("seq", apv_n(4.0)), ("at", apv_n(-90000.0))]),
+  ]))]))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "记录里的一条") is Some(_) { panic("stale notice") }
+  t.tap_text("更新的一条")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    .Chat(r) => if r.session != "s-n1" { panic("a notice pressed opened " + r.session) }
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
     _ => panic("a notice pressed opened no chat")
   }
   sfbase::app.nav.pop()

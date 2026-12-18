@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -127,7 +128,7 @@ fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
 /// Persistent recent notifications timeline for the filter 最近通知记录 (`history`), newest first: a chat's notices alone, each opened
 /// beside the inbox. A station's own notices (an account to sign in again, a connect failing, a billed fallback) lead to
 /// a settings page, and the inbox never leads away, so they are kept for the notifications they were, not listed here.
-fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
+fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[core_bus::TypedNotice] {
   let ws_filter = attention_effective_ws(src, w)
   let params = if ws_filter != "" {
     collections::ordered_map_from_array([("workspace", codec::Json::String(ws_filter))])
@@ -135,8 +136,8 @@ fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
     collections::ordered_map_new()
   }
   let raw = src.topic("notices", params).get().value
-  let items = settings::items(raw, "items")
-  let out : Array[codec::Json] = []
+  let items = sfbase::notices_items_of(raw)
+  let out : Array[core_bus::TypedNotice] = []
   let mut idx = items.length() - 1
   while idx >= 0 {
     if attention_history_opens_here(items[idx]) {
@@ -148,9 +149,8 @@ fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
 }
 
 /// Whether a notice of 最近通知记录 opens beside the inbox: a chat's (a session, no settings target).
-fn attention_history_opens_here(notice : codec::Json) -> Bool {
-  let v = Some(notice)
-  settings::text(v, "session") != "" && !(settings::field(v, "target") is Some(_))
+fn attention_history_opens_here(notice : core_bus::TypedNotice) -> Bool {
+  notice.session != "" && !notice.has_target
 }
 
 /// Open a system item of 待处理 over the inbox: a device's pairing (`lock_pair`), an approval waiting (`lock_pending`)
@@ -196,23 +196,19 @@ fn attention_system_sheet(src : sfbase::Source, i : codec::Json) -> Option[(Stri
 
 /// Open a recent notification history row of 最近通知记录: its chat beside the inbox, at its exact `seq`. A notice
 /// that would lead to another page (none is listed: `attention_history_opens_here`) opens nothing.
-fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : codec::Json) -> Unit {
+fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : core_bus::TypedNotice) -> Unit {
   let _ = src
   let _ = w
-  let v = Some(notice)
   if !attention_history_opens_here(notice) {
     return
   }
   let chat = sfbase::ChatRef::{
-    station: settings::text(v, "station"),
-    session: settings::text(v, "session"),
-    title: settings::text(v, "title"),
-    station_name: settings::text(v, "stationName"),
+    station: notice.station,
+    session: notice.session,
+    title: notice.title,
+    station_name: notice.station_name,
   }
-  match settings::field(v, "seq") {
-    Some(codec::Json::Number(seq, _)) if seq > 0.0 => sfbase::go_to(chat, seq)
-    _ => ()
-  }
+  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {
