@@ -3667,8 +3667,8 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
       return Some((start, query, rows.snapshot(), offers))
     }
     let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(into)), ("query", codec::Json::String(query)), ("station", codec::Json::String(r.station)), ("limit", codec::Json::Number(ref_shown.to_double(), Option::None)), ("elsewhere", codec::Json::True), ("exclude", codec::Json::String(r.session))])
-    let topic = sfbase::refs_search(src, w.key, params)
-    let chat_offers = collections::arr_map(settings::items(topic.value, "items"), fn(x) { ChatRefRow(x) })
+    let (topic, found) = sfbase::refs_search(src, w.key, params)
+    let chat_offers = collections::arr_map(found, fn(x) { ChatRefRow(x) })
     let member_offers = if into != "" && station_supports_member_mentions(sfbase::station_rows(src, into), r.station) {
       let ws_state = src.topic("workspace", collections::ordered_map_from_array([("workspace", codec::Json::String(into))])).get()
       let me_email = workspace_me_email(src, into)
@@ -3786,7 +3786,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
         _ => None
       }
     }
-    let ci = fn() { collections::opt_map(item(), sfbase::chat_item) }
+    let ci = fn() { collections::opt_map(item(), fn(c) { c.item }) }
     row.box(fn(logo) {
       sf::style_node(logo, fn() { ref_logo() }, loc="src/sfpages/composer_node.pion@stillfail")
       logo.pick(fn() { collections::opt_map(collections::opt_bind(ci(), fn(c) { collections::arr_get(c.agents, 0) }), fn(a) { (a.maker, a.runtime) }) }, at_once=true, fn(m, a) {
@@ -3849,12 +3849,13 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
             |> ignore
           }
           // another workspace's: whose; another station's: its mark and name
-          room.show(fn() { settings::text(item(), "outside") != "" }, fn(chip) {
+          let outside = fn() { collections::opt_map(item(), fn(c) { c.outside }).unwrap_or("") }
+          room.show(fn() { outside() != "" }, fn(chip) {
             chip_look(chip)
-            sf::workspace_badge_node(chip, fn() { settings::text(item(), "outside") }, fn() { settings::text(item(), "outsideEmoji") }, fn() { settings::text(item(), "outsideIcon") }, ref_chip_icon, loc="src/sfpages/composer_node.pion@stillfail")
-            sf::words_node(chip, fn() { settings::text(item(), "outside") }, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+            sf::workspace_badge_node(chip, outside, fn() { collections::opt_map(item(), fn(c) { c.outside_emoji }).unwrap_or("") }, fn() { collections::opt_map(item(), fn(c) { c.outside_icon }).unwrap_or("") }, ref_chip_icon, loc="src/sfpages/composer_node.pion@stillfail")
+            sf::words_node(chip, outside, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/composer_node.pion@stillfail")
-          room.show(fn() { settings::text(item(), "outside") == "" && settings::flag(item(), "otherStation") }, fn(chip) {
+          room.show(fn() { outside() == "" && collections::opt_map(item(), fn(c) { c.other_station }).unwrap_or(false) }, fn(chip) {
             chip_look(chip)
             sfbase::station_mark_at_node(chip, fn() { collections::opt_map(ci(), fn(c) { c.station }).unwrap_or("") }, fn() { collections::opt_map(ci(), fn(c) { c.station_emoji }).unwrap_or("") }, fn() { collections::opt_map(ci(), fn(c) { c.station_icon }).unwrap_or("") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/composer_node.pion@stillfail")
             sf::words_node(chip, fn() { collections::opt_map(ci(), fn(c) { c.station_name }).unwrap_or("") }, fn() { ref_chip_words }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
@@ -3874,7 +3875,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
       MemberRefRow(m) => sfbase::refs_pick_member(w.key, w.field, start, m.name, m.email)
       StationRefRow(s) => sfbase::refs_pick_station(w.key, w.field, start, s)
       ChatRefRow(x) => {
-        let item = sfbase::chat_item(x)
+        let item = x.item
         sfbase::refs_pick_now(src, w.key, w.field, start, into, item.station, item.id, item.title, fn(why) {
           sfbase::toast_later(sf::t("web-main.composer.refFailed", args=[("title", item.title), ("error", why)]))
         }, agents=collections::arr_map(item.agents, fn(a) { (a.maker, a.runtime) }))

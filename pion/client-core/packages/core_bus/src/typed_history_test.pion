@@ -80,3 +80,12 @@ test "history items the router kept as they were are taken at once, those moved 
   if !physical_equal(c.items[0], b.items[0]) || physical_equal(c.items[2], b.items[2]) || c.items[2].key != "k3" { panic("changed") }
   if typed_history_same(b, c) || !typed_history_same(c, typed_history_from_base(value([k2, k1, item("k3", "THREE")]), None)) { panic("same") }
 }
+
+test "history entries that are no numbers read as none, as their JSON says null" {
+  let inf = 1.0 / 0.0
+  for xs in [[inf, 2.0], [1.0, 0.0 / 0.0]] {
+    let it = base_codec::json_obj([("key", base_codec::json_str("k")), ("entries", base_codec::Json::Arr([base_codec::Json::Num(xs[0], ""), base_codec::Json::Num(xs[1], "")]))])
+    let v = typed_history_from_base(base_codec::json_obj([("items", base_codec::Json::Arr([it]))]), None)
+    if v.items[0].has_entries || v.items[0].entries_from != 0 { panic("non-finite entries") }
+  }
+}

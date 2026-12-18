@@ -117,7 +117,7 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
 }
 
 /// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last of each
-/// `vaultUses`, `vaultItems`, `usageWorkload`, `drive`, `wsRecords`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings` and `history` (with the value it was read of), and of each `jobLog` that view with its lines as last read, by their number; let go of as
+/// `vaultUses`, `vaultItems`, `usageWorkload`, `drive`, `wsRecords`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `search`, `chatSearch` and `history` (with the value it was read of), and of each `jobLog` that view with its lines as last read, by their number; let go of as
 /// the router says its base goes.
 struct RouterTyped {
   vault_uses : Map[Int64, core_bus::TypedVaultUsesView]
@@ -131,6 +131,8 @@ struct RouterTyped {
   chat_letters : Map[Int64, core_bus::TypedChatLettersView]
   archives : Map[Int64, core_bus::TypedArchiveView]
   history : Map[Int64, (core_bus::TypedHistoryView, base_codec::Json)]
+  search : Map[Int64, (core_bus::TypedSearchView, base_codec::Json)]
+  chat_search : Map[Int64, (core_bus::TypedChatSearchView, base_codec::Json)]
   job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
 }
 
@@ -149,6 +151,8 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
       self.chat_letters.remove(i)
       self.archives.remove(i)
       self.history.remove(i)
+      self.search.remove(i)
+      self.chat_search.remove(i)
     }
     None => {
       self.job_logs.clear()
@@ -163,6 +167,8 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
       self.chat_letters.clear()
       self.archives.clear()
       self.history.clear()
+      self.search.clear()
+      self.chat_search.clear()
     }
   }
 }
@@ -180,11 +186,12 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, and
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, and
 /// `wsRecords` asked for 远程's kinds alone: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
   topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" ||
   topic.name == "notices" || topic.name == "stationMove" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
+  topic.name == "search" || topic.name == "chatSearch" ||
   (topic.name == "wsRecords" && (match topic.param("kinds") {
     None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("remote_folder,remote_item")) => true
     _ => false
@@ -252,6 +259,16 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     if prev is Some(w) && core_bus::typed_history_same(w.0, snap) { state.history.set(id, (w.0, v)); return true }
     state.history.set(id, (snap, v))
     core_bus::TypedView::History(snap)
+  } else if topic.name == "search" {
+    let prev = state.search.get(id)
+    let snap = match prev { Some(p) => core_bus::typed_search_from_base(v, prev=p.0, was=p.1); None => core_bus::typed_search_from_base(v) }
+    state.search.set(id, (snap, v)); if prev is Some(w) && core_bus::typed_search_same(w.0, snap) { return true }
+    core_bus::TypedView::Search(snap)
+  } else if topic.name == "chatSearch" {
+    let prev = state.chat_search.get(id)
+    let snap = match prev { Some(p) => core_bus::typed_chat_search_from_base(v, prev=p.0, was=p.1); None => core_bus::typed_chat_search_from_base(v) }
+    state.chat_search.set(id, (snap, v)); if prev is Some(w) && core_bus::typed_chat_search_same(w.0, snap) { return true }
+    core_bus::TypedView::ChatSearch(snap)
   } else if topic.name == "archive" {
     let snap = core_bus::typed_archive_from_base(v)
     if state.archives.get(id) is Some(w) && core_bus::typed_archive_same(w, snap) { return true }

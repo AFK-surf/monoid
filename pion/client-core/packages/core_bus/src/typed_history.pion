@@ -27,8 +27,9 @@ fn history_item(j : base_codec::Json, raw : BusJson) -> TypedHistoryItem {
     }
   }
   let xs = jitems(entries)
-  let (has_entries, from, to) = match (if xs.length() == 2 { (xs[0], xs[1]) } else { (base_codec::Json::Null, base_codec::Json::Null) }) {
-    (base_codec::Json::Num(a, _), base_codec::Json::Num(b, _)) => (true, a.to_int(), b.to_int())
+  // (a number that is no number, NaN or infinite, as none: as the app reads `null` written for it)
+  let (has_entries, from, to) = match (if xs.length() == 2 { (bnum_of(Some(xs[0])), bnum_of(Some(xs[1]))) } else { (None, None) }) {
+    (Some(a), Some(b)) => (true, a.to_int(), b.to_int())
     _ => (false, 0, 0)
   }
   TypedHistoryItem::{ key, work, has_turn: bis_obj(turn), turn_time: if bis_obj(turn) { btext(turn, "time") } else { "" }, has_entries,
