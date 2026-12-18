@@ -885,24 +885,82 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt == store::sql_chat_unsorted() || stmt == store::sql_chat_unsorted(empty=true) || stmt == store::sql_chat_unlocked() {
+  } else if stmt == store::sql_chat_unsorted() || stmt == store::sql_chat_unsorted(empty=true) || stmt == store::sql_chat_unlocked() || stmt == store::sql_chat_organize_personal() {
     let set = p_str(p, 0)
     let include = stmt == store::sql_chat_unlocked()
+    let personal = stmt == store::sql_chat_organize_personal()
     let limit = p_int(p, 1)
+    let place : Map[String, Int] = Map::new()
+    let parts = set.split("\u{1}")
+    let mut pi = 0
+    for part in parts {
+      if part != "" && !place.contains(part) {
+        place.set(part, pi)
+        pi += 1
+      }
+    }
+    let matched : Array[(store::ChatWindowRow, String)] = []
     for key in self.chat_order {
-      if rows.length() >= limit { break }
       match self.chats.get(key) {
-        Some(c) if c.archived == 0 && c.thread.is_some() && (if include { set == c.station } else { set.contains("\u{1}" + c.station + "\u{1}") }) => {
+        Some(c) if c.archived == 0 && c.thread.is_some() && set.contains("\u{1}" + c.station + "\u{1}") => {
+          if personal && c.pinned_at.is_some() { continue }
           let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
           let flag = fn(v : Option[base_codec::Json]) -> Bool { match v { Some(base_codec::Json::Bool(true)) => true; _ => false } }
           if flag(base_codec::json_get(j, "hidden")) || flag(base_codec::json_get(base_codec::json_get(j, "opener").unwrap_or(base_codec::json_null()), "led")) { continue }
-          let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => x; _ => "" }
-          if project != "" && !(include && !flag(base_codec::json_get(j, "projectLocked"))) { continue }
-          if !include && (match base_codec::json_get(j, "project") { Some(base_codec::Json::Str("")) => true; _ => false }) != (stmt == store::sql_chat_unsorted(empty=true)) { continue }
+          if personal {
+            if base_codec::json_get(j, "pinFolder") is Some(base_codec::Json::Str(_)) { continue }
+          } else {
+            let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+            if project != "" && !(include && !flag(base_codec::json_get(j, "projectLocked"))) { continue }
+            if !include && (match base_codec::json_get(j, "project") { Some(base_codec::Json::Str("")) => true; _ => false }) != (stmt == store::sql_chat_unsorted(empty=true)) { continue }
+          }
+          matched.push((store::ChatWindowRow::{ station: c.station, archived: c.archived, id: c.id, pinned_at: c.pinned_at, last_active: c.last_active, ord: c.ord }, c.json))
+        }
+        _ => ()
+      }
+    }
+    for i in 1..<matched.length() {
+      let cur = matched[i]
+      let mut j = i
+      while j > 0 && store::window_before(cur.0, matched[j - 1].0, place) {
+        matched[j] = matched[j - 1]
+        j -= 1
+      }
+      matched[j] = cur
+    }
+    for i in 0..<matched.length() {
+      if i >= limit { break }
+      let (w, raw_json) = matched[i]
+      let cols : Array[base_codec::Json] = [
+        base_codec::json_str(w.station), base_codec::json_int(w.archived), base_codec::json_str(w.id),
+        match w.pinned_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() },
+        base_codec::json_int64(w.last_active), base_codec::json_num(w.ord),
+      ]
+      if include || personal { cols.push(base_codec::json_str(raw_json)) }
+      rows.push(base_codec::json_arr(cols))
+    }
+  } else if stmt.starts_with("SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent WHERE c.archived = 0 AND c.pinned_at") && stmt.contains("c.last_active = ?") {
+    let set = p_str(p, 0)
+    let personal = stmt.contains("c.pin_folder IS NULL")
+    let pinned = stmt.contains("c.pinned_at = ?2")
+    let want_pin : Option[Int64] = if pinned { Some(p_int64(p, 1)) } else { None }
+    let want_la = if pinned { p_int64(p, 2) } else { p_int64(p, 1) }
+    for key in self.chat_order {
+      match self.chats.get(key) {
+        Some(c) if c.archived == 0 && c.thread.is_some() && c.pinned_at == want_pin && c.last_active == want_la && set.contains("\u{1}" + c.station + "\u{1}") => {
+          let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+          let flag = fn(v : Option[base_codec::Json]) -> Bool { match v { Some(base_codec::Json::Bool(true)) => true; _ => false } }
+          if flag(base_codec::json_get(j, "hidden")) || flag(base_codec::json_get(base_codec::json_get(j, "opener").unwrap_or(base_codec::json_null()), "led")) { continue }
+          if personal {
+            if base_codec::json_get(j, "pinFolder") is Some(base_codec::Json::Str(_)) { continue }
+          } else {
+            let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+            if project != "" && flag(base_codec::json_get(j, "projectLocked")) { continue }
+          }
           rows.push(base_codec::json_arr([
             base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id),
             match c.pinned_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() },
-            base_codec::json_int64(c.last_active), base_codec::json_num(c.ord),
+            base_codec::json_int64(c.last_active), base_codec::json_num(c.ord), base_codec::json_str(c.json),
           ]))
         }
         _ => ()
