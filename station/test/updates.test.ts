@@ -805,14 +805,19 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const dir = temp();
     const time = testClock();
     const reads = { feeds: 0, runtimes: 0 };
-    let build: number | null = 1300;
+    type Response = number | null | "forged" | "truncated";
+    let build: Response = 1300;
+    let joined = true;
     const [origin, server] = await serve((path) => {
-      if (path !== "/releases/station.json") return null;
+      if (path !== "/releases/station.json" && path !== "/releases/station-beta.json") return null;
       reads.feeds++;
-      return build === null ? { status: 503, body: "unavailable" } : { body: JSON.stringify(feedOf(build)) };
+      if (build === null) return { status: 503, body: "unavailable" };
+      if (build === "truncated") return { body: "{" };
+      if (build === "forged") return { body: JSON.stringify(feedOf(1320, {}, OTHER)) };
+      return { body: JSON.stringify(withEarlier(feedOf(build), [feedOf(1290)])) };
     });
     t.after(() => server.close());
-    const updates = installed(dir, "1300", null, { origin: () => origin, clock: time.clock, stationOnly });
+    const updates = installed(dir, "1300", null, { origin: () => joined ? origin : null, clock: time.clock, stationOnly });
     t.after(() => updates.close());
     const own = updates as unknown as {
       readRuntime(kind: string): Promise<unknown>;
@@ -825,12 +830,12 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     };
     const readRuntime = own.readRuntime.bind(updates);
     own.readRuntime = (kind) => ((reads.runtimes += 1), readRuntime(kind));
-    const publish = (next: number | null) => { build = next; };
+    const publish = (next: Response) => { build = next; };
     const advance = async (ms: number) => {
       await time.adjust(ms);
       await own.checking;
     };
-    return { dir, updates, own, reads, publish, advance };
+    return { dir, updates, own, reads, publish, advance, leave: () => { joined = false; } };
   }
 
   for (const stationOnly of [false, true]) {
@@ -857,23 +862,64 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
 
   test("a periodic feed failure keeps the six-hour schedule and the next check finds the release", async (t) => {
     const { updates, own, reads, publish, advance } = await periodicStation(t);
+    publish(1310);
     updates.start();
     await advance(0);
     const first = reads.runtimes;
     assert.ok(first > 0);
+    assert.equal(station(updates).latest, "0.1.1310");
+    assert.deepEqual(station(updates).earlier, ["0.1.1290"]);
     publish(null);
     await advance(sixHours);
     assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
     assert.deepEqual([own.lastCheck, own.checkedAt], [sixHours, sixHours]);
-    publish(1310);
-    await advance(60_000);
-    assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
-    own.items.station.channel = null;
-    await advance(sixHours - 60_000);
-    assert.deepEqual(reads, { feeds: 3, runtimes: first * 3 });
     assert.equal(station(updates).latest, "0.1.1310");
     assert.equal(station(updates).newer, true);
+    assert.deepEqual(station(updates).earlier, ["0.1.1290"]);
+    publish(1320);
+    await advance(60_000);
+    assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+    // Check eligibility without changing the settings, which would reschedule the next read.
+    const auto = t.mock.method(updates, "auto", () => true);
+    assert.equal(updates.toUpdateTo(), "0.1.1310");
+    auto.mock.restore();
+    await advance(sixHours - 60_000);
+    assert.deepEqual(reads, { feeds: 3, runtimes: first * 3 });
+    assert.equal(station(updates).latest, "0.1.1320");
+    assert.equal(station(updates).newer, true);
   });
+
+  test("a missing channel at six hours triggers one full check", async (t) => {
+    const { updates, own, reads, advance } = await periodicStation(t);
+    await updates.check();
+    own.items.station.channel = null;
+    const check = t.mock.method(updates, "check");
+    await advance(sixHours);
+    await own.look();
+    assert.deepEqual(check.mock.calls.map(({ arguments: [station = true, runtimes = true] }) => [station, runtimes]), [[true, true]]);
+    assert.equal(reads.feeds, 2);
+  });
+
+  for (const reason of ["channel change", "invalid signature", "workspace exit"] as const) {
+    test(`a truncated feed keeps the release, then clears it on ${reason}`, async (t) => {
+      const { updates, publish, leave } = await periodicStation(t, true);
+      publish(1310);
+      await updates.check();
+      publish("truncated");
+      await updates.check();
+      assert.equal(station(updates).latest, "0.1.1310");
+      if (reason === "channel change") {
+        publish(null);
+        await updates.setChannel("beta");
+      } else {
+        if (reason === "workspace exit") leave();
+        else publish("forged");
+        await updates.check();
+      }
+      const { latest, newer, earlier } = station(updates);
+      assert.deepEqual([latest, newer, earlier], [undefined, false, undefined]);
+    });
+  }
 
   test("an early look reads only a missing station feed and keeps the runtime deadline", async (t) => {
     const { updates, own, reads, advance } = await periodicStation(t);

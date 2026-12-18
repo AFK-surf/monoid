@@ -820,6 +820,14 @@ export class Updates {
         }
       } catch (e) {
         log.warn("updates", "the station's latest release not read", { error: (e as Error).message });
+        // A failed read gives no new information about this channel. A signature failure above does.
+        const prev = this.items.station;
+        if (prev.channel === channel) {
+          latest = prev.latest;
+          earlier = prev.earlier.slice();
+          release = this.latestRelease;
+          included = this.latestIncluded;
+        }
       }
     }
     if (channel === this.channel()) {
