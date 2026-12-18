@@ -37,6 +37,27 @@ let SHARED_PROJECTS_LIVE_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
 
+// The opened chats view (readops_chats opened_view_cache.pion) reads only `opened_chats` and, of `sessions`, the
+// columns `OPENED_VIEW_SESSIONS_COLUMNS` name. No trigger writes `opened_chats` nor those columns
+// (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
+// moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
+// commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
+let SHARED_OPENED_VIEW_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_OPENED_VIEW_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn opened_view_write_gen() -> Int { SHARED_OPENED_VIEW_GEN.load() }
+
+/// Whether a commit of this process that may change the opened chats view is under way.
+pub fn opened_view_committing() -> Bool { SHARED_OPENED_VIEW_COMMITTING.load() > 0 }
+
+/// The opened chats view's generation, none while a commit that may change it is under way.
+fn capture_opened_view_gen() -> Option[Int] {
+  let g0 = opened_view_write_gen()
+  if !opened_view_committing() && opened_view_write_gen() == g0 { Some(g0) } else { None }
+}
+
+let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "rowid", "_rowid_", "oid"]
+
 let MEMBER_WS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
 let JOB_WS_JOBS_COLUMNS : ImmArray[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
 
@@ -61,6 +82,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_JOB_WS_GEN.fetch_add(1)
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+  let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
 }
 
 // Exclude a table only if neither it nor its triggers can change an outflowChats answer.
@@ -190,8 +212,27 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write {
     if self.raw.autocommit() { self.publish_shared_writes() }
+  }
+  self.end_opened_view_commit()
+}
+
+/// Before SQLite commits what may change the opened chats view: its generation moved and held as committing.
+fn Db::begin_opened_view_commit(self : Db) -> Unit {
+  if !self.committing_opened_view {
+    self.committing_opened_view = true
+    let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(1)
+    let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_opened_view_commit(self : Db) -> Unit {
+  if self.committing_opened_view {
+    let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+    let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(-1)
+    self.committing_opened_view = false
   }
 }
 
@@ -220,6 +261,11 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_projects_live_write = false
     let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   }
+  if self.pending_opened_view_write {
+    self.pending_opened_view_write = false
+    // (a commit held as committing moves it as it ends)
+    if !self.committing_opened_view { let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1) }
+  }
 }
 
 fn Db::note_all_shared_writes(self : Db) -> Unit {
@@ -229,6 +275,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_job_ws_write = true
   self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
+  self.pending_opened_view_write = true
 }
 
 /// The write generation of `table` (as a single-table write names it, in lower case) on this connection.
@@ -259,6 +306,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
       if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
+      if opened_view_write_touches(tbl, sql) { self.pending_opened_view_write = true }
     }
     None => {
       self.any_table_gen = self.any_table_gen + 1L
@@ -371,6 +419,16 @@ fn projects_live_write_touches(tbl : String, sql : String) -> Bool {
     "sessions" => update_touches_any(sql, PROJECTS_LIVE_SESSIONS_COLUMNS)
     "threads" => update_touches_any(sql, PROJECTS_LIVE_THREADS_COLUMNS)
     _ => tbl == "handed_over" || tbl == "thread_sessions"
+  }
+}
+
+/// Whether a write naming `tbl` alone can change the opened chats view (`opened_view_write_gen`): any write to
+/// `opened_chats`, and to `sessions` all but a plain `UPDATE` whose `SET` names only other columns.
+fn opened_view_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "opened_chats" => true
+    "sessions" => update_touches_any(sql, OPENED_VIEW_SESSIONS_COLUMNS)
+    _ => false
   }
 }
 
