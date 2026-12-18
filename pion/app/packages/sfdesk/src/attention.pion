@@ -686,8 +686,9 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
   }
   // (opened and gone through in one change: its page made knowing it is gone through, sfapp's review_bar_node)
   signals::start_batch()
-  // (from 待处理's own page or a phone's bell sheet: over it, never switching workspace, back to it as the chat is left)
-  if over {
+  // (from 待处理's own page on a phone's stack: over it, never switching workspace, back to it as the chat is left)
+  let stay_over = over && (ws == w.id || sfbase::shell.v.stacked)
+  if stay_over {
     sfbase::open_page(.Chat(chat))
   } else {
     sfbase::history_push()
@@ -699,7 +700,7 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     sfbase::show_chosen()
   }
   // (on a phone, the inbox's others gone through after it, from where it is in them: sfbase's review.pion)
-  if (over || ws == w.id) && stops.length() > 1 && !attention_read_kept(i) && signals::untracked(fn() { sfbase::app.nav.top() }) == .Chat(chat) {
+  if (stay_over || ws == w.id) && stops.length() > 1 && !attention_read_kept(i) && signals::untracked(fn() { sfbase::app.nav.top() }) == .Chat(chat) {
     // (the row pressed's own stop: its chat, and the card it waits at where it is one, two cards of a chat two stops)
     let seq = match settings::field(v, "seq") {
       Some(codec::Json::Number(n, _)) if settings::text(v, "kind") == "wait" => Some(n)

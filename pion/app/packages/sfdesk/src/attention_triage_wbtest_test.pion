@@ -278,6 +278,12 @@ test "a cross-workspace row opened over 待处理 keeps workspace, stays over �
   if signals::untracked(fn() { sfbase::app.nav.pages() }) != [.Home, .Place("attention")] {
     panic("back from cross-workspace chat did not return to 待处理")
   }
+  // On a wide shell (stacked=false), legacy attention_go(over=true) for another workspace keeps its workspace-switch path.
+  sfbase::shell_set(sfbase::Shell::{ ..sfbase::bare_shell(), stacked: false })
+  attention_go(src, w, "ws2", w2_wait, fn() { }, stops=stops, over=true)
+  if sfbase::app.picked.untracked() != "ws2" {
+    panic("wide shell stacked=false must still switch workspace, got: " + sfbase::app.picked.untracked())
+  }
   sfbase::reset()
   attention_reset()
 }
