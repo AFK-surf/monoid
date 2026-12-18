@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,21 +18,18 @@ import "view"
 pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
   let news = fn() { news_of(src) }
   let lines = fn() {
-    let out : Array[String] = []
-    for e in settings::items(news(), "entries") {
-      for l in settings::items(Some(e), "text") {
-        match l {
-          codec::Json::String(s) => out.push(s)
-          _ => ()
-        }
-      }
+    match news() {
+      Some(n) => n.lines
+      Option::None => [].take_imm()
     }
-    out
   }
   // PageParts.kt ChangelogNews: clickable, cut to the card's corners, read out as the old frame's box was (all it says)
   sf::news_card_node(parent, "sparks", fn() { news_title_now(news()) }, fn() {
     let said = [news_title_now(news())]
-    said.extend(collections::array_slice_clamp(lines(), 0, collections::cmp_minimum(news_lines_most, lines().length())))
+    let ls = lines()
+    for i in 0..<collections::cmp_minimum(news_lines_most, ls.length()) {
+      said.push(ls[i])
+    }
 
     if lines().length() > news_lines_most {
       said.push(sf::t("android-settings.changelog.more", args=[("n", (lines().length() - news_lines_most).to_string())]))
@@ -40,7 +38,10 @@ pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf:
   }, fn() { sfbase::open_page(.Setting(settings::Route::Changelog)) }, fn(words) {
     for i in 0..<news_lines_most {
       words.show(fn() { i < lines().length() }, fn(l) {
-        sf::words_node(l, fn() { collections::arr_get(lines(), i).unwrap_or("") }, fn() { sf::news_card_line }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+        sf::words_node(l, fn() {
+          let ls = lines()
+          if i < ls.length() { ls[i] } else { "" }
+        }, fn() { sf::news_card_line }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/news_node.pion@stillfail")
     }
     words.show(fn() { lines().length() > news_lines_most }, fn(l) {
@@ -56,8 +57,8 @@ pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf:
 
 ///|
 /// The news's title: the build it brought, where it says one.
-fn news_title_now(news : Option[codec::Json]) -> String {
-  match settings::opt_text(news, "build") {
+fn news_title_now(news : Option[core_bus::TypedChangelogNews]) -> String {
+  match (match news { Some(n) => n.build; Option::None => Option::None }) {
     Some(b) => sf::t("android-settings.changelog.updatedTo", args=[("build", b)])
     Option::None => sf::t("android-settings.changelog.updated")
   }

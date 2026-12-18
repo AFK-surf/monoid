@@ -380,7 +380,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
 ///|
 fn changelog_reset() -> Unit {
   changelog_part.set("")
-  changelog_seen.v = ""
+  changelog_seen.v = Option::None
   perf_turned.set(Option::None)
 }
 
