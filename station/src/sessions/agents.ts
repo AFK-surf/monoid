@@ -948,7 +948,7 @@ export const AgentsLive = (control: Control) =>
         onSlotFreed: () => hub.drainCapQueue(),
         poolHealth: (id) => {
           const h = accounts.health(id);
-          return { check: h.check ?? null, quota: h.quota ?? null };
+          return { check: h.check ?? null, quota: h.quota ?? null, ...(accounts.isAuthRevoked(id) ? { authRevoked: true } : {}) };
         },
         poolLogins: {
           newLogin: (input) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true),

@@ -444,7 +444,7 @@ fn spawn_claude_lend_renewal(
   spawn(s, fn() -> Unit {
     let why = match claude_oauth_token_detailed(w, stop, claude_url, cred_dir, is_machine, rejected, "", data=data, margin=CLAUDE_LEND_RENEW_MARGIN_MS) {
       Ok(_) => ""
-      Err(RenewRefused(_, msg)) => "401: " + msg
+      Err(RenewRefused(_, msg)) => "the host's login has expired: " + msg
       Err(RenewFailed(msg)) => msg
     }
     match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Renewed(profile, why)) }; None => () }

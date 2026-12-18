@@ -838,6 +838,11 @@ export class Accounts {
     return this.currentSettings().byId.get(id);
   }
 
+  /// Whether local profile `id`'s auth was explicitly revoked (`revoke`), even if a subsequent check failed transiently.
+  isAuthRevoked(id: string): boolean {
+    return this.authRevoked.has(id);
+  }
+
   /// How a profile is doing, for the pool: its last check and allowance, and which Codex account the allowance is of.
   health(id: string): ProfileHealth {
     const profile = this.profile(id);

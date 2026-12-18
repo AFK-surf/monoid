@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "host_mesh"
+import "sql_db"
 import "station_sys"
 
 let PR_A : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -315,4 +316,33 @@ test "share(pre-renew): a login an account pool's lease lends, shared with no st
   debug_assert(!(match a.sharing.agy.asks.try_recv() { Ok(Some(_)) => true; _ => false }), "a login no longer leased is not renewed ahead")
   debug_assert(a.sharing.lending.lent_active.is_empty() && a.sharing.lending.delay(next) == -1L, "let go")
   mesh.cleanup()
+}
+
+test "share(pre-renew): terminal profile_status (login, codexRevoked, blocked) skips pre-renew and lets the login go" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let cases : Array[(String, String, String, String)] = [
+    ("claude", "login", "{\"state\":\"login\"}", "null"),
+    ("codex", "revoked", "{\"state\":\"ok\",\"codexRevoked\":true}", "null"),
+    ("agy", "blocked", "{\"state\":\"ok\"}", "{\"state\":\"blocked\",\"restricted\":true}"),
+  ]
+  for c in cases {
+    let (rt, tag, chk, q) = c
+    let threshold = pre_renew_threshold_ms(rt)
+    let expires = pr_secs(t0 + threshold + 2L * 3600000L)
+    let target = expires - threshold
+    let pw = pr_world(rt, expires, "term-" + tag)
+    let _ = pr_lent_until(pr_lend(pw), tag + " lend")
+    debug_assert(pw.a.sharing.lending.lent_active.contains("p1"), tag + ": active after lend")
+    let db = match sql_db::Db::create(pw.a.data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+    debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status table")
+    let q_val = if q == "null" { base_codec::json_null() } else { base_codec::json_str(q) }
+    debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("p1"), base_codec::json_str(chk), q_val]).is_ok(), "insert " + tag)
+    db.close()
+    pw.a.sharing.lends_due(None, target)
+    debug_assert(!pr_asked(pw, rt), tag + ": terminal profile_status is not renewed ahead")
+    debug_assert(pw.a.sharing.lending.lent_active.is_empty() && pw.a.sharing.lending.pre_renew_retry.is_empty(), tag + ": let go")
+    debug_assert(pw.a.sharing.lending.delay(target) == -1L, tag + ": wakes nothing")
+    pw.mesh.cleanup()
+  }
 }

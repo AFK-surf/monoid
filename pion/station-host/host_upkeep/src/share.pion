@@ -317,7 +317,10 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
       Ok(Some(Status(profile,recheck,restricted,reply))) => self.status_asked(w,profile,reply,recheck=recheck,restricted=restricted)
-      Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
+      Ok(Some(StatusUpdated(profile))) => {
+        let _ = self.lending.keep_refused.remove(profile)
+        self.status_updated(w,profile)
+      }
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(Events(queue))) => { self.lending.events = Some(queue); self.pool_said_role() }
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
@@ -326,6 +329,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
       Ok(Some(LoginUpdated(profile))) => {
+        let _ = self.lending.keep_refused.remove(profile)
         self.pre_renew_login_updated(w,profile)
         match profile_by_id_disk(self.data,profile) {
           Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
