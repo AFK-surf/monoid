@@ -13,7 +13,8 @@ export interface WorkspaceSummary { id: string; name: string; emoji?: string; ic
 
 /** What the operator's console turned off of a workspace's app for its members (`POST /v1/admin/workspaces/:id/ui-config`).
  * Only keys turned on are said, and none at all for a workspace with none: clients from before it know no such field.
- * `chats_mine_only`: its chat lists show only the chats the member takes part in. */
+ * `chats_mine_only`: its chat lists show only the chats the member takes part in; it holds members only, so it is
+ * never said to the workspace's owners and admins, who still see every chat (`directory/types.ts` `uiConfigForRole`). */
 export interface WorkspaceUiConfig { chats_mine_only?: true }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */

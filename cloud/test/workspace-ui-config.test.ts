@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseUiConfig, uiConfigOf, validateUiConfigPatch } from "../src/directory/types.ts";
+import { parseUiConfig, uiConfigForRole, uiConfigOf, validateUiConfigPatch, viewTold, type AlikeView } from "../src/directory/types.ts";
 import { harness } from "./harness.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -44,6 +44,27 @@ test("ui_config: the patch is checked whole, merged into what is kept, and none 
   assert.deepEqual(parseUiConfig('{"chats_mine_only":true,"later":true}'), { chats_mine_only: true }, "a switch this cloud does not know is not said");
   assert.deepEqual(uiConfigOf(null), {});
   assert.deepEqual(uiConfigOf('{"chats_mine_only":true}'), { ui_config: { chats_mine_only: true } });
+});
+
+test("ui_config: chats_mine_only holds members only, never owners and admins", () => {
+  assert.equal(uiConfigForRole(null, false), null);
+  assert.equal(uiConfigForRole(undefined, true), null);
+  assert.equal(uiConfigForRole({}, false), null);
+  assert.deepEqual(uiConfigForRole({ chats_mine_only: true }, false), { chats_mine_only: true });
+  assert.equal(uiConfigForRole({ chats_mine_only: true }, true), null);
+  assert.deepEqual(uiConfigOf('{"chats_mine_only":true}', false), { ui_config: { chats_mine_only: true } });
+  assert.deepEqual(uiConfigOf('{"chats_mine_only":true}', true), {});
+  assert.deepEqual(uiConfigOf(null, true), {});
+
+  const view = (ui?: { chats_mine_only: true }) => ({ id: "w", name: "W", created_at: 1, members: [], stations: [], rigs: [], invitations: [], added: [], ...(ui ? { ui_config: ui } : {}) }) as unknown as AlikeView;
+  const off = view();
+  const on = view({ chats_mine_only: true });
+  assert.deepEqual(viewTold(off, on, false), { set: { ui_config: { chats_mine_only: true } } });
+  assert.deepEqual(viewTold(on, off, false), { unset: ["ui_config"] });
+  assert.deepEqual(viewTold(on, on, false), {});
+  assert.deepEqual(viewTold(off, on, true), {}, "a manager is told nothing of it turned on");
+  assert.deepEqual(viewTold(on, off, true), {}, "nor of it turned off");
+  assert.deepEqual(viewTold(on, { ...on, name: "V" } as AlikeView, true), { set: { name: "V" } });
 });
 
 test("ui_config: the operator turns a workspace's switch on and off; its members are told at once, other workspaces say nothing of it", async () => {
@@ -117,6 +138,64 @@ test("ui_config: the operator turns a workspace's switch on and off; its members
     const audit = ((await (await admin("GET", "/v1/admin/audit")).json()) as any).audit;
     const said = (audit as any[]).filter((e) => e.action === "workspace.ui_config").map((e) => e.detail);
     assert.deepEqual(said.sort(), ["chats_mine_only=off", "chats_mine_only=on", "chats_mine_only=on"]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ui_config: chats_mine_only is said to members alone, and follows a role as it changes", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const carolTokens = await h.login("carol");
+    const admin = h.as(aliceTokens, "admin");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+    const carol = h.as(carolTokens);
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Fleet" })).json()) as { id: string }).id;
+    await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@example.test"] });
+    await alice("POST", `/v1/workspaces/${ws}/members`, { role: "admin", emails: ["carol@example.test"] });
+    await h.settled();
+    const listed = async (who: typeof alice) => ((await (await who("GET", "/v1/me")).json()) as any).workspaces.find((x: any) => x.id === ws);
+    const view = async (who: typeof alice) => (await (await who("GET", `/v1/workspaces/${ws}`)).json()) as any;
+    const adminRow = async () => ((await (await admin("GET", "/v1/admin/workspaces")).json()) as any).workspaces.find((x: any) => x.id === ws);
+    assert.equal((await listed(alice)).role, "owner");
+    assert.equal((await listed(carol)).role, "admin");
+    assert.equal((await listed(bob)).role, "member");
+
+    const heard = { alice: await listen(h, aliceTokens.access_token), bob: await listen(h, bobTokens.access_token), carol: await listen(h, carolTokens.access_token) };
+    for (const l of Object.values(heard)) await l.take();
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${ws}/ui-config`, { chats_mine_only: true })).status, 200);
+    await h.settled();
+
+    const bobTold = await heard.bob.take();
+    assert.deepEqual(bobTold.find((e) => e.type === "workspaces")?.entry?.ui_config, { chats_mine_only: true });
+    assert.deepEqual(bobTold.find((e) => e.type === "workspace" && e.id === ws)?.set, { ui_config: { chats_mine_only: true } });
+    assert.deepEqual((await listed(bob)).ui_config, { chats_mine_only: true });
+    assert.deepEqual((await view(bob)).ui_config, { chats_mine_only: true });
+    for (const [name, who] of [["alice", alice], ["carol", carol]] as const) {
+      const told = await heard[name].take();
+      const entry = told.find((e) => e.type === "workspaces")?.entry;
+      assert.ok(entry, `${name} is told the list entry`);
+      assert.equal("ui_config" in entry, false, `${name}'s entry says nothing of it`);
+      const patch = told.find((e) => e.type === "workspace" && e.id === ws);
+      assert.ok(patch, `${name} is told the view`);
+      assert.equal(patch.set?.ui_config, undefined, `${name}'s view is not set it`);
+      assert.equal((patch.unset ?? []).includes("ui_config"), false, `${name}'s view is not unset it`);
+      assert.equal("ui_config" in (await listed(who)), false, `${name}'s /v1/me says nothing of it`);
+      assert.equal("ui_config" in (await view(who)), false, `${name}'s view says nothing of it`);
+    }
+    assert.deepEqual((await adminRow()).ui_config, { chats_mine_only: true }, "the operator's console still has it");
+
+    // While it is on: bob made an admin no longer has it, carol made a member has it at once.
+    assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTokens.subject}`, { role: "admin" })).status, 200);
+    assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${carolTokens.subject}`, { role: "member" })).status, 200);
+    await h.settled();
+    assert.equal("ui_config" in (await listed(bob)), false);
+    assert.equal("ui_config" in (await view(bob)), false);
+    assert.deepEqual((await listed(carol)).ui_config, { chats_mine_only: true });
+    assert.deepEqual((await view(carol)).ui_config, { chats_mine_only: true });
   } finally {
     await h.close();
   }

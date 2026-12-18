@@ -258,6 +258,14 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): V
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
     if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "provision_keys")) || key in KEYED) continue;
+    if (key === "ui_config") {
+      // As each role sees it (`uiConfigForRole`): a switch that holds no one of the role says nothing to them.
+      const prev = uiConfigForRole(before.ui_config, manager);
+      const next = uiConfigForRole(now.ui_config, manager);
+      if (prev && !next) told.unset.push(key);
+      else if (next && JSON.stringify(prev) !== JSON.stringify(next)) told.set[key] = next;
+      continue;
+    }
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
   }
@@ -293,9 +301,19 @@ export function parseUiConfig(raw: unknown): WorkspaceUiConfig | null {
   return Object.keys(on).length > 0 ? on : null;
 }
 
-/** A workspace's `ui_config` as its views and lists carry it: only with a switch on (clients from before it know none). */
-export function uiConfigOf(raw: unknown): { ui_config?: WorkspaceUiConfig } {
-  const on = parseUiConfig(raw);
+/** A workspace's switches as they hold someone of a role: `chats_mine_only` holds members only, never its owners and
+ * admins (`manager`), who still see every chat; null with none left. */
+export function uiConfigForRole(config: WorkspaceUiConfig | null | undefined, manager: boolean): WorkspaceUiConfig | null {
+  if (!config) return null;
+  if (!manager) return Object.keys(config).length > 0 ? config : null;
+  const { chats_mine_only: _, ...rest } = config;
+  return Object.keys(rest).length > 0 ? rest : null;
+}
+
+/** A workspace's `ui_config` as its views and lists carry it: only with a switch on (clients from before it know none),
+ * and to an owner or admin (`manager`) only what holds them (`uiConfigForRole`). */
+export function uiConfigOf(raw: unknown, manager = false): { ui_config?: WorkspaceUiConfig } {
+  const on = uiConfigForRole(parseUiConfig(raw), manager);
   return on ? { ui_config: on } : {};
 }
 

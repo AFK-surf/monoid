@@ -34,3 +34,20 @@ test "workspace summaries say ui_config only with a known switch on, the account
   // (a workspace with nothing turned off is said byte for byte as before)
   assert_eq(base_codec::json_stringify(project_workspace_summary_item("ws", plain, None)), "{\"id\":\"ws\",\"name\":\"ws\",\"role\":\"member\",\"stations\":0}")
 }
+
+test "workspace summaries say chats_mine_only to members alone, never to owners and admins" {
+  let said = fn(role : String, in_detail : Bool) -> String {
+    let entry = "{\"role\":\"" + role + "\"" + (if in_detail { "" } else { ",\"ui_config\":{\"chats_mine_only\":true}" }) + "}"
+    let detail = if in_detail { Some(parse_json_or_null("{\"ui_config\":{\"chats_mine_only\":true}}")) } else { None }
+    let item = project_workspace_summary_item("ws", parse_json_or_null(entry), detail)
+    match base_codec::json_get(item, "ui_config") {
+      Some(c) => base_codec::json_stringify(c)
+      None => ""
+    }
+  }
+  for in_detail in [false, true] {
+    assert_eq(said("member", in_detail), "{\"chats_mine_only\":true}")
+    assert_eq(said("admin", in_detail), "")
+    assert_eq(said("owner", in_detail), "")
+  }
+}
