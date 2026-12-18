@@ -570,6 +570,7 @@ pub fn ClientCore::maint_tell(self : ClientCore) -> Unit {
       ("stillfail.forced", base_codec::json_bool(t.forced)),
       ("stillfail.ms", base_codec::json_int64(t.ms)),
       ("stillfail.outcome", base_codec::json_str(t.outcome)),
+      ("stillfail.shown", base_codec::json_bool(self.attend_shown())),
     ]
     if t.kind != "" {
       attrs.push(("stillfail.kind", base_codec::json_str(t.kind)))

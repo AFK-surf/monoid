@@ -89,6 +89,7 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
   test(file + " web capabilities use non-test defaults and wipe collation replies", async t => {
     const { api, memory, mem } = await owner(module);
     assert.equal(api.pion_core_thread_cpu_us(), -1n);
+    assert.equal(api.pion_core_thread_csw(), -1n);
     for (const name of ["dscp_supported", "perf_on", "e2e_handover_auto", "e2e_handover_by_tests",
       "e2e_trace_requests", "e2e_use_mesh", "secure_test_asked", "listen_can"]) {
       assert.equal(api["pion_core_" + name](), 0, name);

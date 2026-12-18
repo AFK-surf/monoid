@@ -165,6 +165,17 @@ void pion_rt_test_set_cpu_us(int64_t us) {
     g_cpu_us = us;
 }
 
+// The core thread's context switches (`nv << 31 | niv`), as the test says (`pion_rt_test_set_csw`), else unknown.
+static int64_t g_csw = -1;
+
+int64_t pion_core_thread_csw(void) {
+    return g_csw;
+}
+
+void pion_rt_test_set_csw(int64_t packed) {
+    g_csw = packed;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {

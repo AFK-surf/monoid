@@ -914,3 +914,22 @@ test "md_kept copies 64 small trees at most and still mirrors writes after the e
   after.close()
   s.dispose()
 }
+
+test "core.maint says whether a page was shown as the task's end was told" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let told = MaintTold::{ task: "log.bytes", steps: 1, tries: 0, opens: 0, forced: false, ms: 3L, outcome: "done", kind: "" }
+  core.attend_focus_seen = true
+  for visible in [false, true] {
+    core.attend_visible = visible
+    core.maint.told.push(told)
+    core.maint_tell()
+    let spans = core.take_client_spans()
+    let text = if spans.length() == 1 { base_codec::json_stringify(spans[0]) } else { "" }
+    mt_must(text.contains("\"core.maint\"") && text.contains("\"stillfail.shown\":" + visible.to_string()), "told shown " + visible.to_string() + ": " + text)
+  }
+  s.dispose()
+}
