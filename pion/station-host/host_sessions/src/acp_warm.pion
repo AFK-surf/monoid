@@ -321,7 +321,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     fields.push(("instructionsDue",base_codec::json_bool(self.warm.generic_instructions_due)))
     fields.push(("instructionsHash",opt(self.warm.generic_instructions_hash)))
     fields.push(("agentVersion",opt(self.warm.generic_agent_version)))
-    let (models,_) = generic_catalog(base_codec::json_obj([("models",self.models),("configOptions",self.warm.config_options)]))
+    let (models,_) = generic_catalog(base_codec::json_obj([("models",self.models),("configOptions",self.warm.config_options)]),caps=self.generic_caps)
     fields.push(("availableModels",station_common::json_str_arr(models)))
     fields.push(("currentModelId",opt(self.warm.current_model)))
     fields.push(("configOptions",self.warm.config_options))
