@@ -155,16 +155,18 @@ fn ListReads::new() -> ListReads {
   }
 }
 
-/// Take the old prefix before shape_for drops it. Keep it local to this read, even on a SQL error.
-fn ListReads::growing_window(self : ListReads, db : sql::Sql, gen : Int64, stations : Array[String], mine : Bool, limit : Int) -> Option[Array[store::ChatWindowRow]] {
-  if limit <= self.shape_limit || self.shape_limit <= 0 || self.shape_paging != Some("") ||
+/// Take the old prefix before shape_for drops it. Keep it local to this read, even on a SQL error. A flat list's rows
+/// are of its query alone, whatever its paging key (the personal Arc's): its rows read apart (`arc`, nothing else read
+/// apart since) the same, they are the first of the wider window.
+fn ListReads::growing_window(self : ListReads, db : sql::Sql, gen : Int64, stations : Array[String], mine : Bool, limit : Int, arc : (Array[String], Array[String])) -> Option[Array[store::ChatWindowRow]] {
+  if limit <= self.shape_limit || self.shape_limit <= 0 || self.shape_paging.is_none() ||
   gen < 0L || self.window_gen != gen || self.count_gen != gen || self.refill.is_some() ||
   self.told_seen.length() > 0 || self.told_overflow || self.has_changing || self.has_pending ||
   self.had_outbox || self.moved.length() > 0 || !reuse_trusted(db) { return None }
   match (self.query, self.made, self.window) {
     (Some(q), Some(m), Some(rows)) if physical_equal(m.db, db) && rows.length() == self.shape_limit &&
     q.limit == self.shape_limit && q.mine == mine && !q.watching && q.hidden == 0 &&
-    q.apart_threads.length() == 0 && q.apart_sessions.length() == 0 && !self.filter.unread &&
+    arc_apart_holds(arc, stations, q) && !self.filter.unread &&
     self.filter.project_mode == 0 && self.filter.tag.is_none() && same_list_args(stations, q.stations) => Some(rows)
     _ => None
   }
@@ -174,8 +176,14 @@ fn ListReads::growing_window(self : ListReads, db : sql::Sql, gen : Int64, stati
 /// counts (`counts`, `group_sums`, the tag check) is kept, being of its filter alone; a window or body made for other
 /// rows is let go of. A list's window is its first rows in its order, so one of fewer rows unpaged is the first of those
 /// held (read at the generation `begin` checks them by); its body is made again of them.
-fn ListReads::shape_for(self : ListReads, window_limit : Int, paging_key : String) -> Unit {
+/// A flat list (`flat`: its rows and body of its query alone, never of its groups' paging, the personal Arc's) keeps
+/// them as its paging key alone moves: folding a folder of it reads nothing again.
+fn ListReads::shape_for(self : ListReads, window_limit : Int, paging_key : String, flat~ : Bool = false) -> Unit {
   if self.shape_paging == Some(paging_key) && self.shape_limit == window_limit { return }
+  if flat && self.shape_paging.is_some() && self.shape_limit == window_limit {
+    self.shape_paging = Some(paging_key)
+    return
+  }
   let fewer = paging_key == "" && self.shape_paging == Some("") && window_limit > 0 && window_limit < self.shape_limit
   match self.window {
     Some(w) if fewer => {
@@ -1036,7 +1044,7 @@ fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindow
   }
 }
 
-fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> sql::SqlResult[Int] {
+fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, pre~ : Array[store::ArcApartRow] = []) -> sql::SqlResult[Int] {
   let missing : Array[String] = []
   for station in q.stations { if !self.counts.contains(station) { missing.push(station) } }
   // A tag table that is being rebuilt may still lack old rows. The trigger
@@ -1048,7 +1056,7 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
       sql::SqlResult::Err(_) => false
     }
   }
-  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts) {
+  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts, pre~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }

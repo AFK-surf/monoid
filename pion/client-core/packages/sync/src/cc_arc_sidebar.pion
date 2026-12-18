@@ -52,6 +52,7 @@ fn ClientCore::chats_project(
   unknown : Array[String],
   arc_pins : Option[Array[base_codec::Json]],
   arc_apart~ : (Array[String], Array[String]) = ([], []),
+  arc_pre~ : Array[store::ArcApartRow] = [],
 ) -> sql::SqlResult[base_codec::Json] {
   views::project_chats(
     self.db,
@@ -92,6 +93,7 @@ fn ClientCore::chats_project(
     folder_order=if filter.group_by_project && filter.project.is_some() { self.chats_folder_order_of(a.ws) } else { "" },
     arc_pins~,
     arc_apart~,
+    arc_prefetched=arc_pre,
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
   )
@@ -124,47 +126,32 @@ fn ClientCore::chats_project_arc(
     let sessions : Array[String] = []
     let doc = self.folder_doc(a.ws)
     let created : Map[String,Int64] = Map::new()
+    // (each read apart once, with what the list's counts and rows read apart would read of it again: `arc_pre`)
+    let pre : Array[store::ArcApartRow] = []
+    let stations : Array[String] = []
+    for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
     // Bring in only the named top pins that can occupy this window, including older pins.
-    let stations = brief_addresses(a.briefs)
-    let mut taken = 0
-    for key in present::cj_arr(shared_field(doc,"order"),"top") {
-      if taken >= window { break }
-      guard key is Str(k) && !k.starts_with("folder:") else { continue }
-      guard self.arc_chat_of("pin:" + k) is Some((st,rec,row)) && stations.contains(st) && self.can_read_station(st) else { continue }
-      let (th,se) = match j_opt_int64(row,"thread") {
-        Some(n) => ([st + "\u{1}" + n.to_string()],[])
-        None => ([],[st + "\u{1}" + j_str(row,"session")])
-      }
-      if !self.arc_shown(a,flat,st,rec,row,th,se,personal=true) { continue }
-      for t in th { threads.push(t) }
-      for t in se { sessions.push(t) }
-      taken += 1
+    match self.arc_top_named(a,flat,doc,stations,window,threads,sessions,pre) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
-    // Without statistics SQLite can prefer chat_named_id and walk every active chat.
-    let (folder_col, created_col) = store::personal_folder_columns(self.db)
-    let index = if self.db.indexes_later.contains("chat_pin_folder") { "" } else { " INDEXED BY chat_pin_folder" }
+    // (none read where no folder is live, `has_live_folder`)
     if has_live_folder(doc) {
-      let readable : Map[String, Bool] = Map::new()
-      let mut min_st = ""
-      let mut max_st = ""
-      for st in brief_addresses(a.briefs) {
-        if !self.can_read_station(st) { continue }
-        readable.set(st, true)
-        if min_st == "" || st < min_st { min_st = st }
-        if max_st == "" || st > max_st { max_st = st }
-      }
-      if !readable.is_empty() {
-        match store::rows_typed(self.db,"SELECT station," + folder_col + ",coalesce(cast(thread AS text),''),coalesce(session,id),id,coalesce(" + created_col + ",0) FROM chat" + index + " WHERE station >= ? AND station <= ? AND archived=0 AND " + folder_col + " IS NOT NULL",[sql::SqlParam::Text(min_st),sql::SqlParam::Text(max_st)],fn(r : sql::SqlRow) { (r.col_text(0),r.col_text(1),r.col_text(2),r.col_text(3),r.col_text(4),r.col_int64(5)) }) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => { for row in rows {
-            if !readable.contains(row.0) || !live_folder(doc,row.1) { continue }
-            created.set(row.0 + "/" + row.4,row.5)
-            if row.2 != "" { threads.push(row.0 + "\u{1}" + row.2) } else { sessions.push(row.0 + "\u{1}" + row.3) }
-          } }
-        }
+      // Without statistics SQLite can prefer chat_named_id and walk every active chat: one statement for every station.
+      match self.arc_folder_rows(stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => { for row in rows {
+          if !live_folder(doc,row.folder) { continue }
+          created.set(row.station + "/" + row.id,row.created_at)
+          match row.thread {
+            Some(t) => threads.push(row.station + "\u{1}" + t.to_string())
+            None => sessions.push(row.station + "\u{1}" + row.session.unwrap_or(row.id))
+          }
+          pre.push(row)
+        } }
       }
     }
-    return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(threads,sessions)) {
+    return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(threads,sessions),arc_pre=pre) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(body) => sql::SqlResult::Ok(views::personal_arc(body,doc,pg,a.host.lang,!a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none(),window,created))
     }
@@ -286,7 +273,12 @@ fn ClientCore::arc_shown(self : ClientCore, a : ChatsAsk, filter : views::ChatFi
     sql::SqlResult::Ok(rs) => if rs.length() == 0 { return false }
     sql::SqlResult::Err(_) => return false
   }
-  let over = self.arc_overlay(station, rec.id, row).classify
+  arc_classed(a, filter, rec, row, self.arc_overlay(station, rec.id, row), personal)
+}
+
+/// The rest of `arc_shown`: its classification as asked here over its row's, its filters as the list's.
+fn arc_classed(a : ChatsAsk, filter : views::ChatFilter, rec : store::ChatRecord, row : base_codec::Json, overlay : views::ChatChangeOverlay, personal : Bool) -> Bool {
+  let over = overlay.classify
   let unread = match rec.unread { Some(u) => u != 0; None => base_codec::json_get(row, "unread") is Some(base_codec::Json::Bool(true)) }
   let fields : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(unread))]
   for c in over { fields.push(c) }
@@ -490,18 +482,19 @@ fn ClientCore::arc_folder_names(self : ClientCore, ws : String) -> Array[String]
 }
 
 fn ClientCore::arc_overlay(self : ClientCore, station : String, row_id : String, row : base_codec::Json) -> views::ChatChangeOverlay {
-  let mut overlay = views::empty_change_overlay()
   match store::changing_for_chat_row(self.db, station) {
-    sql::SqlResult::Ok(rows) => {
-      let (by_id, by_thread) = views::collect_changing_overlays(rows)
-      match by_id.get(row_id) {
-        Some(o) => overlay = o
-        None => match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => match by_thread.get(n.to_int()) { Some(o) => overlay = o; None => () }; _ => () }
-      }
-    }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(rows) => arc_overlay_of(rows, row_id, row)
+    sql::SqlResult::Err(_) => views::empty_change_overlay()
   }
-  overlay
+}
+
+/// A chat's change from here among its station's `rows` (`arc_overlay`'s): by its id, else its thread.
+fn arc_overlay_of(rows : Array[store::ChangingRow], row_id : String, row : base_codec::Json) -> views::ChatChangeOverlay {
+  let (by_id, by_thread) = views::collect_changing_overlays(rows)
+  match by_id.get(row_id) {
+    Some(o) => o
+    None => match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => by_thread.get(n.to_int()).unwrap_or(views::empty_change_overlay()); _ => views::empty_change_overlay() }
+  }
 }
 
 fn arc_unclassified(row : base_codec::Json, overlay : views::ChatChangeOverlay) -> Bool {
@@ -547,4 +540,77 @@ fn ClientCore::call_arc_reorder(self : ClientCore, id : Int64, ask : views::Reor
   }
   if self.sidebar_edit(ws, None, Some(list), ["top"]) is Err(_) { return refused("top") }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true)), ("prev", prev)]), None))
+}
+
+/// The personal Arc top's pins that can occupy a `window` of `a`'s (`chats_project_arc`'s): each named by
+/// `order.top` read of its record (`arc_chat_of`'s, all of them in two statements at most, kept by `chat`'s
+/// generation), judged as `arc_shown` judges it of the columns read with it, and taken in that order till `window`
+/// are; their keys pushed to `threads` / `sessions`, their rows to `pre`.
+fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::ChatFilter, doc : base_codec::Json, stations : Array[String], window : Int, threads : Array[String], sessions : Array[String], pre : Array[store::ArcApartRow]) -> sql::SqlResult[Unit] {
+  if window <= 0 { return sql::SqlResult::Ok(()) }
+  let keys : Array[(String, String)] = []
+  let named : Array[base_codec::Json] = []
+  for key in present::cj_arr(shared_field(doc,"order"),"top") {
+    guard key is Str(k) && !k.starts_with("folder:") else { continue }
+    match arc_pin_parts("pin:" + k) { Some(p) if stations.contains(p.0) => keys.push(p); _ => () }
+  }
+  if keys.length() == 0 { return sql::SqlResult::Ok(()) }
+  for k in keys { named.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_str(k.1)])) }
+  let cache = self.chats_windows.arc_tops
+  let ck = base_codec::json_stringify(base_codec::json_arr(named))
+  let hits = match cache.hit(self.db,ck) {
+    Some(h) => h
+    None => match store::query_arc_top_rows(self.db,keys) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(h) => { if cache.is_current(self.db) { cache.put(ck,h) }; h }
+    }
+  }
+  let asked : Array[String] = []
+  for h in hits { if !asked.contains(h.row.station) { asked.push(h.row.station) } }
+  // (each station's changes from here read once, as `arc_overlay` reads them one chat at a time)
+  let changing = match store::changing_for_chat_rows(self.db,asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+  let mut taken = 0
+  for h in hits {
+    if taken >= window { break }
+    let row = match base_codec::json_parse(h.rec.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+    let st = h.row.station
+    let (th,se) = match j_opt_int64(row,"thread") {
+      Some(n) => ([st + "\u{1}" + n.to_string()],[])
+      None => ([],[st + "\u{1}" + j_str(row,"session")])
+    }
+    // (its keys naming the row read, judged of its columns; any other, read by them as `arc_shown` reads them)
+    let named_here = match j_opt_int64(row,"thread") { Some(n) => h.row.thread == Some(n); None => h.row.thread.is_none() && h.row.session == Some(j_str(row,"session")) }
+    let shown = if named_here {
+      let q = store::ChatWindowQuery::{ stations: [st], mine: a.mine_only, hidden: a.hidden_mode, watching: a.watching_only, apart_threads: th, apart_sessions: se, limit: 0 }
+      let overlay = match changing { Some(m) => arc_overlay_of(m.get(st).unwrap_or([]),h.rec.id,row); None => views::empty_change_overlay() }
+      store::arc_overlaid_keeps(h.row,q) && arc_classed(a,flat,h.rec,row,overlay,true)
+    } else { self.arc_shown(a,flat,st,h.rec,row,th,se,personal=true) }
+    if !shown { continue }
+    for t in th { threads.push(t) }
+    for t in se { sessions.push(t) }
+    if named_here { pre.push(h.row) }
+    taken += 1
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Every listed chat in a personal folder of `stations` (`store::query_personal_folder_rows`), kept by `chat`'s
+/// generation and whether `chat_pin_folder` is made yet.
+fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String]) -> sql::SqlResult[Array[store::ArcApartRow]] {
+  let cache = self.chats_windows.arc_folders
+  let ck = (if self.db.indexes_later.contains("chat_pin_folder") { "later\u{1}" } else { "made\u{1}" }) + stations.join("\u{1}")
+  match cache.hit(self.db,ck) { Some(rows) => return sql::SqlResult::Ok(rows); None => () }
+  match store::query_personal_folder_rows(self.db,stations) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => { if cache.is_current(self.db) { cache.put(ck,rows) }; sql::SqlResult::Ok(rows) }
+  }
+}
+
+/// An Arc top's `pin:<station>/<id>` key's station and id (`arc_chat_of`'s), none where it names none.
+fn arc_pin_parts(key : String) -> Option[(String, String)] {
+  if !key.starts_with("pin:") { return None }
+  let mut cut = -1
+  for i in 0..<key.length() { if key.code_unit_at(i) == 47 { cut = i } }
+  if cut <= 4 { return None }
+  Some((key.slice(4, cut), key.slice(cut + 1, key.length())))
 }

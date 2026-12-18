@@ -646,6 +646,7 @@ pub fn project_chats(
   folder_order : String = "",
   arc_pins : Option[Array[base_codec::Json]] = None,
   arc_apart : (Array[String], Array[String]) = ([], []),
+  arc_prefetched : Array[store::ArcApartRow] = [],
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
   answered_ahead : Option[(Array[(String, Int, Int)]) -> Unit] = None,
@@ -691,7 +692,7 @@ pub fn project_chats(
   }
   let gen = db.table_generation("chat")
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
-    list.growing_window(db, gen, station_addrs, mine_only, window_limit)
+    list.growing_window(db, gen, station_addrs, mine_only, window_limit, arc_apart)
   } else { None }
   let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
   let moved_gen = if paging.is_some() { db.table_generation("moved") } else { -1L }
@@ -699,7 +700,7 @@ pub fn project_chats(
     list.take_groups(db, gen, moved_gen, tag_gen, station_addrs, mine_only, hidden_mode, watching_only, store_filter)
   } else { None }
   // (a list of one group, not paged, is made again as its folders' order changes: `folder_order`)
-  list.shape_for(window_limit, match reader { Some(pg) => pg.key; None => if filter.group_by_project && folder_order.length() > 0 { "order:" + folder_order } else { "" } })
+  list.shape_for(window_limit, match reader { Some(pg) => pg.key; None => if filter.group_by_project && folder_order.length() > 0 { "order:" + folder_order } else { "" } }, flat=paging.is_none() && !filter.group_by_project)
   if filter.group_by_project { list.note_project_info(db, workspace) }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
@@ -844,7 +845,7 @@ pub fn project_chats(
       _ => ()
     }
   }
-  let mut total = match list.count(db, wq, store_filter) {
+  let mut total = match list.count(db, wq, store_filter, pre=arc_prefetched) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
@@ -902,7 +903,7 @@ pub fn project_chats(
   }
   // (the chat open, kept alive in its group: read apart from the window, `ListReads::open_cand`)
   match paging { Some(pg) => match list.open_cand(db, wq, store_filter, pg, station_addrs, cands) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => list.open_extra = false }
-  match store::query_chat_overlaid(db, store::ChatWindowQuery::{
+  match store::query_chat_overlaid_with(arc_prefetched, db, store::ChatWindowQuery::{
     stations: station_addrs,
     mine: mine_only,
     hidden: hidden_mode,

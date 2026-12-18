@@ -326,3 +326,12 @@ fn arc_extra_of(apart : (Array[String], Array[String]), station : String, id : S
   match thread { Some(t) => if apart.0.contains(station + "\u{1}" + t.to_string()) { return true }; None => () }
   apart.1.contains(station + "\u{1}" + id)
 }
+
+/// Whether a window read with `q`'s keys apart read those of the Arc list's `arc` alone (`arc_apart_in`'s over
+/// `stations`), as a window grown of it reads them.
+fn arc_apart_holds(arc : (Array[String], Array[String]), stations : Array[String], q : store::ChatWindowQuery) -> Bool {
+  let threads : Array[String] = []
+  let sessions : Array[String] = []
+  arc_apart_in(arc, stations, threads, sessions, [])
+  same_list_args(threads, q.apart_threads) && same_list_args(sessions, q.apart_sessions)
+}
