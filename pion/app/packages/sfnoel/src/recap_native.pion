@@ -83,6 +83,9 @@ struct RecapNative {
   mut last_ms : Double
   mut nav_until : Double
   mut disposed : Bool
+  ///| The sound, and when the year view's track began (clock seconds).
+  audio : RecapAudio
+  mut year_at : Double
 }
 
 fn RecapNative::now(self : RecapNative) -> Double {
@@ -151,6 +154,7 @@ fn RecapNative::open_year(self : RecapNative) -> Unit {
   }
   self.year_from_card = m == "card"
   self.leaving_year = false
+  self.year_at = self.now()
   self.mode.set("year")
 }
 
@@ -261,9 +265,20 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
   }
 }
 
+///| The track heard now and where in it (the page's `An.start` / `pause` / `stop` follow the mode).
+fn RecapNative::pump_audio(self : RecapNative) -> Unit {
+  let (track, at) = match self.mode.untracked() {
+    "opening" | "playing" => ("film", self.current())
+    "year" => ("year", self.now() - self.year_at)
+    _ => ("", 0.0)
+  }
+  self.audio.pump(track, at, self.muted.untracked())
+}
+
 fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
   if !self.disposed {
     self.disposed = true
+    self.audio.close()
     (p.dispose)(self.handle)
     self.target.destroy()
   }
@@ -304,6 +319,8 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     last_ms: -1.0,
     nav_until: 0.0,
     disposed: false,
+    audio: recap_audio_new(),
+    year_at: 0.0,
   })
 }
 
@@ -375,6 +392,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       return
     }
     let f = nat.step(dt)
+    nat.pump_audio()
     if nat.draw(p, w, h, slot.pixel_scale().max(1.0), f) {
       if !nat.ready.untracked() {
         nat.ready.set(true)
@@ -384,6 +402,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       sess.fallback_reason.set("webgl")
     }
   })
+  nat.audio.fetch(src)
   slot.owns(fn() {
     ui::remove_before_frame(hook_id)
     nat.dispose(p)

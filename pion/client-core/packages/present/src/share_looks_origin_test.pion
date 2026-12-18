@@ -42,3 +42,20 @@ test "share looks: the recap's v2 sits beside the first, each checked by its own
   slo_must(share_looks_files().contains("2026/christmas-recap-v2.html.gz"), "recap v2 in share_looks_files")
   slo_must(share_looks_files().contains("2026/christmas-recap.html.gz"), "the first recap kept for older apps")
 }
+
+test "share looks: the recap's two tracks are files of the looks, each checked by its size and hash" {
+  slo_must(
+    share_looks_file("2026/christmas-recap-film.mp3", "https://app.monoid.zone") ==
+    Some("https://app.monoid.zone/share-looks/2026/christmas-recap-film.mp3"),
+    "film track address",
+  )
+  match share_looks_want("2026/christmas-recap-year.mp3") {
+    Some((n, sha)) => {
+      slo_must(n == 399404L, "year track size")
+      slo_must(sha == "2037d5d8582e810503d3d95900ee4b0206838ce47c1f22e1368bef84d3a16ffe", "year track hash")
+    }
+    None => panic("year track not in share_looks_want")
+  }
+  slo_must(share_looks_files().contains("2026/christmas-recap-film.mp3"), "film track in share_looks_files")
+  slo_must(share_looks_file("2026/x.mp4", "https://app.monoid.zone") is None, "other kinds stay refused")
+}
