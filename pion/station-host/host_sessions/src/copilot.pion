@@ -553,8 +553,8 @@ fn copilot_models_with(
   }
 }
 
-/// Preserves the previously saved `models` array when a check fails (`models: null`), while
-/// allowing an explicit empty catalog (`models: []`) to replace the saved list (`accounts/index.ts:2300-2306`).
+/// Preserves the previously saved `models` array and its catalog metadata when a check fails (`models: null`), while
+/// allowing an explicit empty catalog (`models: []`) to replace the saved list (`accounts/index.ts:2975-2982`).
 pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check : base_codec::Json) -> base_codec::Json {
   if !(prop(next_check, "models") is Null) {
     return next_check
@@ -566,20 +566,20 @@ pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check :
     }
     None => None
   }
-  match (prev_models, next_check) {
-    (Some(ms), Obj(fields)) => {
+  match (prev_check, prev_models, next_check) {
+    (Some(prev), Some(ms), Obj(fields)) => {
       let out : Array[(String, base_codec::Json)] = []
-      let mut replaced = false
       for pair in fields {
-        if pair.0 == "models" {
-          out.push(("models", ms))
-          replaced = true
-        } else {
-          out.push(pair)
-        }
+        out.push(pair)
       }
-      if !replaced {
-        out.push(("models", ms))
+      base_codec::json_obj_set(out, "models", ms)
+      for k in ["modelEfforts", "modelEffortDefaults", "codexUltrafastModels", "fusion"] {
+        if prop(next_check, k) is Null {
+          match base_codec::json_get(prev, k) {
+            Some(v) if !(v is Null) => base_codec::json_obj_set(out, k, v)
+            _ => ()
+          }
+        }
       }
       base_codec::json_obj(out)
     }
