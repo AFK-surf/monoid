@@ -63,7 +63,7 @@ test "overview work: preserve profile details, listed fields and prepared rows" 
     }
     let key = "pion/1/" + lang + "/accounts-v6"
     let _ = kept_profile_rows_made(core.db, DL_ST, key, lang, present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) })
-    let rows = match core.db.all("SELECT rows FROM profile_row WHERE address=? AND key=?",params=[base_codec::json_str(DL_ST),base_codec::json_str(key)]) {
+    let rows = match core.db.all("SELECT " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=? AND key=?",params=[base_codec::json_str(DL_ST),base_codec::json_str(key)]) {
       sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
       _ => panic("missing rows")
     }

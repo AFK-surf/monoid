@@ -358,7 +358,7 @@ fn spp_text(core : ClientCore, q : String) -> String {
 }
 
 fn spp_row(core : ClientCore, address : String) -> String {
-  match core.db.all("SELECT rows, profiled, meta FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
+  match core.db.all("SELECT " + pir_rows_of("profile_row") + ", profiled, meta FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
     // (its rows as of no station (a key names its address), their digest as made of them, and its meta)
     sql::SqlResult::Ok(rs) if rs.length() == 1 => {
       let rows = sql::col_text(rs[0], 0)
@@ -384,9 +384,11 @@ test "slim profiles part: the accounts' rows made again of parts kept slim read 
   // (the slots read by their key alone, each station's part and overview row sought, never scanned)
   let mut slim_read = 0
   for i in at..<sh.ran.length() {
-    if !sh.ran[i].contains("FROM station_part_profiles p WHERE p.address IN") { continue }
+    // (made a slot a row (`profile_item`): the slots and their rows kept, each sought by its key)
+    if !sh.ran[i].contains("LEFT JOIN profile_item pi") { continue }
     slim_read += 1
-    for row in pcb_ok(core.db.all("EXPLAIN QUERY PLAN " + sh.ran[i], params=[base_codec::json_str("[\"ws/a\",\"ws/b\"]")])) {
+    let params = [base_codec::json_str(sab_key()), base_codec::json_str("[\"ws/a\",\"ws/b\"]"), base_codec::json_str("[]")]
+    for row in pcb_ok(core.db.all("EXPLAIN QUERY PLAN " + sh.ran[i], params~)) {
       let detail = sql::col_text(row, 3)
       spp_must(!detail.starts_with("SCAN station") && !detail.starts_with("SCAN p") && !detail.contains("TEMP B-TREE"), "slots read: " + detail)
     }

@@ -67,7 +67,8 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   its profiles' part is kept slim (`profiles` none, `profiled` naming their count where they stand), read whole again
   or a profile at a time through `station_parts_slim.pion` alone, and of the overview where another writer wrote
   since. Its revisions move as the slots move, never as its text does: what is kept of it (`profile_row`, read caches)
-  is let go of by them.
+  is let go of by them, but each slot's prepared row (`profile_item`, `profile_row.rows` then ''), let go of by its own
+  slot or the part's `profiled` alone.
 
 ## Cold opens
 

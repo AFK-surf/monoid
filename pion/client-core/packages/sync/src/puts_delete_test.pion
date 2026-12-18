@@ -497,7 +497,7 @@ test "on real SQLite: an account's page, its list and what is kept on disk as a 
   let places = fn() -> String { pdl_of(core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: at })) }
   let list = fn() -> String { pdl_value(core, "profiles", [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(10))]) }
   let kept = fn() -> String {
-    match core.db.all("SELECT key, profiled, rows FROM profile_row ORDER BY address, key", params=[]) {
+    match core.db.all("SELECT key, profiled, " + pir_rows_of("profile_row") + " FROM profile_row ORDER BY address, key", params=[]) {
       sql::SqlResult::Ok(rows) => {
         let sb = StringBuilder::new()
         for r in rows {

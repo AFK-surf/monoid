@@ -13,7 +13,7 @@ import "views"
 /// Each station's kept rows and digest, by address.
 fn kdu_rows(core : ClientCore) -> Map[String, (String, String)] {
   let out : Map[String, (String, String)] = Map::new()
-  match core.db.all("SELECT address, rows, profiled FROM profile_row ORDER BY address") {
+  match core.db.all("SELECT address, " + pir_rows_of("profile_row") + ", profiled FROM profile_row ORDER BY address") {
     sql::SqlResult::Ok(rs) => {
       for r in rs { out.set(sql::col_text(r, 0), (sql::col_text(r, 1), sql::col_text(r, 2))) }
     }

@@ -98,7 +98,7 @@ fn owf_kept_text(core : ClientCore) -> String {
 }
 
 fn owf_profile_rows(core : ClientCore) -> String {
-  match core.db.all("SELECT rows FROM profile_row WHERE address=?", params=[base_codec::json_str(OR_ST)]) {
+  match core.db.all("SELECT " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[base_codec::json_str(OR_ST)]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
     _ => ""
   }
