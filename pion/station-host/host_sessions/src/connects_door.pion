@@ -129,12 +129,12 @@ fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
 // a connect's bind is checked against as the pool reads them (`live_catalog_of`, connect_put.pion).
 fn profile_checks_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
   let out : Map[String,base_codec::Json] = Map::new()
-  match db.all("SELECT profile, check_json FROM profile_status", []) {
+  match profile_status_load_rows(db) {
     Ok(rows) => {
       for r in rows {
-        let id = text_column(r, "profile")
+        let id = r.0
         if id == "" { continue }
-        match base_codec::json_parse(text_column(r, "check_json")) {
+        match base_codec::json_parse(r.1) {
           Ok(check) if is_obj(check) => out.set(id, check)
           _ => ()
         }
@@ -150,6 +150,8 @@ fn profile_checks_from_data(data : String) -> Map[String,base_codec::Json] {
   match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
     Ok(db) => {
       let out = profile_checks_from_db(db)
+      // (a connection for this read alone: nothing kept of it would be asked again)
+      profile_status_let_go(db)
       db.close()
       out
     }

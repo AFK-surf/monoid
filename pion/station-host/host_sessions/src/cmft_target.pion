@@ -370,8 +370,8 @@ fn cmft_fallback_efforts(runtime : String) -> Array[String] {
 fn cmft_allowed_effort(db : sql_db::Db, runtime : String, model : Option[String], raw : String, profile : String) -> Option[String] {
   let level = cmft_normalize_effort(raw)?
   if station_drivers::runtime_kind_from_str(runtime).is_none() { return None }
-  let reported = match db.first("SELECT check_json FROM profile_status WHERE profile=?1", [base_codec::json_str(profile)]) {
-    Ok(Some(r)) => match base_codec::json_parse(text_column(r, "check_json")) {
+  let reported = match profile_status_load_one(db, profile) {
+    Ok(Some((check_text, _))) => match base_codec::json_parse(check_text) {
       Ok(check) => reported_efforts_for_model(runtime, model, Some(prop(check, "modelEfforts")))
       Err(_) => None
     }

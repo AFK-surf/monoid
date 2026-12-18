@@ -156,8 +156,8 @@ fn write_restricted_quota_status(db : sql_db::Db, id : String, reason : String, 
 }
 
 fn write_revoked_check_status(db : sql_db::Db, id : String, reason : String, now_ms : Int64) -> Unit {
-  let prev = match db.first("SELECT check_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) {
-    Ok(Some(row)) => match base_codec::json_parse(text_column(row, "check_json")) { Ok(j) => Some(j); Err(_) => None }
+  let prev = match profile_status_load_one(db, id) {
+    Ok(Some((check, _))) => match base_codec::json_parse(check) { Ok(j) => Some(j); Err(_) => None }
     _ => None
   }
   let fields : Array[(String, base_codec::Json)] = [
