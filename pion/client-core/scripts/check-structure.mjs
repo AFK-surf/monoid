@@ -496,7 +496,6 @@ const R23_TABLE_GEN_MOST = {
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
 const R24_UNGUARDED_UPSERT_MOST = {
-  "packages/store/src/chat_named.pion#chat_opened_named": 1,
   "packages/store/src/chat_opened_pack.pion#meta": 1,
   "packages/store/src/chat_running_counts.pion#*": 1,
   "packages/store/src/chat_tag_counts.pion#chat_tag_counts": 1,
@@ -507,21 +506,15 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/maint_gen.pion#chat_counts": 4,
   "packages/store/src/maint_gen.pion#chat_ws_counts": 4,
   "packages/store/src/maint_gen.pion#md_kept_v2": 2,
-  "packages/store/src/md.pion#log_use": 1,
   "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
   "packages/store/src/schema.pion#*": 1,
-  "packages/store/src/slack_said.pion#slack_who": 1,
-  "packages/store/src/station_link_previews.pion#slack_app": 1,
   "packages/store/src/transcript.pion#session": 1,
   "packages/store/src/transcript_room.pion#log_bytes": 3,
-  "packages/store/src/transcript_room.pion#log_use": 2,
-  "packages/sync/src/archived_page.pion#list": 1,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
   "packages/sync/src/station_events.pion#thread": 1,
   "packages/sync/src/station_events_snapshot.pion#list": 1,
   "packages/sync/src/station_session_hot.pion#session": 1,
-  "packages/sync/src/station_shared_row.pion#shared_meta": 1,
 };
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.

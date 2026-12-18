@@ -636,7 +636,7 @@ pub let TRANSCRIPT_EVICT_CHUNK : Int = 256
 pub fn transcript_evict_chunk_in(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Bool] {
   let cap = if limit < 1 { 1 } else { limit }
   let p = [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]
-  match db.run_typed("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", params=p) {
+  match db.run_typed("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1 WHERE log_use.evicted IS NOT 1", params=p) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -675,7 +675,7 @@ pub fn transcript_evict_chunk_step(db : sql::Sql, b : Option[sql::Budget], st : 
   maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { transcript_evict_chunk_in(d, st, key, limit=limit) }), fn(more : Bool) -> Bool { more })
 }
 
-let SQL_TRANSCRIPT_NOTE_OPENED : String = "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0"
+let SQL_TRANSCRIPT_NOTE_OPENED : String = "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0 WHERE log_use.opened IS NOT excluded.opened OR log_use.evicted IS NOT 0"
 
 /// Record the last showing in the caller's burst, keeping the transcript again.
 pub fn transcript_note_opened_in_burst(b : sql::Burst, st : String, key : String, at : Int64) -> sql::SqlResult[Unit] {

@@ -32,7 +32,7 @@ pub fn sql_slack_app_get() -> String {
 }
 
 pub fn sql_slack_app_put() -> String {
-  "INSERT INTO slack_app (station, connect, json, confirmed) VALUES (?, ?, ?, ?) ON CONFLICT (station, connect) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed)"
+  "INSERT INTO slack_app (station, connect, json, confirmed) VALUES (?, ?, ?, ?) ON CONFLICT (station, connect) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed) WHERE slack_app.json IS NOT excluded.json OR slack_app.confirmed IS NOT coalesce(excluded.confirmed, slack_app.confirmed)"
 }
 
 /// A Slack connect's app as its station said it last (`docs.ts` `slackApp`): none where none is kept.
