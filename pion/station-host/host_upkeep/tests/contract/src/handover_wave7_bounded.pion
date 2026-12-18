@@ -154,6 +154,13 @@ fn w7b_looked_with(w : World, root : String, n : Int) -> Result[W7bBoundedStats,
   let b = root + "/" + tag + "-b"
   station_dir(w, a, false)?
   station_dir(w, b, false)?
+  let held = hold_stores([a, b])?
+  let r = w7b_looked_held(w, a, b, tag, n)
+  let_go(held)
+  r
+}
+
+fn w7b_looked_held(w : World, a : String, b : String, tag : String, n : Int) -> Result[W7bBoundedStats, String] {
   w7b_seed_n_kept(w, a, n)?
 
   // Seed fresh chat, idle chat, and lone-job chat on A.
