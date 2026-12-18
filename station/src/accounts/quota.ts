@@ -599,8 +599,8 @@ export function commandCodeQuotaOf(creditsBody: Json, subBody: Json, lang: Lang 
   const wl = isObject(creditsBody?.windowLimits) ? creditsBody.windowLimits : null;
   if (wl !== null && wl.limited !== false) {
     for (const [field, label, kind, minutes] of [
-      ["fiveHour", "5 小时", "rolling", 300],
-      ["weekly", "每周", "weekly", WEEK_MINUTES],
+      ["fiveHour", windowLabel(300, "5h"), "rolling", 300],
+      ["weekly", windowLabel(WEEK_MINUTES, "weekly"), "weekly", WEEK_MINUTES],
     ] as const) {
       const w = wl[field];
       if (!isObject(w)) continue;
@@ -619,7 +619,7 @@ export function commandCodeQuotaOf(creditsBody: Json, subBody: Json, lang: Lang 
     const start = at(sub.currentPeriodStart);
     const end = at(sub.currentPeriodEnd);
     const minutes = start !== null && end !== null && end > start ? Math.trunc((end - start) / 60_000) : 30 * DAY_MINUTES;
-    windows.push({ label: "每月", kind: "monthly", usedPercent: percent((used / total) * 100), resetsAt: end, minutes });
+    windows.push({ label: windowLabel(30 * DAY_MINUTES, "monthly"), kind: "monthly", usedPercent: percent((used / total) * 100), resetsAt: end, minutes });
   }
 
   const purchased = Math.max(0, finiteNum(credits?.purchasedCredits) ?? 0);
@@ -652,7 +652,7 @@ async function commandCodeQuota(override: string | undefined, key: string, lang:
   const qs = orgId !== null ? `?orgId=${encodeURIComponent(orgId)}` : "";
   const [creditsRes, subRes] = await Promise.all([
     get(`${base}/v1/billing/credits${qs}`, headers),
-    get(`${base}/v1/billing/subscriptions${qs}`, headers),
+    get(`${base}/v1/billing/subscriptions${qs}`, headers).catch(() => null),
   ]);
   if (!creditsRes.ok) return refused("Command Code ", creditsRes, lang);
   let creditsBody: Json;
@@ -662,7 +662,7 @@ async function commandCodeQuota(override: string | undefined, key: string, lang:
     return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
   }
   let subBody: Json = null;
-  if (subRes.ok) {
+  if (subRes?.ok) {
     try {
       subBody = await subRes.json();
     } catch {}

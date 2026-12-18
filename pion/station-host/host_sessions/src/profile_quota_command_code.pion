@@ -56,8 +56,8 @@ pub fn command_code_quota_of(credits_body : base_codec::Json, sub_body : base_co
   }
   if wl_ok {
     let specs : Array[(String, String, String, Int)] = [
-      ("fiveHour", "5 小时", "rolling", 300), // non-ui: wire quota window label
-      ("weekly", "每周", "weekly", WEEK_MINUTES), // non-ui: wire quota window label
+      ("fiveHour", quota_window_label(Some(300), "5h"), "rolling", 300),
+      ("weekly", quota_window_label(Some(WEEK_MINUTES), "weekly"), "weekly", WEEK_MINUTES),
     ]
     for sp in specs {
       let w = prop(wl, sp.0)
@@ -78,7 +78,7 @@ pub fn command_code_quota_of(credits_body : base_codec::Json, sub_body : base_co
         (Some(s), Some(e)) if e > s => ((e - s) / 60000L).to_int()
         _ => MONTH_MINUTES
       }
-      windows.push(make_window("每月", "monthly", "", quota_percent(base_codec::json_num(used / total * 100.0)), end, Some(mins), "")) // non-ui: wire quota window label
+      windows.push(make_window(quota_window_label(Some(MONTH_MINUTES), "monthly"), "monthly", "", quota_percent(base_codec::json_num(used / total * 100.0)), end, Some(mins), ""))
     }
     _ => ()
   }
