@@ -404,7 +404,8 @@ let fp_clip_off : String = "painted anew as it scrolls: its clip empty or off th
 
 ///|
 // (measured 2026-12-18: rest 508 drawn, 4 below the window, 4.12 MP other, no glass; 60 frames: 24 shifted, 31
-// whole, whole for diff 8, list 24, rebind 0, capture 0; flattened for its cycle mark alone)
+// whole, whole for diff 8, list 24, rebind 0, capture 0; flattened for its cycle mark alone. Then the changelog's card
+// gone from Home's top: rest 474 drawn, 25 below the window, the rows it held up now past the window's foot)
 test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
   let g = fp_run(true, 351.0, 805.0, "home")
   let over : Array[String] = []
@@ -415,7 +416,7 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
   fp_at_least(over, "Home's titles shown", g.titles_shown, 5)
   fp_at_most(over, "rest drawn", g.rest_tot, 530)
   fp_at_most(over, "rest off the window's left, right or top", g.off_l + g.off_r + g.off_t, 0)
-  fp_at_most(over, "rest below the window", g.off_b, 6)
+  fp_at_most(over, "rest below the window", g.off_b, 25)
   fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 4.3)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.05)
   fp_at_most(over, "rest glass blurs (k5)", g.k5, 0)
