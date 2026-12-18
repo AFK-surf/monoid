@@ -14,9 +14,14 @@ fn fdesk(mode : String) -> (ui::Tester, sfbase::Source) {
 }
 
 ///|
-/// Workspace ws1's folders and bookmarks as the core has them now.
-fn frecords(src : sfbase::Source) -> (Array[sfbase::RemoteFolder], Array[sfbase::RemoteItem]) {
-  signals::untracked(fn() { sfbase::remote_records(src, "ws1") })
+/// Workspace ws1's folders and bookmarks as the core has them now (as lists the checks search).
+fn frecords(src : sfbase::Source) -> (Array[core_bus::TypedRemoteFolder], Array[core_bus::TypedRemoteItem]) {
+  let (fs, its) = signals::untracked(fn() { sfbase::remote_records(src, "ws1") })
+  let folders : Array[core_bus::TypedRemoteFolder] = []
+  for f in fs { folders.push(f) }
+  let items : Array[core_bus::TypedRemoteItem] = []
+  for i in its { items.push(i) }
+  (folders, items)
 }
 
 ///|
@@ -585,7 +590,7 @@ test "小屏 远程 with nothing in it: the machines online themselves, a line p
 
 ///|
 /// Workspace ws1's bookmark of folder `folder` titled `title`.
-fn fitem(src : sfbase::Source, folder : String, title : String) -> sfbase::RemoteItem {
+fn fitem(src : sfbase::Source, folder : String, title : String) -> core_bus::TypedRemoteItem {
   collections::opt_unwrap(collections::arr_find_first(frecords(src).1, fn(i) { i.folder == folder && i.title == title }))
 }
 
@@ -631,7 +636,7 @@ test "大屏 远程: of two terminals of one folder on one station, the one carr
   let ic = collections::opt_unwrap(collections::arr_find_first(frecords(src).1, fn(i) { i.folder == "f-twin" && i.id != ib.id }))
   sfpages::remote_item_move(src, "ws1", ic, "personal", "f-twin", before=ib.id)
   t.run_for(ui::move_most_ms)
-  let tab_of = fn(i : sfbase::RemoteItem) { collections::opt_map(sfbase::remote_item_tab(src, "ws1", i), fn(x) { x.id }).unwrap_or("") }
+  let tab_of = fn(i : core_bus::TypedRemoteItem) { collections::opt_map(sfbase::remote_item_tab(src, "ws1", i), fn(x) { x.id }).unwrap_or("") }
   if tab_of(ib) != b || tab_of(ic) != c { panic("each its own after another order: " + tab_of(ib) + " " + tab_of(ic)) }
   // (term-b's line's ×, under the pointer: term-b closed, term-c as it was; term-b's line the lower, c put before it)
   let rows = collections::arr_filter(t.all(.Link), fn(l) { l.label == "~/twin" && !l.hidden && l.rect.0 < 300.0 })
@@ -681,7 +686,7 @@ fn ftwin(id : String) -> sfbase::Page {
 
 ///|
 /// The id of the tab bookmark `item` of ws1 holds ("": none).
-fn ftab_of(src : sfbase::Source, item : sfbase::RemoteItem) -> String {
+fn ftab_of(src : sfbase::Source, item : core_bus::TypedRemoteItem) -> String {
   collections::opt_map(signals::untracked(fn() { sfbase::remote_item_tab(src, "ws1", item) }), fn(x) { x.id }).unwrap_or("")
 }
 
@@ -700,7 +705,7 @@ fn fclose_row(t : ui::Tester, words : String) -> Unit {
 test "大屏 远程: of two bookmarks of one station's ~/twin, none running, the later pressed opens a terminal that one's alone, the earlier none; pressed again, that one shown; named by its station, still its; its × closes it, let go of" {
   let refuse = [false]
   let (t, src) = fdesk_refusing(refuse)
-  let target = sfbase::remote_item_target(sfbase::RemoteItem::{ ..fitem_blank(), kind: "terminal", station: "st1", cwd: "~/twin" })
+  let target = sfbase::remote_item_target(core_bus::TypedRemoteItem::{ ..fitem_blank(), kind: "terminal", station: "st1", cwd: "~/twin" })
   sfbase::remote_records_write(src, "ws1", [sfbase::remote_op_item("personal", "i-x", "V", "f-twin", "孪生甲", "", target), sfbase::remote_op_item("personal", "i-y", "W", "f-twin", "孪生乙", "", target)])
   t.run_for(ui::move_most_ms)
   let ix = fitem(src, "f-twin", "孪生甲")
@@ -734,8 +739,8 @@ test "大屏 远程: of two bookmarks of one station's ~/twin, none running, the
 
 ///|
 /// A bookmark of nothing (its fields filled in by what makes one).
-fn fitem_blank() -> sfbase::RemoteItem {
-  sfbase::RemoteItem::{ realm: "", id: "", rank: "", folder: "", title: "", station_name: "", kind: "", station: "", screen: "", cwd: "" }
+fn fitem_blank() -> core_bus::TypedRemoteItem {
+  core_bus::TypedRemoteItem::{ realm: "", id: "", rank: "", folder: "", title: "", station_name: "", kind: "", station: "", screen: "", cwd: "" }
 }
 
 ///|
@@ -1016,7 +1021,7 @@ fn fdesk_holding(hold : Array[Bool], held : Array[(Bool) -> Unit]) -> (ui::Teste
 ///|
 /// Two terminals of st1 in ~/twin, A opened first, then B carried into 孪生夹 (the person's own): the bookmark holding
 /// B, and A's id and B's.
-fn fhold_ab(t : ui::Tester, src : sfbase::Source) -> (sfbase::RemoteItem, String, String) {
+fn fhold_ab(t : ui::Tester, src : sfbase::Source) -> (core_bus::TypedRemoteItem, String, String) {
   let a = sfbase::remote_space_open("ws1", ftwin("term-a"))
   let b = sfbase::remote_space_open("ws1", ftwin("term-b"))
   t.run_for(ui::move_most_ms)
@@ -1034,7 +1039,7 @@ fn fbinds() -> String {
 
 ///|
 /// The bookmark of ~/twin shown now, in whichever folder it stands (孪生夹 or 团队夹).
-fn ftwin_shown(src : sfbase::Source) -> sfbase::RemoteItem {
+fn ftwin_shown(src : sfbase::Source) -> core_bus::TypedRemoteItem {
   match collections::arr_find_first(frecords(src).1, fn(i) { i.title == "~/twin" }) {
     Some(i) => i
     Option::None => panic("~/twin's bookmark shown")
@@ -1044,7 +1049,7 @@ fn ftwin_shown(src : sfbase::Source) -> sfbase::RemoteItem {
 ///|
 /// B's bookmark moved to 团队夹 and, from its row shown there, back to 孪生夹, both held: the bookmark in 孪生夹 (its
 /// key the personal one), A's id and B's.
-fn fhold_there_and_back(t : ui::Tester, src : sfbase::Source, hold : Array[Bool], held : Array[(Bool) -> Unit]) -> (sfbase::RemoteItem, String, String) {
+fn fhold_there_and_back(t : ui::Tester, src : sfbase::Source, hold : Array[Bool], held : Array[(Bool) -> Unit]) -> (core_bus::TypedRemoteItem, String, String) {
   let (i, a, b) = fhold_ab(t, src)
   hold[0] = true
   sfpages::remote_item_move(src, "ws1", i, "team", "f-team")
@@ -1061,7 +1066,7 @@ fn fhold_there_and_back(t : ui::Tester, src : sfbase::Source, hold : Array[Bool]
 
 ///|
 /// Shown in 孪生夹, holding B, now; 清理 pressed: A closed, B kept.
-fn fshown_personal_b(t : ui::Tester, src : sfbase::Source, i : sfbase::RemoteItem, a : String, b : String, at : String) -> Unit {
+fn fshown_personal_b(t : ui::Tester, src : sfbase::Source, i : core_bus::TypedRemoteItem, a : String, b : String, at : String) -> Unit {
   let shown = ftwin_shown(src)
   if shown.realm != "personal" || shown.folder != "f-twin" { panic(at + ": shown in 孪生夹: " + shown.realm) }
   if sfbase::remote_item_binds_of("ws1") != [(i.id, b)] { panic(at + ": B its: " + fbinds()) }

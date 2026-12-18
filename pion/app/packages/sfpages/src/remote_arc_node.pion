@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "sf"
@@ -117,7 +118,10 @@ fn arc_lines(src : sfbase::Source, ws : String, runs : Array[RemoteRow]) -> Arra
       out.push(ArcLine::Folder(realm, f.id))
       // (its bookmarks listed folded too: each folds shut and open in its place under it, arc_folded_node, never coming
       // and going at once)
-      let mine = collections::arr_filter(items, fn(i) { i.realm == realm && i.folder == f.id })
+      let mine : Array[core_bus::TypedRemoteItem] = []
+      for i in items {
+        if i.realm == realm && i.folder == f.id { mine.push(i) }
+      }
       if mine.is_empty() {
         out.push(ArcLine::FEmpty(realm, f.id))
       }
@@ -150,9 +154,16 @@ fn arc_lines(src : sfbase::Source, ws : String, runs : Array[RemoteRow]) -> Arra
 /// alone, never twice. Followed.
 fn remote_arc_runs(src : sfbase::Source, ws : String, running : Array[RemoteRow]) -> Array[RemoteRow] {
   let items = sfbase::remote_records(src, ws).1
-  collections::arr_filter(running, fn(r) {
-    !collections::arr_any(items, fn(i) { i.kind == "screen" && r.kind != "terminal" && ws + "/" + i.station == r.station && i.screen == r.id })
-  })
+  collections::arr_filter(running, fn(r) { !(r.kind != "terminal" && arc_screen_kept(items, ws, r)) })
+}
+
+///|
+/// Whether a bookmark of `items` keeps screen `r` of workspace `ws`.
+fn arc_screen_kept(items : ImmArray[core_bus::TypedRemoteItem], ws : String, r : RemoteRow) -> Bool {
+  for i in items {
+    if i.kind == "screen" && ws + "/" + i.station == r.station && i.screen == r.id { return true }
+  }
+  false
 }
 
 ///|
@@ -391,7 +402,7 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
     for t in tabs_snap.get() { m.set(t.id, t) }
     m
   }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-  let item_tab = fn(i : sfbase::RemoteItem) -> Option[sfbase::RemoteTabItem] {
+  let item_tab = fn(i : core_bus::TypedRemoteItem) -> Option[sfbase::RemoteTabItem] {
     match item_tabs.get().get(sfbase::remote_item_key(i)) {
       Some(id) => tabs_by_id.get().get(id)
       Option::None => Option::None
@@ -701,11 +712,11 @@ fn arc_row_slot(at : sf::ListAt) -> ui::Style {
 
 ///|
 /// Workspace `ws`'s folders and bookmarks, each by its key (arc_record_key). Followed.
-fn arc_records_by_key(records : (Array[sfbase::RemoteFolder], Array[sfbase::RemoteItem])) -> (Map[String, sfbase::RemoteFolder], Map[String, sfbase::RemoteItem]) {
+fn arc_records_by_key(records : (ImmArray[core_bus::TypedRemoteFolder], ImmArray[core_bus::TypedRemoteItem])) -> (Map[String, core_bus::TypedRemoteFolder], Map[String, core_bus::TypedRemoteItem]) {
   let (folders, items) = records
-  let fs : Map[String, sfbase::RemoteFolder] = Map::new()
+  let fs : Map[String, core_bus::TypedRemoteFolder] = Map::new()
   for f in folders { fs.set(arc_record_key(f.realm, f.id), f) }
-  let its : Map[String, sfbase::RemoteItem] = Map::new()
+  let its : Map[String, core_bus::TypedRemoteItem] = Map::new()
   for i in items { its.set(arc_record_key(i.realm, i.id), i) }
   (fs, its)
 }

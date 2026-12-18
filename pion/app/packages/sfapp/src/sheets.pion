@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "settings"
@@ -391,7 +392,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         // look), 全部 N 个 to the rest; tapped, one opens in the browser
         k.each(fn() {
           let all = pulls()
-          collections::array_slice_clamp(all, 0, if all.length() < info_pulls_most { all.length() } else { info_pulls_most })
+          sfbase::chat_things_slice(all, 0, info_pulls_most)
         }, fn(pull) { pull.url }, fn(row, pull) { info_pull_row_node(row, src, r, fn() { Some(pull.get()) }, close) }, loc="src/sfapp/sheets.pion@stillfail")
         k.show(fn() { pulls().length() > info_pulls_most }, fn(m) {
           info_more_row_node(m, "list", fn() { sfbase::fill("web-main.things.pullsAll", [("n", pulls().length().to_string())]) }, fn() {
@@ -624,7 +625,7 @@ fn info_more_row_node(k : view::View, icon : String, words : () -> String, end :
 /// A pull request linked in the chat, its row in the card in `k`: its mark, its title cut to the line, its number at
 /// the line's end; tapped, it opens in the browser (the panel closed for it); held or right clicked, its menu (在对话中查看,
 /// its link copied); pointed at, its card (sfpages things.mbt), at the info's left.
-fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[sfbase::ChatThing], close : () -> Unit) -> Unit {
+fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[core_bus::TypedChatThing], close : () -> Unit) -> Unit {
   // (what it says as the chat has it now: a pull request merged, its title told, while the panel shows)
   let title = fn() { sfpages::pull_title(pull()) }
   let url = fn() { pull().unwrap_or(sfbase::chat_thing_empty()).url }

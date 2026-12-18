@@ -17,36 +17,6 @@ import "ws_records"
 // shell's own (init_window_shell).
 
 ///|
-/// A folder of 远程's: whose (`realm`: "team", everyone's in the workspace, or "personal"), its id, its rank, its name
-/// and what it says of itself (`note`, "" none).
-#derive(Eq)
-pub struct RemoteFolder {
-  pub realm : String
-  pub id : String
-  pub rank : String
-  pub name : String
-  pub note : String
-}
-
-///|
-/// A bookmark of a folder of 远程's: whose, its id, its rank, its folder's id, its title, its station's name as it was
-/// kept, and where it goes: `kind` "screen" (a station's screen, `screen`) or "terminal" (a terminal in `cwd`), on
-/// station `station` (bare: the workspace's own id not in it).
-#derive(Eq)
-pub struct RemoteItem {
-  pub realm : String
-  pub id : String
-  pub rank : String
-  pub folder : String
-  pub title : String
-  pub station_name : String
-  pub kind : String
-  pub station : String
-  pub screen : String
-  pub cwd : String
-}
-
-///|
 /// The plan of 一键整理 as it is shown before it is applied: the workspace's, the folders it makes (a made-up id each,
 /// whose, its name), and where each tab goes (its tab's key, the folder's id and whose it is ("" none), a new folder's
 /// made-up id or "", and a team's folder it could go to instead, "" none).
@@ -127,18 +97,8 @@ pub fn ws_records_typed_of(v : codec::Json) -> Option[core_bus::TypedWsRecordsVi
 ///|
 /// The folders and bookmarks the core gave for workspace `ws` (`value`: the topic's `{viewer, rows}`, or its head where
 /// its rows came typed), each in its order, a bookmark whose folder is not given left out.
-pub fn remote_records_of(value : Option[codec::Json]) -> (Array[RemoteFolder], Array[RemoteItem]) {
-  if value is Some(head) && ws_records_typed_of(head) is Some(snap) {
-    let folders : Array[RemoteFolder] = Array::with_capacity(snap.folders.length())
-    for f in snap.folders {
-      folders.push(RemoteFolder::{ realm: f.realm, id: f.id, rank: f.rank, name: f.name, note: f.note })
-    }
-    let items : Array[RemoteItem] = Array::with_capacity(snap.items.length())
-    for i in snap.items {
-      items.push(RemoteItem::{ realm: i.realm, id: i.id, rank: i.rank, folder: i.folder, title: i.title, station_name: i.station_name, kind: i.kind, station: i.station, screen: i.screen, cwd: i.cwd })
-    }
-    return (folders, items)
-  }
+pub fn remote_records_of(value : Option[codec::Json]) -> (ImmArray[core_bus::TypedRemoteFolder], ImmArray[core_bus::TypedRemoteItem]) {
+  if value is Some(head) && ws_records_typed_of(head) is Some(snap) { return (snap.folders, snap.items) }
   let rows = match value {
     Some(codec::Json::Object(o)) =>
     match collections::ordered_map_get_mapkey(o, "rows") {
@@ -147,20 +107,20 @@ pub fn remote_records_of(value : Option[codec::Json]) -> (Array[RemoteFolder], A
     }
     _ => []
   }
-  let folders : Array[RemoteFolder] = []
-  let items : Array[RemoteItem] = []
+  let folders : Array[core_bus::TypedRemoteFolder] = []
+  let items : Array[core_bus::TypedRemoteItem] = []
   for r in rows {
     guard r is codec::Json::Object(o) else { continue }
     let realm = rr_text(o, "scope")
     guard realm == "team" || realm == "personal" else { continue }
     let body = rr_obj(o, "body")
     match rr_text(o, "kind") {
-      "remote_folder" => folders.push(RemoteFolder::{ realm: realm, id: rr_text(o, "id"), rank: rr_text(o, "rank"), name: rr_text(body, "name"), note: rr_text(body, "note") })
+      "remote_folder" => folders.push(core_bus::TypedRemoteFolder::{ realm: realm, id: rr_text(o, "id"), rank: rr_text(o, "rank"), name: rr_text(body, "name"), note: rr_text(body, "note") })
       "remote_item" => {
         let target = rr_obj(body, "target")
         let kind = rr_text(target, "kind")
         guard kind == "screen" || kind == "terminal" else { continue }
-        items.push(RemoteItem::{
+        items.push(core_bus::TypedRemoteItem::{
           realm: realm,
           id: rr_text(o, "id"),
           rank: rr_text(o, "rank"),
@@ -176,37 +136,44 @@ pub fn remote_records_of(value : Option[codec::Json]) -> (Array[RemoteFolder], A
       _ => ()
     }
   }
-  collections::arr_sort_by(folders, fn(a : RemoteFolder, b : RemoteFolder) { rr_order(a.rank, a.id, b.rank, b.id) })
-  let kept = collections::arr_filter(items, fn(i : RemoteItem) { collections::arr_any(folders, fn(f : RemoteFolder) { f.id == i.folder && f.realm == i.realm }) })
-  collections::arr_sort_by(kept, fn(a : RemoteItem, b : RemoteItem) { rr_order(a.rank, a.id, b.rank, b.id) })
-  (folders, kept)
+  collections::arr_sort_by(folders, fn(a : core_bus::TypedRemoteFolder, b : core_bus::TypedRemoteFolder) { rr_order(a.rank, a.id, b.rank, b.id) })
+  let kept = collections::arr_filter(items, fn(i : core_bus::TypedRemoteItem) { collections::arr_any(folders, fn(f : core_bus::TypedRemoteFolder) { f.id == i.folder && f.realm == i.realm }) })
+  collections::arr_sort_by(kept, fn(a : core_bus::TypedRemoteItem, b : core_bus::TypedRemoteItem) { rr_order(a.rank, a.id, b.rank, b.id) })
+  (folders.take_imm(), kept.take_imm())
 }
 
 ///|
 /// Workspace `ws`'s folders of 远程's and their bookmarks, the account in view's (the team's and its own), as the core
 /// has them now. Followed.
-pub fn remote_records(src : Source, ws : String) -> (Array[RemoteFolder], Array[RemoteItem]) {
-  guard ws != "" else { return ([], []) }
+pub fn remote_records(src : Source, ws : String) -> (ImmArray[core_bus::TypedRemoteFolder], ImmArray[core_bus::TypedRemoteItem]) {
+  guard ws != "" else { return ([].take_imm(), [].take_imm()) }
   remote_records_of(src.topic("wsRecords", remote_records_params(ws)).get().value)
 }
 
 ///|
 /// Workspace `ws`'s folders, the team's then the person's own, each in its order. Followed.
-pub fn remote_folders(src : Source, ws : String) -> (Array[RemoteFolder], Array[RemoteFolder]) {
-  let (folders, _) = remote_records(src, ws)
-  (collections::arr_filter(folders, fn(f) { f.realm == "team" }), collections::arr_filter(folders, fn(f) { f.realm == "personal" }))
+pub fn remote_folders(src : Source, ws : String) -> (Array[core_bus::TypedRemoteFolder], Array[core_bus::TypedRemoteFolder]) {
+  let (team, mine) : (Array[core_bus::TypedRemoteFolder], Array[core_bus::TypedRemoteFolder]) = ([], [])
+  for f in remote_records(src, ws).0 {
+    if f.realm == "team" { team.push(f) } else if f.realm == "personal" { mine.push(f) }
+  }
+  (team, mine)
 }
 
 ///|
 /// The bookmarks of folder `id` (whose: `realm`) of workspace `ws`, in their order. Followed.
-pub fn remote_folder_items(src : Source, ws : String, realm : String, id : String) -> Array[RemoteItem] {
-  collections::arr_filter(remote_records(src, ws).1, fn(i) { i.realm == realm && i.folder == id })
+pub fn remote_folder_items(src : Source, ws : String, realm : String, id : String) -> Array[core_bus::TypedRemoteItem] {
+  let out : Array[core_bus::TypedRemoteItem] = []
+  for i in remote_records(src, ws).1 {
+    if i.realm == realm && i.folder == id { out.push(i) }
+  }
+  out
 }
 
 ///|
 /// The page bookmark `item` of workspace `ws` opens: its screen (kept going till it is closed), or a new terminal of
 /// its station in its working directory.
-pub fn remote_item_page(ws : String, item : RemoteItem) -> Page {
+pub fn remote_item_page(ws : String, item : core_bus::TypedRemoteItem) -> Page {
   let station = ws + "/" + item.station
   if item.kind == "terminal" {
     Page::Terminal(TerminalAt::{ station, terminal: "new", watch: false, cwd: item.cwd })
@@ -218,7 +185,7 @@ pub fn remote_item_page(ws : String, item : RemoteItem) -> Page {
 ///|
 /// Whether tab page `p` is what bookmark `item` of workspace `ws` keeps: its screen, or a terminal of its station in
 /// its working directory.
-pub fn remote_item_holds(ws : String, item : RemoteItem, p : Page) -> Bool {
+pub fn remote_item_holds(ws : String, item : core_bus::TypedRemoteItem, p : Page) -> Bool {
   let station = ws + "/" + item.station
   match p {
     Page::Screen(at) => item.kind == "screen" && at.station == station && at.screen == item.screen && !at.until_gone
@@ -341,7 +308,7 @@ fn remote_item_binds_reset() -> Unit {
 /// most, by the bookmark's key (realm/id) to the tab's: first each one's kept tab (remote_item_bind, by its id) where it still
 /// holds what that tab shows; then the rest in their order, each the first tab it holds that none took (a screen its
 /// own; a terminal the first in its folder no other bookmark took). Followed (what was kept).
-pub fn remote_item_tabs_of(ws : String, items : Array[RemoteItem], tabs : Array[RemoteTabItem]) -> Map[String, String] {
+pub fn remote_item_tabs_of(ws : String, items : ImmArray[core_bus::TypedRemoteItem], tabs : Array[RemoteTabItem]) -> Map[String, String] {
   let tab_by_id : Map[String, RemoteTabItem] = Map::new()
   for t in tabs {
     tab_by_id.set(t.id, t)
@@ -360,7 +327,7 @@ pub fn remote_item_tabs_of(ws : String, items : Array[RemoteItem], tabs : Array[
     }
     match tab_by_id.get(b.3) {
       Some(t) =>
-      match collections::arr_find_first(items, fn(i) { i.id == b.2 && !out.contains(remote_item_key(i)) && remote_item_holds(ws, i, t.page) }) {
+      match remote_item_first(items, fn(i) { i.id == b.2 && !out.contains(remote_item_key(i)) && remote_item_holds(ws, i, t.page) }) {
         Some(i) => {
           out.set(remote_item_key(i), b.3)
           taken.set(b.3, true)
@@ -393,8 +360,17 @@ pub fn remote_item_tabs(src : Source, ws : String) -> Map[String, String] {
 }
 
 ///|
+/// The first of bookmarks `items` that `ok` says, None none.
+pub fn remote_item_first(items : ImmArray[core_bus::TypedRemoteItem], ok : (core_bus::TypedRemoteItem) -> Bool) -> Option[core_bus::TypedRemoteItem] {
+  for i in items {
+    if ok(i) { return Some(i) }
+  }
+  Option::None
+}
+
+///|
 /// A bookmark's key among its workspace's (whose it is and its id).
-pub fn remote_item_key(i : RemoteItem) -> String {
+pub fn remote_item_key(i : core_bus::TypedRemoteItem) -> String {
   i.realm + "/" + i.id
 }
 
@@ -414,7 +390,7 @@ pub fn remote_kept_tabs(src : Source, ws : String) -> Map[String, Bool] {
 
 ///|
 /// The tab bookmark `item` of workspace `ws` holds (remote_item_tabs), None none. Followed.
-pub fn remote_item_tab(src : Source, ws : String, item : RemoteItem) -> Option[RemoteTabItem] {
+pub fn remote_item_tab(src : Source, ws : String, item : core_bus::TypedRemoteItem) -> Option[RemoteTabItem] {
   match remote_item_tabs(src, ws).get(remote_item_key(item)) {
     Some(id) => remote_space_tab(ws, id)
     Option::None => Option::None
@@ -424,7 +400,7 @@ pub fn remote_item_tab(src : Source, ws : String, item : RemoteItem) -> Option[R
 ///|
 /// Bookmark `item` of workspace `ws` opened: the tab already showing what it keeps shown, else what it keeps opened as
 /// any screen or terminal is (Shell's `window`: a tab of 远程's).
-pub fn remote_item_open(src : Source, ws : String, item : RemoteItem) -> Unit {
+pub fn remote_item_open(src : Source, ws : String, item : core_bus::TypedRemoteItem) -> Unit {
   match signals::untracked(fn() { remote_item_tab(src, ws, item) }) {
     Some(t) => open_page(t.page)
     Option::None => {
@@ -490,7 +466,7 @@ pub fn remote_op_item(realm : String, id : String, rank : String, folder : Strin
 
 ///|
 /// What bookmark `item` keeps, as a bookmark's target.
-pub fn remote_item_target(item : RemoteItem) -> codec::Json {
+pub fn remote_item_target(item : core_bus::TypedRemoteItem) -> codec::Json {
   if item.kind == "terminal" {
     codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("terminal")), ("station", codec::Json::String(item.station)), ("cwd", codec::Json::String(item.cwd))]))
   } else {
@@ -500,7 +476,7 @@ pub fn remote_item_target(item : RemoteItem) -> codec::Json {
 
 ///|
 /// Bookmark `item` written as it is (put back as it was: an undo).
-pub fn remote_op_item_as(item : RemoteItem) -> codec::Json {
+pub fn remote_op_item_as(item : core_bus::TypedRemoteItem) -> codec::Json {
   remote_op_item(item.realm, item.id, item.rank, item.folder, item.title, item.station_name, remote_item_target(item))
 }
 

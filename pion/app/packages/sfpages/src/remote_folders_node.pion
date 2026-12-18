@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "settings"
 import "sf"
@@ -26,7 +27,7 @@ import "ws_records"
 #derive(Eq)
 enum RDragged {
   Tab(String, String)
-  Item(String, sfbase::RemoteItem)
+  Item(String, core_bus::TypedRemoteItem)
 }
 
 ///|
@@ -211,7 +212,7 @@ fn rwrite_apply(src : sfbase::Source, ws : String, w : RWrite, on_ok? : () -> Un
 ///|
 /// Whether bookmark `id` of workspace `ws` stands now (as the core shows its records, writes on their way over them).
 fn ritem_id_live(src : sfbase::Source, ws : String, id : String) -> Bool {
-  signals::untracked(fn() { collections::arr_any(sfbase::remote_records(src, ws).1, fn(i) { i.id == id }) })
+  signals::untracked(fn() { sfbase::remote_item_first(sfbase::remote_records(src, ws).1, fn(i) { i.id == id }) is Some(_) })
 }
 
 ///|
@@ -226,21 +227,21 @@ fn ritem_let_go(src : sfbase::Source, ws : String, owner : String, id : String) 
 ///|
 /// Bookmark `item` of workspace `ws` moved to folder `folder` (whose: `realm`), before bookmark `before` ("": at its
 /// end): another's whose moved as a row of that whose (the one it was taken away in the same write).
-pub fn remote_item_move(src : sfbase::Source, ws : String, item : sfbase::RemoteItem, realm : String, folder : String, before? : String) -> Unit {
+pub fn remote_item_move(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before? : String) -> Unit {
   rwrite_apply(src, ws, ritem_move_write(src, ws, item, realm, folder, before.unwrap_or("")))
 }
 
 ///|
 /// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` ("": at
 /// its end): the tab it holds held still, by its id.
-fn ritem_move_write(src : sfbase::Source, ws : String, item : sfbase::RemoteItem, realm : String, folder : String, before : String) -> RWrite {
+fn ritem_move_write(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before : String) -> RWrite {
   RWrite::{ ops: ritem_move_ops(src, ws, item, realm, folder, before), created: [] }
 }
 
 ///|
 /// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` ("": at
 /// its end): another whose's row taken away in the same write. None where it goes nowhere (before itself).
-fn ritem_move_ops(src : sfbase::Source, ws : String, item : sfbase::RemoteItem, realm : String, folder : String, before : String) -> Array[codec::Json] {
+fn ritem_move_ops(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before : String) -> Array[codec::Json] {
   if before == item.id {
     return []
   }
@@ -249,13 +250,13 @@ fn ritem_move_ops(src : sfbase::Source, ws : String, item : sfbase::RemoteItem, 
   if realm != item.realm {
     ops.push(sfbase::remote_op_delete("remote_item", item.realm, item.id))
   }
-  ops.push(sfbase::remote_op_item_as(sfbase::RemoteItem::{ ..item, realm: realm, folder: folder, rank: rank }))
+  ops.push(sfbase::remote_op_item_as(core_bus::TypedRemoteItem::{ ..item, realm: realm, folder: folder, rank: rank }))
   ops
 }
 
 ///|
 /// Bookmark `item` of workspace `ws` taken away (移出文件夹, carried back to 已打开): its tab, running, goes on there.
-pub fn remote_item_out(src : sfbase::Source, ws : String, item : sfbase::RemoteItem) -> Unit {
+pub fn remote_item_out(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem) -> Unit {
   let owner = sfbase::account_principal_now()
   sfbase::remote_records_write(src, ws, [sfbase::remote_op_delete("remote_item", item.realm, item.id)], done=fn(ok) {
     guard sfbase::account_principal_now() == owner else { return }
@@ -271,7 +272,7 @@ pub fn remote_item_out(src : sfbase::Source, ws : String, item : sfbase::RemoteI
 ///|
 /// Folder `f` of workspace `ws` made another's (`realm`): it and its bookmarks written as that whose's, taken away as
 /// the other's, at once.
-fn rfolder_realm(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, realm : String) -> Unit {
+fn rfolder_realm(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder, realm : String) -> Unit {
   guard realm != f.realm else { return }
   let (team, mine) = signals::untracked(fn() { sfbase::remote_folders(src, ws) })
   let there = if realm == "team" { team } else { mine }
@@ -280,7 +281,7 @@ fn rfolder_realm(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, re
   // (each bookmark keeps its id, so the tab it holds)
   for i in signals::untracked(fn() { sfbase::remote_folder_items(src, ws, f.realm, f.id) }) {
     ops.push(sfbase::remote_op_delete("remote_item", i.realm, i.id))
-    ops.push(sfbase::remote_op_item_as(sfbase::RemoteItem::{ ..i, realm: realm }))
+    ops.push(sfbase::remote_op_item_as(core_bus::TypedRemoteItem::{ ..i, realm: realm }))
   }
   rwrite_apply(src, ws, RWrite::{ ops, created: [] })
 }
@@ -288,7 +289,7 @@ fn rfolder_realm(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, re
 ///|
 /// Folder `f` of workspace `ws` dissolved, its bookmarks with it (their tabs, running, go on under 已打开): 撤销
 /// offered, which writes them back.
-fn rfolder_dissolve(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder) -> Unit {
+fn rfolder_dissolve(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder) -> Unit {
   let items = signals::untracked(fn() { sfbase::remote_folder_items(src, ws, f.realm, f.id) })
   let ops : Array[codec::Json] = [sfbase::remote_op_delete("remote_folder", f.realm, f.id)]
   let back : Array[codec::Json] = [sfbase::remote_op_folder(f.realm, f.id, f.rank, f.name, f.note)]
@@ -317,7 +318,7 @@ fn rfolder_dissolve(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder)
 
 ///|
 /// A station's desktop or a terminal in its home put in folder `f` of workspace `ws` (its ＋), at its end.
-fn radd(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, address : String, name : String, screen : String) -> Unit {
+fn radd(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder, address : String, name : String, screen : String) -> Unit {
   let bare = sfbase::remote_bare_station(address)
   let (title, target) = if screen != "" {
     (sf::t("web-pages.remote.folders.addDesktop", args=[("station", name)]), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("screen")), ("station", codec::Json::String(bare)), ("screen", codec::Json::String(screen))])))
@@ -331,7 +332,7 @@ fn radd(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, address : S
 ///|
 /// What folder `f`'s ＋ offers: each online station's desktop (where it has one) and a terminal on it (where it lets
 /// this person open one), radd_menu_of's lines of them.
-fn radd_menu(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder) -> Array[Option[sf::MenuItem]] {
+fn radd_menu(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder) -> Array[Option[sf::MenuItem]] {
   let offers : Array[RaddOffer] = []
   for st in signals::untracked(fn() { remote_online_stations(src, ws) }) {
     let (address, name) = st
@@ -397,7 +398,7 @@ let remote_add_flat_most : Int = 4
 /// What folder `f`'s ⋯ offers: 重命名与说明, made the other whose's, 解散文件夹; `adds` (a finger's long press at it, its
 /// line having no ＋ of its own) 添加到此文件夹 first, what ＋ offers under it (a pointer's submenu; a finger's its own
 /// menu there, as a chat's 移到 is).
-fn rfolder_menu(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, adds? : sf::Beside) -> Array[Option[sf::MenuItem]] {
+fn rfolder_menu(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder, adds? : sf::Beside) -> Array[Option[sf::MenuItem]] {
   let out : Array[Option[sf::MenuItem]] = []
   match adds {
     Some(at) => out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.folders.add"), icon="plus", further=true, submenu=fn() { radd_menu(src, ws, f) }, fn() { sf::menu(radd_menu(src, ws, f), from=at) })))
@@ -416,8 +417,8 @@ fn rfolder_menu(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, add
 
 ///|
 /// The folders of workspace `ws` something can be moved to (移至文件夹's), but `not` ("realm/id"), each doing `go`.
-fn rmove_menu(src : sfbase::Source, ws : String, not : String, write_for : (sfbase::RemoteFolder) -> RWrite) -> Array[Option[sf::MenuItem]] {
-  let go = fn(f : sfbase::RemoteFolder) { rwrite_apply(src, ws, write_for(f)) }
+fn rmove_menu(src : sfbase::Source, ws : String, not : String, write_for : (core_bus::TypedRemoteFolder) -> RWrite) -> Array[Option[sf::MenuItem]] {
+  let go = fn(f : core_bus::TypedRemoteFolder) { rwrite_apply(src, ws, write_for(f)) }
   let (team, mine) = signals::untracked(fn() { sfbase::remote_folders(src, ws) })
   let out : Array[Option[sf::MenuItem]] = []
   for f in team {
@@ -452,7 +453,7 @@ pub fn remote_tab_move_item(src : sfbase::Source, ws : String, tab : sfbase::Rem
 
 ///|
 /// What bookmark `item`'s menu offers: 移至文件夹, 移出文件夹, and 断开 where its tab runs.
-fn ritem_menu(src : sfbase::Source, ws : String, item : sfbase::RemoteItem) -> Array[Option[sf::MenuItem]] {
+fn ritem_menu(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem) -> Array[Option[sf::MenuItem]] {
   let out : Array[Option[sf::MenuItem]] = [
     Some(sf::menu_item_of(sf::t("web-pages.remote.folders.moveTo"), icon="folder", fn() { }, submenu=fn() {
       rmove_menu(src, ws, item.realm + "/" + item.folder, fn(f) { ritem_move_write(src, ws, item, f.realm, f.id, "") })
@@ -473,7 +474,7 @@ fn ritem_menu(src : sfbase::Source, ws : String, item : sfbase::RemoteItem) -> A
 /// The panel a folder of workspace `ws` is made or changed in (`editing`: that folder; else a new one, `realm` whose
 /// it is first): its name, whose (个人 / 团队) and what it says of itself; made, what `also_write` says for it written with
 /// it at once (a tab kept in it, a bookmark moved there: all or none, with the tabs they hold).
-pub fn remote_folder_sheet(src : sfbase::Source, ws : String, editing? : sfbase::RemoteFolder, realm? : String, also_write? : (sfbase::RemoteFolder) -> RWrite) -> Unit {
+pub fn remote_folder_sheet(src : sfbase::Source, ws : String, editing? : core_bus::TypedRemoteFolder, realm? : String, also_write? : (core_bus::TypedRemoteFolder) -> RWrite) -> Unit {
   let name_field = ui::Field::new(text=match editing { Some(f) => f.name; None => "" })
   let note_field = ui::Field::new(text=match editing { Some(f) => f.note; None => "" })
   let name = signals::signal(name_field.text())
@@ -486,7 +487,7 @@ pub fn remote_folder_sheet(src : sfbase::Source, ws : String, editing? : sfbase:
     match editing {
       Some(f) => {
         if r != f.realm {
-          rfolder_realm(src, ws, sfbase::RemoteFolder::{ ..f, name: n, note: note }, r)
+          rfolder_realm(src, ws, core_bus::TypedRemoteFolder::{ ..f, name: n, note: note }, r)
         } else {
           sfbase::remote_records_write(src, ws, [sfbase::remote_op_folder(f.realm, f.id, f.rank, n, note)], done=rwrote)
         }
@@ -494,7 +495,7 @@ pub fn remote_folder_sheet(src : sfbase::Source, ws : String, editing? : sfbase:
       Option::None => {
         let (team, mine) = signals::untracked(fn() { sfbase::remote_folders(src, ws) })
         let there = if r == "team" { team } else { mine }
-        let f = sfbase::RemoteFolder::{ realm: r, id: sfbase::remote_record_id("rf"), rank: sfbase::remote_rank_after(collections::arr_map(there, fn(x) { x.rank })), name: n, note: note }
+        let f = core_bus::TypedRemoteFolder::{ realm: r, id: sfbase::remote_record_id("rf"), rank: sfbase::remote_rank_after(collections::arr_map(there, fn(x) { x.rank })), name: n, note: note }
         // (the folder and what goes in it one write, with the tabs what goes in it holds)
         let ops = [sfbase::remote_op_folder(f.realm, f.id, f.rank, f.name, f.note)]
         let w = match also_write {
@@ -658,10 +659,10 @@ fn rdrag_over(v : view::View, x : Double, y : Double) -> Unit {
 fn rtarget_now(t : RTarget) -> Option[RTarget] {
   guard t.kind == "item" else { return Some(t) }
   let here = signals::untracked(t.ws)
-  match signals::untracked(fn() { collections::arr_find_first(sfbase::remote_records(t.src, here).1, fn(i) { i.realm == t.realm && i.id == t.before }) }) {
-    Some(i) => Some(RTarget::{ ..t, folder: i.folder })
-    Option::None => Option::None
+  for i in signals::untracked(fn() { sfbase::remote_records(t.src, here).1 }) {
+    if i.realm == t.realm && i.id == t.before { return Some(RTarget::{ ..t, folder: i.folder }) }
   }
+  Option::None
 }
 
 ///|
@@ -793,7 +794,7 @@ fn rdrag_ghost_w(w : Double) -> Double {
 ///|
 /// A bookmark's mark, as its tab's is (sfbase's remote_page_icon): a terminal's, a browser's tab's, a phone's, else a
 /// screen's.
-fn ritem_icon(i : sfbase::RemoteItem) -> String {
+fn ritem_icon(i : core_bus::TypedRemoteItem) -> String {
   if i.kind == "terminal" {
     "terminal"
   } else if i.screen.starts_with("browser:") {
@@ -813,7 +814,7 @@ fn ritem_icon(i : sfbase::RemoteItem) -> String {
 /// many bookmarks it holds beside it; pressed, folded or opened; the place a carried row is let go at its end. Under a
 /// mouse ＋ (添加到此文件夹) and ⋯ beside its chevron as it is pointed at, lit as a chat's line is; a finger's none
 /// taking its room, its long press's menu all of them (rfolder_menu).
-fn rfolder_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> sfbase::RemoteFolder, count : () -> Int) -> Unit {
+fn rfolder_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> core_bus::TypedRemoteFolder, count : () -> Int) -> Unit {
   let first = signals::untracked(f)
   let touch = !signals::untracked(sf::pointer_rests)
   let folded = fn() { sfbase::remote_folder_folded(f().realm, f().id) }
@@ -943,7 +944,7 @@ let rkeys_ground_out : Double = 2.0
 /// ground; pressed, its tab shown (opened where none runs); its × (where its tab runs) ends that tab, the bookmark
 /// kept; carried by a mouse, put where it is let go; the place a carried row goes before it. `tab`: the tab it holds
 /// (sfbase's remote_item_tabs), read of what the list made once.
-fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, item : () -> sfbase::RemoteItem, on_pick : () -> Unit, tab : () -> Option[sfbase::RemoteTabItem]) -> Unit {
+fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, item : () -> core_bus::TypedRemoteItem, on_pick : () -> Unit, tab : () -> Option[sfbase::RemoteTabItem]) -> Unit {
   let first = signals::untracked(item)
   let finger = !signals::untracked(sf::pointer_rests)
   line.box(fn(slot) {
@@ -1428,10 +1429,13 @@ fn rplan_dest_node(line : view::View, src : sfbase::Source, ws : () -> String, a
       Option::None => Option::None
     }
   }
-  let there = fn() -> Option[sfbase::RemoteFolder] {
+  let there = fn() -> Option[core_bus::TypedRemoteFolder] {
     guard temp == "" else { return Option::None }
     let (folders, _) = sfbase::remote_records(src, ws())
-    collections::arr_find_first(folders, fn(f) { dest == "f/" + f.realm + "/" + f.id })
+    for f in folders {
+      if dest == "f/" + f.realm + "/" + f.id { return Some(f) }
+    }
+    Option::None
   }
   let realm = fn() {
     match (folder(), there()) {

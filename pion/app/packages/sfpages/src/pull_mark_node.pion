@@ -1,3 +1,4 @@
+import "core_bus"
 import "paint"
 import "sfbase"
 import "view"
@@ -8,7 +9,7 @@ import "view"
 /// A pull request's mark (pull_mark's, as a node) in `parent`, `side` square, as `pull` says it now: GitHub's octicon for
 /// how it stands, in its state's colour, grey until its card is read.
 
-pub fn pull_mark_node(parent : view::View, pull : () -> Option[sfbase::ChatThing], side : Double, loc~ : String = "") -> Unit {
+pub fn pull_mark_node(parent : view::View, pull : () -> Option[core_bus::TypedChatThing], side : Double, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
     g
     .width(.Is(Some(side)), loc="src/sfpages/pull_mark_node.pion@stillfail")
