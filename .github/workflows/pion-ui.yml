@@ -1691,6 +1691,7 @@ jobs:
               --include-file style_ref_wbtest_test.pion \
               --include-file reader_layout_wbtest_test.pion \
               --include-file place_top_wbtest_test.pion \
+              --include-file files_shelf_idle_wbtest_test.pion \
               --chunk-size 8 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
