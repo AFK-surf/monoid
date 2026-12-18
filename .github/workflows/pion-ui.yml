@@ -4759,23 +4759,7 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      # (sql_native's WAL worker on the SQLite the apps ship: the prebuilt shell's bundled SQLite and its `sf_sqlite3_*`
-      # exports, so no SQLite is built here; the bench is not run)
-      - name: WAL worker on the shell's SQLite (ASan/UBSan)
-        run: |
-          set -euo pipefail
-          T0="$(date +%s)"
-          SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
-          N=pion/client-core/packages/sql_native/native
-          W="$(mktemp -d)"
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
-            -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
-          (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
-          rm -rf "$W"
-          echo "WAL worker test: $(( $(date +%s) - T0 ))s"
-
-      - name: Live contract against the cloud's and the station's sources, and the core's gates beside it
+      - name: Live contract against the cloud's and the station's sources, WAL worker (ASan/UBSan), and the core's gates beside it
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -4785,19 +4769,35 @@ jobs:
             trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
           fi
           export NODE_COMPILE_CACHE="${contract_tmp:-$RUNNER_TEMP}/node-compile-cache"
+          # (sql_native's WAL worker on the SQLite the apps ship: the prebuilt shell's bundled SQLite and its `sf_sqlite3_*`
+          # exports, so no SQLite is built here; runs in parallel beside live-contract and core_gate with zero CAS dependency)
+          (
+            set -euo pipefail
+            TWAL="$(date +%s)"
+            SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
+            N=pion/client-core/packages/sql_native/native
+            W="$(mktemp -d)"
+            trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+              -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
+            (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
+            echo "WAL worker test: $(( $(date +%s) - TWAL ))s"
+          ) > "$RUNNER_TEMP/wal.log" 2>&1 &
+          PID_WAL=$!
           # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
-          # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at lower
-          # CPU priority (nice -n 10) so core_gate, core_gate_alloc (nice -n 2), and live-contract keep priority at T0.
+          # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at nice -n 2
+          # so core_gate and live-contract keep priority without starving warm wasm32 links past the tail.
           (
             set -euo pipefail
             TW="$(date +%s)"
             (
               set -euo pipefail
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
               rc_sv=0
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
               PID_W_VIEWS=$!
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
               PID_W_PRESENT=$!
               wait "$PID_W_VIEWS" || rc_sv=1
               wait "$PID_W_PRESENT" || rc_sv=1
@@ -4806,8 +4806,8 @@ jobs:
             PID_W_MAIN=$!
             (
               set -euo pipefail
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
             ) &
             PID_W_CRYPTO=$!
             rc_w=0
@@ -4878,7 +4878,7 @@ jobs:
                 export TMPDIR="$perf_tmp"
               fi
               TIMEFORMAT="core_gate perf: %3R s"
-              time nice -n 5 "$RUNNER_TEMP/core_gate" perf "$PWD"
+              time nice -n 2 "$RUNNER_TEMP/core_gate" perf "$PWD"
             ) > "$RUNNER_TEMP/perf.log" 2>&1 &
             PID_PERF=$!
             (
@@ -4889,7 +4889,7 @@ jobs:
                 export TMPDIR="$budgets_tmp"
               fi
               TIMEFORMAT="core_gate budgets: %3R s"
-              time nice -n 5 "$RUNNER_TEMP/core_gate" budgets "$PWD"
+              time nice -n 2 "$RUNNER_TEMP/core_gate" budgets "$PWD"
             ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
             PID_BUDGETS=$!
             rc=0
@@ -4936,11 +4936,13 @@ jobs:
             node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
           fi
           echo "Live contract: $(( $(date +%s) - T0 ))s"
+          wait "$PID_WAL" || rc=1
+          echo "WAL worker ended: $(( $(date +%s) - T0 ))s"
           wait "$PID_BESIDE" || rc=1
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_WASM" || rc=1
           echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" \
+          cat "$RUNNER_TEMP/wal.log" "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" \
             "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
 
