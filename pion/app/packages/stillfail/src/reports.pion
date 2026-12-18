@@ -394,6 +394,7 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
   }
   hang_summary_gpu_params(attrs, p.gpu)
   hang_summary_surface_part_params(attrs, p.surface_part)
+  hang_summary_rate_diag_params(attrs, p.rate_diag)
   let g = p.stages
   if !g.known() {
     return
@@ -480,6 +481,24 @@ fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json],
   c("gpu_passes_max", g.passes_worst)
   sum("gpu_glass_mpx", g.glass_mpx)
   sum("gpu_other_mpx", g.other_mpx)
+}
+
+///|
+/// Android reports the display rate and the app's vote separately. A peak of zero means the system default.
+fn hang_summary_rate_diag_params(attrs : collections::OrderedMap[String, codec::Json], r : hostapi::RateDiag) -> Unit {
+  if !r.known() {
+    return
+  }
+  attrs.set("active_hz_60", codec::Json::Number(r.active_hz_60.to_double(), Option::None))
+  attrs.set("active_vote_top", codec::Json::Number(r.active_vote_top.to_double(), Option::None))
+  attrs.set("active_settling", codec::Json::Number(r.active_settling.to_double(), Option::None))
+  attrs.set("settling_redraws", codec::Json::Number(r.settling_redraws.to_double(), Option::None))
+  if r.thermal_flags >= 0 {
+    attrs.set("thermal_flags", codec::Json::Number(r.thermal_flags.to_double(), Option::None))
+  }
+  if r.peak_rate_setting >= 0.0 {
+    attrs.set("peak_rate_setting", codec::Json::Number(bar_round2(r.peak_rate_setting), Option::None))
+  }
 }
 
 ///|

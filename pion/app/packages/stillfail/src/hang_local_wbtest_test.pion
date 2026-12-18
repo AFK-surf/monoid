@@ -430,6 +430,7 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
     surface_part: hostapi::SurfacePart::unknown(),
+    rate_diag: hostapi::RateDiag::unknown(),
   }
 }
 
@@ -1006,6 +1007,50 @@ test "hang summary includes only nonzero thermal causes and clears them after a 
       panic(k + " leaked into the next window")
     }
   }
+}
+
+///|
+test "rate diagnostics keep the system default and omit unknown readings" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_rate_diag_params(attrs, hostapi::RateDiag::unknown())
+  if attrs.length() != 0 {
+    panic("unknown rate diagnostics")
+  }
+  let r = hostapi::RateDiag::{ active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 5, peak_rate_setting: 0.0 }
+  hang_summary_rate_diag_params(attrs, { ..r, thermal_flags: -1, peak_rate_setting: -1.0 })
+  if attrs.length() != 4 {
+    panic("unknown flags and peak rate must be absent")
+  }
+  attr_is(attrs, "active_hz_60", 1.0)
+  attr_is(attrs, "active_vote_top", 2.0)
+  attr_is(attrs, "active_settling", 3.0)
+  attr_is(attrs, "settling_redraws", 4.0)
+  let known : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_rate_diag_params(known, r)
+  if known.length() != 6 {
+    panic("expected six rate diagnostics")
+  }
+  attr_is(known, "active_hz_60", 1.0)
+  attr_is(known, "active_vote_top", 2.0)
+  attr_is(known, "active_settling", 3.0)
+  attr_is(known, "settling_redraws", 4.0)
+  attr_is(known, "thermal_flags", 5.0)
+  attr_is(known, "peak_rate_setting", 0.0)
+}
+
+///|
+test "hang summary sums rate counts, combines flags and keeps the last known peak" {
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), rate_diag: { active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 5, peak_rate_setting: 120.0 } },
+    { ..present_sample_of(0, 0, 9.0, 8.4), rate_diag: { active_hz_60: 2, active_vote_top: 3, active_settling: 4, settling_redraws: 5, thermal_flags: 3, peak_rate_setting: 89.976 } },
+  ])
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(attrs, "active_hz_60", 3.0)
+  attr_is(attrs, "active_vote_top", 5.0)
+  attr_is(attrs, "active_settling", 7.0)
+  attr_is(attrs, "settling_redraws", 9.0)
+  attr_is(attrs, "thermal_flags", 7.0)
+  attr_is(attrs, "peak_rate_setting", 89.98)
 }
 
 ///|
