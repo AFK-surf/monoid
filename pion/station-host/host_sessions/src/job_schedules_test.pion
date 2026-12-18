@@ -837,3 +837,27 @@ test "job_start: whitespace-only command returns command is empty; missing comma
   js_must(req_err.contains("command is required"), req_err)
   db.close()
 }
+
+test "a cached schedule fires on the first actor wake after a wall clock jump" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("schedule-wall-jump")
+  js_must(db.run("UPDATE sessions SET workspace = ?1", [base_codec::json_str(dir)]).is_ok(), "workspace")
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  let schedule = JobSchedule::new()
+  schedule.notices = Some(notices)
+  let hour = 3600000L
+  let t0 = 1797500000000L
+  let cache = Some(ScheduleDueCache::new())
+  let m0 = 5000L
+  let _ = js_tool(db, jobs, schedule, dir, "job_start", [("schedule", base_codec::json_str("every 10h")), ("prompt", base_codec::json_str("Daily review"))], t0)
+  js_must(schedules_wait(db, jobs, notices, t0, cache~, mono_ms=m0) == 10L * hour, "ten hours until due")
+  // The actor caps its wait at 30s. Here even the cache's 15s monotonic recheck has not elapsed.
+  let wake = t0 + 11L * hour + hour / 4L
+  let remaining = schedules_wait(db, jobs, notices, wake, cache~, mono_ms=m0 + 10000L)
+  js_must(remaining == t0 + 20L * hour - wake, "next slot after wake")
+  js_must(notices.pending.get("live").unwrap_or([]).length() == 1, "one wake")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE trigger_kind='schedule'") == 1L, "one scheduled run")
+  db.close()
+}

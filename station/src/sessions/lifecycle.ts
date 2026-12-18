@@ -1365,7 +1365,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   const jobsRead = new Map<string, boolean>();
   const hasUpJob = (key: string) => {
     if (jobsRead.has(key)) return jobsRead.get(key)!;
-    const found = store.sessionHasUpJob(key);
+    const found = store.sessionHasPausedSchedule(key) || store.sessionHasUpJob(key);
     let answer = found;
     if (answer === null && prepareJobs !== undefined) { prepareJobs(key); answer = true; }
     if (answer === null) { oldJobs ??= new Set(store.jobsUp().map((j) => j.sessionKey)); answer = oldJobs.has(key); }

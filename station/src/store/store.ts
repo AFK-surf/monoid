@@ -32,7 +32,7 @@ import {
   byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
-import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
+import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
 import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
@@ -517,6 +517,7 @@ export function archiveFactsOf(db: DatabaseSync, keys: readonly string[]): Recor
   const keep = db.prepare(ARCHIVE_KEEP_EXISTS);
   const work = db.prepare(WORK_OF_SESSION);
   const upJob = db.prepare(SESSION_UP_JOB);
+  const pausedSchedule = preparePausedSchedule(db);
   const out: Record<string, ArchiveFacts | null> = {};
   for (const key of keys) {
     const of = workOfRow(work.get(key) as Json | undefined);
@@ -525,13 +526,14 @@ export function archiveFactsOf(db: DatabaseSync, keys: readonly string[]): Recor
     const anchor = conversationOf(db, key);
     const convMembers = membersOf(db, anchor);
     const pinTargets = convMembers.length > 0 ? convMembers : [key];
+    const hasPaused = pausedSchedule !== null && pausedSchedule.get(key) !== undefined;
     out[key] = {
       bound: bindings ? bound.get(key) !== undefined : null,
       pinned: marks ? pinTargets.some((m) => pin.get(m) !== undefined) : null,
       threads: chats,
       kept: marks ? chats.filter((t) => keep.get(t.thread.id) !== undefined).map((t) => t.thread.id) : null,
       work: of,
-      upJob: sessionUpJobsReady(db, key) ? upJob.get(key) !== undefined : null,
+      upJob: hasPaused ? true : sessionUpJobsReady(db, key) ? upJob.get(key) !== undefined : null,
       convMembers: pinTargets,
     };
   }
@@ -6698,6 +6700,10 @@ export class Store {
   upJobIds(session: string, old = false): string[] {
     const sql = !old && sessionUpJobsReady(this.db, session) ? SESSION_UP_JOBS : UP_JOBS_OF_SESSION;
     return this.#active(sql, UP_JOBS_BEFORE_UPGRADE, session).map((r) => r.id);
+  }
+
+  sessionHasPausedSchedule(session: string): boolean {
+    return sessionHasPausedSchedule(this.db, session);
   }
 
   /// Null means this old session's jobs have not been prepared yet.
