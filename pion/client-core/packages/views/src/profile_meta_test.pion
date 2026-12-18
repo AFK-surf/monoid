@@ -10,7 +10,7 @@ test "profile meta: five fields match SQLite, missing and null alike, ambiguous 
   let values = ["null","true","false","12","-7","0.125","1.0","1e2","\"a\\n!\"","{\"a\":[1,null]}","[false,3]"]
   let docs = ["{}","null","true","5","[]","[{}]","\"ok\""]
   for k in PROFILED_META { for v in values { docs.push("{\"" + k + "\":" + v + "}") } }
-  kpt_must(docs.length() == 62, "input set")
+  kpt_must(docs.length() == 7 + PROFILED_META.length() * values.length(), "input set")
   for text in docs {
     let doc = parse_json_or_null(text)
     let meta = profiled_meta(doc,raw=Some(text))

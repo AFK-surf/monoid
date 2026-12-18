@@ -5,7 +5,7 @@ import "sql"
 fn part_inputs(column : String) -> Array[String] {
   match column {
     "part" => ["counts", "interrupted", "features", "move", "slackUsers", "connects"]
-    "row" => ["viewer", "counts", "disk", "drive", "autoChats", "features"]
+    "row" => ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode"]
     "chat" => ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed", "cancelRefill"]
     "formerly" => ["copies"]
     "software" => ["updates", "builtAt"]
@@ -14,7 +14,7 @@ fn part_inputs(column : String) -> Array[String] {
     "origin" => ["mesh"]
     "alerts" => ["connects", "profiles"]
     "profiles" => ["profiles"]
-    "profiled" => ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+    "profiled" => ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
     "brief" => ["id", "name", "online", "running", "updating", "emoji", "icon", "offlineText", "reconnectingText", "schedulingEnforced", "automaticDecisions", "overview"]
     _ => panic("unknown station part")
   }

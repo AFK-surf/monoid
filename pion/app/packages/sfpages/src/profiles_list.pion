@@ -15,6 +15,45 @@ import "view"
 // only. And an account on several stations (ProfileAccountScreen): how it is, its allowance, each station's part.
 
 ///|
+/// Read-only notice row inside a settings card explaining that accounts on this station are managed by Monoid Console.
+/// Wraps both title and note cleanly at narrow widths (e.g. 320pt / 1.3x font scale) with the icon centered on the
+/// first line of the title.
+fn console_managed_row_node(g : view::View, icon_size : Double) -> Unit {
+  g.box(fn(r) {
+    r
+    .row(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail")
+    .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/profiles_list.pion@stillfail")
+    .padding(.Is((ui::Space::px(.S4), ui::Space::px(.S3), ui::Space::px(.S4), ui::Space::px(.S3))), loc="src/sfpages/profiles_list.pion@stillfail")
+    .lines_up(.Is(Some(.Start)), loc="src/sfpages/profiles_list.pion@stillfail")
+    |> ignore
+    r.box(fn(l) {
+      l
+      .row(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_list.pion@stillfail")
+      .min_height(.By(fn() {
+        l.words_redone() |> ignore
+        Some(sf::node_sp(l, ui::tree_theme().text_size(.Body).1))
+      }), loc="src/sfpages/profiles_list.pion@stillfail")
+      |> ignore
+      sf::icon_node(l, "info", icon_size, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+    |> ignore
+    r.box(fn(words) {
+      words
+      .grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
+      .gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/profiles_list.pion@stillfail")
+      |> ignore
+      sf::words_node(words, fn() { sf::t("web-pages.profiles.consoleManaged.title") }, fn() { ui::text_style(size=.Body, color=.Fg, wrap=true, w=ui::Len::Full) }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      sf::words_node(words, fn() { sf::t("web-pages.profiles.consoleManaged.note") }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true, w=ui::Len::Full) }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/profiles_list.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// The profiles' list (ProfilesScreen) in node `v`, laid out by the `width` its frame gives it (narrow where none is
 /// given), in the frame it is given: the workspace's (`only` "") as the core's `profiles` says them now, or station
 /// `only`'s as that part of its overview says them; each section's heading and each account's row a block of its own (a
@@ -46,6 +85,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     }
   }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let one = fn() { one_now.get() }
+  let console_only = fn() { only != "" && settings::station_console_only(one()) }
   let only_ws = settings::workspace_of(only)
   let stations_online_by_id = signals::computed(fn(_) {
     let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -161,7 +201,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           }
         }
       }))
-      let key_sortable = g.0 == "key" && g.2.length() >= 2 && can_manage
+      let key_sortable = g.0 == "key" && g.2.length() >= 2 && can_manage && !console_only()
       out.push((if key_sortable { "g/key/sort" } else { "g/" + g.0 }, .PlGroup(g.1)))
       let mut prev : Option[String] = None
       for i, e in g.2 {
@@ -204,7 +244,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let offers_now = fn() -> Array[String] {
     if only == "" {
       offers.keys()
-    } else if settings::flag(one(), "online") {
+    } else if settings::flag(one(), "online") && !console_only() {
       [only]
     } else {
       []
@@ -246,7 +286,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     if only == "" {
       settings::place_action(core, here(), "profiles") is Some(_)
     } else {
-      settings::flag(one(), "online")
+      settings::flag(one(), "online") && !console_only()
     }
   }
   let adding = fn(at : view::View) {
@@ -255,7 +295,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         Some(run) => run(.Node(at))
         Option::None => ()
       }
-    } else if signals::untracked(fn() { settings::flag(one(), "online") }) {
+    } else if signals::untracked(fn() { settings::flag(one(), "online") && !console_only() }) {
       (core.push)(.NewProfile(only))
     }
   }
@@ -306,7 +346,10 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           if settings::field(one(), "safeModeBlock") is Some(codec::Json::Object(_)) {
             out.push("safe-mode")
           }
-          if manages() && rows_now.get().length() > 0 {
+          if console_only() {
+            out.push("console-managed")
+          }
+          if manages() && !console_only() && rows_now.get().length() > 0 {
             out.push("station-sharing")
           }
           if add() {
@@ -384,6 +427,10 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       "safe-mode" =>
       safe_mode_banner_card_node(b, core, here, fn() { settings::text(one(), "id") }, fn() { settings::text(one(), "name") }, fn() { settings::field(one(), "safeModeBlock") })
+      "console-managed" =>
+      sf::group_node(b, fn(g) {
+        console_managed_row_node(g, pl_logo)
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
       "station-sharing" =>
       sf::group_node(b, fn(g) {
         sf::link_row_node(g, fn() { sf::t("web-pages.profiles.sharing.title") }, fn() { (core.push)(.ProfilesManage(only)) }, lead=.LeadLine(fn(l) { sf::icon_node(l, "select-all", pl_logo, .By(fn() { sf::theme().p.text }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore }), loc="src/sfpages/profiles_list.pion@stillfail")

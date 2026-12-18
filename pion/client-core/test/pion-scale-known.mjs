@@ -8,8 +8,8 @@ export const KNOWN_RUN = {
   "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
   "fleet | stations | 9b5c994343b63ef7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
-  "fleet | stations | 75e8551adbbdce3e | steps": 603,
-  "fleet | stations | 75e8551adbbdce3e | stepsMax": 603,
+  "fleet | stations | 7fd8a9e11d4c0fc0 | steps": 607,
+  "fleet | stations | 7fd8a9e11d4c0fc0 | stepsMax": 607,
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
 };
 
@@ -19,8 +19,8 @@ export const KNOWN_TEN = {
   "fleet | stations | ecdcf16cd4c9ccef | calls": 50,
   "fleet | stations | 9b5c994343b63ef7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
-  "fleet | stations | 75e8551adbbdce3e | steps": 1898,
-  "fleet | stations | 75e8551adbbdce3e | stepsMax": 1898,
+  "fleet | stations | 7fd8a9e11d4c0fc0 | steps": 1915,
+  "fleet | stations | 7fd8a9e11d4c0fc0 | stepsMax": 1915,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
@@ -50,7 +50,7 @@ export const WHY = {
     "Fleet reads one running count per online station by primary key. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "75e8551adbbdce3e":
+  "7fd8a9e11d4c0fc0":
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "a8d3780a0d8bd51c":
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",

@@ -1298,11 +1298,26 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
   let address = fn() { settings::text(station(), "station") }
   let name = fn() { new_station_words(station()) }
   let blocked = fn() { settings::text(view(), "blocked") }
+  let console_only = fn() {
+    if settings::station_console_only(station()) {
+      return true
+    }
+    let at = address()
+    if at == "" {
+      return false
+    }
+    match settings::stations_of(frame.core, settings::here_of(frame.core, w.id, w.name)).value {
+      Some(codec::Json::Array(list)) =>
+      collections::arr_iter(list).any(fn(st) { settings::text(Some(st), "station") == at && settings::station_console_only(Some(st)) })
+      _ => false
+    }
+  }
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   v.box(fn(o) {
     o.width(.By(fn() { Some(sf::dmin(new_column_w, (frame.width)() - 2.0 * new_column_in)) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     sf::first_one_node(o, fn() {
       match blocked() {
+        "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.title")
         "profile" => sf::t("web-main.newChat.addProfileFor", args=[("name", name())])
         "disabled" => sf::t("web-main.newChat.profilesDisabled")
         "shared" => sf::t("web-main.newChat.notShared", args=[("name", name())])
@@ -1310,6 +1325,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
       }
     }, lead=fn() {
       match blocked() {
+        "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.note")
         "profile" if new_machine_offered(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins")) =>
         sf::t("web-main.newChat.machineLead", args=[("name", name())])
         "profile" =>
@@ -1348,7 +1364,12 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
           // goes on to its composer as the core no longer says it is blocked, never to the profile's page; any other
           // way, added on its page, coming back here)
           // (made again for the station picked: another one's logins and profiles, never the one before's)
-          b.pick(address, fn(c, at) {
+          b.pick(fn() { (address(), console_only()) }, fn(c, pair) {
+            let (at, is_co) = pair
+            if is_co {
+              c.show(fn() { settings::items(view(), "stations").length() > 1 }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
+              return
+            }
             sf::style_node(c, fn() { new_offers_column() }, loc="src/sfpages/new_chat_node.pion@stillfail")
             let logins = fn() { settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), at, "machineLogins") }
             machine_offers_list_node(c, frame.core, at, fn() { sf::t("web-pages.profiles.machineSignedIn", args=[("station", name())]) }, logins, fn(_) { () }, fn(_) {

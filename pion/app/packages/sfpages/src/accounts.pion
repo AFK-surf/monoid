@@ -476,12 +476,13 @@ fn profile_keys(core : settings::Core, here : () -> settings::Here, o : () -> Op
   let access = settings::field(pv, "access")
   let kind = settings::text(access, "kind")
   let copy = profile_copy(pv)
+  let console_only = settings::text(o(), "profileMode") == "console_only"
   let machine = settings::flag(pv, "machine")
   let signs_in = kind == "subscription" || kind == "service" || settings::flag(access, "login")
   let asked = sign_asked(pv)
   let disabled = settings::has(pv, "enabled") && !settings::flag(pv, "enabled")
   let out : Array[String] = []
-  if !copy && signs_in && !machine && (if disabled { signing_in(pv) } else { asked }) {
+  if !copy && !console_only && signs_in && !machine && (if disabled { signing_in(pv) } else { asked }) {
     out.push("sign-in")
   } else if settings::field(pv, "trouble") is Some(codec::Json::Object(_)) && settings::text(settings::field(pv, "trouble"), "action") != "login" {
     out.push("trouble")
@@ -805,7 +806,7 @@ fn pill_tone(tone : String) -> sf::PillTone {
 /// Its ⋯ in node `a` (a copy of another station's: only where its station says it pauses it, `share.pausable`; one from
 /// before refuses that): pressed, its menu beside it (profile_menu), lined up at its end.
 fn profile_more_node(a : view::View, core : settings::Core, here : () -> settings::Here, address : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int) -> Unit {
-  a.show(at_once=true, fn() { !profile_copy(p()) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
+  a.show(at_once=true, fn() { (!profile_copy(p()) && !settings::station_console_only(s())) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
     // (beside itself, as it is pressed)
     sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, fn(at) {
       let (x, y, w, h) = at.placed_window_now()
@@ -1192,10 +1193,11 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
   let on = [("station", address), ("id", id)]
   let machine = settings::flag(p, "machine")
   let copy = profile_copy(p)
+  let console_only = settings::text(ov, "profileMode") == "console_only"
   let access = settings::field(p, "access")
   let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(settings::text(access, "kind")) && !settings::flag(access, "login") && settings::text(p, "group") != "local"
   let manages = signals::untracked(fn() { profile_manages(core, here, address) })
-  let can_disable = manages && ((!machine && !copy && settings::has(p, "enabled")) || profile_pausable(p))
+  let can_disable = manages && ((!machine && !copy && !console_only && settings::has(p, "enabled")) || profile_pausable(p))
   let item = if machine { sf::t("web-pages.profiles.disable") } else { sf::t("web-pages.profiles.delete") }
   let remove = fn() {
     let (title, words) = if machine {
@@ -1219,7 +1221,7 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
     })
   }
   let items : Array[Option[sf::MenuItem]] = []
-  if !machine && !copy {
+  if !machine && !copy && !console_only {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { profile_rename(core, address, p) })))
     if !keyed && !sign_asked(p) {
       items.push(Some(sf::menu_item_of(sf::t("web-pages.signIn.again"), icon="log-in", disabled=settings::is_doing(core, ["profile.login"], on), fn() { settings::act(core, sf::t("web-pages.profiles.signIn"), "profile.login", settings::obj([("station", settings::str(address)), ("id", settings::str(id))])) }),))
@@ -1287,7 +1289,7 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
       })))
     }
   }
-  if !copy {
+  if !copy && !console_only {
     // (gone from its list at once as asked, never under way on `doing`: nothing to hold the item off for)
     items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, remove)))
   }
@@ -2215,11 +2217,12 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       }
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
-  let targets = fn() { collections::arr_filter(stations(), fn(x) { settings::text(Some(x), "id") != sid() }) }
+  let targets = fn() { collections::arr_filter(stations(), fn(x) { settings::text(Some(x), "id") != sid() && !settings::station_console_only(Some(x)) }) }
   // A model server its station starts runs on that machine alone: it neither moves nor is lent.
   let runs_here = fn() { settings::text(p(), "group") == "local" }
+  let console_only = fn() { settings::text(o(), "profileMode") == "console_only" || settings::station_console_only(s()) }
   let movable = fn() {
-    !runs_here() && has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || collections::arr_iter(targets()).any(fn(x) { settings::flag(Some(x), "online") }))
+    !runs_here() && !console_only() && has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || collections::arr_iter(targets()).any(fn(x) { settings::flag(Some(x), "online") }))
   }
   let station_name_c = signals::computed(fn(_) { settings::text(s(), "name") }, loc="src/sfpages/accounts.pion@stillfail")
   let has_station_row_c = signals::computed(fn(_) { !user() && !settings::flag(p(), "machine") && station_name_c.get() != "" }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2234,13 +2237,13 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   // the sharing row, which would open a pick its station refuses (the user, 2026-11-15: 「不支持共享的应该有直接提示，而不
   // 是依然是一个看起来能开的开关」); one shared already keeps its row, to stop sharing it.
   let shareable = fn() { shared() || !(settings::field(p(), "shareable") is Some(codec::Json::False)) }
-  g.show(at_once=true, fn() { has_sharing() && !user() && !shareable() }, fn(x) {
+  g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && !shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() { }, value=fn() { sf::t("web-pages.profiles.share.unsupported") }, note=fn() { if runs_here() { sf::t("web-pages.profiles.share.localNote") } else { sf::t("web-pages.profiles.share.unsupportedNote") } }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
   // Sharing is a choice of whom (未分享, 全部 station, 跟随工作区白名单, 指定 station), never a switch that opens a
   // choice: one row says it and opens the pick, a first share's with its confirmation, one shared already's with
   // 停止分享 beside 完成.
-  g.show(at_once=true, fn() { has_sharing() && !user() && shareable() }, fn(x) {
+  g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
       if signals::untracked(shared) {
         pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), follow=signals::untracked(follows), auto_ok=signals::untracked(auto_ok), stop=true, still_here=shared)

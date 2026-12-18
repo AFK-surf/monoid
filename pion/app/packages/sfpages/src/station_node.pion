@@ -273,7 +273,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   // (what its blocks are worked out of: the station as their keys read it, so a change of what no key reads runs none
   // of what reads them; and the blocks worked out once, told only as one comes, goes or moves)
   // (and the capabilities it advertises: its terminals' rows are keys of its overview's parts)
-  let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "context", "features"])
+  let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "context", "features", "profileMode"])
   let blocks_now = signals::computed(fn(_) {
     let s = keyed
     // (being retired, or taking a retired one's chats in: 迁移 first, over its parts, whichever is shown; or something
@@ -310,7 +310,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let blocks = fn() { blocks_now.get() }
   // (what most parts read of it: all it says of itself, of its overview only the capabilities it advertises (its terminals),
   // whether it has a machine)
-  let top = station_narrowed(s, ["features"])
+  let top = station_narrowed(s, ["features", "profileMode"])
   let block = fn(b : view::View, key : String) {
     match key {
       "safeMode" =>
@@ -486,6 +486,9 @@ fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Jso
       }
     }
     _ => ()
+  }
+  if settings::station_console_only(s) {
+    out.push("profiles")
   }
   if settings::field(o, "drive") is Some(codec::Json::Object(_)) {
     out.push("drive")
@@ -1340,8 +1343,12 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
 /// its accounts beside it (station_profiles_panel), from the row (link_row_opens_node).
 fn station_profiles_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
+  let console_only = fn() { settings::station_console_only(s()) }
   st_section_node(b, fn() { sf::t("android-misc.bar.place.profiles") }, fn(sec) {
     sf::group_node(sec, fn(g) {
+      g.show(at_once=true, console_only, fn(row) {
+        console_managed_row_node(row, st_row_glyph)
+      }, loc="src/sfpages/station_node.pion@stillfail")
       g.each(fn() { settings::items(s(), "profileGroups") }, fn(gr) { settings::text(Some(gr), "group") }, fn(row, gr) {
         let gv = fn() { Some(gr.get()) }
         let kind = settings::text(signals::untracked(gv), "group")

@@ -736,12 +736,13 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     None => "api-provider"
   }
   let draft_pending = cj_true(draft, "pending")
+  let allow_submit = !draft_pending && cj_string(overview, "profileMode") != Some("console_only")
   let updates = cj_arr(overview, "updates")
   if method == "vertex" && fm_vertex_plan(tile) {
     set("showKey", base_codec::json_bool(true))
     set("keyLabel", s(i18n::tr(lang, "core-views.flow.vertex_key")))
     set("keyHint", s(i18n::tr(lang, "core-views.flow.vertex_key_hint")))
-    set("canSubmit", base_codec::json_bool(!draft_pending && fm_trim(fm_str(draft, "key")).length() > 0))
+    set("canSubmit", base_codec::json_bool(allow_submit && fm_trim(fm_str(draft, "key")).length() > 0))
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label("agy"))])))
     return base_codec::json_obj(fields)
@@ -858,7 +859,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     set("acpEnv", s(env_raw))
     set("acpHint", s(i18n::tr(lang, "core-views.flow.acp_hint")))
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label("acp"))])))
-    set("canSubmit", base_codec::json_bool(!draft_pending && fm_acp_cmd_valid(cmd) && env_err.is_none()))
+    set("canSubmit", base_codec::json_bool(allow_submit && fm_acp_cmd_valid(cmd) && env_err.is_none()))
     if cj_string(draft, "error").is_none() {
       match env_err {
         Some(msg) => set("error", s(msg))
@@ -870,7 +871,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
   }
   if kind == "env" {
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label(runtime))])))
-    set("canSubmit", base_codec::json_bool(!draft_pending))
+    set("canSubmit", base_codec::json_bool(allow_submit))
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     return base_codec::json_obj(fields)
   }
@@ -881,7 +882,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
   }
   if served {
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses_served", [("uses", fm_uses_text(ch_strings(cj_arr(tile, "uses")), lang))])))
-    set("canSubmit", base_codec::json_bool(!draft_pending))
+    set("canSubmit", base_codec::json_bool(allow_submit))
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     return base_codec::json_obj(fields)
   }
@@ -941,7 +942,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
   set("keyHint", s(i18n::tr(lang, "core-views.flow.key_notice")))
   let key_ok = key_optional || fm_trim(fm_str(draft, "key")).length() > 0
   let endpoint_ok = !own || fm_clean_endpoint(endpoint).is_some()
-  set("canSubmit", base_codec::json_bool(!draft_pending && key_ok && endpoint_ok))
+  set("canSubmit", base_codec::json_bool(allow_submit && key_ok && endpoint_ok))
   let source = fm_find(source_id)
   let untried = match source {
     Some(src) => src.decision.is_some() && src.chat.is_none() && src.responses.is_none() && src.anthropic.is_none()

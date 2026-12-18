@@ -98,7 +98,7 @@ pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Bes
     // a profile is added on a station online (the only one, without asking)
     // a profile is added on a station online (the only one, without asking)
     "profiles" => {
-      let online = online_stations(core, here)
+      let online = collections::arr_filter(online_stations(core, here), fn(s) { !station_console_only(Some(s)) })
       if online.length() == 0 {
         return Option::None
       }

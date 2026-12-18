@@ -8382,6 +8382,8 @@ let words_keys : String =
 "web-pages.about.dscp.note\u{1e}" +
 "web-pages.about.dscp.off\u{1e}" +
 "web-pages.about.dscp.title\u{1e}" +
+"web-pages.addProfile.consoleManagedOnly.note\u{1e}" +
+"web-pages.addProfile.consoleManagedOnly.title\u{1e}" +
 "web-pages.addProfile.noOnline.action\u{1e}" +
 "web-pages.addProfile.noOnline.note\u{1e}" +
 "web-pages.addProfile.noOnline.title\u{1e}" +
@@ -9525,6 +9527,8 @@ let words_keys : String =
 "web-pages.profiles.claudeArtifacts\u{1e}" +
 "web-pages.profiles.claudeArtifactsNote\u{1e}" +
 "web-pages.profiles.collapse\u{1e}" +
+"web-pages.profiles.consoleManaged.note\u{1e}" +
+"web-pages.profiles.consoleManaged.title\u{1e}" +
 "web-pages.profiles.copiedReopen\u{1e}" +
 "web-pages.profiles.copyOpen\u{1e}" +
 "web-pages.profiles.credits\u{1e}" +
@@ -14076,6 +14080,8 @@ let en_packed : String =
 "Marks connections between this device and stations with a DSCP value (1–63) so a router can route or prioritize them directly\u{1e}" +
 "Off\u{1e}" +
 "DSCP packet marking\u{1e}" +
+"Every online station uses accounts assigned by Monoid Console and does not allow manual adding. Start or add a standard station to add a profile manually.\u{1e}" +
+"All online stations are managed by Monoid Console\u{1e}" +
 "Go to stations\u{1e}" +
 "A profile is added on an online station. Start one of your stations, or add one first.\u{1e}" +
 "No station is online\u{1e}" +
@@ -15219,6 +15225,8 @@ let en_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "Allow Claude Code sessions on this profile to publish claude.ai Artifacts. Turn off for shared team accounts.\u{1e}" +
 "Hide\u{1e}" +
+"Manual adding, sharing, borrowing, and moving are disabled here. You can still pause assigned accounts or adjust their local runtime settings.\u{1e}" +
+"Accounts managed by Monoid Console\u{1e}" +
 "Copied · Reopen sign-in page\u{1e}" +
 "Copy code and open sign-in\u{1e}" +
 "Credits {credits}\u{1e}" +
@@ -19758,6 +19766,8 @@ let ja_packed : String =
 "この端末と Station 間の接続に DSCP 値（1〜63）を付与し、ルーターで経路制御や優先処理できるようにします\u{1e}" +
 "オフ\u{1e}" +
 "DSCP パケットマーク\u{1e}" +
+"現在オンラインの Station は Monoid Console から割り当てられたアカウントのみを使用し、手動追加はできません。手動で追加するには、標準モードの Station を起動または追加してください。\u{1e}" +
+"オンラインの Station はすべて Monoid Console が管理しています\u{1e}" +
 "Station へ\u{1e}" +
 "Profile はオンラインの Station に追加します。追加済みの Station を起動するか、先に追加してください。\u{1e}" +
 "オンラインの Station がありません\u{1e}" +
@@ -20901,6 +20911,8 @@ let ja_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "このアカウントの Claude Code セッションで claude.ai Artifacts の公開を許可します。チーム共有アカウントではオフを推奨します\u{1e}" +
 "折りたたむ\u{1e}" +
+"手動での追加・共有・借用・移動はできません。割り当て済みアカウントの一時停止やローカル設定の調整は引き続き可能です。\u{1e}" +
+"この Station のアカウントは Monoid Console が管理しています\u{1e}" +
 "コピーしました · サインインページを再度開く\u{1e}" +
 "コードをコピーしてサインインを開く\u{1e}" +
 "クレジット残高 {credits}\u{1e}" +
@@ -25440,6 +25452,8 @@ let ko_packed : String =
 "이 기기와 Station 간의 연결에 DSCP 값(1–63)을 표시해 라우터에서 직접 라우팅하거나 우선 처리할 수 있습니다\u{1e}" +
 "끄기\u{1e}" +
 "DSCP 패킷 표시\u{1e}" +
+"현재 온라인 Station은 Monoid Console에서 할당한 계정만 사용하며 수동 추가가 비활성화되어 있습니다. 수동으로 추가하려면 표준 모드의 Station을 시작하거나 추가하세요.\u{1e}" +
+"모든 온라인 Station이 Monoid Console에서 관리됩니다\u{1e}" +
 "Station으로 이동\u{1e}" +
 "Profile은 온라인 Station에 추가됩니다. 추가한 Station을 시작하거나 먼저 하나를 추가하세요.\u{1e}" +
 "온라인 Station이 없습니다\u{1e}" +
@@ -26583,6 +26597,8 @@ let ko_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "이 계정의 Claude Code 세션에서 claude.ai Artifacts 게시를 허용합니다. 팀 공유 계정에서는 끄는 것을 권장합니다.\u{1e}" +
 "접기\u{1e}" +
+"수동 추가, 공유, 대여 및 이동은 비활성화되어 있습니다. 할당된 계정의 일시 중지 및 로컬 실행 설정 조정은 계속할 수 있습니다.\u{1e}" +
+"이 Station의 계정은 Monoid Console에서 관리합니다\u{1e}" +
 "복사됨 · 로그인 페이지 다시 열기\u{1e}" +
 "코드 복사 및 로그인 페이지 열기\u{1e}" +
 "크레딧 잔액 {credits}\u{1e}" +
@@ -31122,6 +31138,8 @@ let zh_packed : String =
 "给本设备与 Station 之间的连接打上 DSCP 标记（1–63），方便路由器按标记分流或直连\u{1e}" +
 "关闭\u{1e}" +
 "DSCP 流量标记\u{1e}" +
+"当前在线的 Station 仅使用 Monoid Console 统一下发的账号，不支持手动添加。如需手动添加，请先启动或添加一台标准模式的 Station。\u{1e}" +
+"所有在线 Station 均由 Monoid Console 托管\u{1e}" +
 "前往 Station\u{1e}" +
 "Profile 要添加在一台在线的 Station 上。启动已添加的 Station，或先添加一台。\u{1e}" +
 "没有在线的 Station\u{1e}" +
@@ -32265,6 +32283,8 @@ let zh_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "允许此账号的 Claude Code 会话发布 claude.ai Artifacts，团队共享账号建议关闭\u{1e}" +
 "收起\u{1e}" +
+"不支持手动添加、共享、借用或迁移账号；你仍可本地暂停或调整已下发账号的运行参数。\u{1e}" +
+"此 Station 的账号由 Monoid Console 统一托管\u{1e}" +
 "已复制，重新打开登录页\u{1e}" +
 "复制代码并打开登录页\u{1e}" +
 "积分余额 {credits}\u{1e}" +
@@ -36804,6 +36824,8 @@ let zh_tw_packed : String =
 "為本裝置與 Station 之間的連線加上 DSCP 標記（1–63），方便路由器依標記分流或直連\u{1e}" +
 "關閉\u{1e}" +
 "DSCP 流量標記\u{1e}" +
+"目前在線的 Station 僅使用 Monoid Console 統一下發的帳號，不支援手動新增。如需手動新增，請先啟動或新增一台標準模式的 Station。\u{1e}" +
+"所有在線 Station 均由 Monoid Console 託管\u{1e}" +
 "前往 Station\u{1e}" +
 "Profile 要新增在一台在線的 Station 上。啟動已新增的 Station，或先新增一台。\u{1e}" +
 "沒有在線的 Station\u{1e}" +
@@ -37947,6 +37969,8 @@ let zh_tw_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "允許此帳號的 Claude Code 對話發布 claude.ai Artifacts，團隊共用帳號建議關閉\u{1e}" +
 "收起\u{1e}" +
+"不支援手動新增、共享、借用或遷移帳號；你仍可本機暫停或調整已下發帳號的執行參數。\u{1e}" +
+"此 Station 的帳號由 Monoid Console 統一託管\u{1e}" +
 "已複製，重新開啟登入頁\u{1e}" +
 "複製代碼並開啟登入頁\u{1e}" +
 "點數餘額 {credits}\u{1e}" +
