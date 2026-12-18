@@ -53,8 +53,12 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       }
       let loose = fn() { kind == 1 }
       let finger = fn() { ui::pointing() is .Finger }
-      let loose_offers = fn() { organizes && loose() && (finger() || folder_has_top(days())) && folders_writable(src, ws) && !fdrag_actions_hidden() }
-      let loose_plus = fn() { new_chat && loose() && !fdrag_actions_hidden() && !finger() }
+      // (what its end holds by what the list is (its size and place stay as a drag hides its keys), and what it shows now)
+      let loose_has_offers = fn() { organizes && loose() && (finger() || folder_has_top(days())) && folders_writable(src, ws) }
+      let loose_has_plus = fn() { new_chat && loose() && !finger() }
+      let loose_has_end = fn() { loose_has_plus() || loose_has_offers() }
+      let loose_offers = fn() { loose_has_offers() && !fdrag_actions_hidden() }
+      let loose_plus = fn() { loose_has_plus() && !fdrag_actions_hidden() }
       let loose_end = fn() { loose_plus() || loose_offers() }
       let faded = fn() {
         match push_alpha {
@@ -80,7 +84,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       let ring = if touch { 1.5 } else { proj_mark_ring }
       let end_col = fn(row : view::View) { if compact() { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) } }
       let end_in = fn(row : view::View, mark : Double) { if compact() { sf::list_end_column_compact_in(row, mark, at) } else { sf::list_end_column_in(mark, at) } }
-      let end_w = fn() { if loose_plus() { folder_act_btn } else if loose_offers() { action_size } else if !finger() && folder() != "" && folders_writable(src, ws) { folder_act_btn } else if touch { 14.0 } else { group_chevron } }
+      let end_w = fn() { if loose_has_plus() { folder_act_btn } else if loose_has_offers() { action_size } else if !finger() && folder() != "" && folders_writable(src, ws) { folder_act_btn } else if touch { 14.0 } else { group_chevron } }
       let contents = fn(row : view::View) {
         let arc = drags is Some(_)
         let actions = fn() { !finger() && folder() != "" && folders_writable(src, ws) }
@@ -89,7 +93,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
         // name; its end quiet but for what a pointer is offered, or a closed folder's count)
         sf::style_node(row, fn() {
-          (if finger() && loose_offers() { ui::css("row w=Full align=ACenter") } else if at == .Whole && (finger() || (loose() && !loose_end())) { folder_head_whole } else { folder_head_side })
+          (if finger() && loose_has_offers() { ui::css("row w=Full align=ACenter") } else if at == .Whole && (finger() || (loose() && !loose_has_end())) { folder_head_whole } else { folder_head_side })
           .then(sf::list_row_in(at))
           // (its keys' column where its end holds them (a mouse's, where folders may be changed): their marks' middle in
           // the rows' end column, as the folders' section's + is)
@@ -106,7 +110,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         .min_height(.By(fn() {
           if !loose() {
             Some(if finger() { folder_head_touch_least } else { folder_head_least })
-          } else if loose_end() {
+          } else if loose_has_end() {
             Some(folder_head_least)
           } else {
             None

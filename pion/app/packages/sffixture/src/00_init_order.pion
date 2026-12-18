@@ -1279,6 +1279,8 @@ pub let fx_arc_pin_titles : Array[String] = []
 pub let fx_arc_pins : Array[codec::Json] = []
 // (each folder's own mark, and each project.updateInfo asked)
 pub let fx_arc_icons : collections::OrderedMap[String, String] = collections::ordered_map_new()
+// (a folder shown by a name apart from its id, as a person's folder is: by id, its name)
+pub let fx_arc_labels : collections::OrderedMap[String, String] = collections::ordered_map_new()
 pub let fx_arc_infos : Array[codec::Json] = []
 
 // origin: folders_fixture.pion

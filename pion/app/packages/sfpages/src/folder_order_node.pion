@@ -96,7 +96,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
     queued.set("")
     sf::close_presented_of(owner.v)
   }
-  sf::panel_nodes(if top { sf::t("web-main.folders.view_top") } else { folder }, from=.Unanchored, tall=0.72, ruled=true, even_foot=true, focus=false, gone=fn() {
+  sf::panel_nodes(if top { sf::t("web-main.folders.view_top") } else { folder_shown(src, ws, folder) }, from=.Unanchored, tall=0.72, ruled=true, even_foot=true, focus=false, gone=fn() {
     queued.set("")
     reveal(if signals::untracked(index) >= 0 { line_key(selected.untracked()) } else { "" })
     order.dispose()
