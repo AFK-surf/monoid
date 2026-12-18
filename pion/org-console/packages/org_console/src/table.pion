@@ -418,13 +418,14 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json
   })
 }
 
-fn action(n : view::View,a : App,key : String,item : codec::Json,primary~ : Bool=false) -> Unit {
+// (`neutral`: a reversible one drawn in plain ink where a graver one stands beside it)
+fn action(n : view::View,a : App,key : String,item : codec::Json,primary~ : Bool=false,neutral~ : Bool=false) -> Unit {
   if primary {
     ink_button(n,a,fn(){tr(a,action_label(key))},fn(){if !a.busy {open_dialog(a,key,item)}},disabled=fn(){let _=a.redraw.get();a.busy},height=if a.narrow {44.0}else{32.0}) |> ignore
     return
   }
   comma_ui::button_node(n,fn(){tr(a,action_label(key))},fn(){if !a.busy {open_dialog(a,key,item)}},
-    rest_ink?=if danger(key) && key!="remove" {Some(fn(){comma_ui::colors().text_error_primary})}else{None},
+    rest_ink?=if danger(key) && key!="remove" && !neutral {Some(fn(){comma_ui::colors().text_error_primary})}else{None},
     hierarchy=comma_ui::Hierarchy::SecondaryGray,
     size=comma_ui::Size::Xs,height=if a.narrow {44.0}else{32.0},disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
 }
