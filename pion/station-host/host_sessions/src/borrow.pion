@@ -404,19 +404,33 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
 }
 
 // Renewals the share actor asked of this station's logins (Codex via its running account, Claude via OAuth refresh off-actor).
-fn claude_lend_profile_dir_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, Bool)] {
+fn lend_profile_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, String, Bool)] {
   let raw = match host_native::config_snapshot(data) { Ok(b) => b.raw; Err(_) => return None }
   let cfg = match base_codec::json_parse(raw) { Ok(c) => c; Err(_) => return None }
   let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
   for p in entries {
     if field(p, "id") == profile {
-      if field(p, "runtime") != "claude" || is_borrowed(p) { return None }
-      let is_machine = prop(p, "machine") is Bool(true)
-      let cred_dir = if is_machine { machine_dir } else { home_of_profile(data, p) }
-      return Some((cred_dir, is_machine))
+      if is_borrowed(p) { return None }
+      let rt = field(p, "runtime")
+      if rt == "claude" {
+        let is_machine = prop(p, "machine") is Bool(true)
+        let cred_dir = if is_machine { machine_dir } else { home_of_profile(data, p) }
+        return Some(("claude", cred_dir, is_machine))
+      }
+      if rt == "vibe" {
+        return Some(("vibe", home_of_profile(data, p), false))
+      }
+      return None
     }
   }
   None
+}
+
+fn claude_lend_profile_dir_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, Bool)] {
+  match lend_profile_from_cfg(data, machine_dir, profile) {
+    Some(("claude", dir, is_machine)) => Some((dir, is_machine))
+    _ => None
+  }
 }
 
 fn claude_lend_profile_dir(w : World, data : String, profile : String) -> Option[(String, Bool)] {
@@ -424,16 +438,10 @@ fn claude_lend_profile_dir(w : World, data : String, profile : String) -> Option
 }
 
 fn vibe_lend_profile_home(data : String, profile : String) -> Option[String] {
-  let raw = match host_native::config_snapshot(data) { Ok(b) => b.raw; Err(_) => return None }
-  let cfg = match base_codec::json_parse(raw) { Ok(c) => c; Err(_) => return None }
-  let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
-  for p in entries {
-    if field(p, "id") == profile {
-      if field(p, "runtime") != "vibe" || is_borrowed(p) { return None }
-      return Some(home_of_profile(data, p))
-    }
+  match lend_profile_from_cfg(data, "", profile) {
+    Some(("vibe", dir, _)) => Some(dir)
+    _ => None
   }
-  None
 }
 
 fn vibe_oidc_url_ok(raw : String) -> Bool {
@@ -550,21 +558,6 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   if ok { "" } else { "cannot write renewed Mistral Vibe tokens" }
 }
 
-fn spawn_vibe_lend_renewal(
-  w : World,
-  s : Scope,
-  data : String,
-  stop : host_runtime::CancelToken,
-  profile : String,
-  home : String,
-  share : Option[host_upkeep::ShareHandle],
-) -> Unit {
-  spawn(s, fn() -> Unit {
-    let why = vibe_oauth_renew(w, stop, data, home)
-    match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Renewed(profile, why)) }; None => () }
-  })
-}
-
 fn spawn_claude_lend_renewal(
   w : World,
   s : Scope,
@@ -603,26 +596,24 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
         let (profile, rejected) = split_renewal_item(raw)
         match claude_lend_profile_dir(w, data, profile) {
           Some((cred_dir, is_machine)) => spawn_claude_lend_renewal(w, s, data, owner.stop, url, profile, rejected, cred_dir, is_machine, Some(share), None)
-          None => match vibe_lend_profile_home(data, profile) {
-            Some(vibe_home) => spawn_vibe_lend_renewal(w, s, data, owner.stop, profile, vibe_home, Some(share))
-            None => {
-              let mut serving = false
-              for key in owner.accounts.keys() {
-                if key != profile && !key.starts_with(profile+"\u{0}") { continue }
-                let a = owner.accounts[key]
-                serving = true
-                if a.renew_asked.fetch_add(1) == 0 && !a.renew.send(1) {
-                  let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,"Codex is stopping"))
-                }
-                break
+          None => {
+            let mut serving = false
+            for key in owner.accounts.keys() {
+              if key != profile && !key.starts_with(profile+"\u{0}") { continue }
+              let a = owner.accounts[key]
+              serving = true
+              if a.renew_asked.fetch_add(1) == 0 && !a.renew.send(1) {
+                let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,"Codex is stopping"))
               }
-              if !serving {
-                let stop = owner.stop
-                spawn(s,fn() -> Unit {
-                  let why = renew_unhosted_codex(w,stop,data,profile)
-                  let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,why))
-                })
-              }
+              break
+            }
+            if !serving {
+              let stop = owner.stop
+              let vibe_home = vibe_lend_profile_home(data, profile)
+              spawn(s,fn() -> Unit {
+                let why = match vibe_home { Some(vh) => vibe_oauth_renew(w,stop,data,vh); None => renew_unhosted_codex(w,stop,data,profile) }
+                let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,why))
+              })
             }
           }
         }

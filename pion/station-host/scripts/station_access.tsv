@@ -637,7 +637,7 @@ spawn	host_sessions/src/agy_machine.pion	verify_agy_cleanup_backlog_acyclic	host
 spawn	host_sessions/src/agy_machine.pion	verify_agy_cleanup_backlog_acyclic	run_agy_cleanup_worker	fixture	1
 spawn	host_sessions/src/agy_proxy_server.pion	agy_proxy_start	run_proxy_server_loop,done_ch.send	resource	1
 spawn	host_sessions/src/agy_proxy_tunnel.pion	ProxyServerState::begin_resolve	host_native::lookup_all_timeout,dns_inflight.fetch_add	short	1
-spawn	host_sessions/src/borrow.pion	Borrowing::renew	renew_unhosted_codex,share.send	short	1
+spawn	host_sessions/src/borrow.pion	Borrowing::renew	Some,vibe_oauth_renew	short	1
 spawn	host_sessions/src/borrow.pion	spawn_claude_lend_renewal	claude_oauth_token_detailed,Ok	short	1
 spawn	host_sessions/src/bridge_common.pion	bridge_spawn_and_run	host_runtime::Reactor::open,Err	resource	1
 spawn	host_sessions/src/card_outbox_worker.pion	CardOutcomeWorker::step_host	card_scan_run	short	1
