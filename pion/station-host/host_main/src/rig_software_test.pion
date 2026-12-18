@@ -1,0 +1,39 @@
+import "base_codec"
+
+fn rmsw_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+fn rmsw_eq(opt : Option[base_codec::Json], expected : base_codec::Json) -> Bool {
+  match opt {
+    Some(v) => base_codec::json_stringify(v) == base_codec::json_stringify(expected)
+    None => false
+  }
+}
+
+test "rig_snapshot_of: includes software beside load on rig.hello and rig.changed" {
+  let described = "{\"boot\":\"b1\",\"rev\":3,\"rig\":{\"open\":false,\"grants\":[]}}"
+  let load = base_codec::json_obj([("os", base_codec::json_str("linux")), ("cpus", base_codec::json_int(8))])
+  let sw = base_codec::json_obj([
+    ("id", base_codec::json_str("station")),
+    ("version", base_codec::json_str("0.1.15800")),
+    ("latest", base_codec::json_str("0.1.16289")),
+    ("newer", base_codec::json_bool(true)),
+    ("auto", base_codec::json_bool(false)),
+  ])
+  match rig_snapshot_of(described, "ws1", "rig.changed", Some(load), software=Some(sw)) {
+    Some(fs) => {
+      rmsw_must(rmsw_eq(base_codec::json_obj_get(fs, "method"), base_codec::json_str("rig.changed")), "method")
+      rmsw_must(rmsw_eq(base_codec::json_obj_get(fs, "load"), load), "load")
+      rmsw_must(rmsw_eq(base_codec::json_obj_get(fs, "software"), sw), "software")
+    }
+    None => panic("expected snapshot")
+  }
+  match rig_snapshot_of(described, "ws1", "rig.hello", None, software=Some(sw)) {
+    Some(fs) => {
+      rmsw_must(base_codec::json_obj_get(fs, "load").is_none(), "no load")
+      rmsw_must(rmsw_eq(base_codec::json_obj_get(fs, "software"), sw), "software without load")
+    }
+    None => panic("expected snapshot")
+  }
+}

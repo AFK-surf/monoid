@@ -422,6 +422,17 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
       Err("rig.join requires live control-plane bridge")
     },
+    on_software: fn(_ws : String, body : station_rig::SoftwareBody) -> Result[form::Json, String] {
+      let fs : Array[(String, form::Json)] = [
+        ("verified", form::Json::Bool(true)),
+        ("action", form::Json::Str(body.action)),
+      ]
+      match body.auto {
+        Some(on) => fs.push(("auto", form::Json::Bool(on)))
+        None => ()
+      }
+      Ok(form::Json::Obj(fs))
+    },
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("handled by host_devices tunnel") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },
@@ -639,6 +650,13 @@ pub fn DevicesService::set_rig_host_bridge(
   bridge : Channel[RigHostOp],
 ) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::SetRigHostBridge(bridge))
+}
+
+pub fn DevicesService::notify_rig_changed(
+  self : DevicesService,
+  workspace : String,
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::NotifyRigChanged(workspace))
 }
 
 pub fn DevicesService::ask_station_use_mcp_json(

@@ -56,6 +56,9 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
       if rig_manager(core, here()) && (core.workspaces_on)() {
         keys.push("workspaces")
       }
+      if settings::flag(rig(), "vouched") && (settings::field(rig(), "software") is Some(codec::Json::Object(_)) || settings::flag(rig(), "reached")) {
+        keys.push("software")
+      }
       keys.push("more")
       keys
     }, fn(b, key) {
@@ -71,6 +74,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
         // its devices: attached by its person, as they sign it
         "devices" => settings::station_devices_node(b, core, here, id, true, fn() { false })
         "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { settings::text(rig(), "name") })
+        "software" => rig_software_node(b, core, here, rig, id, tips)
         _ => rig_more_node(b, core, here, rig, id)
       }
   })
@@ -279,6 +283,158 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
       }, loc="src/sfpages/station_rig.pion@stillfail")
       g.show(fn() { settings::flag(rig(), "known") && !open() && settings::items(rig(), "grants").length() == 0 && settings::items(rig(), "requests").length() == 0 }, fn(o) {
         sf::link_row_node(o, fn() { sf::t("web-pages.rigs.grantsNone") }, fn() { }, goes=false, chevron=false, lacks=true, loc="src/sfpages/station_rig.pion@stillfail")
+      }, loc="src/sfpages/station_rig.pion@stillfail")
+    }, loc="src/sfpages/station_rig.pion@stillfail")
+  }, loc="src/sfpages/station_rig.pion@stillfail")
+}
+
+///|
+/// The rig's own station software: current version, manual update / retry / progress, automatic updates switch,
+/// last-checked footer with recheck action, or a quiet notice when an older rig does not report software yet.
+fn rig_software_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[codec::Json], id : String, tips : sf::TipLayer) -> Unit {
+  let ws = fn() { here().workspace }
+  let mine = fn() { settings::flag(rig(), "mine") }
+  let vouched = fn() { settings::flag(rig(), "vouched") }
+  let reached = fn() { settings::flag(rig(), "reached") }
+  let sw = fn() {
+    match settings::field(rig(), "software") {
+      Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+      _ => Option::None
+    }
+  }
+  let has_sw = fn() { sw() is Some(_) }
+  let on_rig = fn() { [("rig", id)] }
+  let updating = fn() { settings::is_doing(core, ["rig.update"], on_rig()) }
+  let toggling_auto = fn() { settings::is_doing(core, ["rig.setAutoUpdate"], on_rig()) }
+  let checking = fn() { settings::is_doing(core, ["rig.checkUpdates"], on_rig()) }
+  let busy = fn() { updating() || toggling_auto() || checking() }
+  let do_update = fn() {
+    settings::act(core, sf::t("web-main.versions.update"), "rig.update", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id))]))
+  }
+  sf::section_node(b, fn() { sf::t("web-pages.stations.software") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      g.show(has_sw, fn(row) {
+        sf::item_row_node(row, fn(r) {
+          r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+          sf::row_lines_node(r, spaced=true, fn(h) {
+            h.wraps(.Is(Some(6.0)), loc="src/sfpages/station_rig.pion@stillfail").lies_along(.Is(.Between), loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            h.box(fn(n) {
+              sf::style_node(n, fn() { sw_name_line() }, in_row=true, loc="src/sfpages/station_rig.pion@stillfail")
+              n.shrink(.Is(0.0), loc="src/sfpages/station_rig.pion@stillfail").min_height(.Is(Some(sw_line_least)), loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+              n.pick(fn() { sf::theme().dark }, fn(k, dark) {
+                sf::drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, sw_glyph, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+              }, loc="src/sfpages/station_rig.pion@stillfail")
+              n.box(fn(nv) {
+                sf::style_node(nv, fn() { sw_name_version() }, loc="src/sfpages/station_rig.pion@stillfail")
+                sf::words_node(nv, fn() {
+                  let nm = settings::text(sw(), "name")
+                  if nm != "" { nm } else { "Station" }
+                }, fn() { sw_name }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                nv.box(fn(vb) {
+                  vb.points(.Is(true)) |> ignore
+                  sf::words_node(vb, fn() { settings::text(sw(), "shownText") }, fn() { sw_version }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                  if settings::text(signals::untracked(sw), "tipText") != "" {
+                    sf::tip_node(tips, vb, fn() { settings::text(sw(), "tipText") }) |> ignore
+                  }
+                }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+              }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+              n.show(fn() { settings::text(sw(), "channel") == "beta" }, fn(tag) {
+                sf::style_node(tag, fn() { sw_beta() }, loc="src/sfpages/station_rig.pion@stillfail")
+                sf::words_node(tag, fn() { sf::t("web-main.versions.beta") }, fn() { sw_beta_words }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+              }, loc="src/sfpages/station_rig.pion@stillfail")
+            }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+          }, fn(u) {
+            u.pick(fn() { (software_end(sw()), mine() && reached() && settings::flag(sw(), "updatable")) }, fn(e, state) {
+              let (end, can_act) = state
+              sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_rig.pion@stillfail")
+              match end {
+                "updating" => {
+                  e.box(fn(bar) {
+                    bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                    sf::progress_node(bar, fn() {
+                      match settings::field(sw(), "percent") {
+                        Some(codec::Json::Number(_, _)) => Some(settings::number(sw(), "percent") / 100.0)
+                        _ => Option::None
+                      }
+                    }, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                  }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                }
+                "failed" => {
+                  sf::words_node(e, fn() { settings::text(sw(), "failedText") }, fn() { sw_failed }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                  if can_act {
+                    software_action_node(e, fn() { sf::t("common.retry") }, do_update, busy, updating)
+                  }
+                }
+                "newer" => {
+                  sf::words_node(e, fn() { sf::t("web-main.versions.newerIs", args=[("version", settings::text(sw(), "latest"))]) }, fn() { sw_newer }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                  if can_act {
+                    software_action_node(e, fn() { sf::t("web-main.versions.update") }, do_update, busy, updating)
+                  }
+                }
+                "downgrade" => {
+                  sf::words_node(e, fn() { settings::text(sw(), "latest") }, fn() { sw_newer }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+                  if can_act {
+                    software_action_node(e, fn() { sf::t("web-main.versions.backToStable") }, do_update, busy, updating)
+                  }
+                }
+                _ => ()
+              }
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+            u.show(fn() { software_said(sw()) != "" }, fn(w) {
+              sf::words_node(w, fn() { software_said(sw()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+            u.show(fn() { settings::text(sw(), "note") != "" }, fn(w) {
+              sf::words_node(w, fn() { settings::text(sw(), "note") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+            u.show(fn() { settings::text(sw(), "autoAfter") != "" }, fn(w) {
+              sf::words_node(w, fn() { sf::t("web-main.versions.autoAfter", args=[("version", settings::text(sw(), "autoAfter"))]) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+            u.show(fn() { settings::text(sw(), "overrideNote") != "" }, fn(w) {
+              sf::words_node(w, fn() { settings::text(sw(), "overrideNote") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+            u.show(fn() { software_override_auto_note(sw()) != "" }, fn(w) {
+              sf::words_node(w, fn() { software_override_auto_note(sw()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+            u.show(fn() { settings::text(sw(), "state") == "failed" && settings::text(sw(), "message") != "" }, fn(w) {
+              sf::words_node(w, fn() { settings::text(sw(), "message") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+          }, loc="src/sfpages/station_rig.pion@stillfail")
+        }, loc="src/sfpages/station_rig.pion@stillfail")
+      }, loc="src/sfpages/station_rig.pion@stillfail")
+      g.show(fn() { mine() && vouched() && has_sw() && settings::has(sw(), "auto") && !settings::flag(sw(), "overridden") }, fn(o) {
+        sf::switch_row_node(o, fn() { sf::t("web-main.versions.auto") }, fn() { settings::flag(sw(), "auto") }, fn(to) {
+          settings::act(core, sf::t("web-main.versions.auto"), "rig.setAutoUpdate", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id)), ("on", if to { codec::Json::True } else { codec::Json::False })]))
+        }, note=fn() { sf::t("web-main.versions.autoTip") }, disabled=fn() { !reached() || busy() }, busy=toggling_auto, loc="src/sfpages/station_rig.pion@stillfail")
+      }, loc="src/sfpages/station_rig.pion@stillfail")
+      g.show(fn() { has_sw() && settings::field(sw(), "checkedAt") is Some(codec::Json::Number(_, _)) }, fn(f) {
+        f.box(fn(foot) {
+          sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/station_rig.pion@stillfail")
+          foot.wraps(.Is(Some(sw_foot_lines)), loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+          sf::words_node(foot, fn() {
+            match settings::field(sw(), "checkedAt") {
+              Some(codec::Json::Number(n, _)) => sf::t("web-main.versions.lastChecked", args=[("time", settings::short_date_time(n))])
+              _ => ""
+            }
+          }, fn() { sw_foot_words }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+          foot.show(fn() { mine() && reached() }, fn(w) {
+            sf::action_box_node(w, fn() { sf::t("web-main.versions.check") }, disabled=busy, fn(_) {
+              settings::act(core, sf::t("web-main.versions.check"), "rig.checkUpdates", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id))]))
+            }, fn(k) {
+              sf::style_node(k, fn() { sw_switch_line().then(sw_check()) }, loc="src/sfpages/station_rig.pion@stillfail")
+              k.show(checking, fn(s) { sf::spinner_node(s, size=sf::spinner_inline, loc="src/sfpages/station_rig.pion@stillfail") |> ignore }, loc="src/sfpages/station_rig.pion@stillfail")
+              sf::words_node(k, fn() {
+                if checking() {
+                  sf::t("web-main.versions.checking")
+                } else {
+                  sf::t("web-main.versions.check")
+                }
+              }, fn() { if sf::lit_node(k) && !busy() { sw_check_lit } else { sw_check_words } }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+          }, loc="src/sfpages/station_rig.pion@stillfail")
+        }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_rig.pion@stillfail")
+      g.show(fn() { !has_sw() && reached() }, fn(r) {
+        said_row_node(r, fn() { sf::t("web-pages.rigs.softwareOld") })
       }, loc="src/sfpages/station_rig.pion@stillfail")
     }, loc="src/sfpages/station_rig.pion@stillfail")
   }, loc="src/sfpages/station_rig.pion@stillfail")

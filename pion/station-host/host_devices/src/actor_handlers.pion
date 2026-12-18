@@ -336,6 +336,9 @@ fn handle_command(
       store.rig_host_bridge = Some(bridge)
       install_rig_host_bridge(rig_mod, bridge)
     }
+    DeviceCommand::NotifyRigChanged(ws) => {
+      push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+    }
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
       handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }

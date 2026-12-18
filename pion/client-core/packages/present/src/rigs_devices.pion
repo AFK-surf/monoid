@@ -306,6 +306,20 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
     if !(host is base_codec::Json::Null) {
       row.push(("host", host))
     }
+    match (latest, words) {
+      (Some(r), Some((lang, _))) => match rd_get(r, "software") {
+        Some(base_codec::Json::Obj(sw_fs)) => {
+          let copy : Array[(String, base_codec::Json)] = []
+          for si in 0..<sw_fs.length() {
+            copy.push(sw_fs[si])
+          }
+          base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
+          row.push(("software", present_software(base_codec::json_obj(copy), lang)))
+        }
+        _ => ()
+      }
+      _ => ()
+    }
     rows.push(base_codec::json_obj(row))
   }
   rows

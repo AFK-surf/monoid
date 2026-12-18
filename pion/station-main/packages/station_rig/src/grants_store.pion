@@ -15,6 +15,7 @@ struct KeptState {
   device_settings : form::OrderedMap[form::OrderedMap[(Signed[SettingsBody], form::Json)]]
   ws_persons : form::OrderedMap[String]
   settings_floors : form::OrderedMap[form::OrderedMap[Int64]]
+  software_floors : form::OrderedMap[form::OrderedMap[Int64]]
   device_settings_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
   device_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
 }
@@ -32,6 +33,7 @@ fn empty_kept() -> KeptState {
     device_settings: form::OrderedMap::new(),
     ws_persons: form::OrderedMap::new(),
     settings_floors: form::OrderedMap::new(),
+    software_floors: form::OrderedMap::new(),
     device_settings_floors: form::OrderedMap::new(),
     device_floors: form::OrderedMap::new(),
   }
@@ -144,6 +146,28 @@ fn set_settings_floor_exact(k : KeptState, ws : String, person : String, seq : I
     om_sub(k.settings_floors, ws).set(person, seq)
   } else {
     match k.settings_floors.get(ws) {
+      Some(ws_m) => ws_m.remove(person)
+      None => ()
+    }
+  }
+}
+
+fn record_software_floor(k : KeptState, ws : String, person : String, seq : Int64) -> Unit {
+  if person.length() > 0 && seq > 0L {
+    om_set_max(om_sub(k.software_floors, ws), person, seq)
+  }
+}
+
+fn get_software_floor(k : KeptState, ws : String, person : String) -> Int64 {
+  om2_get(k.software_floors, ws, person).unwrap_or(0L)
+}
+
+fn set_software_floor_exact(k : KeptState, ws : String, person : String, seq : Int64) -> Unit {
+  if person.length() == 0 { return }
+  if seq > 0L {
+    om_sub(k.software_floors, ws).set(person, seq)
+  } else {
+    match k.software_floors.get(ws) {
       Some(ws_m) => ws_m.remove(person)
       None => ()
     }
@@ -278,6 +302,7 @@ fn serialize_kept(k : KeptState) -> String {
     ("deviceSettings", om2_to_json(k.device_settings, fn(p) { p.1 }, false)),
     ("wsPersons", om_to_json(k.ws_persons, fn(s) { form::Json::Str(s) })),
     ("settingsFloors", om2_to_json(k.settings_floors, num_fn, true)),
+    ("softwareFloors", om2_to_json(k.software_floors, num_fn, true)),
     ("deviceSettingsFloors", om3_i64_to_json(k.device_settings_floors)),
     ("deviceFloors", om3_i64_to_json(k.device_floors)),
   ]))
@@ -643,6 +668,10 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  match parse_nested_i64_obj(root, "softwareFloors", true, fn(ws, p, n) { record_software_floor(out, ws, p, n) }) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   match parse_3level_floors(root, "deviceSettingsFloors", fn(ws, p, d, n) { record_device_settings_floor(out, ws, p, d, n) }) {
     Ok(_) => ()
     Err(e) => return Err(e)
@@ -795,6 +824,8 @@ fn merge_kept_states(can : KeptState, leg : KeptState, lc : lock::Crypto) -> Res
   merge_om2_i64(leg.released_by_ws, fn(ws, req, exp) { om_set_max(get_or_make_rel_bucket(out, ws), req, exp) })
   merge_om2_i64(can.settings_floors, fn(ws, p, s) { record_settings_floor(out, ws, p, s) })
   merge_om2_i64(leg.settings_floors, fn(ws, p, s) { record_settings_floor(out, ws, p, s) })
+  merge_om2_i64(can.software_floors, fn(ws, p, s) { record_software_floor(out, ws, p, s) })
+  merge_om2_i64(leg.software_floors, fn(ws, p, s) { record_software_floor(out, ws, p, s) })
   merge_om3_i64(can.device_settings_floors, fn(ws, p, d, s) { record_device_settings_floor(out, ws, p, d, s) })
   merge_om3_i64(leg.device_settings_floors, fn(ws, p, d, s) { record_device_settings_floor(out, ws, p, d, s) })
   merge_om3_i64(can.device_floors, fn(ws, p, d, a) { record_device_floor(out, ws, p, d, a) })
