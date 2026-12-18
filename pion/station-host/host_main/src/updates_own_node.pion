@@ -24,11 +24,13 @@ struct NodeBuild {
 }
 
 /// A Node unpacked under `<data>/node/<dist>` for npm installs when the machine has no npm (`runtimes.ts` `OwnNode`).
+/// Global packages are installed under `global` (`<data>/node/global`), separate from `at`.
 struct OwnNode {
   version : String
   build : NodeBuild
   at : String
   bin : String
+  global : String
 }
 
 fn os_path_sep(os : String) -> String { if os == "win32" { "\\" } else { "/" } }
@@ -62,6 +64,40 @@ fn own_node_home_for(data : String, os : String) -> String {
   path_join_os(os_path_sep(os), data, "node")
 }
 
+/// `ownNodeGlobal(data)`: station-owned npm global prefix (`<data>/node/global`).
+fn own_node_global_for(data : String, os : String) -> String {
+  host_upkeep::own_node_global_for(data, os)
+}
+
+fn normalize_own_dir(p : String, os : String) -> String {
+  let mut s = p.replace("\\", "/")
+  while s.length() > 1 && s.ends_with("/") { s = s.slice(0, s.length() - 1) }
+  if os == "win32" { station_common::ascii_lower(s) } else { s }
+}
+
+/// Whether `dir` is a station-owned versioned Node directory (`<data>/node/node-v*`).
+fn is_own_node_dir(dir : String, data : String, os : String) -> Bool {
+  if data == "" { return false }
+  let home = normalize_own_dir(own_node_home_for(data, os), os)
+  let d = normalize_own_dir(dir, os)
+  let prefix = home + "/"
+  if !d.starts_with(prefix) { return false }
+  let rest = d.slice(prefix.length(), d.length())
+  rest.starts_with("node-v") && !rest.contains("/")
+}
+
+/// Whether `cmd_path` is a command inside a station-owned versioned Node directory (`<data>/node/node-v*`).
+fn is_own_node_command(cmd_path : String, node : Option[OwnNode], os : String) -> Bool {
+  match node {
+    None => false
+    Some(own) => {
+      let home = normalize_own_dir(dirname_of(own.at), os)
+      let c = normalize_own_dir(cmd_path, os)
+      c.starts_with(home + "/node-v")
+    }
+  }
+}
+
 /// `ownNode(data, version)` for an explicit platform target.
 fn own_node_for(data : String, version : String, os : String, arch : String, system_root : String) -> Option[OwnNode] {
   let v = version.trim()
@@ -70,7 +106,8 @@ fn own_node_for(data : String, version : String, os : String, arch : String, sys
   let sep = os_path_sep(os)
   let at = path_join_os(sep, own_node_home_for(data, os), build.dist)
   let bin = path_join_os(sep, at, build.bin)
-  Some(OwnNode::{ version: v, build: build, at: at, bin: bin })
+  let global = own_node_global_for(data, os)
+  Some(OwnNode::{ version: v, build: build, at: at, bin: bin, global: global })
 }
 
 /// Reads `<app>/NODE_VERSION` (trimmed), falling back to `DEFAULT_OWN_NODE_VERSION`.
@@ -399,7 +436,17 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
     _ => {
       let args = ["install", "-g", "@openai/codex@latest"]
       match find_command_for_os(path, "npm", os) {
-        Some(npm) => how(npm.on_path, args)
+        Some(npm) => {
+          let out_args : Array[String] = []
+          for a in args { out_args.push(a) }
+          if is_own_node_command(npm.on_path, node, os) {
+            match node {
+              Some(own) => { out_args.push("--prefix"); out_args.push(own.global) }
+              None => ()
+            }
+          }
+          how(npm.on_path, out_args)
+        }
         None => {
           if os != "win32" {
             let script = "set -eu\ninstaller=$(curl -fsSL https://chatgpt.com/codex/install.sh)\nCODEX_NON_INTERACTIVE=1 sh -c \"$installer\" -- --release latest"
@@ -419,11 +466,21 @@ fn how_to_install(path : String, node : Option[OwnNode], kind : String) -> Plan 
   how_to_install_for_os(path, node, kind, station_sys::os_name())
 }
 
-/// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `node.at` unless
+/// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `own.global` unless
 /// `args` already gives `--prefix`), else why it cannot be from here.
 fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String], name : String, os : String) -> Plan {
   match find_command_for_os(path, "npm", os) {
-    Some(npm) => how(npm.on_path, args)
+    Some(npm) => {
+      let out_args : Array[String] = []
+      for a in args { out_args.push(a) }
+      if !args.contains("--prefix") && is_own_node_command(npm.on_path, node, os) {
+        match node {
+          Some(own) => { out_args.push("--prefix"); out_args.push(own.global) }
+          None => ()
+        }
+      }
+      how(npm.on_path, out_args)
+    }
     None => match node {
       Some(own) => {
         let sep = os_path_sep(os)
@@ -432,7 +489,7 @@ fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String
         for a in args { out_args.push(a) }
         if !args.contains("--prefix") {
           out_args.push("--prefix")
-          out_args.push(own.at)
+          out_args.push(own.global)
         }
         Plan::Do(How::{ program: prog, args: out_args.to_imm(), node: Some(own), no_update: None })
       }

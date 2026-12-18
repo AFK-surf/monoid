@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, readdirSync, readlinkSync, unlinkSync } from "node:fs";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, sep } from "node:path";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { wall } from "../ops/fibers.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
@@ -57,51 +57,117 @@ export const DEVIN_MANIFEST = "https://static.devin.ai/cli/current/manifest.json
 export type How = { program: string; args: string[]; node?: OwnNode; noUpdate?: number };
 
 /// A Node as nodejs.org builds it, for what npm installs where the machine has none (as Zed does for its language
-/// servers): `version` (the one the station runs on), unpacked at `at` (<data>/node/<dist>), its commands in `bin`.
-/// Nothing of the person's is touched: `bin` goes last on the station's own PATH (putOwnNodes), which what the station
-/// starts takes; its npm installs a runtime into it (`--prefix` it), and the runtime, a Node script, runs on the Node
-/// PATH finds first (the machine's own, where it has one).
-export type OwnNode = { version: string; build: NodeBuild; at: string; bin: string };
+/// servers): `version` (the one the station runs on), unpacked at `at` (<data>/node/<dist>), its commands in `bin`,
+/// and global npm packages installed into `global` (<data>/node/global) so Windows npm never unlinks a running
+/// `node.exe` in `at`. Nothing of the person's is touched: `global`'s bin then `bin` go last on the station's own PATH
+/// (putOwnNodes), which what the station starts takes; the runtime, a Node script, runs on the Node PATH finds first
+/// (the machine's own, where it has one).
+export type OwnNode = { version: string; build: NodeBuild; at: string; bin: string; global: string };
 
 /// Where the station keeps the Nodes it installs.
 export const ownNodeHome = (data: string) => join(data, "node");
+
+/// The station-owned npm global prefix (<data>/node/global), kept apart from versioned `<data>/node/node-v*` trees so
+/// Windows npm never touches the directory holding the running `node.exe`.
+export const ownNodeGlobal = (data: string) => join(ownNodeHome(data), "global");
 
 /// The Node the station installs for npm where the machine has none; none where nodejs.org has no build for it.
 export function ownNode(data: string, version: string): OwnNode | null {
   const build = platform.nodeBuild(version);
   if (build === null) return null;
   const at = join(ownNodeHome(data), build.dist);
-  return { version, build, at, bin: join(at, build.bin) };
+  return { version, build, at, bin: join(at, build.bin), global: ownNodeGlobal(data) };
 }
 
-/// Each Node the station installed (<data>/node/<dist>, its npm there), newest first, put last on `env`'s PATH, in
-/// place: what they installed is found, and what the station starts has them, behind anything of the machine's. Read
-/// as the station starts (Updates' constructor); once it serves, `putOwnNodesSoon`.
+function normalizeOwnDir(p: string, win: boolean): string {
+  const s = p.replaceAll("\\", "/").replace(/\/+$/, "");
+  return win ? s.toLowerCase() : s;
+}
+
+/// Whether `dir` is a station-owned versioned Node directory (`<data>/node/node-v*`).
+export function isOwnNodeDir(dir: string, data: string, win = platform.os === "windows"): boolean {
+  const home = normalizeOwnDir(ownNodeHome(data), win);
+  const d = normalizeOwnDir(dir, win);
+  if (!d.startsWith(`${home}/`)) return false;
+  const rest = d.slice(home.length + 1);
+  return rest.startsWith("node-v") && !rest.includes("/");
+}
+
+/// Whether `cmdPath` is a command inside a station-owned versioned Node directory (`<data>/node/node-v*`).
+function isOwnNodeCommand(cmdPath: string, node: OwnNode | null, win = platform.os === "windows"): boolean {
+  if (node === null) return false;
+  const home = normalizeOwnDir(dirname(node.at), win);
+  const c = normalizeOwnDir(cmdPath, win);
+  return c.startsWith(`${home}/node-v`);
+}
+
+/// Redirects an npm update whose `--prefix` points into a legacy station-owned `<data>/node/node-v*` directory to
+/// `<data>/node/global`, preventing Windows EPERM on `node.exe`.
+export function redirectOwnNodePrefix(how: How, data: string, win = platform.os === "windows"): How {
+  const idx = how.args.indexOf("--prefix");
+  if (idx < 0 || idx + 1 >= how.args.length) return how;
+  const cur = how.args[idx + 1]!;
+  if (!isOwnNodeDir(cur, data, win)) return how;
+  const target = win && cur.includes("\\") ? `${data.replaceAll("/", "\\").replace(/\\+$/, "")}\\node\\global` : ownNodeGlobal(data);
+  const args = [...how.args];
+  args[idx + 1] = target;
+  return { ...how, args };
+}
+
+function applyOwnNodePath(env: Env, globalBin: string | null, nodeBins: string[]) {
+  if (globalBin !== null) {
+    const win = platform.os === "windows";
+    const same = (a: string, b: string) => (win ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const key = win ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
+    const cur = env[key] ?? "";
+    const parts = cur === "" ? [] : cur.split(delimiter);
+    if (!parts.some((d) => same(d, globalBin))) {
+      const before = parts.findIndex((d) => nodeBins.some((b) => same(d, b)));
+      if (before >= 0) {
+        parts.splice(before, 0, globalBin);
+        env[key] = parts.join(delimiter);
+      } else {
+        platform.appendPath(env, globalBin);
+      }
+    }
+  }
+  for (const bin of nodeBins) platform.appendPath(env, bin);
+}
+
+/// The station's global npm bin (`<data>/node/global[/bin]`, if present) followed by each Node the station installed
+/// (`<data>/node/<dist>`, its npm there), newest first, put last on `env`'s PATH, in place: what they installed is
+/// found, and what the station starts has them, behind anything of the machine's. Read as the station starts
+/// (Updates' constructor); once it serves, `putOwnNodesSoon`.
 export function putOwnNodes(env: Env, data: string) {
   const build = platform.nodeBuild("0");
   if (build === null) return;
-  let names: string[];
+  const globalBin = join(ownNodeGlobal(data), build.bin);
+  const hasGlobal = existsSync(globalBin); // sync: as Updates is made, before the station serves
+  let names: string[] = [];
   try {
     names = readdirSync(ownNodeHome(data)).filter((n) => n.startsWith("node-v")); // sync: as Updates is made, before the station serves
-  } catch {
-    return;
-  }
+  } catch {}
+  const nodeBins: string[] = [];
   for (const name of names.sort().reverse()) {
     const bin = join(ownNodeHome(data), name, build.bin);
-    if (existsSync(join(bin, build.npm))) platform.appendPath(env, bin); // sync: as above
+    if (existsSync(join(bin, build.npm))) nodeBins.push(bin); // sync: as above
   }
+  applyOwnNodePath(env, hasGlobal ? globalBin : null, nodeBins);
 }
 
-/// `putOwnNodes` off the station's thread (a Node installed while it serves: Updates' installNode).
+/// `putOwnNodes` off the station's thread (a Node or global package installed while it serves).
 export async function putOwnNodesSoon(env: Env, data: string) {
   const build = platform.nodeBuild("0");
   if (build === null) return;
-  const names = await readdir(ownNodeHome(data)).then((all) => all.filter((n) => n.startsWith("node-v")), () => null);
-  if (names === null) return;
+  const globalBin = join(ownNodeGlobal(data), build.bin);
+  const hasGlobal = await exists(globalBin);
+  const names = await readdir(ownNodeHome(data)).then((all) => all.filter((n) => n.startsWith("node-v")), () => []);
+  const nodeBins: string[] = [];
   for (const name of names.sort().reverse()) {
     const bin = join(ownNodeHome(data), name, build.bin);
-    if (await exists(join(bin, build.npm))) platform.appendPath(env, bin);
+    if (await exists(join(bin, build.npm))) nodeBins.push(bin);
   }
+  applyOwnNodePath(env, hasGlobal ? globalBin : null, nodeBins);
 }
 
 /// The links 0.1.4393 made into ~/.local/bin to a Node the station installed and what its npm installed there (node,
@@ -153,7 +219,7 @@ export class Unable {
 
 /// How a runtime installed as `found` is updated, or why it cannot be from here (what it looks at on the disk read off
 /// the station's thread).
-export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promise<How | Unable> {
+export async function howToUpdateSoon(kind: Kind, found: Found, env: Env, data?: string): Promise<How | Unable> {
   // The markers below are written with `/`: a path whose machine separates otherwise too is read with them (it has
   // the same length, so where a marker is found is where it is in found.real).
   const realPath = found.real.split(platform.paths.separator).join("/");
@@ -176,7 +242,7 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promi
   // A package manager's of this machine's kind (Windows: winget's, Vite+'s shim beside vp.exe, npm's .cmd in its prefix).
   const shim = await platform.shimUpdate(found, kindPackage(kind), env);
   if (shim === "no-npm") return new Unable("station.updates.noNpm", { name });
-  if (shim !== null) return shim;
+  if (shim !== null) return data ? redirectOwnNodePrefix(shim, data) : shim;
   // Vite+ global commands are shims pointing to vp itself. Its packages are separate from npm's; `claude update` can
   // report success after updating a different installation.
   if (basename(realPath) === "vp") {
@@ -198,10 +264,12 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env): Promi
   if (!npmOnly && realPath.includes("/Cellar/")) return using(await brew(), ["upgrade", kind === "claude" ? "claude-code" : "codex"]);
   if (realPath.includes("/node_modules/")) {
     // npm's shebang uses PATH's node; even the right npm can therefore choose another Node's global prefix. Explicitly
-    // target the installation the station actually uses.
+    // target the installation the station actually uses (migrating legacy `<data>/node/node-v*` installs to
+    // `<data>/node/global`).
     const prefix = npmPrefixOf(found, realPath);
     if (prefix === null) return new Unable("station.updates.npmRootUnknown", { path: realPath });
-    return using(await npmOf(found, realPath, env, name), ["install", "-g", pkg, "--prefix", prefix]);
+    const target = data && isOwnNodeDir(prefix, data) ? ownNodeGlobal(data) : prefix;
+    return using(await npmOf(found, realPath, env, name), ["install", "-g", pkg, "--prefix", target]);
   }
   if (kind === "claude") return { program: found.onPath, args: ["update"] };
   if (npmOnly) return new Unable("station.updates.codexElsewhere", { path: realPath });
@@ -358,19 +426,22 @@ export async function howToInstallSoon(kind: Kind, env: Env, node: OwnNode | nul
   if (kind === "pi") return npmInstallSoon(env, node, ["install", "-g", "--ignore-scripts", `${kindPackage(kind)}@latest`], kindName(kind));
   const args = ["install", "-g", "@openai/codex@latest"];
   const npm = await findCommandSoon("npm", env);
-  if (npm) return { program: npm.onPath, args };
+  if (npm) return { program: npm.onPath, args: isOwnNodeCommand(npm.onPath, node) ? [...args, "--prefix", node!.global] : args };
   if (platform.codexStandalone) return standaloneCodexInstall();
   const brew = await findCommandSoon("brew", env);
   if (brew) return { program: brew.onPath, args: ["install", "--cask", "codex"] };
   return npmInstallSoon(env, node, args, kindName(kind));
 }
 
-/// npm running `args`: the machine's, else `node`'s (installed first; into that Node, unless `args` give a prefix),
-/// else why it cannot be from here. PATH looked at off the station's thread.
+/// npm running `args`: the machine's, else `node`'s (installed first; into `<data>/node/global`, unless `args` give a
+/// prefix), else why it cannot be from here. PATH looked at off the station's thread.
 export async function npmInstallSoon(env: Env, node: OwnNode | null, args: string[], name: string): Promise<How | Unable> {
   const npm = await findCommandSoon("npm", env);
-  if (npm) return { program: npm.onPath, args };
-  if (node) return { program: join(node.bin, node.build.npm), args: args.includes("--prefix") ? args : [...args, "--prefix", node.at], node };
+  if (npm) {
+    const outArgs = !args.includes("--prefix") && isOwnNodeCommand(npm.onPath, node) ? [...args, "--prefix", node!.global] : args;
+    return { program: npm.onPath, args: outArgs };
+  }
+  if (node) return { program: join(node.bin, node.build.npm), args: args.includes("--prefix") ? args : [...args, "--prefix", node.global], node };
   return new Unable("station.updates.noNpmInstall", { name });
 }
 

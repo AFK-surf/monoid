@@ -131,7 +131,7 @@ fn vp_of(path : String, found : Found) -> Option[String] {
 }
 
 /// `howToUpdateSoon` (POSIX and Windows shim dispatch).
-fn how_to_update_for_os(path : String, local_app_data : String, kind : String, found : Found, os : String) -> Plan {
+fn how_to_update_for_os(path : String, local_app_data : String, kind : String, found : Found, os : String, data : String = "") -> Plan {
   let real = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
   let name = kind_name(kind)
   if kind == "agy" || kind == "kiro" { return how(found.on_path, ["update"]) }
@@ -140,7 +140,7 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install_for_os(os) } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
   if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
-  match win_shim_update(path, local_app_data, found, kind_package(kind), name, os) { Some(p) => return p; None => () }
+  match win_shim_update(path, local_app_data, found, kind_package(kind), name, os, data=data) { Some(p) => return p; None => () }
   if basename_of(real) == "vp" {
     return match vp_of(path, found) { Some(vp) => how(vp, ["install", "-g", kind_package(kind) + "@latest"]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
@@ -151,7 +151,8 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   if !npm_only && real.contains("/Cellar/") { return using(brew(), ["upgrade", formula]) }
   if real.contains("/node_modules/") {
     let prefix = match npm_prefix_of(found) { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
-    return using(npm_of_path(path, found, name), ["install", "-g", kind_package(kind) + "@latest", "--prefix", prefix])
+    let target = if data != "" && is_own_node_dir(prefix, data, os) { own_node_global_for(data, os) } else { prefix }
+    return using(npm_of_path(path, found, name), ["install", "-g", kind_package(kind) + "@latest", "--prefix", target])
   }
   if kind == "claude" { return how(found.on_path, ["update"]) }
   if npm_only { return Plan::Unable("station.updates.codexElsewhere", [("path", real)]) }
@@ -159,12 +160,12 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   Plan::Unable("station.updates.codexElsewhere", [("path", real)])
 }
 
-fn how_to_update_for_path(path : String, kind : String, found : Found) -> Plan {
-  how_to_update_for_os(path, "", kind, found, station_sys::os_name())
+fn how_to_update_for_path(path : String, kind : String, found : Found, data : String = "") -> Plan {
+  how_to_update_for_os(path, "", kind, found, station_sys::os_name(), data=data)
 }
 
-fn how_to_update(w : World, path : String, kind : String, found : Found) -> Plan {
-  how_to_update_for_os(path, env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
+fn how_to_update(w : World, path : String, kind : String, found : Found, data : String = "") -> Plan {
+  how_to_update_for_os(path, env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data)
 }
 
 /// The prefix's brew package as its path says it (`brewPackageIn`).
@@ -462,7 +463,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   } else {
     None
   }
-  let plan = match found { Some(f) => how_to_update(w, path, kind, f); None => how_to_install(path, own, kind) }
+  let plan = match found { Some(f) => how_to_update(w, path, kind, f, data=data); None => how_to_install(path, own, kind) }
   Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: unusable, note: plan_why(plan) }
 }
 

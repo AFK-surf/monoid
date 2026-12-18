@@ -8,13 +8,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlink
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
-import { type Env, type Found, howToInstallSoon, howToUpdateSoon, findCommandSoon, ownNode, pinNpmVersion, run, runLines, Unable, kindCommand, kindPackage } from "../src/updates/runtimes.ts";
+import { type Env, type Found, howToInstallSoon, howToUninstallSoon, howToUpdateSoon, findCommandSoon, isOwnNodeDir, ownNode, ownNodeGlobal, pinNpmVersion, putOwnNodes, putOwnNodesSoon, redirectOwnNodePrefix, run, runLines, Unable, kindCommand, kindPackage } from "../src/updates/runtimes.ts";
 import { hold } from "../src/updates/holds.ts";
 import { Updates, type UpdatesOptions } from "../src/updates/updates.ts";
 import { VERSION_TOOL, versionTools } from "../src/tools/version.ts";
@@ -1250,7 +1250,8 @@ esac
 prefix=
 while [ $# -gt 0 ]; do [ "$1" = --prefix ] && prefix="$2"; shift; done
 ${WINDOWS
-  ? `printf '@echo grok 1.0.62 (1474f9cb)\\r\\n' > "$prefix/grok.cmd"`
+  ? `mkdir -p "$prefix"
+printf '@echo grok 1.0.62 (1474f9cb)\\r\\n' > "$prefix/grok.cmd"`
   : `pkg="$prefix/lib/node_modules/@xai-official/grok"
 mkdir -p "$pkg/bin" "$prefix/bin"
 printf '#!/bin/sh\\necho "grok 1.0.62 (1474f9cb)"\\n' > "$pkg/bin/grok"
@@ -1295,19 +1296,97 @@ echo "added 1 package"
     await updates.update("grok", "zh");
     await until("installed", () => grok().state !== "updating", t.signal);
     assert.deepEqual([grok().installed, grok().version, grok().state, grok().message], [true, "1.0.62", "idle", undefined]);
-    // Nothing of the download left beside it, nothing put in ~/.local/bin; the station's PATH has it, last.
-    assert.deepEqual(readdirSync(join(data, "node")), [own.build.dist]);
+    // Nothing of the download left beside it, nothing put in ~/.local/bin; global prefix precedes Node's bin on PATH.
+    assert.deepEqual(readdirSync(join(data, "node")).sort(), ["global", own.build.dist]);
     if (!WINDOWS) assert.deepEqual(readdirSync(bin), ["claude"]);
-    assert.ok(machine.pathOf(env).endsWith(own.bin), machine.pathOf(env));
+    const globalBin = join(own.global, own.build.bin);
+    assert.ok(machine.pathOf(env).endsWith(`${delimiter}${globalBin}${delimiter}${own.bin}`), machine.pathOf(env));
     assert.equal((await findCommandSoon("npm", env))!.onPath.toLowerCase(), join(own.bin, own.build.npm).toLowerCase());
-    // A station started again finds it there; Grok Build updated with that Node's npm.
+    // A station started again finds it there; Grok Build updated in global prefix with that Node's npm.
     const again: Env = { PATH: withSystem(bin), HOME: home };
     const later = installed(data, "1300", null, { registry: base, nodeDist: `${base}/dist`, env: again });
     t.after(() => later.close());
     assert.equal(machine.pathOf(again), machine.pathOf(env));
     if (!WINDOWS) {
-      assert.deepEqual(await howToUpdateSoon("grok", (await findCommandSoon("grok", env))!, env), { program: join(own.bin, "npm"), args: ["install", "-g", "@xai-official/grok@latest", "--prefix", own.at] });
+      assert.deepEqual(await howToUpdateSoon("grok", (await findCommandSoon("grok", env))!, env, data), { program: join(own.bin, "npm"), args: ["install", "-g", "@xai-official/grok@latest", "--prefix", own.global] });
     }
+  });
+
+  test("FB-193: ownNode global prefix avoids node-v* dir, migrates legacy updates, and keeps global ahead of node-v* on PATH", async () => {
+    // 1. Windows & POSIX legacy node-v* prefix detection and redirect.
+    const winData = "C:\\Users\\lin\\AppData\\Local\\stillfail";
+    const winLegacy = `${winData}\\node\\node-v24.22.1-win-x64`;
+    const winGlobal = `${winData}\\node\\global`;
+    assert.equal(isOwnNodeDir(winLegacy, winData, true), true);
+    assert.equal(isOwnNodeDir(winLegacy.toUpperCase(), winData, true), true);
+    assert.equal(isOwnNodeDir(winGlobal, winData, true), false);
+    assert.equal(isOwnNodeDir("C:\\Users\\lin\\AppData\\Roaming\\npm", winData, true), false);
+    assert.equal(isOwnNodeDir("C:\\other\\node\\node-v24.22.1-win-x64", winData, true), false);
+    const redirected = redirectOwnNodePrefix({
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winLegacy],
+    }, winData, true);
+    assert.deepEqual(redirected, {
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winGlobal],
+    });
+    assert.deepEqual(redirectOwnNodePrefix({
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winLegacy],
+    }, "C:/Users/lin/AppData/Local/stillfail/", true), {
+      program: `${winLegacy}\\npm.cmd`,
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", winGlobal],
+    });
+    const external = {
+      program: "C:\\Program Files\\nodejs\\npm.cmd",
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", "C:\\Users\\lin\\AppData\\Roaming\\npm"],
+    };
+    assert.deepEqual(redirectOwnNodePrefix(external, winData, true), external);
+
+    // 2. PATH ordering: putOwnNodesSoon inserts newly created global[/bin] ahead of already-present node-v*.
+    const dir = temp();
+    const data = join(dir, "data");
+    const own = ownNode(data, "24.22.1")!;
+    mkdirSync(own.bin, { recursive: true });
+    script(join(own.bin, own.build.npm), "#!/bin/sh\nexit 0\n");
+    const sysBin = join(dir, "sys");
+    mkdirSync(sysBin, { recursive: true });
+    const env: Env = { PATH: sysBin };
+    putOwnNodes(env, data);
+    assert.equal(machine.pathOf(env), `${sysBin}${delimiter}${own.bin}`);
+
+    // Second runtime install via already-installed ownNode npm on PATH still targets own.global.
+    assert.deepEqual(await howToInstallSoon("dsh", env, own), {
+      program: join(own.bin, own.build.npm),
+      args: ["install", "-g", "@deepseek-ai/dsh@latest", "--prefix", own.global],
+    });
+    assert.deepEqual(await howToInstallSoon("codex", env, own), {
+      program: join(own.bin, own.build.npm),
+      args: ["install", "-g", "@openai/codex@latest", "--prefix", own.global],
+    });
+
+    // Legacy CLI in node-v*: update migrates --prefix to own.global, uninstall still removes from node-v*.
+    if (!WINDOWS) {
+      const legacyReal = join(own.at, "lib", "node_modules", "@xai-official", "grok", "bin", "grok");
+      const legacyFound: Found = { onPath: join(own.bin, "grok"), real: legacyReal };
+      assert.deepEqual(await howToUpdateSoon("grok", legacyFound, env, data), {
+        program: join(own.bin, "npm"),
+        args: ["install", "-g", "@xai-official/grok@latest", "--prefix", own.global],
+      });
+      assert.deepEqual(await howToUninstallSoon("grok", legacyFound, env), {
+        program: join(own.bin, "npm"),
+        args: ["uninstall", "-g", "@xai-official/grok", "--prefix", own.at],
+      });
+    }
+
+    // Creating global[/bin] later and calling putOwnNodesSoon inserts it ahead of own.bin and stays idempotent.
+    const globalBin = join(own.global, own.build.bin);
+    mkdirSync(globalBin, { recursive: true });
+    await putOwnNodesSoon(env, data);
+    const wantPath = `${sysBin}${delimiter}${globalBin}${delimiter}${own.bin}`;
+    assert.equal(machine.pathOf(env), wantPath);
+    await putOwnNodesSoon(env, data);
+    assert.equal(machine.pathOf(env), wantPath);
   });
 
   test("a Node whose download does not match nodejs.org's checksum is not installed, nor anything with it", async (t) => {
@@ -1529,8 +1608,8 @@ INSTALLER
     // Without npm: Codex by its own installer (a shell script: on Windows, a Node of the station's npm).
     const own = ownNode(join("/", "data"), "24.22.1")!;
     const build = machine.nodeBuild("24.22.1")!;
-    assert.deepEqual(own, { version: "24.22.1", build, at: join("/", "data", "node", build.dist), bin: join("/", "data", "node", build.dist, build.bin) });
-    const ownNpm = (pkg: string) => ({ program: join(own.bin, build.npm), args: ["install", "-g", pkg, "--prefix", own.at], node: own });
+    assert.deepEqual(own, { version: "24.22.1", build, at: join("/", "data", "node", build.dist), bin: join("/", "data", "node", build.dist, build.bin), global: ownNodeGlobal(join("/", "data")) });
+    const ownNpm = (pkg: string) => ({ program: join(own.bin, build.npm), args: ["install", "-g", pkg, "--prefix", own.global], node: own });
     if (WINDOWS) assert.deepEqual(await howToInstallSoon("codex", bare, own), ownNpm("@openai/codex@latest"));
     else assert.equal((await howToInstallSoon("codex", bare, own) as any).args[2], "stillfail-codex-install");
     // DeepSeek Harness and Grok Build by npm: the machine's, else a Node of the station's put in place first, into it.
