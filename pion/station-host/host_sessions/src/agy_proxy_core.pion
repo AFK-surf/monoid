@@ -515,7 +515,7 @@ pub fn AgyTunnelTracker::on_close(self : AgyTunnelTracker, backoff : AgyStreamBa
   let _ = self.maybe_record_success(backoff)
 }
 
-/// Re-exports the exact live-verified `agy` version gate (`1.5.20`, `1.5.25`) from `station_drivers`.
+/// Re-exports the exact live-verified `agy` version gate (`1.5.20`, `1.5.25`, `1.6.0`) from `station_drivers`.
 pub fn agy_proxy_version_supported(raw : String) -> Bool {
   station_drivers::agy_version_supports_proxy(raw)
 }

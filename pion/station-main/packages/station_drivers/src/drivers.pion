@@ -817,10 +817,10 @@ pub fn parse_agy_version(raw : String) -> Option[String] {
 }
 
 /// Exact live-verified `agy` CLI versions for `AGY_LLM_GATEWAY_PROXY_URL` byte-level CONNECT routing and `unix://`
-/// MCP transport (`1.5.20`, `1.5.25`; prerelease and unverified versions fail open to direct `agy`).
+/// MCP transport (`1.5.20`, `1.5.25`, `1.6.0`; prerelease and unverified versions fail open to direct `agy`).
 pub fn agy_version_supports_proxy(raw : String) -> Bool {
   match parse_agy_version(raw) {
-    Some(v) => v == "1.5.20" || v == "1.5.25"
+    Some(v) => v == "1.5.20" || v == "1.5.25" || v == "1.6.0"
     None => false
   }
 }

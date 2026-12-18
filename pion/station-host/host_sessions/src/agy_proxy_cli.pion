@@ -9,7 +9,7 @@
 //   child stdin queues retain/retry chunks via `AgyStdinQueue` rather than silently dropping frames.
 // - Fails open via `sts_exec_replace` (direct exec with original env and inherited stdio) on Windows,
 //   when `STILLFAIL_AGY_STATE_DIR` is missing, when an upstream proxy or `CLOUD_CODE_URL` env var is
-//   already set, when `agy --version` is not in the exact verified allowlist (`1.5.20`, `1.5.25`), or
+//   already set, when `agy --version` is not in the exact verified allowlist (`1.5.20`, `1.5.25`, `1.6.0`), or
 //   if binding loopback fails.
 
 import "host_shim"

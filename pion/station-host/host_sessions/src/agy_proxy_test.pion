@@ -10,13 +10,16 @@ test "agy proxy: exact verified version gate and CLI argument parsing" {
   debug_assert(agy_proxy_version_supported("1.5.20\n"), "1.5.20 with newline supported")
   debug_assert(agy_proxy_version_supported("agy v1.5.25\n"), "1.5.25 prefixed supported")
   debug_assert(agy_proxy_version_supported("antigravity-cli v1.5.25 (abc)"), "1.5.25 banner supported")
+  debug_assert(agy_proxy_version_supported("1.6.0"), "1.6.0 supported")
+  debug_assert(agy_proxy_version_supported("antigravity-cli v1.6.0\n"), "1.6.0 banner supported")
   debug_assert(!agy_proxy_version_supported("1.5.19"), "1.5.19 rejected")
   debug_assert(!agy_proxy_version_supported("1.5.20-rc.1"), "prerelease rejected")
+  debug_assert(!agy_proxy_version_supported("1.6.0-rc.1"), "1.6.0 prerelease rejected")
   debug_assert(!agy_proxy_version_supported("1.5.21"), "unverified minor rejected")
   debug_assert(!agy_proxy_version_supported("1.5.25+dirty"), "build metadata rejected")
   debug_assert(!agy_proxy_version_supported("1.5.25.1"), "4-part version rejected")
-  debug_assert(!agy_proxy_version_supported("1.6.0"), "1.6.0 rejected")
-  debug_assert(!agy_proxy_version_supported("agy 1.6.0 (was 1.5.25)"), "first semver token wins")
+  debug_assert(!agy_proxy_version_supported("1.6.1"), "1.6.1 rejected")
+  debug_assert(!agy_proxy_version_supported("agy 1.6.1 (was 1.6.0)"), "first semver token wins")
   debug_assert(!agy_proxy_version_supported(""), "empty rejected")
 
   match agy_proxy_parse_cli_args(["--", "agy", "acp", "--gemini-dir", "/tmp/g"]) {
