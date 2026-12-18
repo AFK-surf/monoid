@@ -1,7 +1,10 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_native"
+import "station_cloud"
 import "station_common"
+import "station_sys"
 
 // Profiles shared between the stations of a workspace (station/src/share/index.ts `Sharing`, station/mb/src/share_sync):
 // a host tells each station that may use one (`share.changed`), which fetches a copy (`share.version`, `share.get`) into
@@ -178,6 +181,7 @@ struct Sharing {
   answers : host_mesh::ReplyQueue
   state : ShareState
   mut rosters : Rosters
+  mut rosters_unreadable : Bool
   asks : Map[Int64,Asked]
   mut next : Int64
   mut passing : Bool
@@ -230,6 +234,33 @@ struct Sharing {
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
 
+// Seed this station's own place from `<data>/mesh/cloud.json` via `host_native::cloud_snapshot` before the plane
+// answers its first `rosters` (Node `station/src/share/index.ts` reads `cloud.state` synchronously), keeping
+// `known: false` and empty peer tables so peer admission still waits for the plane. Returns `(rosters, unreadable)`
+// where `unreadable` is true when the cloud state exists on disk but could not be read or parsed.
+fn initial_rosters(data : String) -> (Rosters, Bool) {
+  if data == "" { return (no_rosters(), false) }
+  match host_native::cloud_snapshot(data) {
+    Ok(snap) => match station_cloud::parse_cloud_state(snap.raw) {
+      Ok(st) => {
+        let removed = st.removed_at.is_some()
+        let home = if removed { "" } else { st.workspace }
+        let rig = st.access == "oneway" || st.rig.is_some()
+        (Rosters::{ ..no_rosters(), station: st.station, home: home, home_name: st.workspace_name, removed: removed, rig: rig, origin: st.origin }, false)
+      }
+      Err(_) => (no_rosters(), true)
+    }
+    Err(station_sys::StrictReadErr::NotFound) => (no_rosters(), false)
+    Err(_) => (no_rosters(), true)
+  }
+}
+
+fn Sharing::seed_initial_rosters(self : Sharing) -> Unit {
+  let (init_rosters, init_unreadable) = initial_rosters(self.data)
+  self.rosters = init_rosters
+  self.rosters_unreadable = init_unreadable
+}
+
 // The language the station says its own words in (`config.json`'s, read where they are said).
 fn said_lang(w : Option[World], data : String) -> station_ops::Lang {
   match sh_read_json(w,data + "/config.json") { Ok(cfg) => station_ops::lang_of(Some(jstr(cfg,"language"))); Err(_) => station_ops::lang_of(None) }
@@ -251,7 +282,8 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   })
   let ready : Channel[Bool] = Channel::new(1)
   spawn(s,fn() -> Unit {
-    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
+    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
+    sharing.seed_initial_rosters()
     sharing.pool_reach()
     sharing.pool_said_role()
     let _ = ready.send(true)
@@ -577,7 +609,20 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
 }
 
 fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[host_mesh::PeerAnswer,String]) -> Unit {
-  self.rosters = match result { Ok(a) => parse_rosters(a.json()); Err(_) => no_rosters() }
+  self.rosters = match result {
+    Ok(a) => {
+      let next = parse_rosters(a.json())
+      if self.rosters_unreadable {
+        let has_place = next.known || next.station != "" || next.home != "" || next.removed
+        let cloud_absent = self.data == "" || (match host_native::cloud_snapshot(self.data) { Err(station_sys::StrictReadErr::NotFound) => true; _ => false })
+        if has_place || cloud_absent {
+          self.rosters_unreadable = false
+        }
+      }
+      next
+    }
+    Err(_) => Rosters::{ ..no_rosters(), station: self.rosters.station, home: self.rosters.home, home_name: self.rosters.home_name, removed: self.rosters.removed, rig: self.rosters.rig, origin: self.rosters.origin }
+  }
   self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
   if self.lending.borrow_waiting.length() > 0 {

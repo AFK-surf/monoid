@@ -64,6 +64,7 @@ fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles
     answers: answers,
     state: load_state(self.w, root),
     rosters: no_rosters(),
+    rosters_unreadable: false,
     asks: Map::new(),
     next: 0L,
     passing: false,
