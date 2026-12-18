@@ -570,6 +570,32 @@ test "projects_live_write_gen moves for membership writes and for the columns th
   expect(projects_live_write_gen() == gen + 1, "pending published")
 }
 
+test "thread_project_write_gen tracks threads.project alone with committing barrier" {
+  let db = Db::mock_for_test(41L)
+  let g0 = thread_project_write_gen()
+  let og0 = outflow_chats_write_gen()
+  db.note_table_write("UPDATE threads SET project = ?1 WHERE id = ?2", false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g0 + 1, "threads.project advances thread_project_write_gen")
+  expect(outflow_chats_write_gen() == og0, "threads.project does not advance outflow_chats_write_gen")
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "UPDATE threads SET tags = '[]' WHERE id = 1",
+    "UPDATE threads SET title = 'x' WHERE id = 1",
+    "INSERT INTO handed_over (session) VALUES ('a')",
+  ] {
+    let before = thread_project_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(thread_project_write_gen() == before, "stays: " + sql)
+  }
+  let bc = thread_project_write_gen()
+  db.begin_thread_project_commit()
+  expect(thread_project_committing() && capture_thread_project_gen() == None && thread_project_write_gen() == bc + 1, "held while committing")
+  db.end_thread_project_commit()
+  expect(!thread_project_committing() && thread_project_write_gen() == bc + 2, "released after commit")
+}
+
 // A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
 // busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
 test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
@@ -1193,6 +1219,7 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     ("INSERT OR REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")), ("REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")),
     ("UPDATE turns SET declared = 1; DELETE FROM turns", OutflowTouch::Session("chat:a")), ("INSERT INTO reads (viewer, thread) VALUES (1, 2)", OutflowTouch::Session("chat:a")),
     ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)), ("UPDATE threads SET title = 'x' WHERE id = 1", OutflowTouch::Thread(3L)),
+    ("UPDATE threads SET home = ?1 WHERE home = ?2", OutflowTouch::All),
     ("INSERT INTO thread_sessions (thread, session) VALUES (1, 's')", OutflowTouch::All), ("UPDATE sessions SET ws = 'w'", OutflowTouch::All),
     ("INSERT INTO pending_system_cards (thread, n) VALUES (1, 2)", OutflowTouch::All), ("INSERT INTO comma_router_connects (thread) VALUES (1)", OutflowTouch::All),
     ("ROLLBACK", OutflowTouch::Thread(3L)), ("CREATE INDEX x ON reads(n)", OutflowTouch::Thread(3L)),
