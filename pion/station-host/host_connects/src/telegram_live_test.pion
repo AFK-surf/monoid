@@ -655,3 +655,52 @@ test "telegram send: a supergroup to go to is a whole number, anything else is n
   debug_assert(migrate("{\"migrate_to_chat_id\":\"1/../x\"}") is None, "a path")
   debug_assert(migrate("{\"migrate_to_chat_id\":true}") is None, "not a number")
 }
+
+test "telegram replied: what a reply quotes is kept once, by connect, channel and reply, and bounded" {
+  telegram_record_replied("rc", "tg_1", "10", "the original", "[{\"id\":\"u\"}]")
+  telegram_record_replied("other", "tg_1", "10", "another bot's", "")
+  telegram_record_replied("rc", "tg_1", "11", "", "")
+  match telegram_take_replied("rc", "tg_1", "10") {
+    Some((text, files)) => debug_assert(text == "the original" && files == "[{\"id\":\"u\"}]", "its words and files")
+    None => panic("kept")
+  }
+  debug_assert(telegram_take_replied("rc", "tg_1", "10") is None, "taken once")
+  debug_assert(telegram_take_replied("rc", "tg_1", "11") is None, "a reply that quoted nothing sayable keeps nothing")
+  debug_assert(telegram_take_replied("rc", "tg_2", "10") is None, "by channel")
+  debug_assert(telegram_take_replied("other", "tg_1", "10") is Some(_), "by connect")
+  for i in 0..<TG_REPLIED_MOST + 20 { telegram_record_replied("many", "tg_1", i.to_string(), "t", "") }
+  debug_assert(telegram_replied_count() <= TG_REPLIED_MOST, "bounded")
+  debug_assert(telegram_take_replied("many", "tg_1", (TG_REPLIED_MOST + 19).to_string()) is Some(_), "the newest kept")
+}
+
+test "telegram replied: a full table lets go of the oldest alone, and a key written again lets go of none" {
+  // (the table is the process's: filled to the brim by this test's own entries, whatever others left)
+  for i in 0..<TG_REPLIED_MOST { telegram_record_replied("full", "tg_1", i.to_string(), "t" + i.to_string(), "") }
+  debug_assert(telegram_replied_count() == TG_REPLIED_MOST, "full")
+  telegram_record_replied("full", "tg_1", "new", "n", "")
+  debug_assert(telegram_replied_count() == TG_REPLIED_MOST, "never cleared")
+  debug_assert(telegram_take_replied("full", "tg_1", "0") is None, "the oldest went")
+  telegram_record_replied("full", "tg_1", "0", "back", "")
+  telegram_record_replied("full", "tg_1", "5", "again", "")
+  debug_assert(telegram_replied_count() == TG_REPLIED_MOST, "a key written again lets go of none")
+  debug_assert(telegram_take_replied("full", "tg_1", "1") is None, "the next oldest went for the new key alone")
+  match telegram_take_replied("full", "tg_1", "5") {
+    Some((t, _)) => debug_assert(t == "again", "updated in place")
+    None => panic("kept")
+  }
+  debug_assert(telegram_take_replied("full", "tg_1", "2") is Some(_) && telegram_take_replied("full", "tg_1", "new") is Some(_), "the rest kept")
+}
+
+test "telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words" {
+  let ents = [base_codec::json_obj([("type", base_codec::json_str("bold")), ("offset", base_codec::json_int64(5L)), ("length", base_codec::json_int64(4L))])]
+  let edit = station_connects::tg_answered_edit("Pick bold one", ents, "Alice answered: Yes")
+  let params = tg_edit_entities_params("-100", "30", edit.text, edit.entities)
+  debug_assert(
+    base_codec::json_stringify(params) == "{\"chat_id\":-100,\"message_id\":30,\"text\":\"Pick bold one\\n\\nAlice answered: Yes\",\"entities\":[{\"type\":\"bold\",\"offset\":5,\"length\":4},{\"type\":\"italic\",\"offset\":15,\"length\":19}]}",
+    "no parse_mode, the words' entities and the answer's italics: " + base_codec::json_stringify(params),
+  )
+  debug_assert(station_connects::tg_answered_retry(400, "Bad Request: can't parse entities"), "a refusal is tried as plain words")
+  debug_assert(!station_connects::tg_answered_retry(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"), "not modified: nothing to try")
+  debug_assert(!station_connects::tg_answered_retry(0, "stopped"), "a stop or the network: not tried again")
+  debug_assert(!station_connects::tg_answered_retry(500, "Internal Server Error"), "only a refusal is")
+}

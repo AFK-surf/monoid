@@ -2486,6 +2486,29 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a button press passed is taken once by its reader, and the marks are bounded",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update failure vectors (transient errors, when a failing message is passed)"
           ]
+        },
+        {
+          "assertion": "the pure parts of an update beyond its words, on both stations' shared vectors and Node's fake Bot API: the message a reply quotes (kept for the hub to ask, a bot's without its files), a forward's origin in the station's language, a card's edit once answered (its entities kept, the answer in italics, no parse mode, one plain retry) and what the hub does with a quoted message",
+          "why": "in-process functions of Node's surface and its hub; the vectors (station/test/fixtures/telegram-vectors.json) are the one source both stations are held to, and the Pion station's worker and sessions actor are held to the same words by their own tests",
+          "node_tests": [
+            "names the message a reply quotes and the edit of an answered card as the vectors say (shared with the Pion station)",
+            "says the forward's origin in the station's language, once, where the name is",
+            "edits an answered card with its entities and the answer in italics, and no parse mode",
+            "tries a refused edit once more as plain words, and not where the card is as it was or the connect stopped",
+            "keeps what a reply quotes, for the hub to ask, and the bot's own without its files",
+            "brings a quoted message the conversation lacks into the agent's text, and not one it has (hub)",
+            "says a forward in the station's language"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: replied vectors (the message a reply quotes)",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: answered card edit vectors (UTF-16 offsets, the answer in italics)",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: the forward's words are cut where {name} first is, whatever the name says",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: a login card says what the station attached, in the words it is given (zh)",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram replied: what a reply quotes is kept once, by connect, channel and reply, and bounded",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram replied: a full table lets go of the oldest alone, and a key written again lets go of none",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words",
+            "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram reply brings the message it quotes: once, when the conversation has not got it, and the side table is taken once"
+          ]
         }
       ]
     },

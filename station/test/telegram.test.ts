@@ -12,7 +12,7 @@ import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, Teleg
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
 import { TelegramState } from "../src/telegram/state.ts";
-import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, formatCard, parseUpdate, passDue, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
+import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, parseUpdate, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
@@ -24,7 +24,7 @@ import { Hub, Retiring } from "../src/sessions/hub.ts";
 import { RemoteSurface, describe as describeConnect } from "../src/connects/remote.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { MessageWriteBusy, Store } from "../src/store/store.ts";
-import { FakeDriver, given, settle, testClock } from "./hub-fakes.ts";
+import { FakeDriver, Rig, given, settle, testClock } from "./hub-fakes.ts";
 
 type Json = any;
 
@@ -290,6 +290,11 @@ describe("telegram markdown and cards", () => {
 
   it("makes the card of a question as the vectors say, its callback data within 64 bytes", () => {
     for (const v of vectors.cards) assert.deepEqual(formatCard(v.message, v.card, v.lang), v.out, v.name);
+    // (a login card says only what the station attached, in the station's language)
+    const login = { type: "login", page: { url: "https://github.com/login/device", code: "ABCD-1234" } };
+    assert.equal(formatCard("x", login, "zh").text, "x\n\n登录：https://github.com/login/device\n代码：ABCD-1234");
+    assert.equal(formatCard("x", { type: "login" }, "zh").text, "x\n\n请在 still.fail app 里完成登录。");
+    assert.equal(formatCard("x", { type: "login" }, "ja").text, "x\n\nstill.fail アプリでサインインを完了してください。");
     const options = Array.from({ length: 12 }, (_, i) => ({ label: `option ${i}`, recommended: i === 3 }));
     const { keyboard } = formatCard("q", { type: "options", options }, "en");
     assert.equal(keyboard.inline_keyboard.at(-1)[0].text, "option 3");
@@ -310,6 +315,26 @@ describe("telegram updates", () => {
     assert.equal(find("largest photo").event.message.files[0].url, "tg-file:b");
     assert.equal(find("big document").event.message.files[0].url, null);
     assert.equal(find("group not addressed").event.message.addressed, false);
+    assert.equal(find("group reply to bot").event.message.quoted, "9");
+    assert.deepEqual(find("animation and its document").event.message.files.map((f: Json) => f.name), ["animation-40.mp4"]);
+    assert.equal(find("big animation").event.message.files[0].url, null);
+    assert.equal(find("forward of a file only").event.message.text, "Forwarded from Bob Ray");
+    assert.equal(find("stranger forwards a code").type, "ignore");
+  });
+
+  it("names the message a reply quotes and the edit of an answered card as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.replied) assert.deepEqual(JSON.parse(JSON.stringify(repliedOf(v.message, v.bot))), v.out, v.name);
+    for (const v of vectors.answeredEdits) assert.deepEqual(answeredEdit(v.text, v.entities, v.line), v.out, v.name);
+  });
+
+  it("says the forward's origin in the station's language, once, where the name is", () => {
+    const fwd = { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "{name} {name}" } };
+    const said = (u: Json, from?: string) => (parseUpdate(u, vectors.parse.bot, new Set(vectors.parse.users), from) as Json).event.message.text;
+    assert.equal(said(update(1, message(10, "hi", fwd)), "转发自 {name}"), "转发自 {name} {name}\nhi");
+    assert.equal(said(update(1, message(10, "hi", fwd)), "{name} says"), "{name} {name} says\nhi");
+    assert.equal(said(update(2, message(11, "hi", {}))), "hi");
+    // (an edit of a message is no forward: nothing is added to it)
+    assert.equal((parseUpdate(update(3, message(12, "hi", fwd), "edited_message"), vectors.parse.bot, new Set(vectors.parse.users)) as Json).event.text, "hi");
   });
 
   it("takes a stranger's message for nothing: no event, no answer, and its offset kept all the same", async () => {
@@ -2250,5 +2275,108 @@ describe("telegram state and addresses", () => {
     assert.equal(addressOf("tg_1", "tg_2"), null);
     assert.equal(parseThreadAddress("tg_abc/tg_abc"), null);
     assert.equal(parseThreadAddress("tg_1/tg_2"), null);
+  });
+});
+
+describe("telegram answered cards and quoted replies", () => {
+  const press = (over: Json = {}) => ({
+    id: "q1",
+    from: ALICE,
+    data: "sf:0",
+    message: { message_id: 30, date: 1, chat: PRIVATE, text: "Pick bold 😀 one", entities: [{ type: "bold", offset: 5, length: 4 }, { type: "custom_emoji", offset: 10, length: 2, custom_emoji_id: "1" }], reply_markup: { inline_keyboard: [[{ text: "Yes", callback_data: "sf:0" }]] }, ...over },
+  });
+
+  it("edits an answered card with its entities and the answer in italics, and no parse mode", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      const edits = w.fake.of("editMessageText");
+      assert.equal(edits.length, 1);
+      const line = tr("zh", "station.telegram.answeredBy", { name: "Alice", answer: "Yes" });
+      assert.deepEqual(edits[0]!.params, { chat_id: PRIVATE.id, message_id: 30, text: `Pick bold 😀 one\n\n${line}`, entities: [{ type: "bold", offset: 5, length: 4 }, { type: "italic", offset: 18, length: line.length }] });
+    });
+  });
+
+  it("tries a refused edit once more as plain words, and not where the card is as it was or the connect stopped", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = (p) => ("entities" in p ? (w.fake.fail(400, "Bad Request: can't parse entities") as unknown as Json) : true);
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      const edits = w.fake.of("editMessageText");
+      assert.equal(edits.length, 2);
+      assert.deepEqual(Object.keys(edits[1]!.params).sort(), ["chat_id", "message_id", "text"]);
+      assert.ok(edits[1]!.params.text.startsWith("Pick bold 😀 one\n\n"));
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = () => w.fake.fail(400, "Bad Request: message is not modified") as unknown as Json;
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = () => w.fake.fail(500, "Internal Server Error") as unknown as Json;
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "only a refusal (400) is tried again");
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = async () => {
+        await w.surface().stop();
+        return w.fake.fail(400, "Bad Request: can't parse entities") as unknown as Json;
+      };
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "a stopped connect sends no more");
+    });
+  });
+
+  it("keeps what a reply quotes, for the hub to ask, and the bot's own without its files", async () => {
+    await withWorld({}, async (w) => {
+      const reply = (id: number, to: Json) => update(id, message(id, "and?", { reply_to_message: to }, GROUP));
+      w.fake.push([
+        reply(1, { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: GROUP, text: "the original" }),
+        reply(2, { message_id: 6, from: { id: 123456, is_bot: true, first_name: "My Bot" }, chat: GROUP, caption: "chart", document: { file_id: "d", file_unique_id: "ud", file_name: "a.zip", file_size: 5 } }),
+      ]);
+      await settle();
+      const thread = { channel: "tg_-1001234567890", threadTs: "tg_-1001234567890" };
+      assert.deepEqual(await w.surface().quoted(thread, "5"), { ts: "5", user: "55", text: "the original", fromBot: false });
+      assert.deepEqual(await w.surface().quoted(thread, "6"), { ts: "6", user: "123456", text: "chart", fromBot: true });
+      assert.equal(await w.surface().quoted(thread, "7"), null);
+      assert.equal(await w.surface().quoted({ channel: "tg_1", threadTs: "tg_1" }, "5"), null);
+    });
+  });
+
+  it("brings a quoted message the conversation lacks into the agent's text, and not one it has (hub)", async () => {
+    const rig = new Rig();
+    rig.edit((raw) => raw.connects.push({ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" } }));
+    const w = await world({ receive: async (_c, e) => { if (e.type === "message") await rig.accept(e.message, "mybot"); } });
+    try {
+      await rig.hub.shutdown();
+      rig.hub = rig.newHub({ chats: (id) => (id === "mybot" ? w.surface() : undefined) });
+      const said = () => rig.said(rig.store.threadAt("telegram:mybot", "tg_987654321", "tg_987654321")!.id);
+      w.fake.push([update(1, message(10, "first", { reply_to_message: { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: "line one\nline two" } }))]);
+      await settle();
+      assert.deepEqual(said().map((m) => m.text), ["> line one\n> line two\n\nfirst"]);
+      // (once for a conversation: a second reply to it, and a reply to what the conversation has, bring nothing)
+      w.fake.push([update(2, message(11, "second", { reply_to_message: { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: "line one\nline two" } })), update(3, message(12, "third", { reply_to_message: { message_id: 10, from: ALICE, chat: PRIVATE, text: "first" } }))]);
+      await settle();
+      assert.deepEqual(said().map((m) => m.text), ["> line one\n> line two\n\nfirst", "second", "third"]);
+      // a login card to a Telegram thread reaches the surface (without a page: the words say to finish in the app)
+      rig.claude.last().reads();
+      const answer = await rig.call("mybot:tg_987654321:tg_987654321", "chat_post", { to: "tg_987654321/tg_987654321", text: "Sign in", card: { type: "login", login: "abc" } });
+      assert.ok(answer.startsWith("Posted to tg_987654321/tg_987654321"), answer);
+      assert.equal(w.fake.of("sendMessage").at(-1)!.params.text, "Sign in\n\n请在 still\\.fail app 里完成登录。");
+    } finally {
+      await w.close();
+      await rig.close();
+    }
+  });
+
+  it("says a forward in the station's language", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, message(10, "hi", { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Zed" } }))]);
+      await settle();
+      assert.equal((w.received[0] as Json).message.text, "转发自 Zed\nhi");
+    });
   });
 });

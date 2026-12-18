@@ -405,7 +405,16 @@ pub fn telegram_post_typed(
     }
     sizes.push(size)
   }
-  let formatted = station_connects::tg_format_card(message, card, words.tr("station.telegram.replyHint", []), multi_hint=words.tr("station.telegram.replyMultiHint", []), rec_tag=words.tr("station.card.recommended", []))
+  let formatted = station_connects::tg_format_card(
+    message,
+    card,
+    words.tr("station.telegram.replyHint", []),
+    multi_hint=words.tr("station.telegram.replyMultiHint", []),
+    rec_tag=words.tr("station.card.recommended", []),
+    login_open=words.tr("station.telegram.loginOpen", [("url", "{url}")]),
+    login_code=words.tr("station.telegram.loginCode", [("code", "{code}")]),
+    login_app=words.tr("station.telegram.loginInApp", []),
+  )
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
   if chunks.length() == 0 && files.length() == 0 { return Err(tg_post_said("nothing to post")) }
   let fallback : Array[station_connects::TgChunk] = match (formatted.keyboard, card) {
@@ -540,6 +549,27 @@ fn tg_edit_params(chat : String, message : String, text : String, v2 : Bool) -> 
   ]
   if v2 { fields.push(("parse_mode", base_codec::json_str("MarkdownV2"))) }
   base_codec::json_obj(fields)
+}
+
+/// The parameters of a card's edit that keeps its formatting as `entities`: never a parse mode, so nothing in the words is read as markup.
+pub fn tg_edit_entities_params(chat : String, message : String, text : String, entities : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("chat_id", tg_chat_json(chat)),
+    ("message_id", tg_id_json(message)),
+    ("text", base_codec::json_str(text)),
+    ("entities", base_codec::json_arr(entities)),
+  ])
+}
+
+/// A card's message once a button answered it (best effort): its words as they were, `entities` their formatting, and
+/// `line` the answer under them in italics. Telegram's refusal (a 400 but "not modified") is tried once more as plain words,
+/// as before the formatting was kept. A stop ends it.
+pub fn telegram_edit_answered(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String, text : String, entities : Array[base_codec::Json], line : String) -> Unit {
+  let edit = station_connects::tg_answered_edit(text, entities, line)
+  match tg_api_stop(w, stop, token, "editMessageText", tg_edit_entities_params(chat, message, edit.text, edit.entities)) {
+    Ok(_) => ()
+    Err(e) => if station_connects::tg_answered_retry(e.status, e.description) { telegram_edit_text_stop(w, stop, token, chat, message, text + "\n\n" + line, false) }
+  }
 }
 
 /// A card's words changed (best effort); `v2`: `text` is MarkdownV2. A stop ends it.

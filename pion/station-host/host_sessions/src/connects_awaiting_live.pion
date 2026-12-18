@@ -21,7 +21,9 @@ fn keep_for_awaited(data : String, ev : host_connects::ConnectInboundEvent) -> B
   // (a Feishu reply's quoted message, kept with it: given back as it came once it is taken)
   let card = kind == "feishu" && ts.starts_with("card-")
   let parent = if kind == "feishu" && !card { host_connects::feishu_take_inbound_parent(id, ts) } else { "" }
-  let event = chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: kind, ack: None }, quoted=parent)
+  // (a Telegram reply's too: its words and files, which its update alone carries)
+  let snap = telegram_quoted_snap(ev)
+  let event = chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: kind, ack: None }, quoted=parent, quoted_text=snap.text, quoted_files_json=snap.files_json)
   let kept = match host_upkeep::awaiting_keep_event(data, id, event) {
     Ok(true) => Some(true)
     // (its chats came meanwhile: taken now, as any)
@@ -29,6 +31,7 @@ fn keep_for_awaited(data : String, ev : host_connects::ConnectInboundEvent) -> B
     Err(e) => { awaited_say("connect " + id + " " + e); Some(false) }
   }
   if kept != Some(true) && parent != "" { host_connects::feishu_record_inbound_parent(id, ts, parent) }
+  if kept != Some(true) && snap.parent != "" { host_connects::telegram_record_replied(id, ev.channel, ts, snap.text, snap.files_json) }
   match kept {
     Some(ok) => {
       // (told its platform's reader taken, or not, as the actor tells one it took)
@@ -60,6 +63,7 @@ fn arrived_awaited(db : sql_db::Db, data : String, keys : Array[String], take : 
         Ok(ev) => {
           // (a Feishu reply's quoted message, found as one heard now)
           if ev.kind == "feishu" && ev.quoted != "" && !ev.message_ts.starts_with("card-") { host_connects::feishu_record_inbound_parent(ev.connect_id, ev.message_ts, ev.quoted) }
+          telegram_requote(ev, line)
           if take(ev) { woke = true }
         }
         Err(e) => awaited_say("an event kept for a chat on its way not taken: connect " + id + ": " + e)

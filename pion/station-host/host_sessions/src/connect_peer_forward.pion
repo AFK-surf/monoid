@@ -726,7 +726,8 @@ fn dispatch_connect_inbound(
     }
     return finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, "", "")
   }
-  dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
+  let snap = telegram_quoted_snap(ev)
+  dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, snap=snap)
 }
 
 fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundItem) -> Unit {
