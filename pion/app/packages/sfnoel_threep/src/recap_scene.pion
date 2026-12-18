@@ -148,7 +148,6 @@ pub struct RecapScene {
   mut width : Int
   mut height : Int
   mut ratio : Double
-  mut dpr_asked : Double
 }
 
 ///| `tu()`: the shared uniforms and the 512 x 512 noise texture.
@@ -222,6 +221,17 @@ fn b64_decode(s : String) -> Bytes {
 ///| Builds the scene and its renderer at `width` x `height` CSS pixels (`Ju` + first `D()`).
 pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
   let n = threep::WebGLRenderer::new(width.max(1), height.max(1))?
+  // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
+  match recap_scene_build(n, width, height, dpr, dark) {
+    Ok(scene) => Ok(scene)
+    Err(e) => {
+      n.dispose()
+      Err(e)
+    }
+  }
+}
+
+fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
   n.set_clear_color(threep::Color::black(), alpha=0.5)
   let s = threep::Scene::new()
   let r = threep::PerspectiveCamera::new(fov=40.0, aspect=1.0, near=0.18, far=325.0)
@@ -291,7 +301,6 @@ pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : B
     width,
     height,
     ratio: 1.0,
-    dpr_asked: dpr,
   }
   scene.resize(width, height, dpr~)?
   Ok(scene)
@@ -301,12 +310,14 @@ pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : B
 pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1.0, max_ratio~ : Double = 2.0) -> Result[Unit, String] {
   let w = e.max(1)
   let h = r.max(1)
+  let ratio = dpr.min(max_ratio).min((3.36e6 / (w * h).to_double()).sqrt())
+  // (the size is the scene's only once the renderer took it: a refused one is asked again)
+  self.renderer.set_pixel_ratio(ratio)?
+  self.renderer.set_size(w, h)?
   self.width = w
   self.height = h
+  self.ratio = ratio
   cam_of(self.camera).aspect = w.to_double() / h.to_double()
-  self.ratio = dpr.min(max_ratio).min((3.36e6 / (w * h).to_double()).sqrt())
-  self.renderer.set_pixel_ratio(self.ratio)?
-  self.renderer.set_size(w, h)?
   let (bw, bh) = self.renderer.drawing_buffer_size()
   set_v2(uni(self.u, "uView"), bw.to_double(), bh.to_double())
   self.post.resize(bw, bh, dpr)

@@ -21,6 +21,17 @@ let nr_offer : Double = 43.52
 
 let nr_merry : Double = 46.6
 
+///| Frames in a row a native scene may fail to draw or put up after its first before the recap leaves it.
+let nr_fails_max : Int = 3
+
+///| How much of the picture's drift from the sound heard is taken back each frame, and the drift past which the two
+///| are not one run (a seek on its way): the picture follows the sound gently, never jumps to it.
+let nr_sync_gain : Double = 0.1
+
+let nr_sync_min : Double = 0.02
+
+let nr_sync_max : Double = 0.5
+
 ///| `xa`: caption spans and their words' keys.
 let nr_captions : Array[(Double, Double, String)] = [
   (0.72, 3.19, "web-main.recap.cap01"),
@@ -57,8 +68,11 @@ fn nr_clamp(x : Double, lo : Double, hi : Double) -> Double {
 
 ///| The native recap's playback (`Ye` and the clocks the page keeps).
 struct RecapNative {
-  handle : Int
-  target : ui::ShaderTarget
+  dark : Bool
+  ///| The player's scene and the layer it is put on: made once the recap is mounted in a window with room (`0`,
+  ///| `None` before, so a recap opened and closed unseen leaves nothing behind).
+  mut handle : Int
+  mut target : Option[ui::ShaderTarget]
   ///| card / opening / playing / paused / finished / year
   mode : signals::Signal[String]
   ///| What the frame shows: film time (or the cover's idle clock), and whether it is the cover.
@@ -83,6 +97,8 @@ struct RecapNative {
   mut last_ms : Double
   mut nav_until : Double
   mut disposed : Bool
+  ///| Frames in a row that failed to draw or upload since the last that did.
+  mut fails : Int
   ///| The sound, and when the year view's track began (clock seconds).
   audio : RecapAudio
   mut year_at : Double
@@ -236,6 +252,10 @@ fn RecapNative::step(self : RecapNative, dt0 : Double) -> (Double, Bool, Double)
 ///| Draws the frame for `(t, cover, opacity)` and puts it on the target.
 fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Double, dpr : Double, f : (Double, Bool, Double)) -> Bool {
   let (t, cover, opacity) = f
+  let target = match self.target {
+    Some(tg) if self.handle > 0 => tg
+    _ => return false
+  }
   // (the page's `setPixelRatio(min(devicePixelRatio, 2, …))`: the player caps it)
   if !(p.resize)(self.handle, w.to_int().max(1), h.to_int().max(1), dpr) {
     return false
@@ -253,7 +273,7 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
   }
   match (p.render_to_rgba)(self.handle, t, frame) {
     Some((pw, ph, px)) => {
-      if !self.target.upload_rgba(px, pw, ph) {
+      if !target.upload_rgba(px, pw, ph) {
         return false
       }
       self.shown_t.set(t)
@@ -267,36 +287,69 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
 
 ///| The track heard now and where in it (the page's `An.start` / `pause` / `stop` follow the mode).
 fn RecapNative::pump_audio(self : RecapNative) -> Unit {
-  let (track, at) = match self.mode.untracked() {
+  let m = self.mode.untracked()
+  let (track, at) = match m {
     "opening" | "playing" => ("film", self.current())
     "year" => ("year", self.now() - self.year_at)
     _ => ("", 0.0)
   }
   self.audio.pump(track, at, self.muted.untracked())
+  // (the film's picture follows the sound the host says it played; where it counts none, or nothing is heard, the
+  // picture keeps the clock)
+  if m == "playing" && !self.muted.untracked() {
+    match self.audio.heard() {
+      Some(h) => {
+        let drift = at - h
+        if drift.abs() > nr_sync_min && drift.abs() < nr_sync_max {
+          self.play_from = self.play_from - drift * nr_sync_gain
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+///| Makes the player's scene on the first frame of its mount: false where the player cannot start.
+fn RecapNative::start(self : RecapNative, p : Recap3dPlayer) -> Bool {
+  if self.disposed {
+    return false
+  }
+  if self.handle <= 0 {
+    let h = (p.create)(self.dark)
+    if h <= 0 {
+      return false
+    }
+    self.handle = h
+  }
+  true
 }
 
 fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
   if !self.disposed {
     self.disposed = true
     self.audio.close()
-    (p.dispose)(self.handle)
-    self.target.destroy()
+    if self.handle > 0 {
+      (p.dispose)(self.handle)
+      self.handle = 0
+    }
+    match self.target {
+      Some(tg) => tg.destroy()
+      None => ()
+    }
+    self.target = None
   }
 }
 
-///| Creates the native playback for a session, or `None` where no player renders.
+///| The native playback for a session, or `None` where no player is registered. Its scene is made as it is mounted
+///| (`RecapNative::start`), never before: a recap opened in a window with no room yet and closed holds nothing.
 fn recap_native_new(dark : Bool) -> Option[RecapNative] {
-  let p = match recap_3d_player() {
-    Some(p) => p
-    None => return None
-  }
-  let h = (p.create)(dark)
-  if h <= 0 {
+  if recap_3d_player() is None {
     return None
   }
   Some(RecapNative::{
-    handle: h,
-    target: ui::ShaderTarget::new(1, 1),
+    dark,
+    handle: 0,
+    target: None,
     mode: signals::signal("card", same=fn(a, b) { a == b }),
     shown_t: signals::signal(0.0, same=fn(a, b) { a == b }),
     shown_cover: signals::signal(true, same=fn(a, b) { a == b }),
@@ -319,6 +372,7 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     last_ms: -1.0,
     nav_until: 0.0,
     disposed: false,
+    fails: 0,
     audio: recap_audio_new(),
     year_at: 0.0,
   })
@@ -375,6 +429,18 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     Some(p) => p
     None => return
   }
+  if nat.disposed {
+    return
+  }
+  // (the layer and the scene belong to this mount: made here and on its first frame, given back as it goes)
+  let target = match nat.target {
+    Some(tg) => tg
+    None => {
+      let tg = ui::ShaderTarget::new(1, 1)
+      nat.target = Some(tg)
+      tg
+    }
+  }
   let wid = ui::current_window_id()
   let hook_id = ui::on_before_frame(fn() {
     if ui::current_window_id() != wid || !slot.alive() || nat.disposed {
@@ -391,15 +457,28 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     if w <= 0.0 || h <= 0.0 {
       return
     }
+    if !nat.start(p) {
+      // (a player that cannot start leaves the recap its page, as with none registered)
+      nat.dispose(p)
+      sess.fallback_reason.set("native")
+      return
+    }
     let f = nat.step(dt)
     nat.pump_audio()
     if nat.draw(p, w, h, slot.pixel_scale().max(1.0), f) {
+      nat.fails = 0
       if !nat.ready.untracked() {
         nat.ready.set(true)
         sess.ready.set(true)
       }
-    } else if !nat.ready.untracked() {
-      sess.fallback_reason.set("webgl")
+    } else {
+      // (before its first frame a failure falls back at once; after it, a few in a row do: never a picture frozen
+      // while its sound plays on)
+      nat.fails = nat.fails + 1
+      if !nat.ready.untracked() || nat.fails >= nr_fails_max {
+        nat.dispose(p)
+        sess.fallback_reason.set("webgl")
+      }
     }
   })
   nat.audio.fetch(src)
@@ -427,7 +506,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       b.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=nr_loc) |> ignore
       b.box(fn(img) {
         img.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=nr_loc).presses(.Is(false)) |> ignore
-        ui::shader_view(img, nat.target, fit=2) |> ignore
+        ui::shader_view(img, target, fit=2) |> ignore
       }, loc=nr_loc)
       |> ignore
     }, focusable=false, loc=nr_loc)

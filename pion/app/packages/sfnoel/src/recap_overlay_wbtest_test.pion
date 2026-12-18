@@ -406,12 +406,121 @@ test "recap: a native player that cannot start leaves the recap its page" {
   t.draw()
   recap_open_manual(src=Some(src))
   t.frames(2)
-  let native = match recap_session.untracked() {
-    Some(sess) => sess.native
+  let reason = match recap_session.untracked() {
+    Some(sess) => sess.fallback_reason.untracked()
     None => panic("expected the recap open")
   }
-  if native is Some(_) || recap_log_has(log, "render") {
-    panic("a player that refuses to start must not draw, got \{log.join(", ")}")
+  if reason != "native" || recap_log_has(log, "render") || recap_log_has(log, "dispose 0") {
+    panic("a player that refuses to start must not draw and leaves the page (\"\{reason}\"), got \{log.join(", ")}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+fn recap_native_tester(src : sfbase::Source, line : Int) -> ui::Tester {
+  ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail",
+  )
+}
+
+test "recap: a native scene that stops putting frames up after its first leaves for the card, its scene and sound given back" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 456)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  let up = [true]
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { up[0] && px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => (sess, nat)
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if !nat.ready.untracked() {
+    panic("expected the first frame up, got \{log.join(", ")}")
+  }
+  t.key(ui::key_space)
+  t.draw()
+  // (the layer refuses every frame from now: the window keeps no frozen picture with its sound going on)
+  up[0] = false
+  t.frames(1)
+  if nat.disposed || sess.fallback_reason.untracked() != "" {
+    panic("one refused frame is not yet a failure")
+  }
+  t.frames(nr_fails_max + 1)
+  if sess.fallback_reason.untracked() != "webgl" || !nat.disposed || !nat.audio.closed || !recap_log_has(log, "dispose 7") {
+    panic("frames refused after the first should fall back and give the scene and sound back (\"\{sess.fallback_reason.untracked()}\"), got \{log.join(", ")}")
+  }
+  if !recap_open() {
+    panic("the recap stays open on its card")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: a recap opened in a window with no room yet makes no scene, and one closed then gives back what it made" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 512)
+  t.resize(0.0, 0.0)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => nat
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if recap_log_has(log, "create") || nat.target is Some(_) {
+    panic("no scene or layer before the recap has room, got \{log.join(", ")}")
+  }
+  recap_close(mark_seen=false)
+  t.frames(1)
+  if log.length() != 0 {
+    panic("a recap closed unseen holds and gives back nothing, got \{log.join(", ")}")
+  }
+  // (opened again and given room: made once, given back once as it closes)
+  recap_open_manual(src=Some(src))
+  t.resize(1280.0, 800.0)
+  t.frames(3)
+  recap_close(mark_seen=false)
+  t.frames(1)
+  let mut made = 0
+  let mut gone = 0
+  for l in log {
+    if l == "create" {
+      made = made + 1
+    }
+    if l == "dispose 7" {
+      gone = gone + 1
+    }
+  }
+  if made != 1 || gone != 1 {
+    panic("expected one scene made and given back, got \{log.join(", ")}")
   }
   recap_unregister_3d_player()
   recap_reset()

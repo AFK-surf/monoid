@@ -27,6 +27,8 @@ struct RecapSession {
   mut summary : RecapSummary
   mut last_pushed_json : String
   ready : signals::Signal[Bool]
+  ///| Why the recap is not drawn natively: `""` (it is, or the page), `export3x`, `webgl` (the summary card: the
+  ///| scene failed), `native` (the page: the player could not start), `load_failed`.
   fallback_reason : signals::Signal[String]
   exporting : signals::Signal[Bool]
   copied : signals::Signal[Bool]
@@ -121,7 +123,8 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
   let stack = sf::claim_layer_stack()
   let recap_env = ui::env("STILLFAIL_RECAP")
   let initial_fallback = if recap_env == "export3x" { "export3x" } else if recap_env == "fallback" { "webgl" } else { "" }
-  // The native scene starts building as the recap opens; it shows itself with its first frame.
+  // The native playback is chosen as the recap opens; its scene is made on its first frame in the window, and it
+  // shows itself with that frame.
   let native = if initial_fallback == "" { recap_native_new(sf::theme().dark) } else { Option::None }
   recap_session.set(
     Some(RecapSession::{

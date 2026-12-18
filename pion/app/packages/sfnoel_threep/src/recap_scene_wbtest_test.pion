@@ -58,3 +58,25 @@ test "a scene answers frames of its drawing buffer" {
     }
   }
 }
+
+test "a size the renderer refused is asked again, not taken as done" {
+  let k = SizeTaken::new()
+  let calls = [0]
+  recap_check(!k.ask(800, 600, 2.0, fn() {
+    calls[0] = calls[0] + 1
+    false
+  }), "a refused resize says so")
+  recap_check(k.ask(800, 600, 2.0, fn() {
+    calls[0] = calls[0] + 1
+    true
+  }), "the same size asked again resizes")
+  recap_check(calls[0] == 2, "a refused size is never taken from the cache")
+  recap_check(k.ask(800, 600, 2.0, fn() {
+    calls[0] = calls[0] + 1
+    true
+  }) && calls[0] == 2, "a size taken is not asked of the renderer again")
+  recap_check(k.ask(800, 600, 3.0, fn() {
+    calls[0] = calls[0] + 1
+    true
+  }) && calls[0] == 3, "another pixel ratio resizes")
+}

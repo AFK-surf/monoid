@@ -5,6 +5,38 @@ import "sfnoel"
 
 let players : Map[Int, RecapScene] = Map::new()
 
+///| The size each scene took last (`resize` is asked every frame: the same size again costs nothing).
+let sizes : Map[Int, SizeTaken] = Map::new()
+
+///| A scene's size as its renderer took it: `ok` only after a resize that succeeded, so one refused
+///| is asked again at the same size rather than taken as done.
+struct SizeTaken {
+  mut w : Int
+  mut h : Int
+  mut dpr : Double
+  mut ok : Bool
+}
+
+fn SizeTaken::new() -> SizeTaken {
+  SizeTaken::{ w: 0, h: 0, dpr: 0.0, ok: false }
+}
+
+///| Resizes through `apply` unless this size was taken already; what it took is kept only on success.
+fn SizeTaken::ask(self : SizeTaken, w : Int, h : Int, dpr : Double, apply : () -> Bool) -> Bool {
+  if self.ok && self.w == w && self.h == h && self.dpr == dpr {
+    return true
+  }
+  self.ok = false
+  if !apply() {
+    return false
+  }
+  self.w = w
+  self.h = h
+  self.dpr = dpr
+  self.ok = true
+  true
+}
+
 let next_handle : Array[Int] = [0]
 
 fn frame_options(t : Double, f : sfnoel::Recap3dFrame) -> RecapDrawOptions {
@@ -29,21 +61,16 @@ pub fn recap_threep_player() -> sfnoel::Recap3dPlayer {
         Ok(s) => {
           next_handle[0] = next_handle[0] + 1
           players.set(next_handle[0], s)
+          sizes.set(next_handle[0], SizeTaken::new())
           next_handle[0]
         }
         Err(_) => 0
       }
     },
     resize: fn(h, w, ht, dpr) {
-      match players.get(h) {
-        Some(s) =>
-        if s.width == w && s.height == ht && s.dpr_asked == dpr {
-          true
-        } else {
-          s.dpr_asked = dpr
-          s.resize(w, ht, dpr~) is Ok(_)
-        }
-        None => false
+      match (players.get(h), sizes.get(h)) {
+        (Some(s), Some(k)) => k.ask(w, ht, dpr, fn() { s.resize(w, ht, dpr~) is Ok(_) })
+        _ => false
       }
     },
     render_to_rgba: fn(h, t, f) {
@@ -68,6 +95,7 @@ pub fn recap_threep_player() -> sfnoel::Recap3dPlayer {
         Some(s) => {
           s.dispose()
           players.remove(h)
+          sizes.remove(h)
         }
         None => ()
       }
