@@ -129,7 +129,9 @@ fn ClientCore::pw_row_of(
 
 /// A page of the list whole of what is kept (`pc_accounts_page_rows`: each account's row),
 /// as `pw_item` makes each, read a page at a time: the representatives' and troubled members' profiles taken as parsed
-/// where their `sum` is as parsed (`PcState.parsed`), the rest read together and parsed once; no station's head read
+/// where their `sum` is as parsed (`PcState.parsed`: unasked where parsed of this reading of what is kept,
+/// `PcState.parsed_reading`; their sums alone read together where it moved since), the rest read together and parsed
+/// once; no station's head read
 /// (a row says its representative's station by its address alone). An account no making touched since the list before
 /// (`reuse`: its items by key, and the keys the makings since touched) is its item as it was. Only where what is kept
 /// says the list may be read of it (`pw_whole`: `pw_kept_says`, fresh), so what is shown of a profile is what is kept
@@ -184,19 +186,38 @@ fn ClientCore::pw_page_items(
     let cached = match self.pc.profile_sums.get(pair.0) { Some(station) => station.get(pair.1); None => None }
     match cached {
       Some((_, digest)) => match held {
-        Some(row) if row.sum == digest => sums.set(key, digest)
+        Some(row) if row.sum == digest => {
+          row.seen = self.pc.parsed_reading
+          sums.set(key, digest)
+        }
         _ => misses.push(pair)
       }
-      None => if held.is_some() { asked.push(pair) } else { misses.push(pair) }
+      // (held of this reading of what is kept: its `sum` is what is kept, asked of nothing)
+      None =>
+      match held {
+        Some(row) => if row.seen == self.pc.parsed_reading { sums.set(key, row.sum) } else { asked.push(pair) }
+        None => misses.push(pair)
+      }
     }
   }
   if asked.length() > 0 {
     match store::pc_profiles_by_pairs(self.db, asked, false) {
       sql::SqlResult::Ok(rows) => {
+        let found : Map[String, Bool] = Map::new()
         for row in rows {
+          found.set(pc_row_key(row.0, row.1), true)
           match self.pc.parsed_get(ws, row.0, row.1) {
-            Some(held) if held.sum == row.2 => sums.set(pc_row_key(row.0, row.1), row.2)
+            Some(held) if held.sum == row.2 => {
+              held.seen = self.pc.parsed_reading
+              sums.set(pc_row_key(row.0, row.1), row.2)
+            }
             _ => misses.push((row.0, row.1))
+          }
+        }
+        // (one kept no more: nothing held of it, so it is not asked again)
+        for pair in asked {
+          if found.get(pc_row_key(pair.0, pair.1)).is_none() {
+            self.pc.parsed_drop(ws, pair.0, pair.1)
           }
         }
       }
@@ -229,7 +250,8 @@ fn ClientCore::pw_page_items(
       None => return None
     }
     match self.pc.parsed_get(ws, address, pid) {
-      Some(x) => if x.sum == sum { Some(self.pc_parsed_listed(x)) } else { None }
+      // (one kept as no profile, `null`: no member, as `pc_account_list` reads it)
+      Some(x) => if x.sum == sum && !present::cj_none(x.p) { Some(self.pc_parsed_listed(x)) } else { None }
       None => None
     }
   }
@@ -308,17 +330,6 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
   row
 }
 
-/// Account `key`'s row as said in a window (`pw_item`, `pw_shaped`).
-fn ClientCore::pw_row(self : ClientCore, ws : String, roster : PcRoster, key : String, clock : present::PresentClock) -> Option[base_codec::Json] {
-  match self.pw_item(ws, roster, key) {
-    Some(item) => {
-      let row = pw_shaped(key, item, clock, Map::new())
-      if present::cj_none(row) { None } else { Some(row) }
-    }
-    None => None
-  }
-}
-
 /// The machines' own logins the workspace's stations up offer as kept (`pc_machine_login`), in its roster's order:
 /// each station's address, name and logins (as its overview says them, their times not said yet).
 fn ClientCore::pw_offers(self : ClientCore, ws : String, roster : PcRoster) -> Option[Array[(String, String, base_codec::Json)]] {
@@ -383,6 +394,8 @@ pub struct PwWhole {
   /// it was. Kept no longer than the list has accounts: past that, the list is let go of.
   touched : Map[String, Bool]
   items : Array[(String, base_codec::Json)]
+  /// `items` by key, as a window of the list takes them (`pw_profiles_window`).
+  by_key : Map[String, base_codec::Json]
   waiting : Array[String]
   offers : Array[(String, String, base_codec::Json)]
   shaped : Map[String, (Array[String], base_codec::Json)]
@@ -412,13 +425,29 @@ fn ClientCore::pw_note_making(self : ClientCore, ws : String, keys : Array[Strin
   w.made = made
 }
 
+/// What the list whole is made under (`ident`: its database, roster, language, origin), the making it is of, and both
+/// (`stamp`): a list whole of another stamp is not the list now.
+fn ClientCore::pw_stamp(self : ClientCore, ws : String, roster : PcRoster) -> (String, Int, String) {
+  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin
+  let made = self.pc.made.get(ws).unwrap_or(0)
+  (ident, made, made.to_string() + "\u{1}" + ident)
+}
+
+/// The list whole as made of this making and nothing touched since, where it is held (`pw_whole` made it), none
+/// where it is not: made of nothing (`pc_check_profile_generation` first).
+fn ClientCore::pw_whole_held(self : ClientCore, ws : String, roster : PcRoster) -> Option[PwWhole] {
+  let (_, _, stamp) = self.pw_stamp(ws, roster)
+  match self.pc.whole.get(ws) {
+    Some(w) => if w.stamp == stamp && w.touched.length() == 0 { Some(w) } else { None }
+    None => None
+  }
+}
+
 /// The list whole of what is kept, made where it was not made of this making (read only where nothing is being put of
 /// an account, `pw_kept_says`: what is kept alone).
 fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Option[PwWhole] {
   self.pc_check_profile_generation()
-  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin
-  let made = self.pc.made.get(ws).unwrap_or(0)
-  let stamp = made.to_string() + "\u{1}" + ident
+  let (ident, made, stamp) = self.pw_stamp(ws, roster)
   // (the list before, of the same making, or of makings since that touched the accounts it says: those made again)
   let reuse = match self.pc.whole.get(ws) {
     Some(w) => {
@@ -491,7 +520,11 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     Some(o) => o
     None => return None
   }
-  let w = PwWhole::{ stamp, ident, made, touched: Map::new(), items, waiting, offers, shaped }
+  let by_key : Map[String, base_codec::Json] = Map::new()
+  for x in items {
+    by_key.set(x.0, x.1)
+  }
+  let w = PwWhole::{ stamp, ident, made, touched: Map::new(), items, by_key, waiting, offers, shaped }
   if self.pc.whole.length() >= 8 && self.pc.whole.get(ws).is_none() {
     self.pc.whole.clear()
   }
@@ -578,25 +611,71 @@ fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protoco
     }
     _ => return pd_refused(id, "cursor")
   }
-  let page = match store::pc_accounts_page(self.db, ws, after, rows + 1) {
-    sql::SqlResult::Ok(p) => p
-    sql::SqlResult::Err(_) => return None
-  }
+  // (each account of the window and its row: of the list whole where it is held of what is kept now, its rows
+  // shaped once; else of what is kept, the window's accounts and their representatives read together, `pw_page_items`)
+  self.pc_check_profile_generation()
   let clock = self.station_clock()
+  let orders : Array[store::PcOrder] = []
+  let made : Map[String, base_codec::Json] = Map::new()
+  let shaped = match self.pw_whole_held(ws, roster) {
+    Some(w) => {
+      match store::pc_accounts_page(self.db, ws, after, rows + 1) {
+        sql::SqlResult::Ok(p) => { for o in p { orders.push(o) } }
+        sql::SqlResult::Err(_) => return None
+      }
+      for i in 0..<orders.length() {
+        if i >= rows { break }
+        match w.by_key.get(orders[i].key) {
+          Some(item) => made.set(orders[i].key, item)
+          None => ()
+        }
+      }
+      w.shaped
+    }
+    None => {
+      // (the window's rows with their seeds; whether one follows by its place alone, its seed never read)
+      let shown = match store::pc_accounts_page_rows(self.db, ws, after, rows) {
+        sql::SqlResult::Ok(p) => p
+        sql::SqlResult::Err(_) => return None
+      }
+      for a in shown {
+        orders.push(a.order)
+      }
+      if shown.length() == rows {
+        match store::pc_accounts_page(self.db, ws, Some(shown[rows - 1].order), 1) {
+          sql::SqlResult::Ok(p) => { for o in p { orders.push(o) } }
+          sql::SqlResult::Err(_) => return None
+        }
+      }
+      let got : Array[(String, base_codec::Json)] = []
+      if !self.pw_page_items(ws, roster, shown, got, None) {
+        return None
+      }
+      for x in got {
+        made.set(x.0, x.1)
+      }
+      Map::new()
+    }
+  }
   let items : Array[base_codec::Json] = []
   let mut last = base_codec::Json::Null
-  for i in 0..<page.length() {
+  for i in 0..<orders.length() {
     if i >= rows {
       break
     }
-    match self.pw_row(ws, roster, page[i].key, clock) {
-      Some(r) => {
-        items.push(r)
-        last = r
-      }
-      None => last = base_codec::json_obj([("key", base_codec::json_str(page[i].key))])
+    let key = orders[i].key
+    let row = match made.get(key) {
+      Some(item) => pw_shaped(key, item, clock, shaped)
+      None => base_codec::Json::Null
+    }
+    if present::cj_none(row) {
+      last = base_codec::json_obj([("key", base_codec::json_str(key))])
+    } else {
+      items.push(row)
+      last = row
     }
   }
+  let page = orders
   let (total, looks) = match store::pc_view_counts(self.db, ws) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(_) => (items.length(), 0)

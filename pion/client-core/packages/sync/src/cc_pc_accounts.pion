@@ -115,6 +115,10 @@ pub struct PcState {
   /// again only where its `sum` moved, so an account counted again parses only those of its members that changed
   /// (`pc_parsed_of`). A workspace's let go of whole (`PcState::forget_parsed`).
   parsed : Map[String, Map[String, PcParsed]]
+  /// The reading of `pc_profile` a parsed profile's `sum` is known to be what is kept of (`PcParsed.seen`): moved as
+  /// what is kept moves by any write but this core's own makings (`pc_check_profile_generation`), so one held of a
+  /// reading before is asked again (its `sum` alone) before it is taken, and one of this reading is taken unasked.
+  mut parsed_reading : Int64
   /// How many kept profiles' JSON was parsed in this run.
   mut parses : Int
   /// How many rows of the list whole were made, and how many taken as they were, in this run (`pw_page_items`).
@@ -127,6 +131,8 @@ pub struct PcState {
   station_gens : Map[String, (Int, Int64, Bool)]
   profile_sums : Map[String, Map[String, (base_codec::Json, String)]]
   mut profile_generation : Int64
+  /// `pc_account`'s write generation the lists whole (`whole`) were made of: one written but by a making lets them go.
+  mut account_generation : Int64
   /// Per-workspace index of station addresses currently cached in `station_slices` / `station_gens` / `profile_sums`.
   ws_cached_stations : Map[String, Map[String, Bool]]
   /// How many dirty stations were short-circuited in this run.
@@ -150,6 +156,8 @@ pub struct PcState {
 /// the account (`PcState::forget_parsed`, `PcState::clear`).
 struct PcParsed {
   sum : String
+  /// The reading of `pc_profile` (`PcState.parsed_reading`) its `sum` was last known kept in.
+  mut seen : Int64
   p : base_codec::Json
   mut lang : String
   mut row : Option[base_codec::Json]
@@ -169,6 +177,7 @@ pub fn PcState::new() -> PcState {
     whole: Map::new(),
     unkept: Map::new(),
     parsed: Map::new(),
+    parsed_reading: 0L,
     parses: 0,
     pw_made: 0,
     pw_kept: 0,
@@ -176,6 +185,7 @@ pub fn PcState::new() -> PcState {
     station_gens: Map::new(),
     profile_sums: Map::new(),
     profile_generation: 0L,
+    account_generation: 0L,
     ws_cached_stations: Map::new(),
     slice_skips: 0,
     soon_pending: false,
@@ -261,7 +271,14 @@ fn ClientCore::pc_check_profile_generation(self : ClientCore) -> Unit {
   if self.pc.profile_generation != generation {
     self.pc.profile_sums.clear()
     self.pc.whole.clear()
+    // (what is parsed is kept, but asked again before it is taken: a write not of a making may have moved it)
+    self.pc.parsed_reading = self.pc.parsed_reading + 1L
     self.pc.profile_generation = generation
+  }
+  let accounts = self.db.table_generation("pc_account")
+  if self.pc.account_generation != accounts {
+    self.pc.whole.clear()
+    self.pc.account_generation = accounts
   }
 }
 
@@ -273,11 +290,47 @@ fn PcState::parsed_get(self : PcState, ws : String, address : String, pid : Stri
   }
 }
 
+/// Profile `pid` of station `address` as parsed let go of, in every workspace: `pc_profile` keeps a profile once, by its
+/// station and id alone, so what one workspace's making wrote of it is what another's held was of.
 fn PcState::parsed_drop(self : PcState, ws : String, address : String, pid : String) -> Unit {
-  match self.parsed.get(ws) {
-    Some(m) => m.remove(pc_row_key(address, pid))
-    None => ()
+  let _ = ws
+  let k = pc_row_key(address, pid)
+  for w in self.parsed.keys() {
+    match self.parsed.get(w) {
+      Some(m) => m.remove(k)
+      None => ()
+    }
   }
+}
+
+/// Profile `x` held as parsed of station `address`'s `pid` in workspace `ws`, of what is kept now: what another
+/// workspace held of it let go of (`parsed_drop`), but where only read (`keep_same`) what another holds of the same
+/// `sum`, which is as kept too (two workspaces reading one station take turns evicting each other's otherwise).
+fn PcState::parsed_set(self : PcState, ws : String, address : String, pid : String, x : PcParsed, keep_same~ : Bool = false) -> Unit {
+  if keep_same {
+    let k = pc_row_key(address, pid)
+    for w in self.parsed.keys() {
+      if w == ws { continue }
+      match self.parsed.get(w) {
+        Some(m) => match m.get(k) {
+          Some(other) => if other.sum != x.sum { m.remove(k) }
+          None => ()
+        }
+        None => ()
+      }
+    }
+  } else {
+    self.parsed_drop(ws, address, pid)
+  }
+  let m = match self.parsed.get(ws) {
+    Some(m) => m
+    None => {
+      let m : Map[String, PcParsed] = Map::new()
+      self.parsed.set(ws, m)
+      m
+    }
+  }
+  m.set(pc_row_key(address, pid), x)
 }
 
 /// Profile `r` of workspace `ws` as parsed: held where its `sum` is as it was parsed, else parsed of its JSON (in hand
@@ -304,35 +357,23 @@ fn ClientCore::pc_parsed_row(self : ClientCore, ws : String, r : store::PcProfil
 /// not held so.
 fn ClientCore::pc_parsed_of(self : ClientCore, ws : String, address : String, pid : String, sum : String, raw : String) -> PcParsed {
   match self.pc.parsed_get(ws, address, pid) {
-    Some(x) => if x.sum == sum { return x }
+    Some(x) => if x.sum == sum {
+      // (`sum` is what is kept now: what is held is of this reading)
+      x.seen = self.pc.parsed_reading
+      return x
+    }
     None => ()
   }
   self.pc.parses = self.pc.parses + 1
-  let x = PcParsed::{ sum, p: pc_parse(raw), lang: "", row: None }
-  let m = match self.pc.parsed.get(ws) {
-    Some(m) => m
-    None => {
-      let m : Map[String, PcParsed] = Map::new()
-      self.pc.parsed.set(ws, m)
-      m
-    }
-  }
-  m.set(pc_row_key(address, pid), x)
+  let x = PcParsed::{ sum, seen: self.pc.parsed_reading, p: pc_parse(raw), lang: "", row: None }
+  self.pc.parsed_set(ws, address, pid, x, keep_same=true)
   x
 }
 
 /// Profile `pid` of station `address` held as parsed of what it was (`sum`): `p`, what was just written of it, never
 /// read back and parsed again.
 fn PcState::parsed_put(self : PcState, ws : String, address : String, pid : String, sum : String, p : base_codec::Json) -> Unit {
-  let m = match self.parsed.get(ws) {
-    Some(m) => m
-    None => {
-      let m : Map[String, PcParsed] = Map::new()
-      self.parsed.set(ws, m)
-      m
-    }
-  }
-  m.set(pc_row_key(address, pid), PcParsed::{ sum, p, lang: "", row: None })
+  self.parsed_set(ws, address, pid, PcParsed::{ sum, seen: self.parsed_reading, p, lang: "", row: None })
 }
 
 /// The row the list makes of profile `x` (`profile_kept`'s `listed`), in this core's language: made once a language.
@@ -646,6 +687,7 @@ fn ClientCore::pc_materialize(
     // (all its profiles and whom their shares allow let go of at once; one of the roster no more lets go of any row of
     // whom a share allows that no profile kept names)
     if !nothing_kept && (before.length() > 0 || rs.is_none()) {
+      self.pc.parsed_drop_station(address)
       match store::pc_drop_station_profiles(b, address) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()

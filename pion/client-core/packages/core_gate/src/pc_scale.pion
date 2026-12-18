@@ -176,7 +176,21 @@ fn faults_of(small : base_codec::Json, big : base_codec::Json) -> Array[String] 
       }
       let strict = in_list(["statements", "rows", "writes", "others", "values"], k)
       let most = if strict { x } else { (x * (1.0 + SLACK)).ceil() }
-      if y > most { faults.push(label) }
+      // (a window's reads follow what it says: as its rows say more (`wire` grown but `wireBut`, where they are), it
+      // may read twice that more, no slack beside it, and never past `pion/client-core/AGENTS.md`'s 2x what it sends
+      // or 8 KB)
+      let ok_where = if name == "list" && k == "bytes" && y > most {
+        let aw = number(a, "wire")
+        let bw = number(b, "wire")
+        let awb = number(a, "wireBut")
+        let bwb = number(b, "wireBut")
+        let where_grow = if aw >= 0.0 && bw >= 0.0 && awb >= 0.0 && bwb >= 0.0 { (bw - bwb) - (aw - awb) } else { 0.0 }
+        let cap = if bw * 2.0 > 8192.0 { bw * 2.0 } else { 8192.0 }
+        where_grow > 0.0 && y <= (x + where_grow * 2.0).ceil() && y <= cap
+      } else {
+        false
+      }
+      if y > most && !ok_where { faults.push(label) }
     }
     if name != "alloc" && name != "wholeAlloc" {
       if j_i(b, "writes") != 0 { faults.push(name + " read wrote") }
@@ -211,6 +225,15 @@ fn pc_self(f : PcFixture) -> Result[Unit, String] {
   let l = jobj([("list", list)])
   ensure(in_list(faults_of(l, jobj([("list", patch(list, [("wire", ji(9000)), ("wireBut", ji(7000))]))])), "list wireBut"), "judge wireBut")?
   ensure(faults_of(l, jobj([("list", patch(list, [("wire", ji(20000))]))])).length() == 0, "where growth")?
+  // (a window reading little: its reads may grow with what its rows say, twice that at most, never without it)
+  let small = patch(list, [("bytes", ji(3000))])
+  let s1 = jobj([("list", small)])
+  ensure(faults_of(s1, jobj([("list", patch(small, [("wire", ji(10000)), ("bytes", ji(5200))]))])).length() == 0, "reads following what is said")?
+  ensure(in_list(faults_of(s1, jobj([("list", patch(small, [("wire", ji(10000)), ("bytes", ji(8000))]))])), "list bytes"), "reads past twice what is said")?
+  ensure(in_list(faults_of(s1, jobj([("list", patch(small, [("bytes", ji(3500))]))])), "list bytes"), "reads grown with nothing said")?
+  let mid = patch(list, [("bytes", ji(15900))])
+  ensure(in_list(faults_of(jobj([("list", mid)]), jobj([("list", patch(mid, [("wire", ji(10000)), ("bytes", ji(21000))]))])), "list bytes"), "no slack beside what is said")?
+  ensure(in_list(faults_of(s1, jobj([("list", patch(small, [("wire", ji(8500)), ("wireBut", ji(6500)), ("bytes", ji(3500))]))])), "list bytes"), "reads grown with wireBut alone")?
   let whole = patch(list, [("items", ji(40)), ("said", ji(42)), ("statements", ji(4)), ("rows", ji(120)), ("vm", ji(900)), ("wire", ji(40000))])
   let one = jobj([("whole", whole), ("wholeAlloc", allocation(40000.0, 2000000.0))])
   let big = patch(whole, [("items", ji(400)), ("said", ji(420)), ("rows", ji(1200)), ("vm", ji(9000)), ("bytes", ji(190000)),
