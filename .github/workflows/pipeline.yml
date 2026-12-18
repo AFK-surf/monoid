@@ -2127,20 +2127,22 @@ jobs:
   # STILLFAIL_STATION_SHARD), not a longer job. Seven since 2026-11-23: six slices of some 260 s of tests each left a
   # job's setting up no room in its five minutes (check-station (4) cut at 5m0s after its tests passed). Eight since
   # 2026-12-02: at 981 test files (138–141 per slice), seven slices hit 255–278 s on main and cut check-station (3) at
-  # 5m0s with 4 files left when setup took 54 s.
+  # 5m0s with 4 files left when setup took 54 s. Seven again since 2026-12-18: dealt by CI's medians with the lock
+  # models at their fitted cost (scripts/station-slice.sh), seven slices come to some 420 s of file seconds and 140 s
+  # of tests each, where eight dealt by the older table ran 266-512 s and up to 196 s; one runner's setting up fewer.
   check-station:
     needs: [plan, natives-build-linux, natives-readers-linux]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && needs.plan.outputs.station_tests == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       STILLFAIL_CHECK_PART: station-tests
-      STILLFAIL_STATION_SHARD: ${{ matrix.shard }}/8
+      STILLFAIL_STATION_SHARD: ${{ matrix.shard }}/7
       # (four files at a time on its four vCPUs, not Node's three (availableParallelism - 1): much of a slice's time is
       # its files waiting on the reader's processes and the model runners' workers, a slot held idle)
       STILLFAIL_NODE_TEST_JOBS: 4
@@ -2182,14 +2184,14 @@ jobs:
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - name: The station's tests, slice ${{ matrix.shard }} of 8
+      - name: The station's tests, slice ${{ matrix.shard }} of 7
         run: |
           # plan selected the suite. With the part and shard set above, all runs just this slice.
           # (exec: the runner's signal when the job's time is up reaches the check, which says what was still running)
           exec sh scripts/check.sh all
 
   # Targeted PR station tests: run only the station/test/*.test.ts files changed by this PR on a single runner;
-  # the full 8-shard suite runs in merge_group before merge (or on PRs touching test harness / CI infrastructure).
+  # the full 7-shard suite runs in merge_group before merge (or on PRs touching test harness / CI infrastructure).
   check-station-pr:
     needs: [plan, natives-build-linux, natives-readers-linux]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && needs.plan.outputs.station_tests_pr == 'true' && github.event_name == 'pull_request' }}

@@ -1590,7 +1590,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
 
   // 7. pull_request three-tier station_tests split (targeted check-station-pr for changed station/test/*.test.ts,
-  // full 8-shard check-station for harness/CI changes and merge_group) + station_host_sessions tiering,
+  // full 7-shard check-station for harness/CI changes and merge_group) + station_host_sessions tiering,
   // preserving full merge_group coverage and keeping check_base enabled for deferred paths.
   for (const p of [
     "scripts/check.sh",
