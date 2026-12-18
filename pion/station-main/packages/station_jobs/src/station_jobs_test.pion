@@ -3825,3 +3825,159 @@ test "parity(load): the CPUs said are those the station may run on (load.ts take
   expect(parse_machine_stats(four + "}").cpus == Some(4), "none said: every CPU listed")
   expect(parse_machine_stats(four + ",\"parallelism\":0}").cpus == Some(4), "below 1: every CPU listed")
 }
+
+test "FB-188: finalize_job_exit preserves running state during closing or system stopping (SIGTERM 143), while finalizing stop/remote/normal 143" {
+  let mfs = MemFs::new(100000L)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let notices : Array[(String, String)] = []
+  let jm = JobManager::new("/data", fs, backend, "", fn(s : String, t : String) -> Unit { notices.push((s, t)) }, fn(_j : JobRecord) -> Unit {})
+
+  // 1) System stopping + non-remote non-stopping job exiting 143 -> stays Running, no notice, exit file removed.
+  jm.is_system_stopping = fn() -> Bool { true }
+  let j1 = match jm.start(JobStartRequest::{ session: "s1", name: "watch", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_sysstop_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j1: " + e)
+  }
+  let ev1 = jm.next_event_id - 1L
+  mfs.put_file("/data/jobs/exit/job_sysstop_143", "143")
+  expect(jm.handle_sys_event(ev1, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 101000L), "handled ev1")
+  expect(job_state_to_str(j1.state) == "running", "system stopping 143 keeps job running")
+  expect(j1.exit_code is None, "system stopping 143 clears exit_code")
+  expect(notices.length() == 0, "system stopping 143 emits no notice")
+  expect(!(fs.exists)("/data/jobs/exit/job_sysstop_143"), "system stopping 143 removes exit file")
+
+  // 2) Explicit stop while system is stopping -> still finalized as Stopped.
+  let j2 = match jm.start(JobStartRequest::{ session: "s1", name: "stopped", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_sysstop_stop"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j2: " + e)
+  }
+  let ev2 = jm.next_event_id - 1L
+  let _ = jm.stop("job_sysstop_stop", 101000L)
+  expect(jm.handle_sys_event(ev2, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 102000L), "handled ev2")
+  expect(job_state_to_str(j2.state) == "stopped", "explicit stop still finalizes as stopped")
+
+  // 3) Remote task exiting 143 while system is stopping -> still finalized as Exited (143).
+  let j3 = match jm.start(JobStartRequest::{ session: "remote:ws:peer:s", name: "rem", command: "sleep 60", cwd: "/data", port: None, watch: false, id: Some("remote_sysstop_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j3: " + e)
+  }
+  let ev3 = jm.next_event_id - 1L
+  expect(jm.handle_sys_event(ev3, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 102000L), "handled ev3")
+  expect(job_state_to_str(j3.state) == "exited" && j3.exit_code == Some(143), "remote job still exits 143")
+
+  // 4) Non-stopping normal 143 when system is NOT stopping -> finalized as Exited (143) with notice.
+  jm.is_system_stopping = fn() -> Bool { false }
+  let j4 = match jm.start(JobStartRequest::{ session: "s1", name: "manual", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_manual_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j4: " + e)
+  }
+  let ev4 = jm.next_event_id - 1L
+  expect(jm.handle_sys_event(ev4, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 102000L), "handled ev4")
+  expect(job_state_to_str(j4.state) == "exited" && j4.exit_code == Some(143), "manual 143 exits normally")
+  expect(notices.length() == 1, "manual 143 notifies session")
+
+  // 5) Station closing (`detach_all_for_handover`) prevents finalizing followed job exits and unfollows them.
+  let unfollowed : Array[String] = []
+  jm.on_unfollowed = fn(id : String) -> Unit { unfollowed.push(id) }
+  let j5 = match jm.start(JobStartRequest::{ session: "s1", name: "closing", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_closing_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j5: " + e)
+  }
+  jm.followed_jobs.set("job_closing_143", 55555)
+  jm.detach_all_for_handover()
+  expect(jm.closing, "detach_all_for_handover sets closing=true")
+  jm.finalize_job_exit(j5, Some(143), false, 103000L)
+  expect(job_state_to_str(j5.state) == "running", "closing prevents finalizing running job")
+  expect(!jm.followed_jobs.contains("job_closing_143"), "closing removes job from followed_jobs")
+  expect(unfollowed.length() == 1 && unfollowed[0] == "job_closing_143", "closing notifies on_unfollowed")
+  expect(notices.length() == 1, "closing emits no new notice")
+
+  // 6) Followed job hitting system stopping is unfollowed so subsequent poll_followed ticks do not re-invoke is_system_stopping.
+  let jm_f = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let mut stop_checks = 0
+  jm_f.is_system_stopping = fn() -> Bool {
+    stop_checks = stop_checks + 1
+    true
+  }
+  let unfollowed_f : Array[String] = []
+  jm_f.on_unfollowed = fn(id : String) -> Unit { unfollowed_f.push(id) }
+  let jf = match jm_f.start(JobStartRequest::{ session: "s1", name: "followed", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_followed_sysstop"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start jf: " + e)
+  }
+  jm_f.followed_jobs.set("job_followed_sysstop", 66666)
+  mfs.put_file("/data/jobs/exit/job_followed_sysstop", "143")
+  let _ = jm_f.poll_followed(104000L)
+  let _ = jm_f.poll_followed(104250L)
+  expect(job_state_to_str(jf.state) == "running", "followed job stays running during system stopping")
+  expect(!jm_f.followed_jobs.contains("job_followed_sysstop"), "followed job removed from followed_jobs")
+  expect(unfollowed_f.length() == 1 && unfollowed_f[0] == "job_followed_sysstop", "on_unfollowed invoked once")
+  expect(stop_checks == 1, "is_system_stopping not polled repeatedly after unfollow: got " + stop_checks.to_string())
+}
+
+test "FB-188: relaunch discards stale pre-boot 143 exit files and relaunches non-remote jobs, keeping post-boot 143, non-143, and remote jobs terminal" {
+  expect(parse_proc_stat_btime_ms("cpu  1 2 3\nbtime 1797590000\nprocesses 12\n") == Some(1797590000000L), "parse btime")
+  expect(parse_proc_stat_btime_ms("cpu  1 2 3\n") is None, "missing btime")
+
+  let boot_ms = 200000L
+  let pre_boot_ms = 150000L
+  let post_boot_ms = 250000L
+  let mfs = MemFs::new(300000L)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+
+  let mk_job = fn(id : String, session : String, state : JobState) -> JobRecord {
+    JobRecord::{
+      id: id, session: session, name: id, command: "echo run", cwd: "/data", port: None,
+      token: "tok_" + id + "_0123456789abcdef012345", state: state, pgid: Some(99999),
+      start_time_ms: Some(100000L), exit_code: None, started_at: 100000L, ended_at: None,
+      restarts: 0, log_path: "/data/jobs/logs/" + id + ".log", watch: true,
+      queued: false, screen: false, small: false, ran_at: Some(100000L),
+      notices: [], next_restart_at: None, stop_deadline_at: None,
+    }
+  }
+
+  mfs.put_file("/data/jobs/state/job_stale_143.json", job_state_persist_json(mk_job("job_stale_143", "s1", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/job_stale_143", "143", mtime_ms=pre_boot_ms)
+
+  mfs.put_file("/data/jobs/state/job_fresh_143.json", job_state_persist_json(mk_job("job_fresh_143", "s1", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/job_fresh_143", "143", mtime_ms=post_boot_ms)
+
+  mfs.put_file("/data/jobs/state/job_stale_137.json", job_state_persist_json(mk_job("job_stale_137", "s1", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/job_stale_137", "137", mtime_ms=pre_boot_ms)
+
+  mfs.put_file("/data/jobs/state/job_stopping_143.json", job_state_persist_json(mk_job("job_stopping_143", "s1", JobState::Stopping)))
+  mfs.put_file("/data/jobs/exit/job_stopping_143", "143", mtime_ms=pre_boot_ms)
+
+  mfs.put_file("/data/jobs/state/remote_stale_143.json", job_state_persist_json(mk_job("remote_stale_143", "remote:ws:peer:s", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/remote_stale_143", "143", mtime_ms=pre_boot_ms)
+
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  jm.boot_time_ms = fn() -> Option[Int64] { Some(boot_ms) }
+  let report = jm.relaunch(300000L)
+
+  expect(report.relaunched.length() == 1 && report.relaunched[0] == "job_stale_143", "only stale pre-boot non-remote 143 relaunched")
+  expect(!(fs.exists)("/data/jobs/exit/job_stale_143"), "stale 143 exit file deleted before relaunch")
+
+  match jm.get("job_stale_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "running" && j.restarts == 1, "stale 143 relaunched with restarts=1")
+    None => panic("missing job_stale_143")
+  }
+  match jm.get("job_fresh_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "exited" && j.exit_code == Some(143) && j.restarts == 0, "post-boot 143 finalized as exited")
+    None => panic("missing job_fresh_143")
+  }
+  match jm.get("job_stale_137") {
+    Some(j) => expect(job_state_to_str(j.state) == "exited" && j.exit_code == Some(137) && j.restarts == 0, "pre-boot 137 finalized as exited")
+    None => panic("missing job_stale_137")
+  }
+  match jm.get("job_stopping_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "stopped" && j.restarts == 0, "stopping job finalized as stopped")
+    None => panic("missing job_stopping_143")
+  }
+  match jm.get("remote_stale_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "exited" && j.exit_code == Some(143) && j.restarts == 0, "remote pre-boot 143 never relaunched")
+    None => panic("missing remote_stale_143")
+  }
+}
