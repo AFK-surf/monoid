@@ -2923,13 +2923,13 @@ pub fn composer_round_in() -> Double {
 
 ///|
 /// How far in a round control `side` across stands in the foot corner of a composer `corner` round: concentric with it
-/// (capsule_in); in Comma's look the composer's padding, its box's corner being smaller than its round controls.
+/// (capsule_in); in Comma's look the composer's padding (concentric with its 24 corner for a desk's 32 keys; a phone's 36 keep it too).
 pub fn composer_capsule_in(corner : Double, side : Double) -> Double {
   if comma_look_set.untracked() { composer_pad } else { paint::capsule_in(corner, side) }
 }
 
 ///|
-/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's expanded composer corner (radius-3xl: 20 pt).
+/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's expanded composer corner (radius-4xl: 24 pt).
 pub fn composer_box_corner(own : Double) -> Double {
   if comma_look_set.untracked() { comma_composer_corner } else { own }
 }

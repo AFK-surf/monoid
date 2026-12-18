@@ -22,12 +22,12 @@ let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b
 let comma_theme_set : signals::Signal[Option[comma_tokens::Theme]] = signals::signal(None, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
-/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
+/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-4xl: 24 pt: its 32 round keys concentric in its foot corners, 8 in).
 pub let comma_menu_row_corner : Double = comma_tokens::radius_sm
 pub let comma_control_corner : Double = comma_tokens::radius_md
 pub let comma_float_corner : Double = comma_tokens::radius_xl
 pub let comma_card_corner : Double = comma_tokens::radius_2xl
-pub let comma_composer_corner : Double = comma_tokens::radius_3xl
+pub let comma_composer_corner : Double = comma_tokens::radius_4xl
 
 /// The Comma look's corner of a key of an icon alone (Button's iconOnly, a bar's keys: radius-sm, 6 pt).
 pub let comma_icon_key_corner : Double = comma_tokens::radius_sm

@@ -196,3 +196,61 @@ test "side lists in Comma's look: 远程's tabs one line each, 8 in from both si
   // (what the audit says of a terminal's bar, as main has it, is not the list's: the rest holds)
   sl_clean(t, "remote", collections::arr_filter(sl_audit(t), fn(f) { !(f.starts_with("rule 4:") && f.contains("~/still.fail/station")) }))
 }
+
+///|
+/// The rounded box drawn at the button `label` names (or whose name `has`), the roundest there.
+fn sl_key(t : ui::Tester, label? : String, has? : String) -> ui::Laid {
+  let found = match (label, has) {
+    (Some(l), _) => t.query(.Button, label=l)
+    (_, Some(h)) => t.query(.Button, has=h)
+    _ => Option::None
+  }
+  let what = label.unwrap_or(has.unwrap_or(""))
+  guard found is Some(b) else { panic("band: no button 「\{what}」") }
+  let (x, y, w, h) = b.rect
+  let at = collections::arr_filter(t.boxes_held(), fn(l) { (l.x - x).abs() < 0.5 && (l.y - y).abs() < 0.5 && (l.w - w).abs() < 0.5 && (l.h - h).abs() < 0.5 })
+  if at.is_empty() { panic("band: nothing drawn at 「\{what}」 \{x},\{y} \{w}x\{h}") }
+  let mut best = at[0]
+  for l in at {
+    if l.radius > best.radius { best = l }
+  }
+  best
+}
+
+///|
+fn sl_key_said(b : ui::Laid) -> String {
+  "\{b.x},\{b.y} \{b.w}x\{b.h} r\{b.radius}"
+}
+
+///|
+test "the band in Comma's look: 新建对话, 搜索 and 筛选 one row 32 high, each round 8 (a control's), 6 in the closed bar; 设置's 返回会话 and 搜索设置 round 8, 4 apart, where 新建对话 and 搜索 stood" {
+  let t = sl_desk("triage-linear")
+  sl_press(t, "对话")
+  let faults : Array[String] = []
+  let new_chat = sl_key(t, label="新建对话")
+  let search = sl_key(t, label="搜索全部内容和操作")
+  let filter = sl_key(t, has="筛选会话")
+  for k in [new_chat, search, filter] {
+    if k.radius != sf::comma_control_corner || k.h != 32.0 || k.y != new_chat.y { faults.push("open: " + sl_key_said(k)) }
+  }
+  if search.x - (new_chat.x + new_chat.w) != 4.0 { faults.push("新建对话 to 搜索 \{search.x - (new_chat.x + new_chat.w)}") }
+  sl_clean(t, "band", sl_audit(t))
+  // the closed bar: its filter concentric with the bar's corner
+  sfdesk::sidebar_toggle()
+  t.run_for(ui::move_most_ms)
+  let closed = sl_key(t, has="筛选会话")
+  if closed.radius != sf::comma_menu_row_corner { faults.push("closed: " + sl_key_said(closed)) }
+  sfdesk::sidebar_toggle()
+  t.run_for(ui::move_most_ms)
+  // 设置's band: 返回会话 beside 搜索设置, on the chats' band's line
+  sl_press(t, "设置")
+  let back = sl_key(t, label="返回会话")
+  let find = sl_key(t, label="搜索设置")
+  for k in [back, find] {
+    if k.radius != sf::comma_control_corner || k.h != 32.0 || k.y != new_chat.y { faults.push("settings: " + sl_key_said(k)) }
+  }
+  if find.x - (back.x + back.w) != 4.0 { faults.push("返回会话 to 搜索设置 \{find.x - (back.x + back.w)}") }
+  sl_clean(t, "settings band", sl_audit(t))
+  sl_press(t, "对话")
+  if faults != [] { panic(faults.join("; ")) }
+}
