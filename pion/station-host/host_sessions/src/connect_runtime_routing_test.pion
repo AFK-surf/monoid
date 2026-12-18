@@ -87,22 +87,24 @@ test "peer_connect_missing_runtime_refusal defaults empty runtime to claude, ski
   station_sys::set_world(w)
   let dir = sched_scratch("crr-refuse")
   let db = sched_db()
-  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}") {
+  let owner = wt_test_owner(dir)
+  let now = 1800000000000L
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"p-claude\",\"name\":\"p-claude\",\"runtime\":\"claude\",\"home\":\"homes/p-claude\",\"access\":{\"kind\":\"subscription\"}}]}") {
     Ok(v) => v
     Err(e) => panic(e)
   }
   // Empty runtime defaults to "claude" (present -> allowed); codex is missing -> refused; slack-edit -> allowed.
-  debug_assert(peer_connect_missing_runtime_refusal(cfg, Some("ws1"), "ws1", crr_event("1.1", "")) == "", "empty runtime defaults to claude")
-  debug_assert(peer_connect_missing_runtime_refusal(cfg, Some("ws1"), "ws1", crr_event("1.2", "codex")) == "no profile to run on", "missing codex refused")
+  debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.1", ""), now) == "", "empty runtime defaults to claude")
+  debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.2", "codex"), now) == "no profile to run on", "missing codex refused")
   let edit_ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "codex"), kind: "slack-edit" }
-  debug_assert(peer_connect_missing_runtime_refusal(cfg, Some("ws1"), "ws1", edit_ev) == "", "slack-edit bypasses check")
+  debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", edit_ev, now) == "", "slack-edit bypasses check")
 
   let req = match base_codec::json_parse("{\"connect\":{\"id\":\"gpt\",\"origin\":\"station-h\"},\"described\":{\"kind\":\"feishu\",\"workspace\":\"ws1\",\"team\":\"\",\"requireMention\":true,\"bind\":{\"runtime\":\"codex\"}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"oc_1\",\"threadTs\":\"100.1\",\"ts\":\"100.1\",\"user\":\"u1\",\"text\":\"hi\",\"addressed\":true}}}") {
     Ok(v) => v
     Err(e) => panic(e)
   }
   let account = fn(ev : host_connects::ConnectInboundEvent, _bind : base_codec::Json) -> (Option[InboundRun], String) {
-    let why = peer_connect_missing_runtime_refusal(cfg, Some("ws1"), ev.workspace, ev)
+    let why = peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), ev.workspace, ev, now)
     if why != "" { return (None, why) }
     (None, "")
   }

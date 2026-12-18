@@ -23,6 +23,13 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
+  out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
+  `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
+  others, and the station handed the chat refuses it only with no usable account for it (`connect_peer_admit.pion`).
+  There the chat waits in its account's queue, where a person may let it start (`cap_queue.pion`). The summary counts
+  an account's sessions with those about to start and those queued for it, and says the queue as `queuedSessions`.
+  Why: a station turned away as full left chats refused while a person could have let them in.
 - A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
   or that is in such a connect's thread gets no person, Git identity, workspace memory or skills, and is shown and
   allowed only its own threads' tools (`PLUGIN_EXTERNAL_TOOLS`, an allow list: never a deny list), refused both where

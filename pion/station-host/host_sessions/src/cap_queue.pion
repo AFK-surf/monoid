@@ -68,6 +68,23 @@ fn CapQueue::len(self : CapQueue) -> Int {
   n
 }
 
+/// The sessions waiting for an account's session now: all of them, and by the account each waits for (config.json's
+/// profile id), read at once under the queue's lock (account_summary.pion says them as the station's backlog).
+fn CapQueue::counts(self : CapQueue) -> (Int, Map[String, Int]) {
+  let by_prof : Map[String, Int] = Map::new()
+  let total = self.state.with_lock(fn(st) {
+    for key in st.order {
+      match st.queued.get(key) {
+        Some(info) => by_prof.set(info.profile_id, by_prof.get(info.profile_id).unwrap_or(0) + 1)
+        None => ()
+      }
+    }
+    let total = st.order.length()
+    total
+  })
+  (total, by_prof)
+}
+
 fn CapQueue::take_forced(self : CapQueue, key : String, profile : String) -> Bool {
   let yes = self.state.with_lock(fn(st) {
     let yes = st.forced.get(key) == Some(profile)
@@ -92,6 +109,8 @@ fn CapQueue::remove(self : CapQueue, key : String) -> Bool {
     }
     existed
   })
+  // (what the station says of its backlog changed: account_summary.pion)
+  if existed { account_summary_due() }
   existed
 }
 
@@ -109,6 +128,7 @@ fn CapQueue::force_jump(self : CapQueue, key : String, profile~ : String = "") -
     for k in next { st.order.push(k) }
     st.forced.set(key, original)
   })
+  account_summary_due()
 }
 
 let CAP_LATEST_NOTICE_SQL : String = "SELECT t.id,t.profile,t.outcome,t.detail,t.about_thread,t.about_n,e.notice FROM turns t LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' WHERE t.session_key=?1 ORDER BY t.started_at DESC,t.rowid DESC LIMIT 1"
@@ -158,6 +178,7 @@ fn CapQueue::enqueue(self : CapQueue, key : String, info : CapPausedInfo) -> Boo
     if add { st.order.push(key); st.queued.set(key, info) }
     add
   })
+  if add { account_summary_due() }
   add
 }
 

@@ -275,7 +275,9 @@ fn is_route_conflict_error(err : String) -> Bool {
   low.contains("thread route conflict") || low.contains("no longer owns the hub connector thread") || low.contains("route changed")
 }
 
-/// Checks `describe.scheduling.accountSummary` for a usable non-full bucket matching `(runtime, model)`.
+/// Checks `describe.scheduling.accountSummary` for a usable non-full bucket matching `(runtime, model)`, each bucket
+/// read as a new chat's placement reads it (station_account_fit.pion: `usableCount`, `quotaExhausted`,
+/// `maxConcurrent`, a model turned off by its base name). A full or spent target is none: a handoff never waits.
 /// Cross-runtime buckets match ONLY when they explicitly declare `models` containing `model`.
 /// `subscription_only`: a bucket billed per use (`billing` "metered") is none; one saying no billing (an older station)
 /// still counts, its target refusing for itself (`handoff_admit_local`).
@@ -285,36 +287,11 @@ fn peer_summary_capacity(described : base_codec::Json, runtime : String, model :
     _ => return "unknown"
   }
   if summary.length() == 0 { return "none" }
+  let m = model.unwrap_or("")
   for bucket in summary {
-    if !is_obj(bucket) { continue }
-    let rt = field(bucket, "runtime")
-    let rts = string_items(prop(bucket, "runtimes"))
-    let models = string_items(prop(bucket, "models"))
-    let same_rt = rt == runtime || rts.contains(runtime)
-    let cross_rt = match model {
-      Some(m) if m != "" => !same_rt && rt != "acp" && rt != "" && models.length() > 0 && models.contains(m)
-      _ => false
-    }
-    if !same_rt && !cross_rt { continue }
+    if !is_obj(bucket) || !summary_bucket_runs(bucket, runtime, m) { continue }
     if subscription_only && field(bucket, "billing") == "metered" { continue }
-    if field(bucket, "circuit") == "open" || prop(bucket, "usable") is Bool(false) || prop(bucket, "spent") is Bool(true) { continue }
-    let cap = match base_codec::json_get(bucket, "maxSessions") {
-      Some(Num(n, _)) => n.to_int()
-      _ => match base_codec::json_get(bucket, "cap") { Some(Num(n, _)) => n.to_int(); _ => -1 }
-    }
-    let active = match base_codec::json_get(bucket, "activeSessions") {
-      Some(Num(n, _)) => n.to_int()
-      _ => match base_codec::json_get(bucket, "sessions") { Some(Num(n, _)) => n.to_int(); _ => 0 }
-    }
-    if cap > 0 && active >= cap { continue }
-    match model {
-      Some(m) if m != "" => {
-        let disabled = string_items(prop(bucket, "disabledModels"))
-        if disabled.contains(m) { continue }
-        if models.length() > 0 && !models.contains(m) { continue }
-      }
-      _ => ()
-    }
+    if summary_bucket_empty(bucket) || summary_bucket_open(bucket) || summary_bucket_full(bucket) || summary_model_refused(bucket, m) { continue }
     return "usable"
   }
   "none"
@@ -399,6 +376,13 @@ fn handoff_check_eligibility(db : sql_db::Db, data : String, key : String, home_
   Ok(HandoffEligible::{ row, ws, threads, origin_message_count: msg_count })
 }
 
+/// Whether account `p` of runtime `rt` keeps a chat's `model` out by its own word: turned off, or it keeps to a list
+/// without it. One that keeps to no list takes any model it did not turn off; a chat naming none is kept out by none.
+fn profile_excludes_model(p : station_drivers::Profile, rt : String, model : Option[String]) -> Bool {
+  match model { Some(m) if m != "" => (); _ => return false }
+  profile_refuses_model(p, rt, model) || ((p.models.length() > 0 || p.allowed_models is Some(_)) && !station_drivers::profile_serves_model(p, model))
+}
+
 /// Checks whether session `key` has no locally usable, non-exhausted profile on its own runtime or across runtimes.
 fn handoff_is_locally_exhausted(
   w_opt : Option[World],
@@ -419,13 +403,21 @@ fn handoff_is_locally_exhausted(
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
   let snap = Some(ProfileStatusSnapshot::load(db))
-  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home, snap~)
-  let mut in_among = false
-  for p in among { if p.id == prof_id { in_among = true; break } }
-  if in_among && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
+  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
+  // (an account that keeps the chat's model out runs it only as the pool's last resort (`fits_model`): it is no account
+  // for this chat here, neither its own nor one to fall back on, whatever keeps the others from it (spent, signed
+  // out, billed per use under `only_paid`). An account here that takes the model and is only full still counts: the
+  // chat waits for it, capacity hands nothing off. A station that runs the model is asked first; with none the chat
+  // runs here as before, `handoff_skip_preturn`)
+  let tried : Array[String] = []
+  let mut on_own = false
+  for p in among {
+    if profile_excludes_model(p, rt, model) { tried.push(p.id) } else if p.id == prof_id { on_own = true }
+  }
+  if on_own && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return false
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], [], false, only_paid=only_paid, moving=true, snap~) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~) {
     Ok(_) => false
     Err(_) => true
   }
