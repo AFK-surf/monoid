@@ -561,6 +561,9 @@ export class Exporter {
   /// Sessions told of (`Told.transcriptSessions`) while a sweep was under way or the logs came first: looked at alone
   /// once it is over (what they wrote may lie behind its cursor), never a second sweep.
   readonly #pendingTr = new Set<string>();
+  /// Sessions told while a look at the sessions told goes on from where it was cut short (`#trSessionsResume`): looked
+  /// at once it is over, so what is told each pass never begins it again and the files past its cursor are reached.
+  readonly #pendingTrNext = new Set<string>();
   /// The workspace a sweep was cut short in (by its budget, or its `tr_del`s), as its sessions were found to have: the
   /// passes going on with it begin at its cursor, without finding every session's transcripts again. One at most.
   #sweepWsCache: { ws: string; st: WsFound } | null = null;
@@ -652,6 +655,7 @@ export class Exporter {
     this.#transcriptsPending = false;
     this.#forgetSweep();
     this.#pendingTr.clear();
+    this.#pendingTrNext.clear();
     this.#seenHead.clear();
     this.#tfCache.clear();
     this.#manifestCache.clear();
@@ -748,6 +752,7 @@ export class Exporter {
     const pending = this.#transcriptsPending;
     const noTranscripts = this.#noTranscripts;
     const pendingTr = [...this.#pendingTr];
+    const pendingTrNext = [...this.#pendingTrNext];
     const prevSeenHead = new Map(this.#seenHead);
     this.#state.exec("BEGIN IMMEDIATE");
     try {
@@ -767,6 +772,9 @@ export class Exporter {
       this.#noTranscripts = noTranscripts;
       this.#pendingTr.clear();
       for (const k of pendingTr) this.#pendingTr.add(k);
+      // (the look they waited for is dropped with the sweep: looked at with the rest)
+      for (const k of pendingTrNext) this.#pendingTr.add(k);
+      this.#pendingTrNext.clear();
       throw e;
     }
   }
@@ -1333,11 +1341,23 @@ export class Exporter {
       }
     }
     // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
-    const toldTr = told.transcriptSessions ?? [];
+    const toldNow = told.transcriptSessions ?? [];
+    // A look cut short going on this pass keeps on with the sessions it had: those told meanwhile wait for it to end (else
+    // a session told every pass begins it again each time, and the files past its cursor are never reached).
+    const lookGoesOn = this.#trSessionsResume !== null && !this.#noTranscripts && !scanTranscripts && this.#pendingTr.size > 0;
+    let toldTr: string[];
+    if (lookGoesOn) {
+      for (const k of toldNow) this.#pendingTrNext.add(k);
+      toldTr = [];
+    } else {
+      toldTr = [...this.#pendingTrNext, ...toldNow];
+      this.#pendingTrNext.clear();
+    }
     // (a session told again may have written behind where a look cut short stopped, or in a workspace it finished)
     if (toldTr.length > 0) this.#trSessionsResume = null;
     if (this.#noTranscripts) {
       this.#pendingTr.clear();
+      this.#pendingTrNext.clear();
       this.#trSessionsResume = null;
     } else if (scanTranscripts) {
       if (sweptBefore) for (const k of toldTr) this.#pendingTr.add(k);
@@ -1351,6 +1371,12 @@ export class Exporter {
           more = true;
           // (cut short by the budget: the next pass looks again, finding what was packed unchanged)
           if (!this.#transcriptsPending) for (const k of keys) this.#pendingTr.add(k);
+        }
+        // (the look over, the sessions told while it went on are looked at the next pass)
+        if (this.#trSessionsResume === null && this.#pendingTrNext.size > 0) {
+          for (const k of this.#pendingTrNext) this.#pendingTr.add(k);
+          this.#pendingTrNext.clear();
+          more = true;
         }
       }
     }
@@ -1973,6 +1999,9 @@ export class Exporter {
         existingByPath.set(row.path, { room: row.room, size: row.size, mtime: row.mtime });
       }
       const active = new Set<string>();
+      // The size and whole-ms mtime each file of `active` was found unchanged or packed at (`#dbStillAsFound`); one
+      // behind the cursor as its row says.
+      const foundAs = new Map<string, { size: number; mtime: number }>();
       let wsTruncated = false;
       const scanDone = this.#transcriptScanDone.has(ws);
       const cursor = this.#transcriptCursor.get(ws);
@@ -1998,6 +2027,7 @@ export class Exporter {
         const existing = existingByPath.get(path);
         if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
           active.add(path);
+          foundAs.set(path, { size, mtime });
           continue;
         }
         if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
@@ -2013,6 +2043,7 @@ export class Exporter {
           continue;
         }
         active.add(path);
+        foundAs.set(path, { size, mtime });
         doneFiles++;
         doneBytes += packed;
       }
@@ -2126,6 +2157,24 @@ export class Exporter {
               }
             }
           }
+          let inPlace = this.#transcriptKeptInPlace(oldPath, active, packFailed);
+          // A `.db-wal` gone beside a database a session of the workspace names: kept while that database cannot be
+          // read, and in place only while it is as found and packed (a checkpoint landing after it was found leaves the
+          // copy's database the one before, the row kept until a pass packs it as it is now). One whose database is
+          // gone, or that no session names any more, is deleted as any other file.
+          if (!this.#noTranscripts && oldPath.endsWith(".db-wal") && !isPrunedBrainPath(this.#o.dataDir, oldPath)) {
+            const db = oldPath.slice(0, -"-wal".length);
+            if (!foundMap.has(db)) {
+              inPlace = false;
+            } else if (unreadablePaths.has(db) || packFailed.has(db)) {
+              continue;
+            } else if (active.has(db)) {
+              if (this.#dbStillAsFound(db, foundAs.get(db) ?? existingByPath.get(db)) !== true) continue;
+              inPlace = true;
+            } else {
+              inPlace = false;
+            }
+          }
           if (doneDeletes >= maxDeletes) {
             truncated = true;
             deletesCut = true;
@@ -2133,7 +2182,7 @@ export class Exporter {
           }
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
-          say(ws, { tr_del: oldPath }, !this.#transcriptKeptInPlace(oldPath, active, packFailed));
+          say(ws, { tr_del: oldPath }, !inPlace);
           doneDeletes++;
         }
         if (deletedInWs) {
@@ -2230,6 +2279,21 @@ export class Exporter {
     }
   }
 
+  /// Whether a `.db-wal`'s database is now the file found at `found` (size, whole-ms mtime) and packed or taken as packed:
+  /// SQLite checkpointing the `.db-wal` into it after it was looked at changes it, and the copy's database is then the
+  /// one before. Null where it is no longer a file or cannot be looked at.
+  #dbStillAsFound(db: string, found: { size: number; mtime: number } | undefined): boolean | null {
+    let lst;
+    try {
+      lst = this.#lstatPath(db);
+    } catch {
+      return null;
+    }
+    if (!lst.isFile()) return null;
+    if (found === undefined) return false;
+    return found.size === Number(lst.size) && found.mtime === Number(lst.mtimeNs / 1_000_000n);
+  }
+
   /// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `packFailed`):
   /// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
   /// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`#walCheckpointed`). A twin only on
@@ -2249,7 +2313,8 @@ export class Exporter {
   /// their runtime sessions read by key, their files found as a sweep finds them (`#findSessionTranscripts`), the rows
   /// of those paths read by path, the new or changed ones packed within a pass's budget, and a `.db-wal` SQLite
   /// checkpointed away beside its database let go of (`#walCheckpointed`: no fold whole). Nothing else is deleted and
-  /// the sweep's cursor stays: the next whole sweep reconciles the rest. True when the budget cut it short.
+  /// the sweep's cursor stays: the next whole sweep reconciles the rest. True when there is more: the budget cut it
+  /// short, or a `.db-wal` gone waits for its database to be packed as it is now.
   #exportTranscriptSessions(
     keys: string[],
     outs: Map<string, Out>,
@@ -2292,6 +2357,9 @@ export class Exporter {
     // (taken once: kept again only where this look is cut short too)
     const resume = this.#trSessionsResume;
     this.#trSessionsResume = null;
+    // A `.db-wal` gone beside a database a pass before reached (behind where this look went on from), or checkpointed into
+    // after this look found it: looked at again from the start, its database packed as it is now before the row goes.
+    let recheckWal = false;
     // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
     const doneWs = resume?.doneWs ?? new Set<string>();
     for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
@@ -2331,6 +2399,8 @@ export class Exporter {
         }
       }
       const active = new Set<string>();
+      // The size and whole-ms mtime each file of `active` was found unchanged or packed at (`#dbStillAsFound`).
+      const activeMeta = new Map<string, { size: number; mtime: number }>();
       for (let pi = start; pi < paths.length; pi++) {
         const path = paths[pi]!;
         let lst;
@@ -2348,6 +2418,7 @@ export class Exporter {
         const existing = existingByPath.get(path);
         if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
           active.add(path);
+          activeMeta.set(path, { size, mtime });
           continue;
         }
         if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
@@ -2362,12 +2433,15 @@ export class Exporter {
           continue;
         }
         active.add(path);
+        activeMeta.set(path, { size, mtime });
         doneFiles++;
         doneBytes += packed;
       }
-      // The `.db-wal`s checkpointed away: a row of one no longer there beside its database still a file.
+      // The `.db-wal`s checkpointed away: a row of one no longer there beside its database, packed by this look as it is
+      // now. One whose database this look did not pack or find as its row says keeps its row.
+      let wsRecheckWal = false;
       let deletedInWs = false;
-      for (const [, wal] of agy) {
+      for (const [db, wal] of agy) {
         if (!existingByPath.has(wal) || active.has(wal) || unreadablePaths.has(wal)) continue;
         try {
           this.#lstatPath(wal);
@@ -2375,7 +2449,23 @@ export class Exporter {
         } catch (e) {
           if (!isMissingError(e)) continue;
         }
+        if (!active.has(db)) {
+          // (reached by a pass before this look went on from: looked at again from the start, once)
+          if (!truncated && resume !== null && resume.ws === ws && !unreadablePaths.has(db) && this.#walCheckpointed(wal, active)) {
+            wsRecheckWal = true;
+            recheckWal = true;
+          }
+          continue;
+        }
         if (!this.#walCheckpointed(wal, active)) continue;
+        const still = this.#dbStillAsFound(db, activeMeta.get(db));
+        if (still !== true) {
+          if (still === false && !truncated) {
+            wsRecheckWal = true;
+            recheckWal = true;
+          }
+          continue;
+        }
         this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, wal);
         existingByPath.delete(wal);
         deletedInWs = true;
@@ -2385,9 +2475,9 @@ export class Exporter {
         this.#tfCache.delete(ws);
         this.#manifestCache.delete(ws);
       }
-      if (!truncated) doneWs.add(ws);
+      if (!truncated && !wsRecheckWal) doneWs.add(ws);
     }
-    return truncated;
+    return truncated || recheckWal;
   }
 
   #transcriptFilesMap(ws: string): Record<string, number> {

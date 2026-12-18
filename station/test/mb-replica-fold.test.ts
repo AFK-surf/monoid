@@ -822,7 +822,7 @@ test("a sweep or a look at the sessions told cut short goes on where it stopped,
     await drain(toldWhole());
     assert.equal(rows()[join(brain(9), "new.md")]!.size, "made mid-sweep".length, "the next sweep finds the file made mid-sweep");
 
-    // A look at the sessions told cut short goes on where it stopped; a session told meanwhile starts it again.
+    // A look at the sessions told cut short goes on where it stopped; a session told meanwhile waits for it.
     for (const i of [2, 5]) for (let f = 0; f < 8; f++) put(join(brain(i), `f${f}.md`), `told ${f} of ${i}`, 1_700_000_300);
     p = await both.pass(toldOnly("chat:w22-2", "chat:w22-5"));
     assert.ok(p.more, "cut short");
