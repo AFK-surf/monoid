@@ -37,6 +37,7 @@ http = { git = "https://github.com/AFK-surf/pion.git", rev = "8ae636cf0ed57fc158
 
 [dev-dependencies]
 prop = { workspace = true }
+sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 
 [link.linux]
 c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
