@@ -4191,9 +4191,10 @@ jobs:
   # (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs` refuses, so a debug
   # build would test nothing more there, and a test build type-checks every package in the workspace, including
   # the `#verify` kernels, so no `pionc check` runs beside it), the POSIX and Android `secure.*` natives
-  # (Android's over a made-up JavaVM, under ASan and UBSan), the structure gate, and the perf, alloc, wire-budget and
-  # b6e3 view suites. The natives run beside the client core. `pion/rules` and `pion/sched` (amd64 and arm64) are tested
-  # in pion-rules-sched, which this group turns on too.
+  # (Android's over a made-up JavaVM, under ASan and UBSan), the structure gate and the generators' checks. The natives
+  # run beside the client core. `core_gate`'s gates (`perf`, `budgets`, `view-work`, `pc-scale`), the allocation gate and
+  # the math drawing suite run in pion-client-core-contract, which builds `core_gate` once beside the live contract.
+  # `pion/rules` and `pion/sched` (amd64 and arm64) are tested in pion-rules-sched, which this group turns on too.
   pion-client-core-test:
     needs: [plan]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
@@ -4475,44 +4476,6 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
-            # The native gates and the unit suites share the same release dependency objects.
-            # On a CAS miss, delay core_gate's build so [lane core] populates shared release
-            # objects first instead of compiling store/protocol/views/sync twice in parallel.
-            if [ "${{ steps.cas-cache.outputs.cache-hit }}" != "true" ]; then
-              sleep 25
-            fi
-            (
-              cd "$test_root"
-              TIMEFORMAT="core_gate release build: %3R s"
-              time nice -n 10 "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
-            )
-            # (what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only
-            # falls; the wire budgets in their own process so they run in parallel. The live contract job runs the 3-scale
-            # view work and the account and station scale gate off these four CPUs)
-            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
-            echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
-            # (the store's plans and its reads at 1× and 3× the workspace, counted on the system's SQLite: KNOWN_* and
-            # GROWS only fall. Beside the allocation suite, its own log, waited for after them)
-            (
-              TIMEFORMAT="core_gate perf: %3R s"
-              time nice -n 10 "$RUNNER_TEMP/core_gate" perf "$PWD"
-            ) > "$RUNNER_TEMP/core_gate_perf.log" 2>&1 &
-            PID_PERF=$!
-            (
-              TIMEFORMAT="core_gate budgets: %3R s"
-              time nice -n 10 "$RUNNER_TEMP/core_gate" budgets "$PWD"
-            ) > "$RUNNER_TEMP/core_gate_budgets.log" 2>&1 &
-            PID_BUDGETS=$!
-            RC_NATIVE_SUITES=0
-            PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" node --test \
-              --test-reporter=spec --test-reporter-destination=stdout \
-              --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
-              pion/client-core/test/core-alloc-gate.test.mjs \
-              pion/client-core/test/math-drawing.test.mjs || RC_NATIVE_SUITES=$?
-            wait "$PID_PERF" || { RC_NATIVE_SUITES=$?; echo "core_gate perf failed"; }
-            wait "$PID_BUDGETS" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets failed"; }
-            cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets.log"
-            exit "$RC_NATIVE_SUITES"
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
@@ -4540,9 +4503,9 @@ jobs:
           wait "$PID_NATIVE" || RC_NATIVE=$?
           [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T2="$(date +%s)"
-          echo "::group::structure gate, secure natives, perf, alloc and budgets"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
+          echo "::group::structure gate, generators' checks and secure natives"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
           echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, native tail: $((T2 - T1))s"
-          [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives, perf, alloc or budgets failed ($RC_NATIVE)"
+          [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, generators' checks or secure natives failed ($RC_NATIVE)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core fmt or release tests failed ($RC)"
           [ "$RC" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
 
@@ -4650,19 +4613,14 @@ jobs:
         continue-on-error: true
         run: |
           cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no lanes.txt to read: the test step wrote none, or it cannot be read)"
-          grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
-          # (each failed native test's diagnostics as TAP wrote them when it ended (the assertion, its expected and actual,
-          # where): spec prints them only in its summary at the end, which a run cut at its deadline never reaches)
-          awk 'function lead() { match($0, /^ */); return RLENGTH }
-            /^ *not ok / { at = lead(); n = 60; print; next }
-            n > 0 && lead() > at { n--; print; next }
-            { n = 0 }' "$RUNNER_TEMP/native.tap" 2>/dev/null | head -n 600 | sed 's/^/[native ✖] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
   # `/v1/me`, refreshing, opening `/v1/events`, signing out and talking to a station against loopback servers that
-  # refuse what `cloud/src` and `station/src` refuse, read from those sources. Main saves a separate CAS for the release, alloc,
-  # wasm32 and static library builds. Fall back to the test CAS on the first run.
+  # refuse what `cloud/src` and `station/src` refuse, read from those sources. Beside it, on one `core_gate` build, the core's
+  # gates: `view-work`, `pc-scale`, `perf`, `budgets`, the replay audit and the math drawing suite, and the allocation gate
+  # after `pc-scale`. Main saves a separate CAS for the release, alloc, wasm32 and static library builds. Fall back to the
+  # test CAS on the first run.
   pion-client-core-contract:
     needs: [plan]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) && github.event_name != 'schedule' }}
@@ -4682,6 +4640,7 @@ jobs:
           # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
+          # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
           sparse-checkout: |
             .github
             .node-version
@@ -4715,6 +4674,8 @@ jobs:
             pion/app/packages
             pion/app/e2e/traces
             pion/app/e2e/tapes
+            client/math
+            pion/ui/packages/sf_assets_data
 
       - uses: ./.github/actions/node
 
@@ -4841,10 +4802,14 @@ jobs:
           ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
           PID_WASM=$!
           # Build core_gate (nice 0) and core_gate_alloc (nice -n 2, independent --profile=alloc key) in parallel
-          # beside the live contract, then fan out the three deterministic lanes as soon as their inputs are ready:
+          # beside the live contract, then fan out the deterministic lanes as soon as their inputs are ready:
           # (1) 3-scale view-work (after core_gate; counts SQL/wire work only, no wall-clock thresholds),
-          # (2) sfreplay-audit + tofu vectors (after core_gate),
-          # (3) pc-scale (after both core_gate and core_gate_alloc; counts SQL/wire/allocations only).
+          # (2) sfreplay-audit, math drawing + tofu vectors (after core_gate),
+          # (3) core_gate perf and core_gate budgets, each its own process (after core_gate; the store's plans and reads
+          #     at 1x and 3x the workspace, and the wire budgets: KNOWN_*, GROWS and the budgets' lists only fall),
+          # (4) pc-scale (after both core_gate and core_gate_alloc; counts SQL/wire/allocations only), then the
+          #     allocation gate (what the hot steps allocate over the real-size pages, counted by the profiling runtime:
+          #     ALLOC_BUDGET only falls), its alloc_gate built once the other builds are done, from the CAS's ssa/.
           (
             set -euo pipefail
             (
@@ -4882,11 +4847,34 @@ jobs:
               T4="$(date +%s)"
               # (beside the contract on the same CPUs)
               node --test --test-concurrency=2 --test-timeout=90000 \
-                pion/client-core/test/sfreplay-audit.test.mjs
+                pion/client-core/test/sfreplay-audit.test.mjs \
+                pion/client-core/test/math-drawing.test.mjs
               node pion/client-core/scripts/gen-tofu-vectors.mjs --check
-              echo "Replay audit and vectors: $(( $(date +%s) - T4 ))s"
+              echo "Replay audit, math drawing and vectors: $(( $(date +%s) - T4 ))s"
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
+            (
+              set -euo pipefail
+              perf_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$perf_tmp" ]; then
+                trap 'rm -rf "$perf_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$perf_tmp"
+              fi
+              TIMEFORMAT="core_gate perf: %3R s"
+              time nice -n 5 "$RUNNER_TEMP/core_gate" perf "$PWD"
+            ) > "$RUNNER_TEMP/perf.log" 2>&1 &
+            PID_PERF=$!
+            (
+              set -euo pipefail
+              budgets_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$budgets_tmp" ]; then
+                trap 'rm -rf "$budgets_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$budgets_tmp"
+              fi
+              TIMEFORMAT="core_gate budgets: %3R s"
+              time nice -n 5 "$RUNNER_TEMP/core_gate" budgets "$PWD"
+            ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
+            PID_BUDGETS=$!
             rc=0
             if wait "$PID_ALLOC_BUILD"; then
               (
@@ -4904,8 +4892,22 @@ jobs:
             else
               rc=1
             fi
+            # (after pc-scale: by now the other builds that write the CAS are done or ending, so alloc_gate's
+            # --profile=alloc,rc build reuses the objects and ssa/ they and the restored CAS hold)
+            (
+              set -euo pipefail
+              alloc_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$alloc_tmp" ]; then
+                trap 'rm -rf "$alloc_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$alloc_tmp"
+              fi
+              TIMEFORMAT="Allocation gate: %3R s"
+              time node --test --test-timeout=90000 pion/client-core/test/core-alloc-gate.test.mjs
+            ) >> "$RUNNER_TEMP/stateful.log" 2>&1 || rc=1
             wait "$PID_VIEWWORK" || rc=1
             wait "$PID_PARITY" || rc=1
+            wait "$PID_PERF" || { rc=1; echo "core_gate perf failed"; }
+            wait "$PID_BUDGETS" || { rc=1; echo "core_gate budgets failed"; }
             exit "$rc"
           ) > "$RUNNER_TEMP/beside.log" 2>&1 &
           PID_BESIDE=$!
@@ -4921,7 +4923,8 @@ jobs:
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_WASM" || rc=1
           echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" \
+            "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Pack the contract CAS on main

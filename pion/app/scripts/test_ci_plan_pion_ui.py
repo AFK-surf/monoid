@@ -257,15 +257,28 @@ class PlanPionUiTest(unittest.TestCase):
         font = "client/math/font.json"
         self.assertIn(font, load_workflow_paths())
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
-            self.assertIn("client/math", checkouts(fh.read())["pion-client-core-test"])
+            cos = checkouts(fh.read())
+        # (gen-math-font.mjs --check in the test job, math-drawing.test.mjs in the contract job)
+        for job in ("pion-client-core-test", "pion-client-core-contract"):
+            self.assertIn("client/math", cos[job], job)
         for event in ("pull_request", "merge_group"):
-            self.assertEqual(plan_paths([font], event=event), {k: k == "client_core_test" for k in ALL_KEYS})
+            self.assertEqual(
+                plan_paths([font], event=event),
+                {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
+                event,
+            )
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
-        res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.gz"])
+        glyphs = "pion/ui/packages/sf_assets_data/src/math_glyphs.gz"
+        res = plan_paths([glyphs])
         self.assertTrue(res["ui_suites"])
         self.assertTrue(res["client_core_test"])
-        self.assertFalse(res["client_core_contract"])
+        # (math-drawing.test.mjs reads the table in the contract job)
+        self.assertTrue(res["client_core_contract"])
+        for event in ("pull_request", "merge_group"):
+            self.assertTrue(plan_paths([glyphs], event=event)["client_core_contract"], event)
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            self.assertIn("pion/ui/packages/sf_assets_data", checkouts(fh.read())["pion-client-core-contract"])
 
     def test_contract_only_paths(self) -> None:
         patterns = load_workflow_paths()
@@ -1067,10 +1080,17 @@ class JobInputsTest(unittest.TestCase):
         contract = _code_of(blocks["pion-client-core-contract"])
         self.assertEqual(contract.count('build --release -o "$RUNNER_TEMP/core_gate"'), 1)
         self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc"'), 1)
-        for cmd in ("view-work", "pc-scale"):
+        core_test = _code_of(blocks["pion-client-core-test"])
+        # (core_gate is built once, in the contract job: the test job builds and runs none of its gates)
+        self.assertNotIn("packages/core_gate", core_test)
+        self.assertNotIn('"$RUNNER_TEMP/core_gate"', core_test)
+        for cmd in ("view-work", "pc-scale", "perf", "budgets"):
             invocation = f'"$RUNNER_TEMP/core_gate" {cmd} "$PWD"'
-            self.assertEqual(contract.count(invocation), 1)
-            self.assertNotIn(invocation, blocks["pion-client-core-test"])
+            self.assertEqual(contract.count(invocation), 1, cmd)
+            self.assertNotIn(invocation, core_test, cmd)
+        for suite in ("pion/client-core/test/core-alloc-gate.test.mjs", "pion/client-core/test/math-drawing.test.mjs"):
+            self.assertEqual(contract.count(suite), 1, suite)
+            self.assertNotIn(suite, core_test, suite)
         # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
         for p in sorted(_package_closure("pion/client-core/packages/core_gate")):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
@@ -1089,6 +1109,17 @@ class JobInputsTest(unittest.TestCase):
         ]:
             for main in (False, True):
                 self.assertTrue(plan_paths([p], main=main)["client_core_contract"], (p, main))
+        # (what the gates moved here read: a PR, a merge group and main plan the contract for each)
+        for p in [
+            "pion/client-core/packages/alloc_gate/src/main.pion",
+            "pion/client-core/packages/alloc_gate/pion.toml",
+            "pion/client-core/test/core-alloc-budget.txt",
+            "client/math/font.json",
+            "pion/ui/packages/sf_assets_data/src/math_glyphs.gz",
+        ]:
+            for event in ("pull_request", "merge_group"):
+                self.assertTrue(plan_paths([p], event=event)["client_core_contract"], (p, event))
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], (p, "main"))
         for main in (False, True):
             self.assertFalse(plan_paths(["pion/sched/packages/sched_core/src/x.pion"], main=main)["client_core_contract"])
 
