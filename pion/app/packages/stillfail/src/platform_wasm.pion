@@ -59,7 +59,3 @@ fn tab_workspace() -> Option[sfbase::TabWorkspace] {
     forget_stale: fn() { web_tab_workspace_forget_stale() },
   })
 }
-
-/// The web's page fetches the recap itself (stillfail_web's install_web_assets, before run_app).
-fn register_native_recap_request(_src : sfbase::Source) -> Unit {
-}

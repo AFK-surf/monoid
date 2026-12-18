@@ -1,4 +1,4 @@
-// Where the share card's looks' files (and the 2026 Christmas recap beside them) are fetched from: each test channel
+// Where the share card's looks' files (and the 2026 Christmas recap's tracks beside them) are fetched from: each test channel
 // from its own site, which takes a new file with the beta, never the stable site.
 
 fn slo_must(cond : Bool, msg : String) -> Unit {
@@ -15,35 +15,7 @@ test "share looks origin: each test channel takes its own site's files" {
   slo_must(share_looks_origin("http://127.0.0.1:8787", true) == "http://127.0.0.1:8787", "a local cloud as it is")
 }
 
-test "share looks: the 2026 Christmas recap is a file of the site's looks, checked by its size and hash" {
-  slo_must(
-    share_looks_file("2026/christmas-recap.html.gz", "https://app.monoid.zone") ==
-    Some("https://app.monoid.zone/share-looks/2026/christmas-recap.html.gz"),
-    "recap url",
-  )
-  match share_looks_want("2026/christmas-recap.html.gz") {
-    Some((n, sha)) => {
-      slo_must(n == 2036504L, "recap size")
-      slo_must(sha == "4ab21ed806ff3bfe5cba06ee2dd7ad3b271774a78c606cbc9f00097e1d1c18dc", "recap hash")
-    }
-    None => panic("recap not in share_looks_want")
-  }
-  slo_must(share_looks_files().contains("2026/christmas-recap.html.gz"), "recap in share_looks_files")
-}
-
-test "share looks: the recap's v2 sits beside the first, each checked by its own size and hash" {
-  match share_looks_want("2026/christmas-recap-v2.html.gz") {
-    Some((n, sha)) => {
-      slo_must(n == 2047278L, "recap v2 size")
-      slo_must(sha == "50b5d5f42a95373b9bddc60db2f8175068226ee498bef93d15bdfaa21ddc88ee", "recap v2 hash")
-    }
-    None => panic("recap v2 not in share_looks_want")
-  }
-  slo_must(share_looks_files().contains("2026/christmas-recap-v2.html.gz"), "recap v2 in share_looks_files")
-  slo_must(share_looks_files().contains("2026/christmas-recap.html.gz"), "the first recap kept for older apps")
-}
-
-test "share looks: the recap's two tracks are files of the looks, each checked by its size and hash" {
+test "share looks: the recap's two tracks are files of the looks, each checked by its size and hash, and its page is gone" {
   slo_must(
     share_looks_file("2026/christmas-recap-film.mp3", "https://app.monoid.zone") ==
     Some("https://app.monoid.zone/share-looks/2026/christmas-recap-film.mp3"),
@@ -58,4 +30,7 @@ test "share looks: the recap's two tracks are files of the looks, each checked b
   }
   slo_must(share_looks_files().contains("2026/christmas-recap-film.mp3"), "film track in share_looks_files")
   slo_must(share_looks_file("2026/x.mp4", "https://app.monoid.zone") is None, "other kinds stay refused")
+  for f in share_looks_files() {
+    slo_must(!f.contains(".html"), "no page is a file of the looks: " + f)
+  }
 }

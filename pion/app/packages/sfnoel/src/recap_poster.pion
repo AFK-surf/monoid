@@ -193,7 +193,7 @@ fn poster_compact_tile(
 ///|
 /// Pure poster canvas node used both in the live overlay and for 3x PNG export (`export_mode = true`).
 /// When `export_mode` is true, renders on a `#060A10` winter night canvas with 28pt outer padding and no action bar.
-pub fn recap_poster_canvas_node(parent : view::View, s : RecapSummary, load_failed : Bool, export_mode : Bool) -> Unit {
+pub fn recap_poster_canvas_node(parent : view::View, s : RecapSummary, export_mode : Bool) -> Unit {
   let model_colors : Array[Int64] = [oklch_holly_bg, oklch_gold_bg, oklch_pine_bg, oklch_frost_bg, oklch_cream_bg]
   let has_hero_left = !s.is_example && (s.estimated_cost != "" || s.total_tokens_label != "")
   let has_hero_right_days = !s.is_example && s.active_days > 0
@@ -326,7 +326,7 @@ pub fn recap_poster_canvas_node(parent : view::View, s : RecapSummary, load_fail
             note_well.box(fn(nt) {
               nt
               .words(
-                .By(fn() { sf::t(if load_failed { "web-main.recap.loadFailed" } else { "web-main.recap.exampleNote" }) }),
+                .By(fn() { sf::t("web-main.recap.exampleNote") }),
                 ink=poster_title_ink,
                 look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 400, line: 20.0, wrap: true },
                 loc="src/sfnoel/recap_poster.pion@stillfail",
@@ -1024,7 +1024,7 @@ pub fn recap_poster_canvas_node(parent : view::View, s : RecapSummary, load_fail
 
 ///|
 /// Exports the 2026 Christmas Recap poster as a 3x PNG (`scale=3.0`) for download/album save or clipboard copy.
-fn recap_export_poster_3x(sess : RecapSession, load_failed : Bool, copy_only : Bool) -> Unit {
+fn recap_export_poster_3x(sess : RecapSession, copy_only : Bool) -> Unit {
   if sess.exporting.untracked() {
     return
   }
@@ -1033,7 +1033,7 @@ fn recap_export_poster_3x(sess : RecapSession, load_failed : Bool, copy_only : B
   ui::take_picture(
     "christmas-recap/poster-3x",
     536.0,
-    fn(paper) { recap_poster_canvas_node(paper, summary, load_failed, true) },
+    fn(paper) { recap_poster_canvas_node(paper, summary, true) },
     fn(png) {
       sess.exporting.set(false)
       match png {
@@ -1107,7 +1107,7 @@ fn recap_action_pill(
 }
 
 ///|
-fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : RecapSession, sides : () -> (Double, Double), load_failed : Bool) -> Unit {
+fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : RecapSession, sides : () -> (Double, Double)) -> Unit {
   parent.box(fn(wrap) {
     wrap
     .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
@@ -1170,7 +1170,7 @@ fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : Re
     }, loc="src/sfnoel/recap_poster.pion@stillfail")
 
     // Main poster canvas
-    recap_poster_canvas_node(wrap, sess.summary, load_failed, false)
+    recap_poster_canvas_node(wrap, sess.summary, false)
 
     // Action bar below poster: Save 3x PNG + Copy (desktop/web) + Replay + Close
     wrap.box(fn(actions) {
@@ -1184,7 +1184,7 @@ fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : Re
         fn() { if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") } },
         Some("download"),
         true,
-        fn() { recap_export_poster_3x(sess, load_failed, false) },
+        fn() { recap_export_poster_3x(sess, false) },
       )
       if !sf::picture_to_album() {
         recap_action_pill(
@@ -1192,7 +1192,7 @@ fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : Re
           fn() { if sess.copied.get() { sf::t("web-main.recap.copiedImage") } else { sf::t("web-main.recap.copyImage") } },
           Some("copy"),
           false,
-          fn() { recap_export_poster_3x(sess, load_failed, true) },
+          fn() { recap_export_poster_3x(sess, true) },
         )
       }
       recap_action_pill(

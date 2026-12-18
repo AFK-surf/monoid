@@ -5,7 +5,7 @@ import "signals"
 import "ui"
 import "view"
 
-// The recap drawn natively (a registered `Recap3dPlayer`, ThreeP on the native hosts): the page's
+// The recap drawn natively (a registered `Recap3dPlayer`, ThreeP on every host, the web's WebGL2 too): the page's
 // scene rendered into a `ui::ShaderTarget` laid over the whole window in its embedded mode (the
 // night is see-through over the app), with the page's playback (`i0`/`ai`/`li`/`ya`), its timed
 // captions and end title drawn as Invar words, its controls and keys, and its year view.
@@ -508,7 +508,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       return
     }
     if !nat.start(p) {
-      // (a player that cannot start leaves the recap its page, as with none registered)
+      // (a player that cannot start leaves the recap its summary card, as with none registered)
       nat.dispose(p)
       sess.fallback_reason.set("native")
       return
@@ -539,7 +539,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           }
           .Pending => ()
           .Unavailable => {
-            // (native 3D backend unavailable on this host: leave the recap its HTML page, matching sync `create() <= 0`)
+            // (no 3D backend on this host: the summary card, as a sync `create() <= 0` leaves it)
             nat.dispose(p)
             sess.fallback_reason.set("native")
           }
@@ -775,7 +775,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       card.grow(.Is(1.0), loc=nr_loc).clips(.Is(true), loc=nr_loc).radius(.Is(26.0), loc=nr_loc) |> ignore
       card.pick(fn() { sess.summary_json.get() }, fn(c, _) {
         c.grow(.Is(1.0), loc=nr_loc) |> ignore
-        recap_poster_canvas_node(c, sess.summary, false, false)
+        recap_poster_canvas_node(c, sess.summary, false)
       }, loc=nr_loc)
     }, loc=nr_loc)
     |> ignore
@@ -784,7 +784,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       recap_action_pill(row, fn() { sf::t("web-main.recap.yearBack") }, Some("chevron-left"), false, fn() { nat.close_year() })
       recap_action_pill(row, fn() {
         if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") }
-      }, Some("download"), true, fn() { recap_export_poster_3x(sess, false, false) })
+      }, Some("download"), true, fn() { recap_export_poster_3x(sess, false) })
     }, loc=nr_loc)
     |> ignore
   }, loc=nr_loc)
