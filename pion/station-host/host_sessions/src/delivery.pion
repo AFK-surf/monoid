@@ -73,7 +73,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     let said = base_codec::json_stringify(station_store::member_message_reply(n))
     match receipt { Some(r) => r.put(t, at, said)?; None => () }
     let read_n : Option[base_codec::Json] = match answered_card {
-      Some(card_n) => match t.first("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n", [base_codec::json_str(author), tid, sql_db::int64_to_json(card_n), sql_db::int64_to_json(at)])? {
+      Some(card_n) => match t.first_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n", [base_codec::json_str(author), tid, sql_db::int64_to_json(card_n), sql_db::int64_to_json(at)], tid)? {
         Some(r) => Some(sql_db::row_val(r, "n"))
         None => None
       }

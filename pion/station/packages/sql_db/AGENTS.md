@@ -43,6 +43,11 @@
 - What is kept of the cards answered (`answers_touched_since`) is told every write to the tables they read, every
   thread at once, but a write of one thread's rows through `Db::run_thread_entry` (that thread alone). Name there only
   the thread every row the statement and its triggers write is of; another process's writes are told by none.
+- What is kept of outflowChats chat by chat (`outflow_chats_touched_since`) is told every write that moves
+  `outflow_chats_write_gen`, every chat at once, but a write of one thread's rows through `Db::run_thread_entry` or
+  `Db::run_outflow_thread` (`reads`, `outflow_chat_order`) and of one session's turns through `Db::run_outflow_session`
+  (that thread or session alone). The same rule for what is named; no trigger on those tables may write another chat's
+  rows an answer reads (host_sessions `outflow_threads_cache_test.pion` holds it to a real store's triggers).
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

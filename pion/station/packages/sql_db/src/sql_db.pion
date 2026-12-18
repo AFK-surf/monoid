@@ -288,6 +288,18 @@ pub struct Db {
   mut answers_thread : Option[Int64]
   mut committing_answers : Bool
   mut read_snap_answers_gen : Option[Int]
+  /// What this connection wrote that may change an outflowChats answer and has not told (table_gen.pion
+  /// `outflow_chats_touched_since`): every chat, or the threads and sessions its writers named; the thread or session
+  /// the statement running names (`run_thread_entry`, `run_outflow_thread`, `run_outflow_session`); a commit of them
+  /// under way (`begin_outflow_commit`); their generation and last commit told as a read snapshot began on it
+  /// (`outflow_chats_cache_gen`).
+  mut pending_outflow_all : Bool
+  pending_outflow_threads : Array[Int64]
+  pending_outflow_sessions : Array[String]
+  mut outflow_thread : Option[Int64]
+  mut outflow_session : Option[String]
+  mut committing_outflow : Bool
+  mut read_snap_outflow_gen : Option[(Int, Int)]
   mut pending_usage_15m_hist_write : Bool
   /// A commit that may change past usage groups is under way on this connection (table_gen.pion
   /// `begin_usage_15m_commit`): the process's `usage_15m_committing` held up till it ends.
@@ -768,6 +780,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    pending_outflow_all: false,
+    pending_outflow_threads: [],
+    pending_outflow_sessions: [],
+    outflow_thread: None,
+    outflow_session: None,
+    committing_outflow: false,
+    read_snap_outflow_gen: None,
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
@@ -857,6 +876,13 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    pending_outflow_all: false,
+    pending_outflow_threads: [],
+    pending_outflow_sessions: [],
+    outflow_thread: None,
+    outflow_session: None,
+    committing_outflow: false,
+    read_snap_outflow_gen: None,
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
@@ -904,6 +930,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_opened_gen = None
   self.end_answers_commit()
   self.read_snap_answers_gen = None
+  self.end_outflow_commit()
+  self.read_snap_outflow_gen = None
   self.end_usage_15m_commit()
   self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
@@ -938,6 +966,22 @@ pub fn Db::answers_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_answers_gen {
     Some(g) => if !answers_committing() && answers_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The outflowChats generation and the number of the last commit told (`outflow_chats_touched_since`) a cache of its
+/// chats may be read or kept under on this connection now, none as for `opened_view_cache_gen`: in a read snapshot,
+/// what they were as it began while the generation stays.
+pub fn Db::outflow_chats_cache_gen(self : Db) -> Option[(Int, Int)] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_outflow_gen()
+  }
+  match self.read_snap_outflow_gen {
+    Some((g, s)) => if !outflow_chats_committing() && outflow_chats_write_gen() == g { Some((g, s)) } else { None }
     None => None
   }
 }
@@ -1150,6 +1194,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if answers { self.begin_answers_commit() }
+    let outflow = match sql_write_target_table(sql) {
+      Some(tbl) => outflow_chats_write_touches(tbl, sql)
+      None => true
+    }
+    if outflow { self.begin_outflow_commit() }
     let hist = match sql_write_target_table(sql) {
       Some(tbl) => usage_15m_hist_touches(tbl, sql)
       None => true
@@ -1163,6 +1212,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   } else if !was_auto && is_commit_word(sql) {
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
+    if self.pending_outflow_chats_write { self.begin_outflow_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
     if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
     if self.has_pending_usage_range() { self.begin_usage_range_commit() }
@@ -1551,8 +1601,10 @@ pub fn Db::run_thread_entry(self : Db, sql : String, params : Array[base_codec::
     return self.run(sql, params)
   }
   self.answers_thread = Some(thread)
+  self.outflow_thread = Some(thread)
   let out = self.run(sql, params)
   self.answers_thread = None
+  self.outflow_thread = None
   out
 }
 
@@ -1564,6 +1616,98 @@ pub fn Db::run_thread_entry_json(self : Db, sql : String, params : Array[base_co
     self.run_thread_entry(sql, params, d.to_int64())
     _ => self.run(sql, params)
   }
+}
+
+/// The thread a JSON value names, where it is an integer a double holds exactly.
+fn outflow_thread_of(thread : base_codec::Json) -> Option[Int64] {
+  match thread {
+    base_codec::Json::Num(d, _) if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+/// `Db::run` of one write of thread `thread`'s rows of `reads` or `outflow_chat_order` alone (`is_outflow_thread_sql`):
+/// what it may change of an outflowChats answer is that chat's alone (`outflow_chats_touched_since`). The caller names
+/// the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
+pub fn Db::run_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
+  if !is_outflow_thread_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.outflow_thread = Some(thread)
+  let out = self.run(sql, params)
+  self.outflow_thread = None
+  out
+}
+
+/// `Db::run_outflow_thread` of the thread `thread` names (an integer a double holds exactly); any other runs as
+/// `Db::run` runs it.
+pub fn Db::run_outflow_thread_json(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) => self.run_outflow_thread(sql, params, t)
+    None => self.run(sql, params)
+  }
+}
+
+/// `Db::first` (a write with `RETURNING`) as `Db::run_outflow_thread` tells it.
+pub fn Db::first_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) if is_outflow_thread_sql(sql) => {
+      self.outflow_thread = Some(t)
+      let out = self.first(sql, params)
+      self.outflow_thread = None
+      out
+    }
+    _ => self.first(sql, params)
+  }
+}
+
+/// `Db::all` (a write with `RETURNING`) as `Db::run_outflow_thread` tells it.
+pub fn Db::all_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) if is_outflow_thread_sql(sql) => {
+      self.outflow_thread = Some(t)
+      let out = self.all(sql, params)
+      self.outflow_thread = None
+      out
+    }
+    _ => self.all(sql, params)
+  }
+}
+
+/// `Db::run` of one write of session `session_key`'s turns alone (`is_outflow_session_sql`: an `INSERT INTO turns` or
+/// an `UPDATE turns` moving no turn to another session): what it may change of an outflowChats answer is what its
+/// chats read of that session's latest turn (`outflow_chats_touched_since`). The caller names the session every turn
+/// it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
+pub fn Db::run_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
+  if !is_outflow_session_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.outflow_session = Some(session_key)
+  let out = self.run(sql, params)
+  self.outflow_session = None
+  out
+}
+
+/// `Db::first` (a write with `RETURNING`) as `Db::run_outflow_session` tells it.
+pub fn Db::first_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Option[Map[String, base_codec::Json]], SqlError] {
+  if !is_outflow_session_sql(sql) {
+    return self.first(sql, params)
+  }
+  self.outflow_session = Some(session_key)
+  let out = self.first(sql, params)
+  self.outflow_session = None
+  out
+}
+
+/// `Db::all` (a write with `RETURNING`) as `Db::run_outflow_session` tells it.
+pub fn Db::all_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_outflow_session_sql(sql) {
+    return self.all(sql, params)
+  }
+  self.outflow_session = Some(session_key)
+  let out = self.all(sql, params)
+  self.outflow_session = None
+  out
 }
 
 /// `Db::run` of a write to `usage_cache_15m` or `usage_cache_dirty` alone that changes what a read of the cache
@@ -2032,6 +2176,7 @@ pub fn Db::read_snapshot_err[T, E](
 ) -> Result[T, E] {
   let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
   let answers_gen = if self.raw.autocommit() { capture_answers_gen() } else { None }
+  let outflow_gen = if self.raw.autocommit() { capture_outflow_gen() } else { None }
   let usage_gen = if self.raw.autocommit() { capture_usage_15m_gens() } else { None }
   match self.exec("BEGIN") {
     Ok(_) => ()
@@ -2039,10 +2184,12 @@ pub fn Db::read_snapshot_err[T, E](
   }
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
+  self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
+  self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
   match self.exec("COMMIT") {
     Ok(_) => ()
@@ -2293,6 +2440,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let t0 = clock_monotonic_us()
   let snap_gen = capture_opened_view_gen()
   let answers_gen = capture_answers_gen()
+  let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
   self.arm(b)
   match self.exec("BEGIN") {
@@ -2301,10 +2449,12 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   }
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
+  self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
+  self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
   let by = self.raw.budget_by()
   let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }

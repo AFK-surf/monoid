@@ -931,9 +931,10 @@ fn ServeRunner::finish_say_claim(
       }
       match (pending.answered, pending.email) {
         (Some(card_n), base_codec::Json::Str(_)) => {
-          let read_n = match tx.all(
+          let read_n = match tx.all_outflow_thread(
             "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at RETURNING n",
             [pending.email, pending.thread, card_n, now],
+            pending.thread,
           ) {
             Ok(rs) => {
               if rs.length() == 0 {

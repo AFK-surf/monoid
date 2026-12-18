@@ -280,20 +280,20 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let hub_gen = sessions_core::HubGen::new(host, 0)
-  let sdb = sessions_actors::StoreDb::{
-    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(sql, params) },
-    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, params) },
-    tx_err: fn(body : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+  let sdb = sessions_actors::StoreDb::new(
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(sql, params) },
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, params) },
+    fn(body : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        let tx_sdb = sessions_actors::StoreDb::{
-          all: fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(s, p) },
-          run: fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run(s, p) },
-          tx_err: fn(_b : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested tx")) },
-        }
+        let tx_sdb = sessions_actors::StoreDb::new(
+          fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(s, p) },
+          fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run(s, p) },
+          fn(_b : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested tx")) },
+        )
         body(tx_sdb)
       })
     },
-  }
+  )
   let gen = sessions_actors::ActorsGen::new_with_store(host, hub_gen, "/", sessions_actors::ActorRunHandlers::stub(), Some(sdb))
   let cloud = parity_cloud("ws1", "st1")
   let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }

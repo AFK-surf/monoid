@@ -906,7 +906,7 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
     let tid = row_id(row,"thread")?
     let (n, ts) = station_says_in_tx(t,key,tid,text,at,notice=notice)?
     if bind_retry {
-      let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
+      let _ = t.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)],key)?
     }
     wrote.push((tid, n))
     Ok(())

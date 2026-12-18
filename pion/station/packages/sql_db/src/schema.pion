@@ -201,6 +201,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
   if auto || !is_tx_control_sql(sql) {
     self.read_snap_opened_gen = None
     self.read_snap_answers_gen = None
+    self.read_snap_outflow_gen = None
     self.read_snap_usage_gen = None
   }
   if auto || was_auto {
@@ -225,6 +226,7 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if !reads_only || is_tx_word(sql) {
     self.read_snap_opened_gen = None
     self.read_snap_answers_gen = None
+    self.read_snap_outflow_gen = None
     self.read_snap_usage_gen = None
   }
   // (held as committing while SQLite commits it: the caller's flush_shared_writes lets go)
@@ -234,6 +236,9 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   }
   if self.has_pending_answers() && commits {
     self.begin_answers_commit()
+  }
+  if self.pending_outflow_chats_write && commits {
+    self.begin_outflow_commit()
   }
   if self.pending_usage_15m_hist_write && commits {
     self.begin_usage_15m_commit()

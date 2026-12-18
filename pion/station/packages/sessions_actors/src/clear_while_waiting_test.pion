@@ -243,17 +243,17 @@ test "clear while waiting: a turn's wait said or left is told as its session's c
   let host = sessions_core::SessionHost::for_test(mem)
   let gen = sessions_core::HubGen::new(host, 0)
   let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
-  let sdb = StoreDb::{
-    all: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let sdb = StoreDb::new(
+    fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       let row : Map[String, base_codec::Json] = Map::new()
       row.set("session_key", sessions_core::jstr("s1"))
       Ok([row])
     },
-    run: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { Ok(1) },
-    tx_err: fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+    fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { Ok(1) },
+    fn(_b : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
       Err(sql_db::sql_error(1, "no tx"))
     },
-  }
+  )
   let told = fn(state : base_codec::Json) -> Bool {
     let before = mem.stdout_lines.length()
     let r = actors.current.local_store_with_db(sdb, "declareTurn", [sessions_core::jstr("turn-1"), state, base_codec::json_null()])
@@ -286,27 +286,27 @@ test "an afresh rotation is one transaction: a read-back that cannot be kept rol
   let outside : Array[String] = []
   let committed : Array[Bool] = [false]
   let fail_read_back : Array[Bool] = [true]
-  let sdb = StoreDb::{
-    all: fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { Ok([]) },
-    run: fn(sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+  let sdb = StoreDb::new(
+    fn(_sql : String, _params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { Ok([]) },
+    fn(sql : String, _params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
       outside.push(sql)
       Ok(1)
     },
-    tx_err: fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+    fn(body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
       wrote.clear()
-      let scoped = StoreDb::{
-        all: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { Ok([]) },
-        run: fn(s : String, _p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      let scoped = StoreDb::new(
+        fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { Ok([]) },
+        fn(s : String, _p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
           if fail_read_back[0] && s.contains("INSERT OR IGNORE INTO session_read_back") {
             return Err(sql_db::sql_error(19, "injected"))
           }
           wrote.push(s)
           Ok(1)
         },
-        tx_err: fn(_n : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+        fn(_n : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
           Err(sql_db::sql_error(1, "nested"))
         },
-      }
+      )
       match body(scoped) {
         Ok(v) => {
           committed[0] = true
@@ -315,7 +315,7 @@ test "an afresh rotation is one transaction: a read-back that cannot be kept rol
         Err(e) => Err(e)
       }
     },
-  }
+  )
   let told = fn() -> Bool {
     let mut seen = false
     for line in mem.stdout_lines {

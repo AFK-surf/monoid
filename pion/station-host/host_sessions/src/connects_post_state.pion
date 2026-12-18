@@ -392,7 +392,7 @@ fn connect_post_record_state_in_tx(
         about_ts = base_codec::json_null()
       }
     }
-    match t.first(
+    match t.first_outflow_session(
       "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",
       [
         base_codec::json_str(job.state),
@@ -405,6 +405,7 @@ fn connect_post_record_state_in_tx(
         about_ts,
         base_codec::json_str(job.turn_id),
       ],
+      job.session,
     )? {
       Some(sr) => {
         decl_seq = match sql_db::row_val(sr, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L }

@@ -354,9 +354,10 @@ fn ServeRunner::mark(
     }
     let at = match db.tx_err(
       fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
-        match tx.run(
+        match tx.run_outflow_thread_json(
           "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
           [v, thread, n_val, now],
+          thread,
         ) {
           Ok(_) => ()
           Err(e) => return Err(e.message)

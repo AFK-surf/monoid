@@ -720,7 +720,7 @@ fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::
     for a in args { coded.push((a.0, base_codec::json_str(a.1))) }
     let msg = station_store::NewMessage::{ thread: thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(words.tr(notice_key, args)), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: now }
     let (n, _) = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(notice_key, args=coded))))?
-    let _ = t.run("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer.email), sql_db::int64_to_json(thread), sql_db::int64_to_json(n), sql_db::int64_to_json(now)])?
+    let _ = t.run_outflow_thread("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer.email), sql_db::int64_to_json(thread), sql_db::int64_to_json(n), sql_db::int64_to_json(now)], thread)?
     Ok((key, thread, n))
   })
 }

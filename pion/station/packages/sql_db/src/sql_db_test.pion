@@ -1128,3 +1128,136 @@ test "usage_15m_sessions: a commit of sessions made is held as committing until 
   expect(!usage_15m_committing() && usage_15m_hist_gen() == h, "let go once")
   expect(capture_usage_15m_gens() == Some((h, s + 1)), "captured again")
 }
+
+/// What `writer` writing each `sql` (of thread `t` or session `s` where its writer names one, as `run_thread_entry`,
+/// `run_outflow_thread` and `run_outflow_session` name them) and publishing it told after `since`.
+fn outflow_told(writer : Db, writes : Array[(String, OutflowTouch)]) -> Option[(Int, Array[Int64], Array[String])] {
+  let since = og().1
+  for w in writes {
+    let (sql, touch) = w
+    match touch {
+      OutflowTouch::Thread(t) => {
+        if is_thread_entry_sql(sql) || is_outflow_thread_sql(sql) { writer.outflow_thread = Some(t) }
+      }
+      OutflowTouch::Session(k) => if is_outflow_session_sql(sql) { writer.outflow_session = Some(k) }
+      OutflowTouch::All => ()
+    }
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    writer.outflow_thread = None
+    writer.outflow_session = None
+  }
+  writer.publish_shared_writes()
+  outflow_chats_touched_since(since)
+}
+
+test "outflow touches: a thread's or session's own write tells it alone, any other write that may change an answer every chat" {
+  let writer = Db::mock_for_test(31L)
+  let own_threads = [
+    "INSERT INTO entries (thread, n, kind) VALUES (?1, ?2, 'message')", "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+    "UPDATE entries SET text = ?1 WHERE thread = ?2 AND n = ?3", "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
+    "UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", "DELETE FROM outflow_chat_order WHERE thread = ?1",
+    "UPDATE outflow_chat_order SET at = (SELECT 1 FROM threads t WHERE t.id = ?1), dirty = 0 WHERE thread = ?1",
+    "INSERT INTO outflow_chat_order (thread, scope, at) SELECT DISTINCT m.thread, 'H', 0 FROM thread_sessions m WHERE m.thread = ?1",
+  ]
+  for sql in own_threads {
+    let (g, _) = og()
+    match outflow_told(writer, [(sql, OutflowTouch::Thread(3L))]) {
+      Some((_, ts, ss)) => expect(ts == [3L] && ss.length() == 0, "thread 3 alone: " + sql)
+      None => panic("named: " + sql)
+    }
+    expect(outflow_chats_write_gen() == g + 1, "moves once: " + sql)
+  }
+  let own_sessions = [
+    "INSERT INTO turns (id, session_key, kind, started_at) VALUES (?1, ?2, ?3, ?4)",
+    "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key",
+    "UPDATE turns SET ended_at = ?2, outcome = 'aborted' WHERE session_key = ?1 AND ended_at IS NULL",
+  ]
+  for sql in own_sessions {
+    match outflow_told(writer, [(sql, OutflowTouch::Session("chat:a"))]) {
+      Some((_, ts, ss)) => expect(ts.length() == 0 && ss == ["chat:a"], "session alone: " + sql)
+      None => panic("named: " + sql)
+    }
+  }
+  // (several in one commit, each once)
+  match outflow_told(writer, [(own_threads[0], OutflowTouch::Thread(3L)), (own_threads[3], OutflowTouch::Thread(3L)), (own_sessions[0], OutflowTouch::Session("chat:a")), (own_sessions[1], OutflowTouch::Session("chat:b")), (own_threads[4], OutflowTouch::Thread(9L))]) {
+    Some((_, ts, ss)) => expect(ts == [3L, 9L] && ss == ["chat:a", "chat:b"], "each once")
+    None => panic("named")
+  }
+  // (a statement its writer may not name as one chat's: every chat, whatever was named)
+  let every = [
+    ("UPDATE reads SET thread = ?1 WHERE thread = ?2", OutflowTouch::Thread(3L)), ("UPDATE outflow_chat_order SET rowid = 9", OutflowTouch::Thread(3L)),
+    ("UPDATE OR REPLACE reads SET n = 1", OutflowTouch::Thread(3L)), ("INSERT INTO reads (viewer) VALUES (1); DELETE FROM reads", OutflowTouch::Thread(3L)),
+    ("WITH x AS (SELECT 1) INSERT INTO reads (viewer) SELECT 1 FROM x", OutflowTouch::Thread(3L)), ("INSERT INTO outflow_chat_progress (id) VALUES (1)", OutflowTouch::Thread(3L)),
+    ("INSERT INTO thread_people (thread, author) VALUES (1, 'a')", OutflowTouch::Thread(3L)), ("UPDATE turns SET session_key = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")), ("DELETE FROM turns WHERE session_key = ?1", OutflowTouch::Session("chat:a")),
+    ("INSERT OR REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")), ("REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET declared = 1; DELETE FROM turns", OutflowTouch::Session("chat:a")), ("INSERT INTO reads (viewer, thread) VALUES (1, 2)", OutflowTouch::Session("chat:a")),
+    ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)), ("UPDATE threads SET title = 'x' WHERE id = 1", OutflowTouch::Thread(3L)),
+    ("INSERT INTO thread_sessions (thread, session) VALUES (1, 's')", OutflowTouch::All), ("UPDATE sessions SET ws = 'w'", OutflowTouch::All),
+    ("INSERT INTO pending_system_cards (thread, n) VALUES (1, 2)", OutflowTouch::All), ("INSERT INTO comma_router_connects (thread) VALUES (1)", OutflowTouch::All),
+    ("ROLLBACK", OutflowTouch::Thread(3L)), ("CREATE INDEX x ON reads(n)", OutflowTouch::Thread(3L)),
+  ]
+  for w in every {
+    let (g, _) = og()
+    expect(outflow_told(writer, [w]) == None, "every chat: " + w.0)
+    expect(outflow_chats_write_gen() == g + 1, "moves: " + w.0)
+  }
+  expect(outflow_told(writer, [(own_threads[0], OutflowTouch::Thread(3L)), ("DELETE FROM reads", OutflowTouch::All)]) == None, "unnamed in one commit")
+  // (what no answer reads moves nothing, as before)
+  for sql in ["UPDATE usage SET calls = 1", "UPDATE turns SET progress_seq = 1 WHERE id = 1", "INSERT INTO jobs (id) VALUES (1)", "SELECT * FROM reads"] {
+    let before = capture_outflow_gen()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(capture_outflow_gen() == before, "stays: " + sql)
+  }
+}
+
+test "outflow touches: more than one commit names, or than are kept, tell every chat" {
+  let writer = Db::mock_for_test(32L)
+  let many : Array[(String, OutflowTouch)] = []
+  for i in 0..<(OUTFLOW_TOUCH_MAX_PER_COMMIT / 2) {
+    many.push(("INSERT INTO reads (viewer, thread, n) VALUES (?1, ?2, ?3)", OutflowTouch::Thread(i.to_int64())))
+    many.push(("INSERT INTO turns (id, session_key) VALUES (?1, ?2)", OutflowTouch::Session("s" + i.to_string())))
+  }
+  match outflow_told(writer, many) {
+    Some((_, ts, ss)) => expect(ts.length() + ss.length() == OUTFLOW_TOUCH_MAX_PER_COMMIT, "as many as one commit names")
+    None => panic("named")
+  }
+  many.push(("INSERT INTO turns (id, session_key) VALUES (?1, ?2)", OutflowTouch::Session("one more")))
+  expect(outflow_told(writer, many) == None, "one more: every chat")
+  let since = og().1
+  for i in 0..<(OUTFLOW_TOUCH_RING_MOST + 4) {
+    let _ = outflow_told(writer, [("INSERT INTO reads (viewer, thread, n) VALUES (?1, ?2, ?3)", OutflowTouch::Thread(i.to_int64()))])
+  }
+  expect(outflow_chats_touched_since(since) == None, "let go of: every chat")
+  let (_, now) = og()
+  match outflow_chats_touched_since(now - 2) {
+    Some((seq, ts, _)) => expect(seq == now && ts == [(OUTFLOW_TOUCH_RING_MOST + 2).to_int64(), (OUTFLOW_TOUCH_RING_MOST + 3).to_int64()], "the newest still told")
+    None => panic("kept")
+  }
+}
+
+test "outflow touches: a commit held as committing gives no generation, told with the generation as one" {
+  let writer = Db::mock_for_test(33L)
+  let (g, s) = og()
+  writer.outflow_thread = Some(7L)
+  writer.note_table_write("INSERT INTO reads (viewer, thread, n) VALUES (?1, ?2, ?3)", false)
+  writer.outflow_thread = None
+  writer.begin_outflow_commit()
+  writer.begin_outflow_commit()
+  expect(outflow_chats_committing() && capture_outflow_gen() == None && outflow_chats_write_gen() == g, "held as it commits, moved by none")
+  writer.publish_shared_writes()
+  expect(outflow_chats_write_gen() == g + 1 && outflow_chats_touched_since(s) == Some((s + 1, [7L], [])), "told with its generation")
+  expect(capture_outflow_gen() == None, "still held")
+  writer.end_outflow_commit()
+  writer.end_outflow_commit()
+  expect(!outflow_chats_committing() && capture_outflow_gen() == Some((g + 1, s + 1)), "let go once")
+}
+
+/// The outflowChats generation and last commit told, none held.
+fn og() -> (Int, Int) {
+  match capture_outflow_gen() {
+    Some(x) => x
+    None => panic("outflow commit held")
+  }
+}

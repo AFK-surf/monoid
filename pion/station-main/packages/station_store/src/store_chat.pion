@@ -639,7 +639,7 @@ pub fn Store::set_read(
   now_ms : Int64,
 ) -> Result[Int64, sql_db::SqlError] {
   with_write_tx(self.db, "st_set_read", fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-    match t.run(
+    match t.run_outflow_thread(
       "INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
       [
         base_codec::json_str(viewer),
@@ -647,6 +647,7 @@ pub fn Store::set_read(
         sql_db::int64_to_json(n),
         sql_db::int64_to_json(now_ms),
       ],
+      thread,
     ) {
       Ok(_) => ()
       Err(e) => return Err(e)

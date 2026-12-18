@@ -66,7 +66,7 @@ fn occ_answer(cache : ChatsCache, reads : sql_db::Db, dir : String, fills : OccF
   let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
   let got = cache.answer(reads, dir, key, now_ms, fn() -> Result[(String, Bool), String] {
     fills.n = fills.n + 1
-    comma_read_chats_made(dir, reads, asked, words, now_ms, pages)
+    comma_read_chats_made(dir, reads, asked, words, now_ms, pages, usage_aux_sig(dir))
   })
   match got { Ok(s) => s; Err(e) => panic(e) }
 }
