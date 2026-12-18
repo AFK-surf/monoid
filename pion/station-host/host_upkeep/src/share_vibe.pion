@@ -1,0 +1,109 @@
+import "base_codec"
+import "host_mesh"
+
+// A Mistral Vibe subscription's OIDC sign-in lent (share/index.ts `lendVibeHere`, `lendVibe`, agents/vibe.ts
+// `vibeRenew`, `vibeLentFile`): its host lends the access token and metadata in `VIBE_HOME/oidc_tokens.json` with
+// `refresh_token: null`; one with less than VIBE_LEND_MS left is renewed on the host via `host_sessions`
+// (`Borrowing::renew` -> `vibe_oauth_renew`) under Vibe's cross-process refresh lock, while a lend waits at most
+// LEND_BOUND_MS if the current access token still lasts VIBE_MIN_MS.
+
+let VIBE_LEND_MS : Int64 = 1200000L
+let VIBE_MIN_MS : Int64 = 300000L
+let KEEP_VIBE_MS : Int64 = 300000L
+let VIBE_OIDC_ENTRY : String = "cli-oidc:v1:tokens"
+
+fn vibe_tokens_file(home : String) -> String { home + "/vibe/home/oidc_tokens.json" }
+
+fn vibe_auth_mechanism_file(home : String) -> String { home + "/vibe/home/auth_mechanism.json" }
+
+fn vibe_tokens_in(auth : base_codec::Json) -> base_codec::Json {
+  let raw = jstr(jget(auth, "entries"), VIBE_OIDC_ENTRY)
+  if raw == "" { return base_codec::json_null() }
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+}
+
+fn vibe_expiry(tokens : base_codec::Json) -> Int64 {
+  match jget(tokens, "expires_at") {
+    Num(n, _) if n > 0.0 => (n * 1000.0).to_int64()
+    _ => 0L
+  }
+}
+
+fn vibe_auth(w : Option[World], home : String) -> (base_codec::Json, Int64) {
+  let auth = match sh_read_json(w, vibe_tokens_file(home)) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let tokens = vibe_tokens_in(auth)
+  (tokens, vibe_expiry(tokens))
+}
+
+fn vibe_lent(tokens : base_codec::Json, expires : Int64) -> base_codec::Json {
+  let fields = without(obj_fields(tokens), "refresh_token")
+  base_codec::json_obj_set(fields, "refresh_token", base_codec::json_null())
+  base_codec::json_obj([
+    ("runtime", base_codec::json_str("vibe")),
+    ("tokens", base_codec::json_obj(fields)),
+    ("expiresAt", base_codec::json_int64(expires)),
+  ])
+}
+
+fn vibe_lent_file(got : base_codec::Json) -> String {
+  let fields = without(obj_fields(jget(got, "tokens")), "refresh_token")
+  base_codec::json_obj_set(fields, "refresh_token", base_codec::json_null())
+  let inner = base_codec::json_stringify(base_codec::json_obj(fields))
+  let outer = base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("entries", base_codec::json_obj([(VIBE_OIDC_ENTRY, base_codec::json_str(inner))])),
+  ])
+  base_codec::json_stringify(outer) + "\n"
+}
+
+fn vibe_auth_mechanism_json() -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("mechanism", base_codec::json_str("oidc")),
+    ("source", base_codec::json_str("explicit")),
+    ("ignore_shell_api_key", base_codec::json_bool(true)),
+  ])) + "\n"
+}
+
+fn Sharing::lend_vibe(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json) -> Unit {
+  let home = home_of(self.data, p)
+  let now = sh_now(w)
+  let (_, expires) = vibe_auth(w, home)
+  if expires - now >= VIBE_LEND_MS { self.lend_vibe_now(w, req, home, now); return }
+  let id = jstr(p, "id")
+  if !self.renew_once(w, id) { self.lend_vibe_now(w, req, home, now); return }
+  let bounded = expires - now >= VIBE_MIN_MS
+  self.lending.waiting.push(PendingLend::{
+    req: req,
+    share: jstr(jget(p, "share"), "id"),
+    id: id,
+    runtime: "vibe",
+    rejected: "",
+    began: now,
+    deadline: now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),
+    bounded: bounded,
+  })
+}
+
+fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64) -> Unit {
+  let _ = self
+  let (tokens, expires) = vibe_auth(w, home)
+  let now = sh_now(w)
+  if jstr(tokens, "access_token") == "" || expires - since < VIBE_MIN_MS || expires <= now {
+    req.answer(Err("the Mistral Vibe sign-in here runs out soon and cannot be renewed now"))
+    return
+  }
+  if req.outside && !pool_lent_ok("vibe", expires, now) { req.answer(Err(POOL_TOO_LONG)); return }
+  answer_json(req, vibe_lent(tokens, expires))
+}
+
+fn vibe_lent_here(w : Option[World], home : String, got : base_codec::Json) -> Result[Unit, String] {
+  if !(jget(jget(got, "tokens"), "access_token") is Str(s) && s != "") {
+    return Err("the host lent no Mistral Vibe sign-in")
+  }
+  if !sh_mkdir_p(w, home + "/vibe/home") {
+    return Err("cannot make the sign-in's directory in " + home)
+  }
+  write_private(vibe_tokens_file(home), vibe_lent_file(got))?
+  write_private(vibe_auth_mechanism_file(home), vibe_auth_mechanism_json())
+}

@@ -95,7 +95,11 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
           }
         }
       } else {
-        let (until, opened) = agy_initial_lease(borrowed, input.profile_home, clock_now_ms(w))
+        let (until, opened) = if spec.runtime is Vibe {
+          vibe_initial_lease(w, borrowed, input.profile_home, clock_now_ms(w))
+        } else {
+          agy_initial_lease(borrowed, input.profile_home, clock_now_ms(w))
+        }
         p.sign_in_until = until
         p.sign_in_opened_at = opened
       }

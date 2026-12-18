@@ -137,6 +137,7 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"codex",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
     }
     "agy" => self.lend_agy(w,req,p)
+    "vibe" => self.lend_vibe(w,req,p)
     "copilot" => req.answer(Err("Update the borrowing station to request a Copilot API credential"))
     other => req.answer(Err("a " + other + " login is not lent by this station"))
   }
@@ -206,6 +207,8 @@ fn Sharing::lend_checked(self : Sharing, w : Option[World], pl : PendingLend, p 
         self.lend_claude_now(w,pl.req,home_of(self.data,p),pl.rejected,since)
       } else if pl.runtime == "agy" {
         self.lend_agy_now(w,pl.req,home_of(self.data,p),since)
+      } else if pl.runtime == "vibe" {
+        self.lend_vibe_now(w,pl.req,home_of(self.data,p),since)
       } else {
         self.lend_codex_now(w,pl.req,codex_file(w,self.data,p),since)
       }
@@ -328,7 +331,9 @@ fn unlent(home : String) -> Bool {
   let mar = upkeep_remove_file((home + "/mar-codex.token").as_cstr()) == 1
   let codex = upkeep_remove_file((home + "/auth.json").as_cstr()) == 1
   let agy = upkeep_remove_file(agy_token_file(home).as_cstr()) == 1
-  codex && agy && mar
+  let vibe_tok = upkeep_remove_file(vibe_tokens_file(home).as_cstr()) == 1
+  let vibe_mech = upkeep_remove_file(vibe_auth_mechanism_file(home).as_cstr()) == 1
+  codex && agy && mar && vibe_tok && vibe_mech
 }
 
 fn Sharing::try_kept_lend(
@@ -346,6 +351,7 @@ fn Sharing::try_kept_lend(
   let kept = match runtime {
     "codex" => { let (_, at) = codex_auth(w, home + "/auth.json"); at - now }
     "agy" => { let (_, at) = agy_auth(w, home); at - now }
+    "vibe" => { let (_, at) = vibe_auth(w, home); at - now }
     _ => 0L
   }
   match lend_failed(why, true, runtime, rejected, self.state.unclean.contains(share), kept) {
@@ -472,6 +478,10 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
           Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
           Err(e) => to.tell(Err(e))
         }
+        ("vibe","vibe") => match vibe_lent_here(w,home,got) {
+          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
+          Err(e) => to.tell(Err(e))
+        }
         ("claude","claude") => to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("token",jget(got,"token")),("expiresAt",jget(got,"expiresAt"))]),None)))
         _ => to.tell(Err("the host lent a login of another kind"))
       }
@@ -521,7 +531,7 @@ enum LendFailed {
 // left in its home against the host's word.
 fn lend_failed(e : String, unreached : Bool, runtime : String, rejected : Bool, unclean : Bool, kept_left : Int64) -> LendFailed {
   if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED) { return Withdrawn }
-  let keep = match runtime { "codex" => KEEP_LENT_MS; "agy" => KEEP_AGY_MS; _ => -1L }
+  let keep = match runtime { "codex" => KEEP_LENT_MS; "agy" => KEEP_AGY_MS; "vibe" => KEEP_VIBE_MS; _ => -1L }
   if unreached && keep >= 0L && !rejected && !unclean && kept_left >= keep { return UseKept }
   Refused
 }

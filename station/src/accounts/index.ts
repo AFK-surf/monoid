@@ -378,6 +378,7 @@ export type AccountsDeps = {
     lendCodex?(profile: Profile, rejected: boolean): Promise<number>;
     /// A borrowed Antigravity CLI subscription's sign-in written with what its host lends now.
     lendAgy?(profile: Profile, rejected: boolean): Promise<number>;
+    lendVibe?(profile: Profile, rejected: boolean): Promise<number>;
     quotaReset?(profile: Profile, key: string): Promise<void>;
     /// A borrowed Claude subscription's token, lent by its host (to use one of its resets with).
     lendClaude?(profile: Profile, rejected?: string): Promise<MachineToken>;
@@ -3632,6 +3633,10 @@ export class Accounts {
     // AGY_LENT_RENEW_MS), start again on it: another account signed in on the host is used from their next turn.
     if (profile.runtime === "agy" && this.deps.shared.lendAgy) {
       await this.deps.shared.lendAgy(profile, true).catch(() => {});
+      await this.deps.hub?.profileLoginChanged?.(id);
+    }
+    if (profile.runtime === "vibe" && this.deps.shared.lendVibe) {
+      await this.deps.shared.lendVibe(profile, true).catch(() => {});
       await this.deps.hub?.profileLoginChanged?.(id);
     }
     await this.checkBorrowed(profile, stationLang(), true);

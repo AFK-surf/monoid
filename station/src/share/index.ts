@@ -61,6 +61,7 @@ import { accountEmailSoon } from "../accounts/index.ts";
 import { codexIdentityIn } from "../accounts/machine.ts";
 import { DEFAULT_SERVICES, defaultServiceShareRefusal, defaultServiceShareRefusalCode, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
+import { vibeAuthMechanismFile, vibeAuthMechanismJson, vibeExpiryIn, vibeHome, vibeLentFile, vibeRenew, vibeTokensFile, vibeTokensIn } from "../agents/vibe.ts";
 import { claudeTokenLoginIn, LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { platform } from "../platform/index.ts";
 import { devinData } from "../agents/devin.ts";
@@ -100,6 +101,9 @@ const CODEX_MIN_MS = 3600_000;
 /// process opens with 40 minutes left (agents/agy.ts AGY_LENT_RENEW_MS), so what is lent lasts longer than that.
 const AGY_LEND_MS = 50 * 60_000;
 const AGY_MIN_MS = 42 * 60_000;
+/// A host lends a Mistral Vibe OIDC sign-in it has for at least this long (Mistral access tokens last ~1 hour).
+const VIBE_LEND_MS = 20 * 60_000;
+const VIBE_MIN_MS = 5 * 60_000;
 /// A login lent before is used again while its host does not answer, if it still has this long.
 const KEEP_LENT_MS = 3600_000;
 /// How often a pool station looks at its own subscriptions' sign-ins while nothing asks for them (share/pool.ts): each
@@ -109,13 +113,14 @@ const POOL_KEEP_MS = 30 * 60_000;
 /// The longest a sign-in lent to an account pool's target may still last as it is lent: what a lent login lasts by its
 /// provider (Claude's and the Antigravity CLI's hours, Copilot's minutes; Codex's access token days, renewed here before
 /// CODEX_LEND_MS), never a login good for a year (`claude setup-token`) that a lease taken back could not end.
-const POOL_LEND_MOST_MS: Record<string, number> = { claude: 24 * 3600_000, agy: 24 * 3600_000, copilot: 24 * 3600_000, codex: 11 * 86_400_000 };
+const POOL_LEND_MOST_MS: Record<string, number> = { claude: 24 * 3600_000, agy: 24 * 3600_000, vibe: 24 * 3600_000, copilot: 24 * 3600_000, codex: 11 * 86_400_000 };
 const POOL_TOKEN_LOGIN = "a Claude token from claude setup-token is good for a year and is not lent to an account pool";
 const POOL_SELECTOR = "a profile lent by a selector is not lent to an account pool";
 const POOL_TOO_LONG = "a sign-in lasting longer than its provider's own is not lent to an account pool";
 /// A borrower goes on with the Antigravity CLI sign-in lent before while its host is away, if it lasts this long still
 /// (`agy` refuses one with under 5 minutes; a turn begun on it has the rest).
 const KEEP_AGY_MS = 10 * 60_000;
+const KEEP_VIBE_MS = 5 * 60_000;
 /// How long a login wanted waits for the cloud to say the workspace's stations.
 const ROSTER_WAIT_MS = 10_000;
 /// How long a host waits for another station to say whether it is on the whitelist (`describe`).
@@ -548,8 +553,6 @@ export function whyNotShared(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   if (p?.access?.kind === "subscription" && p.runtime === "devin") return named("Devin", "a Devin account cannot be shared with other stations yet");
   // Nor Kiro's.
   if (p?.access?.kind === "subscription" && p.runtime === "kiro") return named("Kiro", "a Kiro account cannot be shared with other stations yet");
-  // Nor Mistral Vibe's (its OIDC refresh token stays on the station that signed in).
-  if (p?.access?.kind === "subscription" && p.runtime === "vibe") return named("Mistral", "a Mistral account cannot be shared with other stations yet");
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
   if ((p?.access?.provider === "kimi-code" || p?.access?.provider === "kimi-code-global") && p?.access?.login === true) return named("Kimi Code", "a Kimi Code sign-in cannot be shared with other stations yet");
   // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.
@@ -2435,6 +2438,7 @@ export class Sharing {
       return { runtime: "claude", token: t.token, expiresAt: t.expiresAt };
     }
     if (p.runtime === "agy") return this.lendAgyHere(p);
+    if (p.runtime === "vibe") return this.lendVibeHere(p);
     if (p.runtime === "copilot") throw new Error("Update the borrowing station to request a Copilot API credential");
     const file = this.codexFile(p);
     let auth = JSON.parse(await readFile(file, "utf8"));
@@ -2503,6 +2507,37 @@ export class Sharing {
     // agyLentFile); the fields beside it for borrowers from before.
     const { token: __, ...rest } = had;
     return { runtime: "agy", token, email: typeof had.id_token_email === "string" ? had.id_token_email : null, auth_method: typeof had.auth_method === "string" ? had.auth_method : null, stored: rest, expiresAt };
+  }
+
+  /// A Mistral Vibe OIDC sign-in's access token, renewed first when it has less than VIBE_LEND_MS left.
+  /// Its refresh token stays on this host and is never sent to borrowers.
+  private async lendVibeHere(p: Json): Promise<Json> {
+    const home = this.home(p);
+    const file = vibeTokensFile(home);
+    let text = await readFile(file, "utf8");
+    let expiresAt = vibeExpiryIn(text);
+    let over: Error | null = null;
+    const startedAt = this.time.now();
+    let bounded = false;
+    if (expiresAt - startedAt < VIBE_LEND_MS) {
+      const renewed = this.renewOnce(p, "Mistral Vibe", expiresAt, () => vibeRenew(home, { now: () => this.time.now(), minValidMs: VIBE_LEND_MS }));
+      bounded = expiresAt - startedAt >= VIBE_MIN_MS;
+      over = bounded ? await this.withinBound(p, "Mistral Vibe", expiresAt, renewed) : await renewed;
+      text = await readFile(file, "utf8");
+      expiresAt = vibeExpiryIn(text);
+    }
+    const now = this.time.now();
+    if (expiresAt - now < VIBE_MIN_MS && over !== null) throw over;
+    const refNow = bounded ? startedAt : now;
+    if (expiresAt - refNow < VIBE_MIN_MS || expiresAt <= now) {
+      throw new Error("the Mistral Vibe sign-in here runs out soon and cannot be renewed now");
+    }
+    const inner = vibeTokensIn(text);
+    if (!inner || typeof inner.access_token !== "string" || inner.access_token === "") {
+      throw new Error("the Mistral Vibe sign-in here has no access token");
+    }
+    const { refresh_token: _, ...tokens } = inner;
+    return { runtime: "vibe", tokens: { ...tokens, refresh_token: null }, expiresAt };
   }
 
   /// `renewed` waited for LEND_BOUND_MS at most: past it, what is lent is the login as it is, which is said. What came of
@@ -3319,6 +3354,52 @@ export class Sharing {
       throw this.notLent(profile);
     }
     if (typeof got.email === "string" && got.email !== "") await writePrivateSoon(agyAccountFile(this.home(profile)), `${JSON.stringify({ email: got.email })}\n`);
+    return Number(got.expiresAt ?? 0);
+  }
+
+  /// A borrowed Mistral Vibe subscription: writes `VIBE_HOME/oidc_tokens.json` with `refresh_token: null`
+  /// and `VIBE_HOME/auth_mechanism.json` so Vibe uses the lent access token and never attempts local refresh.
+  async lendVibe(profile: Json, rejected = false): Promise<number> {
+    const host = this.hostOf(profile);
+    const home = this.home(profile);
+    const file = vibeTokensFile(home);
+    const mech = vibeAuthMechanismFile(home);
+    const kept = () => readFile(file, "utf8").then(vibeExpiryIn, () => 0);
+    if ((await kept()) - this.time.now() < KEEP_VIBE_MS) await this.rosterSaid();
+    const gen = this.poolGenOf(profile);
+    let got: Json;
+    try {
+      got = await this.askHost(host, null, { method: "share.lend", id: profile.share.id });
+      this.reachable(host);
+    } catch (e) {
+      if (loginOver(e)) throw this.overThere(profile, e);
+      const ours = !notOurs(e) && !hostDisabled(e);
+      if (ours) {
+        this.answeredOrNot(host, e);
+      } else {
+        await rm(file, { force: true }).catch(() => {});
+        await rm(mech, { force: true }).catch(() => {});
+        this.askAgain(profile.share.id);
+      }
+      this.deps.changed();
+      const until = ours ? await kept() : 0;
+      if (ours && !rejected && until - this.time.now() >= KEEP_VIBE_MS) {
+        log.warn("share", "the host did not lend a new sign-in; the one lent before is used", { profile: profile.id, error: (e as Error).message });
+        return until;
+      }
+      log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
+      throw this.notLent(profile, e);
+    }
+    if (got?.runtime !== "vibe" || typeof got?.tokens?.access_token !== "string") throw this.notLent(profile);
+    if (!this.poolStands(profile, gen)) throw this.notLent(profile);
+    await mkdir(vibeHome(home), { recursive: true, mode: 0o700 });
+    await writePrivateSoon(file, vibeLentFile(got));
+    await writePrivateSoon(mech, vibeAuthMechanismJson());
+    if (!this.poolStands(profile, gen)) {
+      await rm(file, { force: true }).catch(() => {});
+      await rm(mech, { force: true }).catch(() => {});
+      throw this.notLent(profile);
+    }
     return Number(got.expiresAt ?? 0);
   }
 

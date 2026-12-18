@@ -20,9 +20,12 @@
 //   it reached is in `usage_update`s.
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { keepLocal } from "../ops/agent-env.ts";
+import { loadMesh } from "../mesh/native.ts";
+import { keepLocal, profileFetch } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { log } from "../ops/log.ts";
+import { writePrivateSoon } from "../ops/files.ts";
+import { wall } from "../ops/fibers.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { AcpDriver, AcpSession, KeptTranscript, type AcpStart } from "./acp.ts";
@@ -30,7 +33,17 @@ import { fxContext, hashIn, instructionsHash } from "./fx.ts";
 import { kiroChoices, kiroLevels, kiroOption } from "./kiro.ts";
 import type { Events } from "./own-process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel } from "./profiles.ts";
-import { cleanEnv, uuid, type OpenOptions, type Profile } from "./runtime.ts";
+import {
+  cleanEnv,
+  credentialLeaseLentExpired,
+  credentialLeaseNeedsEviction,
+  externalCredentialLease,
+  processBoundCredentialLease,
+  uuid,
+  type CredentialLease,
+  type OpenOptions,
+  type Profile,
+} from "./runtime.ts";
 
 type Json = any;
 
@@ -43,6 +56,196 @@ export const SESSIONS = "sessions";
 export const vibeSessions = (home: string) => join(vibeDir(home), SESSIONS);
 /// Where the hash of the instructions a session was last given is kept, beside its transcript.
 export const vibeInstructionsFile = (home: string, id: string) => join(vibeSessions(home), `${id}.instructions`);
+/// Vibe's file-backed OIDC credential store and persisted auth mechanism under `VIBE_HOME`.
+export const VIBE_OIDC_ENTRY = "cli-oidc:v1:tokens";
+export const vibeTokensFile = (home: string) => join(vibeHome(home), "oidc_tokens.json");
+export const vibeAuthMechanismFile = (home: string) => join(vibeHome(home), "auth_mechanism.json");
+const vibeRefreshLockFile = (home: string) => join(vibeHome(home), ".oidc_tokens.json.refresh.lock");
+const vibeSlotLockFile = (home: string) => join(vibeHome(home), ".oidc_tokens.json.lock");
+
+/// Borrowed Vibe OIDC token thresholds (Mistral access tokens last ~1 hour).
+export const VIBE_LENT_RENEW_MS = 5 * 60_000;
+const VIBE_LENT_LEAST_MS = 2 * 60_000;
+export const VIBE_LENT_EXPIRE_MARGIN_MS = 60_000;
+export const VIBE_LENT_MIN_RUN_MS = 2 * 60_000;
+export const VIBE_RENEW_THRESHOLD_MS = 20 * 60_000;
+
+/// Extracts the inner `OidcTokens` object from `VIBE_HOME/oidc_tokens.json` text, or null if absent/malformed.
+export function vibeTokensIn(text: string): Json | null {
+  try {
+    const outer = JSON.parse(text);
+    const raw = outer?.entries?.[VIBE_OIDC_ENTRY];
+    if (typeof raw !== "string" || raw === "") return null;
+    const inner = JSON.parse(raw);
+    return inner && typeof inner === "object" && !Array.isArray(inner) ? inner : null;
+  } catch {
+    return null;
+  }
+}
+
+/// Access-token expiry in epoch milliseconds from `oidc_tokens.json` text (0 if unreadable).
+export function vibeExpiryIn(text: string): number {
+  const inner = vibeTokensIn(text);
+  const exp = inner?.expires_at;
+  return typeof exp === "number" && Number.isFinite(exp) && exp > 0 ? Math.floor(exp * 1000) : 0;
+}
+
+export async function vibeExpiry(home: string): Promise<number> {
+  return readFile(vibeTokensFile(home), "utf8").then(vibeExpiryIn, () => 0);
+}
+
+/// Formats a lent `OidcTokens` payload (always with `refresh_token: null`) into `oidc_tokens.json` format.
+export function vibeLentFile(got: Json): string {
+  const src = got?.tokens && typeof got.tokens === "object" && !Array.isArray(got.tokens) ? got.tokens : {};
+  const inner = { ...src, refresh_token: null };
+  return `${JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify(inner) } }, null, 2)}\n`;
+}
+
+/// Persisted `auth_mechanism.json` so `vibe-acp` on a borrower uses the lent OIDC tokens.
+export function vibeAuthMechanismJson(): string {
+  return `${JSON.stringify({ version: 1, mechanism: "oidc", source: "explicit", ignore_shell_api_key: true }, null, 2)}\n`;
+}
+
+function jwtExpSec(token: unknown): number | null {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+    return typeof payload?.exp === "number" && Number.isFinite(payload.exp) ? payload.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedOidcUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1");
+  } catch {
+    return false;
+  }
+}
+
+const vibeLocks = new Map<string, Promise<void>>();
+let vibeNativeLock: ((path: string) => Promise<{ release(): void }>) | null | undefined;
+
+async function withVibeFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const prev = vibeLocks.get(path) ?? Promise.resolve();
+  let releaseLocal!: () => void;
+  const mine = new Promise<void>((r) => (releaseLocal = r));
+  const tail = prev.then(() => mine);
+  vibeLocks.set(path, tail);
+  await prev;
+  if (vibeNativeLock === undefined) {
+    try {
+      const mesh = loadMesh();
+      vibeNativeLock = (p: string) => mesh.fileLock(p);
+    } catch {
+      vibeNativeLock = null;
+    }
+  }
+  let guard: { release(): void } | null = null;
+  try {
+    if (vibeNativeLock) guard = await vibeNativeLock(path).catch(() => null);
+    return await fn();
+  } finally {
+    try {
+      guard?.release();
+    } catch {}
+    releaseLocal();
+    if (vibeLocks.get(path) === tail) vibeLocks.delete(path);
+  }
+}
+
+/// Renews a host profile's Mistral Vibe OIDC tokens in place using standard OAuth2 refresh_token grant,
+/// holding Vibe's cross-process refresh lock (`.oidc_tokens.json.refresh.lock`) and slot lock (`.oidc_tokens.json.lock`)
+/// so concurrent `vibe-acp` processes on the host never race on rotating refresh tokens.
+export async function vibeRenew(
+  home: string,
+  opts?: { fetch?: typeof profileFetch; now?: () => number; minValidMs?: number },
+): Promise<void> {
+  const nowFn = opts?.now ?? (() => wall.now());
+  const fetchFn = opts?.fetch ?? profileFetch;
+  const minValidMs = opts?.minValidMs ?? VIBE_RENEW_THRESHOLD_MS;
+  const file = vibeTokensFile(home);
+  await mkdir(vibeHome(home), { recursive: true, mode: 0o700 });
+  await withVibeFileLock(vibeRefreshLockFile(home), async () => {
+    const rawText = await readFile(file, "utf8").catch(() => "");
+    const tokens = vibeTokensIn(rawText);
+    if (!tokens) throw new Error("the Mistral Vibe sign-in has nothing to renew it with");
+    const currentExpMs = vibeExpiryIn(rawText);
+    if (currentExpMs - nowFn() >= minValidMs) return;
+    const refreshToken = typeof tokens.refresh_token === "string" ? tokens.refresh_token : "";
+    if (!refreshToken) throw new Error("no refresh token");
+    const issuer = typeof tokens.issuer === "string" ? tokens.issuer.replace(/\/+$/, "") : "";
+    const clientId = typeof tokens.client_id === "string" ? tokens.client_id : "";
+    if (!issuer || !clientId || !isAllowedOidcUrl(issuer)) {
+      throw new Error("the Mistral Vibe sign-in is missing a valid OIDC issuer or client_id");
+    }
+    const discUrl = `${issuer}/.well-known/openid-configuration`;
+    const discRes = await fetchFn(discUrl, { headers: { accept: "application/json" } });
+    if (!discRes.ok) throw new Error(`OIDC discovery failed (${discRes.status})`);
+    const disc = (await discRes.json()) as Json;
+    const tokenEndpoint = typeof disc?.token_endpoint === "string" ? disc.token_endpoint : "";
+    if (!tokenEndpoint || !isAllowedOidcUrl(tokenEndpoint)) {
+      throw new Error("OIDC discovery returned no valid token_endpoint");
+    }
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      refresh_token: refreshToken,
+    });
+    const tokRes = await fetchFn(tokenEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: body.toString(),
+    });
+    const tokText = await tokRes.text();
+    let tokJson: Json = null;
+    try {
+      tokJson = JSON.parse(tokText);
+    } catch {}
+    if (!tokRes.ok) {
+      const errCode = typeof tokJson?.error === "string" ? tokJson.error : "";
+      if (errCode === "invalid_grant" || tokRes.status === 400 || tokRes.status === 401) {
+        // Check if a peer `vibe-acp` rotated the bundle while we waited/called.
+        const latestText = await readFile(file, "utf8").catch(() => "");
+        if (vibeExpiryIn(latestText) - nowFn() >= minValidMs) return;
+        if (errCode === "invalid_grant") {
+          throw new Error("the Mistral Vibe sign-in's renewal was refused: invalid_grant");
+        }
+      }
+      throw new Error(`OIDC refresh failed (${tokRes.status}${tokJson?.error ? `: ${tokJson.error}` : ""})`);
+    }
+    const accessToken = typeof tokJson?.access_token === "string" ? tokJson.access_token : "";
+    const expiresIn = typeof tokJson?.expires_in === "number" && Number.isFinite(tokJson.expires_in) && tokJson.expires_in > 0 ? tokJson.expires_in : 0;
+    if (!accessToken || expiresIn <= 0) throw new Error("OIDC refresh returned no access_token or expires_in");
+    await withVibeFileLock(vibeSlotLockFile(home), async () => {
+      const latestText = await readFile(file, "utf8").catch(() => "");
+      const latest = vibeTokensIn(latestText);
+      if (latest && tokens.session_id && latest.session_id && latest.session_id !== tokens.session_id) {
+        // Concurrent re-login won; never overwrite it.
+        return;
+      }
+      const base = latest ?? tokens;
+      const nowSec = nowFn() / 1000;
+      const nextIdToken = typeof tokJson.id_token === "string" && tokJson.id_token !== "" ? tokJson.id_token : base.id_token;
+      const nextRefresh = typeof tokJson.refresh_token === "string" && tokJson.refresh_token !== "" ? tokJson.refresh_token : base.refresh_token;
+      const updated = {
+        ...base,
+        access_token: accessToken,
+        refresh_token: nextRefresh,
+        id_token: nextIdToken,
+        expires_at: nowSec + expiresIn,
+        id_token_expires_at: jwtExpSec(nextIdToken) ?? base.id_token_expires_at ?? null,
+      };
+      const out = `${JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify(updated) } }, null, 2)}\n`;
+      await writePrivateSoon(file, out);
+    });
+  });
+}
 
 /// The oldest Mistral Vibe the station runs: the first with `browser-auth-delegated` OIDC, `session/resume`, and
 /// `model`/`thinking` config options.
@@ -154,18 +357,43 @@ export type VibeDriverOptions = {
   data: string;
   /// The CLI, by name on the agent's PATH or a path.
   command?: string;
+  /// Borrowed Mistral subscriptions: refreshes lent `oidc_tokens.json` before starting a process.
+  lent?: {
+    borrowed(profile: Profile): boolean;
+    write(profile: Profile, rejected?: boolean): Promise<number>;
+    reachable?(): boolean;
+  };
 };
 
 /// How a session is started, and what it was given of the station's instructions.
-type VibeStart = AcpStart & { instructions: { hash: string; due: boolean } };
+type VibeStart = AcpStart & { instructions: { hash: string; due: boolean }; signInUntil?: number | null };
 
 export class VibeDriver extends AcpDriver<VibeSession> {
   protected readonly keepsTranscript = true;
   private readonly command: string;
+  private readonly lent: VibeDriverOptions["lent"];
 
   constructor(options: VibeDriverOptions) {
     super(options.data);
     this.command = options.command ?? "vibe-acp";
+    this.lent = options.lent;
+  }
+
+  /// A borrowed Mistral sign-in with little left (`VIBE_LENT_RENEW_MS`) is lent again before a process opens on it.
+  private async renewLent(profile: Profile): Promise<void> {
+    const until = await vibeExpiry(profile.home);
+    if (until - wall.now() >= VIBE_LENT_RENEW_MS) return;
+    if (this.lent!.reachable?.() === false && until - wall.now() >= VIBE_LENT_LEAST_MS) {
+      log.info("agents::vibe", "its borrowed sign-in runs out soon and no host can be asked yet; it goes on with the one it has", { profile: profile.id });
+      void this.lent!.write(profile).catch(() => {});
+      return;
+    }
+    try {
+      await this.lent!.write(profile);
+    } catch (error) {
+      if (until - wall.now() < VIBE_LENT_LEAST_MS) throw error;
+      log.warn("agents::vibe", "its borrowed sign-in runs out soon and no new one was lent; it goes on with the one it has", { profile: profile.id, error: (error as Error).message });
+    }
   }
 
   runtime(): "vibe" {
@@ -194,7 +422,8 @@ export class VibeDriver extends AcpDriver<VibeSession> {
   }
 
   protected session(options: OpenOptions, events: Events, start?: AcpStart) {
-    return new VibeSession(this, events, options, (start as VibeStart | undefined)?.instructions ?? null);
+    const vs = start as VibeStart | undefined;
+    return new VibeSession(this, events, options, vs?.instructions ?? null, vs?.signInUntil ?? null);
   }
 
   protected async starting(options: OpenOptions, probe: boolean): Promise<VibeStart> {
@@ -202,8 +431,11 @@ export class VibeDriver extends AcpDriver<VibeSession> {
     const home = options.profile.home;
     await mkdir(vibeSessions(home), { recursive: true });
     await mkdir(vibeHome(home), { recursive: true });
+    const borrowed = this.lent?.borrowed(options.profile) === true;
+    if (borrowed) await this.renewLent(options.profile);
+    const signInUntil = borrowed ? await vibeExpiry(home) : null;
     const env = vibeEnv(options);
-    const start: VibeStart = { command: this.command, args: [], env, resumeMethod: "session/resume", instructions: { hash: "", due: false } };
+    const start: VibeStart = { command: this.command, args: [], env, resumeMethod: "session/resume", instructions: { hash: "", due: false }, signInUntil };
     if (probe) return start;
     const hash = instructionsHash(options.instructions);
     if (options.resume !== undefined) {
@@ -249,13 +481,34 @@ export class VibeSession extends AcpSession {
   #instructions: string;
   #given: { hash: string; due: boolean } | null;
   readonly #home: string;
+  readonly profileId: string;
+  private readonly signInUntil: number | null;
+  private readonly signInOpenedAt: number | null;
 
-  constructor(driver: VibeDriver, events: Events, options: OpenOptions, given: { hash: string; due: boolean } | null) {
+  constructor(driver: VibeDriver, events: Events, options: OpenOptions, given: { hash: string; due: boolean } | null, signInUntil: number | null = null) {
     super(driver, events, new KeptTranscript("vibe", vibeSessions(options.profile.home)));
     this.model = options.model ?? profileModel(options.profile) ?? null;
     this.#instructions = options.instructions;
     this.#given = given;
     this.#home = options.profile.home;
+    this.profileId = options.profile.id;
+    this.signInUntil = signInUntil;
+    this.signInOpenedAt = signInUntil !== null ? wall.now() : null;
+  }
+
+  credentialLease(): CredentialLease {
+    if (this.signInUntil !== null) {
+      return processBoundCredentialLease(this.profileId, this.signInUntil, this.signInOpenedAt);
+    }
+    return externalCredentialLease(this.profileId);
+  }
+
+  outlived() {
+    return credentialLeaseNeedsEviction(this.credentialLease(), wall.now(), VIBE_LENT_RENEW_MS);
+  }
+
+  lentExpired() {
+    return credentialLeaseLentExpired(this.credentialLease(), wall.now(), VIBE_LENT_EXPIRE_MARGIN_MS, VIBE_LENT_MIN_RUN_MS);
   }
 
   named(id: string) {

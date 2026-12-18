@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
 import {
+  VIBE_OIDC_ENTRY,
   VibeDriver,
+  vibeAuthMechanismJson,
+  vibeExpiryIn,
   vibeHome,
   vibeInstructionsFile,
+  vibeLentFile,
   vibeOptionCatalog,
   vibeProbeEnv,
+  vibeRenew,
   vibeScrubbed,
   vibeSessions,
+  vibeTokensFile,
+  vibeTokensIn,
   vibeTurnUsage,
   vibeVersionOk,
 } from "../src/agents/vibe.ts";
@@ -239,5 +246,66 @@ test("vibe delegated OIDC login flow via LoginManager sends _meta fields, requir
   } finally {
     for (const [k, v] of Object.entries(savedEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     await logins.close();
+  }
+});
+
+test("vibe share helpers strip refresh_token and vibeRenew refreshes via OIDC discovery", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-renew-"));
+  try {
+    mkdirSync(vibeHome(home), { recursive: true, mode: 0o700 });
+    const seed = {
+      version: 1,
+      issuer: "https://auth.example.test",
+      client_id: "cid-vibe",
+      audience: "https://api.example.test",
+      subject: "sub-1",
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      id_token: "old-id",
+      expires_at: 1000,
+      session_id: "sess-1",
+    };
+    writeFileSync(
+      vibeTokensFile(home),
+      JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify(seed) } }),
+    );
+    const lentJson = vibeLentFile({ runtime: "vibe", tokens: seed, expiresAt: 1000_000 });
+    const lentInner = vibeTokensIn(lentJson);
+    assert.equal(lentInner?.access_token, "old-access");
+    assert.equal(lentInner?.refresh_token, null);
+    assert.equal(JSON.parse(vibeAuthMechanismJson()).mechanism, "oidc");
+
+    // Successful OIDC discovery + refresh_token grant updates oidc_tokens.json in place.
+    const fakeFetch = async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.endsWith("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify({ token_endpoint: "https://auth.example.test/oauth/token" }), { status: 200 });
+      }
+      if (s === "https://auth.example.test/oauth/token") {
+        return new Response(JSON.stringify({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+    await vibeRenew(home, { fetch: fakeFetch as typeof fetch, now: () => 2_000_000 });
+    const renewedRaw = readFileSync(vibeTokensFile(home), "utf8");
+    const renewed = vibeTokensIn(renewedRaw);
+    assert.equal(renewed?.access_token, "new-access");
+    assert.equal(renewed?.refresh_token, "new-refresh");
+    assert.equal(vibeExpiryIn(renewedRaw), (2000 + 3600) * 1000);
+
+    // invalid_grant is surfaced as a permanent refusal.
+    const failFetch = async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.endsWith("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify({ token_endpoint: "https://auth.example.test/oauth/token" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+    };
+    await assert.rejects(
+      () => vibeRenew(home, { fetch: failFetch as typeof fetch, now: () => 10_000_000 }),
+      /invalid_grant/,
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
