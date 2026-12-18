@@ -225,6 +225,8 @@ fn reset_view(a : App) -> Unit {
   a.team_filter=""
   a.tab=""
   a.filters_open=false
+  a.export_cursor=""
+  a.export_format=""
   a.scroll.put(0.0)
 }
 
@@ -451,11 +453,17 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       _ => ()
     }
     ("audit", _) => {
+      // (an export cut to a batch goes on from where it stopped, in the same format; on a narrow bar inside the menu)
+      if !a.narrow && a.export_cursor!="" {command(r,a,tr(a,"exportMore"),fn(){audit(a,false,a.export_format,next=true)},enabled=!a.busy)}
       let opened=signals::signal(false)
       let button=comma_ui::button_node(r,fn(){tr(a,"export")},fn(){opened.set(!opened.get())},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::SecondaryGray,size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs},disabled=fn(){let _=a.redraw.get();a.busy || a.events.length()==0})
       comma_ui::menu_node(layer,button,opened,fn(){
-        [comma_ui::menu_item("CSV",fn(){audit(a,false,"csv")}),comma_ui::menu_item("JSONL",fn(){audit(a,false,"jsonl")})]
-      },width=144.0,along=view::Along::End)
+        if a.narrow && a.export_cursor!="" {
+          [comma_ui::menu_item(tr(a,"exportMore"),fn(){audit(a,false,a.export_format,next=true)}),comma_ui::menu_item("CSV",fn(){audit(a,false,"csv")}),comma_ui::menu_item("JSONL",fn(){audit(a,false,"jsonl")})]
+        } else {
+          [comma_ui::menu_item("CSV",fn(){audit(a,false,"csv")}),comma_ui::menu_item("JSONL",fn(){audit(a,false,"jsonl")})]
+        }
+      },width=if a.narrow && a.export_cursor!="" {192.0} else {144.0},along=view::Along::End)
     }
     ("settings", _) => if makes_keys(a) {
       command(r,a,tr(a,"newKey"),fn(){ if !a.busy { open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))]))) } },primary=true,leading?=plus(a))

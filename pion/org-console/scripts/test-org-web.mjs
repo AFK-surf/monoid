@@ -247,7 +247,7 @@ const browser={
     if(auth==="Bearer fixture-access")return Response.json({},{status:401});
     assert.equal(auth,"Bearer fresh");
     if(url.startsWith("/v1/orgs/error/"))return Response.json({error:"fixture"},{status:Number(url.split("/").pop())});
-    if(url.includes("format=csv"))return new Response("a,b\n",{headers:{"x-truncated":"true"}});
+    if(url.includes("format=csv"))return new Response("a,b\n",{headers:{"x-truncated":"true","x-next-cursor":"1700000000.evt_9"}});
     return Response.json({});
   }
 };
@@ -262,8 +262,9 @@ for(const status of [403,409,429]){
 for(const format of ["csv","jsonl"]){
   const done=await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format,query:{format}});
   assert.equal(download,"audit."+format);
-  // (an export cut to its newest events says so)
+  // (an export cut to a batch says so, and where the next batch begins)
   assert.equal(done.data.truncated,format==="csv"?"true":undefined);
+  assert.equal(done.data.next_cursor,format==="csv"?"1700000000.evt_9":undefined);
 }
 const ways={afk:true,afk_name:"Example AFK",other:true,password:false};
 assert.deepEqual(await dispatch({op:"logout"}),{status:200,data:{auth:ways}});

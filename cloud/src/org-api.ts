@@ -167,14 +167,15 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
       const format = url.searchParams.get("format") === "csv" ? "csv" : "jsonl";
       return directory(async () => {
         await readDirectory(env, (d) => d.orgRead(sub, org));
-        const { body: text, truncated } = await env.ORG_AUDIT.getByName(org).exportEvents(auditQuery(url), format);
+        const { body: text, truncated, next_cursor } = await env.ORG_AUDIT.getByName(org).exportEvents(auditQuery(url), format);
         return new Response(text, {
           headers: {
             "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8",
             "content-disposition": `attachment; filename="${org}-audit.${format}"`,
             "cache-control": "no-store",
-            // (the newest AUDIT_EXPORT_MOST events of more: a narrower range or filter has the rest)
+            // (the newest AUDIT_EXPORT_MOST events of more: `cursor` = `x-next-cursor` exports the next batch)
             ...(truncated ? { "x-truncated": "true" } : {}),
+            ...(truncated && next_cursor ? { "x-next-cursor": next_cursor } : {}),
           },
         });
       });
