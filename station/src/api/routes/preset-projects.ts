@@ -145,7 +145,7 @@ export function migratePresetProjectsByRenames(
             : wm;
     if (finalWm !== undefined) nextMeta[pid] = finalWm;
     if (moved || bumpedRen) {
-      out[pid] = curRen !== undefined ? { project: cur, rev: entry.rev, at: entry.at, ren: curRen } : { project: cur, rev: entry.rev, at: entry.at };
+      out[pid] = { ...entry, project: cur, ...(curRen === undefined ? {} : { ren: curRen }) };
       changed = true;
     } else {
       out[pid] = entry;

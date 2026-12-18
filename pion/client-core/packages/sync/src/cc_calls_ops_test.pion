@@ -1015,3 +1015,88 @@ test "cloud op: workspace.enroll passes active UI language to cloud enrollments"
     _ => cc_calls_ops_must(false, "direct ops_request workspace.enroll failed")
   }
 }
+
+test "chats.archived: a station's archive read a page at a time and answered as one list, never whole" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":41,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen == ["GET /chats?archived=1&page="], "its first page: " + st.seen.length().to_string())
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"next\":\"20:b\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen.length() == 2 && st.seen[1] == "GET /chats?archived=1&page=20%3Ab", "the next page by its cursor")
+  cc_calls_ops_must(frame_of(ops_frames(core), 41).is_none(), "nothing answered before its last page")
+  st.answer(200, "{\"rows\":[{\"id\":\"c\"}],\"next\":null}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 41)) {
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]", "every page's rows as one list: " + base_codec::json_stringify(v))
+    None => cc_calls_ops_must(false, "expected ok for 41")
+  }
+  for s in st.seen { cc_calls_ops_must(s.contains("page="), "never the archive whole: " + s) }
+
+  // a cursor named again, and a refusal of a later page, answered as such
+  let _ = core.handle_wire("{\"id\":42,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[],\"next\":\"5:x\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[],\"next\":\"5:x\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "bad_response", "a page naming a cursor already read")
+  let _ = core.handle_wire("{\"id\":43,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"}],\"next\":\"9:a\"}")
+  let _ = rt.run_ready()
+  st.answer(403, "{\"code\":\"not_member\",\"error\":\"not yours\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 43)) == "not_member", "a later page's refusal")
+  core.stop()
+}
+
+test "chats.archived: a chat two pages name is answered once, where it came first" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":51,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"},{\"id\":\"b\",\"n\":1}],\"next\":\"20:b\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"b\",\"n\":2},{\"id\":\"c\"}],\"next\":null}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 51)) {
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "[{\"id\":\"a\"},{\"id\":\"b\",\"n\":1},{\"id\":\"c\"}]", "once each, in order: " + base_codec::json_stringify(v))
+    None => cc_calls_ops_must(false, "expected ok for 51")
+  }
+  core.stop()
+}
+
+test "chats.archived: pages whose rows together pass the bound end too_long, asking no page more" {
+  let st = HeldStation::new()
+  let streams = streams_over(st.transport())
+  let got : Array[effect::Exit[HttpReply]] = []
+  // ("[" + 2 rows of 10 bytes + "," = 23 bytes: a bound of 30 takes the first page, not the second's row)
+  let rt = effect::Runtime::new()
+  let _ = rt.fork_quiet_named("archived-bound", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    archived_all_k(streams, [], fn() -> ReadCap { ReadCap::json() }, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      got.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    }, fn() -> Bool { true }, max_bytes=30)
+  })
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"aaaa\"},{\"id\":\"bbbb\"}],\"next\":\"9:b\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(got.length() == 0 && st.seen.length() == 2, "the first page within the bound, the next asked")
+  st.answer(200, "{\"rows\":[{\"id\":\"cccc\"}],\"next\":\"8:c\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(got.length() == 1 && st.seen.length() == 2, "ended at once, no page more asked: " + st.seen.length().to_string())
+  match got[0] {
+    effect::Exit::Failed(effect::EffectError::Custom(why)) => cc_calls_ops_must(why == TOO_LONG, "too_long: " + why)
+    _ => cc_calls_ops_must(false, "expected too_long")
+  }
+}

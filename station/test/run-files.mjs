@@ -56,10 +56,12 @@ const stream = run({ files: process.argv.slice(2), concurrency, timeout: 600000,
 // is seen going stale on every run rather than found out when a slice runs out of time. It only reports.
 const fileMs = new Map();
 const record = (event) => {
-  if (event.nesting !== 0 || typeof event.file !== "string") return;
+  // A helper can register tests for several files. Node reports the call site in file and the file we ran in entryFile.
+  const entry = event.entryFile ?? event.file;
+  if (event.nesting !== 0 || typeof entry !== "string") return;
   const ms = event.details?.duration_ms;
   if (typeof ms !== "number" || !Number.isFinite(ms)) return;
-  const rel = relative(process.cwd(), event.file).replaceAll("\\", "/");
+  const rel = relative(process.cwd(), entry).replaceAll("\\", "/");
   fileMs.set(rel, (fileMs.get(rel) ?? 0) + ms);
 };
 stream.on("test:pass", record);

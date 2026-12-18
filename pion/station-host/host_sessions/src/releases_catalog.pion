@@ -25,17 +25,21 @@ fn cloud_origin(w : World, data : String) -> String {
   }
 }
 
-fn current_update_channel(w : World, data : String) -> String {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(j) => {
-        let ch = field(j, "updateChannel").trim()
-        if ch == "beta" || ch == "stable" { ch } else { "stable" }
-      }
-      Err(_) => "stable"
-    }
-    Err(_) => "stable"
+/// The channel config.json names, else the release's own (`<app>/CHANNEL`, as host_main's `Updates::channel` reads
+/// it), else stable.
+fn current_update_channel(w : World, data : String, app~ : String = "") -> String {
+  let set = match host_native::station_text(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) { Ok(j) => field(j, "updateChannel"); Err(_) => "" }
+    Err(_) => ""
   }
+  if set == "beta" || set == "stable" { return set }
+  release_channel(w, app).unwrap_or("stable")
+}
+
+/// The channel the release in `app` came from (its CHANNEL), None where it names none.
+fn release_channel(w : World, app : String) -> Option[String] {
+  if app == "" { return None }
+  match fs_read(w, app + "/CHANNEL") { Ok(t) if t.trim() == "beta" || t.trim() == "stable" => Some(t.trim()); _ => None }
 }
 
 fn current_station_version(w : World, data : String) -> String {
@@ -128,10 +132,10 @@ fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_code
   }
 }
 
-fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Option[base_codec::Json] {
+fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken, app~ : String = "") -> Option[base_codec::Json] {
   let origin = cloud_origin(w, data)
   if origin == "" { return None }
-  let ch = current_update_channel(w, data)
+  let ch = current_update_channel(w, data, app=app)
   let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
   let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", origin + path, [], "", 10000) {
     Ok(r) => r
@@ -256,20 +260,27 @@ fn apply_station_version_wait(
   }
 }
 
-fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
-  let to = field(args, "to").trim()
-  if to == "" {
-    return Err("to: a version list names in earlier")
+/// version.ts's `action`: left out, null or "" lists; anything but one of the four (another type, words with spaces
+/// around them) is refused.
+fn station_version_action(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "action") {
+    None | Some(Null) => Ok("list")
+    Some(Str(a)) if a == "" => Ok("list")
+    Some(Str(a)) if a == "list" || a == "update" || a == "back" || a == "wait" => Ok(a)
+    _ => Err("action: list, update, back or wait")
   }
-  Ok(to)
+}
+
+/// version.ts's `to`: a non-empty string, passed on as given (release.ts matches it exactly).
+fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "to") {
+    Some(Str(t)) if t != "" => Ok(t)
+    _ => Err("to: a version list names in earlier")
+  }
 }
 
 fn handle_station_version_mcp(w : World, data : String, app_dir : String, args : base_codec::Json) -> base_codec::Json {
-  let act = field(args, "action").trim()
-  let effective = if act == "" { "list" } else { act }
-  if effective != "list" && effective != "update" && effective != "back" && effective != "wait" {
-    return text_result("action: list, update, back or wait", true)
-  }
+  let effective = match station_version_action(args) { Ok(a) => a; Err(e) => return text_result(e, true) }
   if effective == "wait" {
     let clear = match base_codec::json_get(args, "clear") { Some(Bool(true)) => true; _ => false }
     let has_ov = has_release_override(app_dir)
@@ -313,8 +324,12 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     return text_result("release updates require the release launcher", true)
   }
   let ver = current_station_version(w, data)
-  let ch = current_update_channel(w, data)
-  let cached = read_cached_release(w, data)
+  let ch = current_update_channel(w, data, app=app_dir)
+  // (a release read from another channel's feed is no latest of this one)
+  let cached = match read_cached_release(w, data) {
+    Some(c) if field(c, "channel") != "" && field(c, "channel") != ch => None
+    other => other
+  }
   let latest_v = match cached {
     Some(c) => {
       let v = field(c, "version")
@@ -791,9 +806,9 @@ fn run_catalog_and_feed_watcher(
   app : String = "",
 ) -> Unit {
   if host_runtime::cancelled(stop) { return }
-  let _ = fetch_release_feed(w, data, stop)
+  let _ = fetch_release_feed(w, data, stop, app=app)
   if host_runtime::cancelled(stop) { return }
-  let mut last_channel = current_update_channel(w, data)
+  let mut last_channel = current_update_channel(w, data, app=app)
   let notify_repriced = fn(keys : Array[String]) -> Unit {
     match box { Some(b) => if b.try_send(Request::CatalogRepriced(keys.join("\n"))) { wake() }; None => () }
   }
@@ -842,7 +857,7 @@ fn run_catalog_and_feed_watcher(
     }
     if host_runtime::cancelled(stop) { break }
     if batch.release {
-      let _ = fetch_release_feed(w, data, stop)
+      let _ = fetch_release_feed(w, data, stop, app=app)
       if feedback_offered(w, data, app) {
         submit_tell_fixed(box)
       }
@@ -890,10 +905,10 @@ fn run_catalog_and_feed_watcher(
     if pending_back.length() > 0 {
       pending_back = flush_pending_workspace_back(pending_back, box)
     }
-    let ch = current_update_channel(w, data)
+    let ch = current_update_channel(w, data, app=app)
     if ch != last_channel {
       last_channel = ch
-      let _ = fetch_release_feed(w, data, stop)
+      let _ = fetch_release_feed(w, data, stop, app=app)
       if host_runtime::cancelled(stop) { break }
       let _ = on_change.send(true)
     }

@@ -24,6 +24,7 @@ import { dataDir, flag, ownData, positionals, tellInRun } from "./ops/files.ts";
 import { setStationLang, stationLang, tr } from "./ops/i18n.ts";
 import { SLEEP_EXIT, type Control, launcher, sleepAction } from "./ops/launcher.ts";
 import { HELD, heldBy } from "./ops/held.ts";
+import { watchDarkWake } from "./ops/power.ts";
 import { hearLines, log } from "./ops/log.ts";
 import { exitWords, recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/launcher-events.ts";
 import { stationLog } from "./ops/log-export.ts";
@@ -34,7 +35,7 @@ import { InvalidJsonFile } from "./ops/json-file.ts";
 import { answer, langOfBrowser } from "./ops/loopback.ts";
 import { ownPorts } from "./ops/own.ts";
 import { version } from "./ops/version.ts";
-import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up } from "./services.ts";
+import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DarkWake, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up } from "./services.ts";
 import { VaultLive } from "./vault/module.ts";
 import { PasswordsLive } from "./passwords/module.ts";
 import { AdbLive } from "./adb/module.ts";
@@ -264,7 +265,14 @@ function run() {
   const paths = Layer.succeed(Paths)({ data, app, beforeStore, onHubSleep, ...(control.restartFront ? { restartFront: control.restartFront } : {}) });
   // still.fail Helper, one for the screens and the drive, and one look at its grants.
   const configLayer = StationPacked.layer.pipe(Layer.provideMerge(StationConfig.layer));
-  const base = Layer.mergeAll(Key.layer, ReadersAndStore, MeshNative.layer, Up.layer, ScreenRegistry.layer.pipe(Layer.provideMerge(Grants.layer), Layer.provideMerge(Helper.layer))).pipe(Layer.provideMerge(configLayer), Layer.provideMerge(Previous.layer), Layer.provideMerge(paths));
+  const power = Layer.effect(DarkWake, Effect.gen(function* () {
+    const paused = yield* SubscriptionRef.make(false);
+    const watch = yield* Effect.acquireRelease(Effect.sync(() => watchDarkWake({ paused })), (watch) => Effect.sync(() => watch.close()));
+    // timer: seed presence and hub before their first dial, but a silent helper cannot hold up startup.
+    yield* Effect.timeoutOption(Effect.promise(() => watch.ready), "1 second");
+    return paused;
+  }));
+  const base = Layer.mergeAll(power, Key.layer, ReadersAndStore, MeshNative.layer, Up.layer, ScreenRegistry.layer.pipe(Layer.provideMerge(Grants.layer), Layer.provideMerge(Helper.layer))).pipe(Layer.provideMerge(configLayer), Layer.provideMerge(Previous.layer), Layer.provideMerge(paths));
   const parts = ControlPlane.layer.pipe(Layer.provideMerge(base));
   // A rig (a station that only runs tasks: cloud.json's `rig`, written by `enroll --rig`) is another program of the same release: of a station's
   // parts only what another station asks of it (rig/main.ts). What a machine is, is read once, as it starts; enrolled

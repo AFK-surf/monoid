@@ -3,16 +3,12 @@ import "protocol"
 import "sql"
 import "store"
 import "present"
-import "views"
 
 /// Fields projected into `station_part_profiles.profiled` (`schema.ts` `OVERVIEW_PROFILED`).
 let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
 
 /// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
-let MODEL_OVERVIEW_FIELDS : Array[String] = [
-  "profiles", "sharing", "modelMakers", "contextCaps", "accountSubsets", "modelSpeeds",
-  "claudeTui", "sessionRuntimeChange", "connectRuntimeChange", "updates", "schedulingEnforced",
-]
+let MODEL_OVERVIEW_FIELDS : Array[String] = ["profiles", "sharing", "modelMakers", "contextCaps", "updates", "schedulingEnforced"]
 
 /// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
 let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMakers", "contextCaps", "disk"]
@@ -25,7 +21,7 @@ let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving
 let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features"]
 
 /// Overview fields projected into `station_part.connects`.
-let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory"]
+let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectDirectory"]
 
 /// Project `raw` to only the keys in `fields` (preserving SQLite `json_group_object` omission of absent keys).
 pub fn project_overview_fields(raw : base_codec::Json, fields : Array[String]) -> base_codec::Json {
@@ -672,36 +668,6 @@ fn ClientCore::overview_from_read(
   self.overview_with_held(station, raw)
 }
 
-/// Preload all persisted overviews of workspace `ws` into the active read scope in one range query.
-fn ClientCore::preload_workspace_overviews(
-  self : ClientCore,
-  ws : String,
-  infos : Array[present::StationInfo],
-) -> Unit {
-  self.sync_overview_cache()
-  if self.overview_cache.scope_depth == 0 || ws.length() == 0 {
-    return
-  }
-  let rows = match store::list_workspace_station_docs(self.db, ws, kind="overview") {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(_) => return
-  }
-  for row in rows {
-    if self.overview_cache.full.get(row.address).is_none() {
-      // (no write since the rows were read: the generation now is the one they were read at)
-      let shown = self.overview_from_read(row.address, sql::SqlResult::Ok(Some(row)), row_gen=self.overview_row_gen(row.address))
-      self.overview_cache.full.set(row.address, shown)
-    }
-  }
-  let prefix = ws + "/"
-  for s in infos {
-    if s.address.starts_with(prefix) && self.overview_cache.full.get(s.address).is_none() {
-      let shown = self.overview_from_read(s.address, sql::SqlResult::Ok(None))
-      self.overview_cache.full.set(s.address, shown)
-    }
-  }
-}
-
 /// Raw persisted overview for `station` along with whether the SQLite read succeeded (false on `SqlResult::Err`),
 /// cached within an active read scope only on `Ok` and across evaluations in `kept`.
 fn ClientCore::overview_raw_cached_checked(self : ClientCore, station : String) -> (Option[base_codec::Json], Bool) {
@@ -1074,45 +1040,49 @@ fn read_overview_fit_db(db : sql::Sql, station : String) -> Option[Bool] {
   }
 }
 
-/// Read persisted `station_fit.readable` before an overview write (the station UPDATE trigger deletes the row).
-fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool]) -> Option[Bool] {
-  match cached {
-    Some(b) => Some(b)
-    None => read_overview_fit_db(db, station)
-  }
-}
-
-/// The profile revision was read back in this burst. Discard these rows on rollback.
-fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, value : base_codec::Json, key : String, revision : Option[Int64], previous : Option[views::PreparedProfiles], locked : Option[sql::Burst]) -> sql::SqlResult[Unit] {
-  let parts = key.split("/")
-  if parts.length() != 4 { return sql::SqlResult::Ok(()) }
-  let lang = parts[2]
-  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, lang) }
-  match revision {
-    Some(rev) => match views::rewrite_kept_profiles_parsed(
-      db, self.station, key, lang, present::cj_arr(value,"profiles"), rev, previous, present::fm_served, decorate,
-      locked_overview=match locked { Some(b) => Some((b, value)); None => None },
-    ) {
-      sql::SqlResult::Ok(next) => self.rd.prepared = next
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-    None => {
-      self.rd.prepared = None
-      match views::rewrite_kept_profiles(db, self.station, key, lang, present::fm_served, decorate) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
 let PATCH_EMPTY_ARR_FIT_FIELDS : Array[String] = [
   "connects", "processes", "updates", "slackUsers", "slackTeams", "slackApps", "logins", "agentEnv", "mcpServers", "features",
 ]
 let PATCH_SKIP_OPT_OBJ_FIT_FIELDS : Array[String] = [
   "archiving", "permissions", "elevation", "screenService", "copies", "move", "drive", "search", "network", "context", "diagnostics", "disk", "mesh", "autoChats",
 ]
+
+/// Each item fits independently. After a shift, use the id only to find candidates.
+/// Duplicate and missing ids share a bucket and still require a full match.
+fn diff_validated_array(prev : Array[base_codec::Json], next : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let changed : Array[base_codec::Json] = []
+  let mut index : Option[Map[String, Array[base_codec::Json]]] = None
+  for i in 0..<next.length() {
+    let item = next[i]
+    if i < prev.length() && present::cj_eq(prev[i], item) { continue }
+    let by_id = match index {
+      Some(m) => m
+      None => {
+        let m : Map[String, Array[base_codec::Json]] = Map::new()
+        for p in prev {
+          let id = present::cj_string(p, "id").unwrap_or("")
+          match m.get(id) {
+            Some(items) => items.push(p)
+            None => m.set(id, [p])
+          }
+        }
+        index = Some(m)
+        m
+      }
+    }
+    let mut found = false
+    if by_id.get(present::cj_string(item, "id").unwrap_or("")) is Some(items) {
+      for p in items {
+        if present::cj_eq(p, item) {
+          found = true
+          break
+        }
+      }
+    }
+    if !found { changed.push(item) }
+  }
+  changed
+}
 
 /// Strip the keys `Overview` does not say and (when `prior_fit == true`) already-validated unchanged
 /// `profiles` / `machineLogins` and untouched patch fields before `present::overview_fits`. A key `Overview` does not
@@ -1129,27 +1099,6 @@ fn overview_for_fit_check(
 ) -> base_codec::Json {
   match value {
     base_codec::Json::Obj(fields) => {
-      let ml_edited = match (edited, prev_fields) {
-        (Some(ed), _) if !ed.contains("machineLogins") => false
-        (_, Some(prev)) if prior_fit && !profiled_unchanged =>
-        match (base_codec::json_obj_get(prev, "machineLogins"), base_codec::json_obj_get(fields, "machineLogins")) {
-          (None, None) => false
-          (Some(base_codec::Json::Arr(a)), Some(base_codec::Json::Arr(b))) => !present::cj_eq(base_codec::json_arr(a), base_codec::json_arr(b))
-          _ => true
-        }
-        _ => true
-      }
-      let prev_profiles_opt = if prior_fit && !profiled_unchanged && !ml_edited {
-        match prev_fields {
-          Some(pfs) => match base_codec::json_obj_get(pfs, "profiles") {
-            Some(base_codec::Json::Arr(pa)) => Some(pa)
-            _ => None
-          }
-          None => None
-        }
-      } else {
-        None
-      }
       let said = present::shape_field_names("Overview")
       let out : Array[(String, base_codec::Json)] = []
       for pair in fields {
@@ -1157,37 +1106,22 @@ fn overview_for_fit_check(
         if !said.contains(k) {
           continue
         }
-        if k == "profiles" {
-          if prior_fit && profiled_unchanged {
-            match pair.1 {
-              base_codec::Json::Arr(_) => out.push(("profiles", base_codec::json_arr([])))
-              _ => return value
-            }
+        if prior_fit && (k == "profiles" || k == "machineLogins") {
+          let next = match pair.1 {
+            base_codec::Json::Arr(items) => items
+            _ => return value
+          }
+          if profiled_unchanged || (edited is Some(ed) && !ed.contains(k)) {
+            out.push((k, base_codec::json_arr([])))
           } else {
-            match (prev_profiles_opt, pair.1) {
-              (Some(prev_ps), base_codec::Json::Arr(next_ps)) => {
-                // Keep only profile entries that differ from the previously validated array.
-                let changed_ps : Array[base_codec::Json] = []
-                for i in 0..<next_ps.length() {
-                  let item = next_ps[i]
-                  if i < prev_ps.length() && present::cj_eq(prev_ps[i], item) {
-                    continue
-                  }
-                  changed_ps.push(item)
-                }
-                out.push(("profiles", base_codec::json_arr(changed_ps)))
-              }
+            let previous = match prev_fields {
+              Some(prev) => base_codec::json_obj_get(prev, k)
+              None => None
+            }
+            match previous {
+              Some(base_codec::Json::Arr(items)) => out.push((k, base_codec::json_arr(diff_validated_array(items, next))))
               _ => out.push(pair)
             }
-          }
-        } else if k == "machineLogins" {
-          if prior_fit && (profiled_unchanged || !ml_edited) {
-            match pair.1 {
-              base_codec::Json::Arr(_) => out.push(("machineLogins", base_codec::json_arr([])))
-              _ => return value
-            }
-          } else {
-            out.push(pair)
           }
         } else {
           match edited {
@@ -1441,8 +1375,8 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
   // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
-  let split = self.db.verified_tables.contains("station_overview_profiles")
-  let source = if split { "SELECT s.address,s.json,op.json FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2)" } else { "SELECT s.address,s.json FROM station s" }
+  let split = store::has_overview_profiles(self.db)
+  let source = if split { "SELECT s.address,s.json," + store::overview_profiles_sql(self.db) + " FROM station s" } else { "SELECT s.address,s.json FROM station s" }
   let (stmt, params) = if workspace.length() > 0 {
     (
       source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",

@@ -155,6 +155,9 @@ test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rat
   let (hdrs, body) = opened(1L, "/events?running=1&noping=1")
   debug_assert(hdrs.contains("stillfail-follows") && hdrs.contains("stillfail-live-rates"), "says it follows rates: " + hdrs)
   debug_assert(body.contains("event: live\ndata: {\"type\":\"rate\",\"tokensPerSecond\":40,\"key\":\"home\"}\n\n"), "the rate now: " + body)
+  let (spared, compact) = opened(3L, "/events?running=1&spare=1&rates=1&noping=1")
+  debug_assert(spared.contains("stillfail-spare-rates") && compact.contains(live_rate_message("home", 40)), "rate snapshot")
+  debug_assert(!compact.contains("thinking"), "unopened step omitted")
   let (plain, plain_body) = opened(2L, "/events?noping=1")
   debug_assert(!plain.contains("stillfail-live-rates") && !plain_body.contains("\"type\":\"rate\""), "a stream following nothing running is told none: " + plain)
 }

@@ -69,7 +69,7 @@ test("pools, their nodes and the workspaces they serve; agent stations from the 
     // The workspace gone: its rules, bindings and keys with it; its agent station serves none.
     const wsKey = await json(mia("POST", `/v1/orgs/${org}/provision-keys`, { name: "ws", workspace: ws }));
     await json(mia("DELETE", `/v1/orgs/${org}/workspaces/${ws}`));
-    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_workspace_access WHERE workspace = ?", ws), [{ n: 0 }]);
+    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_role_bindings WHERE scope_type = 'workspace' AND scope_id = ?", ws), [{ n: 0 }]);
     assert.deepEqual(await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", agent.id), [{ workspace_id: null }]);
     assert.notEqual((await rows(h, "SELECT revoked_at FROM org_provision_keys WHERE id = ?", wsKey.id))[0]!.revoked_at, null);
     assert.equal((await h.fetch("/v1/provision/verify", { headers: { authorization: `Bearer ${wsKey.key}` } })).status, 401);

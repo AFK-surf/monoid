@@ -1,7 +1,7 @@
 // Parity tests for PR #10692 (`client/core-ts/test/pick-stations.test.ts`):
 // - Volatile overview ticks (interrupted, slackUsers, counts.running) across 4 online stations do not remake
 //   `pick`, `newChat` (non-row ticks), `agentCard`, or `stationPart(profiles|machineLogins)`, and never bust `models()`.
-// - Non-volatile changes (`sharing`, `accountSubsets`) still propagate to `pick`.
+// - Non-volatile changes (`sharing`) still propagate to `pick` (the flags every station says read by none).
 // - Cold `stationPart(profiles|machineLogins)` reads 0 full overviews, decorates 0 full overviews, and shares 1 profiled decoration.
 // - `session`, `connect`, and `connectNew` picks isolate volatile overviews, reuse cached `stationModels` on draft edits,
 //   record `pick.make` timing, and match in-memory `overviewProfiled` against the persisted SQL projection.
@@ -304,11 +304,11 @@ test "runtime: session, connect, and connectNew picks isolate volatile overviews
   rpi_flush(h, sess)
   rpi_must(sess.core.choose.models_runs == 0, "draft edits and pick.forget must reuse cached stationModels (got " + sess.core.choose.models_runs.to_string() + ")")
 
-  // Non-volatile model fields (accountSubsets, sharing) must still wake pick.
+  // A non-volatile model field (sharing) must still wake pick.
   sess.core.overview_cache.reset_counters()
   rpi_push_overview(sess, st1, rpi_overview("st-1", models[0], runtimes[0], false, 105, 5, "", false, true, true, true))
   rpi_flush(h, sess)
-  rpi_must(sess.core.overview_cache.pick_runs >= 1, "accountSubsets/sharing change must wake pick")
+  rpi_must(sess.core.overview_cache.pick_runs >= 1, "a sharing change must wake pick")
 
   // In-memory overviewProfiled projection (when full overview is cached in read scope) runs 0 SQL queries and equals fresh SQL projection.
   let mem_profiled = sess.core.with_overview_read_scope(fn() -> base_codec::Json {

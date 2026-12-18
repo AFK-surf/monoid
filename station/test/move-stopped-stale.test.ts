@@ -153,7 +153,7 @@ function world(profiles: Json[]) {
           wsOf: (k) => hub.wsOf(k),
         },
         connects: null,
-        jobs: { up: () => [], stop: async () => {}, start: () => {}, stopNamed: async () => {} },
+        jobs: { up: () => [], stop: async () => {}, start: () => {}, stopNamed: async () => ({}) },
         profiles: () => rig.raw.profiles,
         moveProfile: (pid, to) => st.sharing.moveProfile(pid, to),
         shareMoves: {

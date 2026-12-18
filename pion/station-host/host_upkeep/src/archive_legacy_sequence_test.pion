@@ -38,7 +38,7 @@ fn seq_v1(rig : CaRig, names : Array[String], bound : Bool, adopted : Bool, shar
   let text = station_replica::cloud_manifest_to_json(m).to_bytes()
   let path = station_replica::cloud_manifest_key(cat.base,id)
   put(path,station_replica::cloud_manifest_logical(id),text)
-  let r = station_store::CloudReceipt::{target_id:"r2",ws:"ws",origin:CA_ORIGIN,conversation_key:"a",archive_id:id,manifest_key:path,
+  let r = station_store::CloudReceipt::{target_scope:"",target_id:"r2",ws:"ws",origin:CA_ORIGIN,conversation_key:"a",archive_id:id,manifest_key:path,
     manifest_sha256:crypto::sha256_hex(text),max_archived_at:conv.max_archived_at,max_n:conv.max_n,has_chat:true,has_transcripts:shared,
     uploaded_at:rig.now_ref[0],evicted_at:None,touched_at:None,bytes_chat:m.chat_raw_size,bytes_transcripts:0L,bytes_uploads:7L*files.length().to_int64()}
   let binding = if bound { delete_target_scope(cat.client.target) } else { "" }

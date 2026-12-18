@@ -234,6 +234,7 @@ test "remove: a bound workspace's lock limiting the removal the person asked sen
     Some(s) => le_must(s.devices.get(phone).is_none(), "out of the workspace's lock")
     None => panic("lock gone")
   }
+  ho_reset()
 }
 
 test "lock pull: the same workspace head told again while it is read reads nothing more; another head not brought is read" {

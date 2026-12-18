@@ -18,6 +18,7 @@ fn cco_must(cond : Bool, what : String) -> Unit {
 /// A core of `u-alice` on real SQLite, its station `st` answered by `tr`, what it sends out kept in the array.
 fn cco_core(rt : effect::Runtime, st : String, tr : StationTransport) -> (ClientCore, Array[String]) {
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "acct-cco")
   let h = match store::open_account_db(s.sh, "acct-cco") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("cache clear open: open: " + e.message)

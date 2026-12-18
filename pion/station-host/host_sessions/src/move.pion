@@ -116,6 +116,18 @@ fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : St
   }
 }
 
+// `ask_station` saying beside its failure whether the other station refused it (`true`: answered so, never taken
+// there), apart from one it may have taken but did not answer (unreached, not in time, stopping).
+fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, (String, Bool)] {
+  let queue = host_mesh::ReplyQueue::new(1)
+  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  match queue.recv_timeout(75000L) {
+    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => if r.unreached || r.stopped || r.stopping { Err((if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }, false)) } else { Err((e, true)) } }
+    Ok(None) => Err((move_words(lang,"station.move.why.stopping",[]), false))
+    Err(_) => Err((move_words(lang,"station.move.why.unanswered",[]), false))
+  }
+}
+
 // `ask_station` with the bytes of `file` after the request, read as they go (a hand-over's files): not answered, said
 // as a sending of files that did not go (handover.ts `carryUnanswered`).
 fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
@@ -751,7 +763,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
   let lang = host_upkeep::config_lang(w,data)
   self.hand_with(
     data, here, home, lang, to, name, ws, key,
-    fn(k : String) -> Array[String] { keep_jobs_for_chat(w,data,box,k) },
+    fn(k : String) -> Result[Array[String], (String, Array[String])] { keep_jobs_for_chat(w,data,box,k) },
     fn(kept : Array[String]) -> Unit { restore_kept_jobs_for_chat(data,box,kept) },
     fn(o : host_upkeep::HandOut, hub_connects : Array[base_codec::Json]) -> Result[Unit,String] {
       let ha = Some(self.hold_all_for_move(box, lang, wait_turn))
@@ -778,7 +790,7 @@ fn MoveHandle::hand_with(
   name : String,
   ws : String,
   key : String,
-  keep_jobs : (String) -> Array[String],
+  keep_jobs : (String) -> Result[Array[String], (String, Array[String])],
   restore_jobs : (Array[String]) -> Unit,
   run_hand_over : (host_upkeep::HandOut, Array[base_codec::Json]) -> Result[Unit,String],
   stopped_for : String = "",
@@ -814,7 +826,15 @@ fn MoveHandle::hand_with(
   // (stop & keep any running jobs of the chat's sessions in move/jobs.log before holding the room, Node `jobs.ts:86`)
   let kept_jobs : Array[String] = []
   for k in keys {
-    for j in keep_jobs(k) { kept_jobs.push(j) }
+    match keep_jobs(k) {
+      Ok(js) => { for j in js { kept_jobs.push(j) } }
+      Err((e, partial)) => {
+        for j in partial { kept_jobs.push(j) }
+        self.shown.end(o.id,keep_show=true)
+        if kept_jobs.length() > 0 { restore_jobs(kept_jobs) }
+        return Err(e)
+      }
+    }
   }
   let r = run_hand_over(o, hub_connects)
   // Only hand_over knows the chat went. It reports show after committing the hand-over.

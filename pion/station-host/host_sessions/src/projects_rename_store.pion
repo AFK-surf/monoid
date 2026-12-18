@@ -305,7 +305,7 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
               let mut found_m = false
               for i in 0..<meta.length() { if meta[i].0 == pid { meta[i] = (pid,next_wm); found_m = true } }
               if !found_m { meta.push((pid,next_wm)) }
-              updated_map.push((pid,PProject::{project:Some(effective_to),rev:entry.rev,at:entry.at,ren:Some(next_wm.at.to_int64())}))
+              updated_map.push((pid,PProject::{folder:entry.folder,project:Some(effective_to),rev:entry.rev,at:entry.at,ren:Some(next_wm.at.to_int64())}))
               changed = true
             } else {
               updated_map.push(x)

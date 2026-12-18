@@ -7,6 +7,7 @@ import "store"
 
 pub struct ChatChangeOverlay {
   rename_title : Option[String]
+  pin_folder : Option[String]
   pin_override : Option[Bool]
   pinned_at_override : Option[Int64]
   archive_override : Option[Bool]
@@ -21,6 +22,7 @@ pub struct ChatChangeOverlay {
 pub fn empty_change_overlay() -> ChatChangeOverlay {
   ChatChangeOverlay::{
     rename_title: None,
+    pin_folder: None,
     pin_override: None,
     pinned_at_override: None,
     archive_override: None,
@@ -109,7 +111,7 @@ pub fn collect_changing_overlays(
           Some(base_codec::Json::Bool(b)) => b
           _ => if name == "chat.pin" { j_str(j, "method") == "PUT" } else { j_bool(j, "pinned") }
         }
-        pin = Some(on)
+        pin = Some(on && j_opt_str(j,"pinFolder").unwrap_or("") == "")
         if on {
           pat = match j_opt_int64(j, "pinnedAt") {
             Some(v) => Some(v)
@@ -139,6 +141,7 @@ pub fn collect_changing_overlays(
       }
       ChatChangeOverlay::{
         rename_title: title,
+        pin_folder: if kind == "pin" { match j_opt_str(j,"pinFolder") { Some(id) if id != "" => Some(id); _ => None } } else { prev.pin_folder },
         pin_override: pin,
         pinned_at_override: pat,
         archive_override: arch,
@@ -202,6 +205,7 @@ fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOve
       Some(v) => Some(v)
       None => a.rename_title
     },
+    pin_folder: if b.pin_override.is_some() { b.pin_folder } else { a.pin_folder },
     pin_override: match b.pin_override {
       Some(v) => Some(v)
       None => a.pin_override
@@ -219,4 +223,12 @@ fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOve
     closed_cards,
     classify: classify_over(a.classify, Some(base_codec::json_obj(b.classify))),
   }
+}
+
+fn project_pin_folder(out : Array[(String,base_codec::Json)],raw : base_codec::Json,ov : ChatChangeOverlay) -> Unit {
+  let folder = if ov.pin_override.is_some() { ov.pin_folder } else { j_opt_str(raw,"pinFolder") }
+  guard folder is Some(fid) && fid != "" else { return }
+  out.push(("pinFolder",base_codec::json_str(fid)))
+  let at = if ov.pin_override.is_some() { ov.pinned_at_override } else { j_opt_int64(raw,"pinFolderAt") }
+  if let Some(n) = at { out.push(("pinFolderAt",base_codec::json_int64(n))) }
 }

@@ -42,6 +42,7 @@ export const POOL_CONSUMER_ASKS = new Set([
 export const OUTSIDE_SHARE_METHODS = new Set([...POOL_HOST_TELLS, ...POOL_CONSUMER_ASKS]);
 
 export type PoolRole = "pool" | "consumer" | "none";
+export type ProfileMode = "standard" | "console_only";
 /// `station` "*": every whole station of `workspace` (`scope` `all`) or each on its whitelist (`whitelist`).
 export type PoolScope = "whitelist" | "all";
 export type PoolTarget = { workspace: string; station: string; scope?: PoolScope };
@@ -60,7 +61,7 @@ export type PoolProfileOp = { id: string; profile_id: string; name?: string; ena
 /// `workspace_trusted_hosts_owner`'s, kept level among its stations; `login` / `logins`, the console's sign-ins on
 /// this pool station as it wants them now (pool-login.ts), never kept with the rest; `profile_ops`, idempotent
 /// account rename / enable / disable ops for pool profiles.
-export type PoolConfig = { revision: number; role: PoolRole; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[] };
+export type PoolConfig = { revision: number; role: PoolRole; profile_mode?: ProfileMode; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[] };
 
 /// A pool station a consumer takes leases from: `source` `local` (the machine's agent, status socket) or `member` (a
 /// manager of the workspace, admin API); `consumerWorkspace`, the workspace of this station's it lends to (none: the
@@ -97,6 +98,7 @@ export type PoolKnown = { auto: boolean; exp: number };
 export type PoolKept = {
   revision: number;
   role: PoolRole;
+  profile_mode: ProfileMode;
   leases: { lease_id?: string; profile_id: string; share_id: string; targets: PoolTarget[] }[];
   hosts: PoolHost[];
   told: Record<string, Record<string, number>>;
@@ -118,7 +120,7 @@ export type PoolKept = {
 /// The most stations of other workspaces a pool keeps as heard (`heard`), the oldest let go past it.
 export const POOL_HEARD_MOST = 4096;
 
-export const emptyPool = (): PoolKept => ({ revision: 0, role: "none", leases: [], hosts: [], told: {}, owed: {}, heard: {}, records: {}, local: [], paused: false, owned: {}, applied_profile_ops: [] });
+export const emptyPool = (): PoolKept => ({ revision: 0, role: "none", profile_mode: "standard", leases: [], hosts: [], told: {}, owed: {}, heard: {}, records: {}, local: [], paused: false, owned: {}, applied_profile_ops: [] });
 
 export class PoolConfigError extends Error {}
 /// The account pool's config could not be written (`PUT /v1/pool/config` 500): not taken but for what it takes away.
@@ -302,7 +304,7 @@ function nameOf(v: unknown, what: string): string | undefined {
 /// only for a consumer, a profile's leases one with all their targets.
 export function parsePoolConfig(body: unknown): PoolConfig {
   if (!isObject(body)) throw new PoolConfigError("the pool config is a JSON object");
-  only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config");
+  only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config");
   const hasLogin = body.login !== undefined && body.login !== null;
   const hasLogins = body.logins !== undefined && body.logins !== null;
   if (hasLogin && hasLogins) throw new PoolConfigError("give login or logins, not both");
@@ -340,6 +342,16 @@ export function parsePoolConfig(body: unknown): PoolConfig {
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new PoolConfigError("revision must be a non-negative integer");
   const role = body.role;
   if (role !== "pool" && role !== "consumer" && role !== "none") throw new PoolConfigError("role must be pool, consumer or none");
+  let profileMode: ProfileMode | undefined;
+  if (body.profile_mode !== undefined && body.profile_mode !== null) {
+    if (body.profile_mode !== "standard" && body.profile_mode !== "console_only") {
+      throw new PoolConfigError("profile_mode must be standard or console_only");
+    }
+    profileMode = body.profile_mode;
+  }
+  if (role === "pool" && profileMode === "console_only") {
+    throw new PoolConfigError("profile_mode console_only is not allowed for a pool station");
+  }
   const leasesIn = body.leases ?? [];
   const hostsIn = body.trusted_hosts ?? [];
   if (!Array.isArray(leasesIn) || leasesIn.length > LEASES_MOST) throw new PoolConfigError(`leases must be an array of at most ${LEASES_MOST}`);
@@ -433,7 +445,7 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     }
     profileOps = ops;
   }
-  return { revision, role, leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}) };
+  return { revision, role, ...(profileMode !== undefined ? { profile_mode: profileMode } : {}), leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}) };
 }
 
 function parseHosts(hostsIn: unknown[], what: string): PoolHostEntry[] {
@@ -459,6 +471,7 @@ export function readPoolKept(raw: unknown): PoolKept {
   if (!isObject(raw)) return out;
   if (typeof raw.revision === "number" && Number.isSafeInteger(raw.revision) && raw.revision >= 0) out.revision = raw.revision;
   if (raw.role === "pool" || raw.role === "consumer") out.role = raw.role;
+  if (raw.profile_mode === "console_only" && out.role !== "pool") out.profile_mode = "console_only";
   if (Array.isArray(raw.leases)) {
     for (const l of raw.leases) {
       if (!isObject(l) || typeof l.profile_id !== "string" || !isShareId(l.share_id) || !Array.isArray(l.targets)) continue;
@@ -599,7 +612,7 @@ export function hostRecordNewer(a: PoolHostRecord, b: PoolHostRecord | undefined
 /// The pool hosts each workspace of this station's trusts (`home`: its home, which a host of this machine's own naming
 /// none is for), none while it is a pool: this machine's own (`local`), its workspace's consoles' record unless its console paused it, and its
 /// managers' record, one of a station once, in that order.
-export function hostsOf(pool: Pick<PoolKept, "role" | "records" | "local" | "paused" | "borrowBlocked">, home: string | null): PoolHost[] {
+export function hostsOf(pool: Pick<PoolKept, "role" | "records" | "local" | "paused" | "borrowBlocked"> & { profile_mode?: ProfileMode }, home: string | null): PoolHost[] {
   // (a pool borrows nothing, nor one whose change to or from a pool was not written: none trusted, its workspace's
   // records kept and told on as ever)
   if (pool.role === "pool" || pool.borrowBlocked === true) return [];
@@ -611,6 +624,7 @@ export function hostsOf(pool: Pick<PoolKept, "role" | "records" | "local" | "pau
     const ws = h.consumerWorkspace ?? home;
     if (ws !== null) add(h, "local", ws);
   }
+  if (pool.profile_mode === "console_only") return out;
   for (const ws of Object.keys(pool.records).sort()) {
     if (!pool.paused) for (const r of Object.values(pool.records[ws]!.consoles ?? {})) for (const h of r.hosts) add(h, "local", ws);
     for (const h of pool.records[ws]!.member?.hosts ?? []) add(h, "member", ws);

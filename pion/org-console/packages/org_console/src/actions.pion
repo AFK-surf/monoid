@@ -171,6 +171,7 @@ fn allowed(a : App) -> Bool {
     "accessAdd" | "grantAdd" | "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != "" && (a.dialog != "grantAdd" || a.reach != "")
     "stationWorkspace" | "spaceTeam" => a.option != str(a.item, if a.dialog == "spaceTeam" { "team_id" } else { "workspace_id" }) && (org_admin(a) || a.option != "")
     "intervene" => intervene_ok(a)
+    "teamAddMembers" => a.selected.length() > 0
     "enroll" => named && (a.mode == "agent" && org_admin(a) || a.option != "")
     "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && org_admin(a) || a.option != "")
     "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "grantRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
@@ -214,6 +215,12 @@ fn submit(a : App) -> Unit {
     "teamMove" => write(a, "PATCH", "/teams/" + id, obj([("parent_id", if a.option == "" || a.option == "root" { "null" } else { q(a.option) })]))
     "teamDelete" => write(a, "DELETE", "/teams/" + id, "")
     "teamJoin" => write(a, "PUT", "/teams/" + a.option + "/members/" + sub, "")
+    // (each one chosen put into the department in turn; a refusal part way leaves the page to read what stands)
+    "teamAddMembers" => {
+      let steps : Array[(String, String, String)] = []
+      for s in a.selected { steps.push(("PUT", "/teams/" + id + "/members/" + s, "")) }
+      write_chain(a, steps)
+    }
     "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + sub, "")
     "accessAdd" => write(a, "POST", "/workspaces/" + id + "/access", obj([("principal_type", q(a.mode)), ("principal_id", q(a.option)), ("role", q(a.role)), ("expires_at", expiry(a))]))
     "intervene" => write(a, "POST", "/workspaces/" + id + "/access", obj([("principal_type", q("user")), ("principal_id", q(str(a.me, "sub"))), ("role", q(a.role)), ("expires_at", expiry(a)), ("reason", q(value))]))

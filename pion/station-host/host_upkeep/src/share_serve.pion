@@ -57,6 +57,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.take" || method == TAKE_SELECTOR || method == "share.takeModelPolicy" || method == "share.takeSelectorModelPolicy" {
+    if self.pool_console_only() {
+      req.answer(Err("this station's profiles are managed by Monoid Console"))
+      return
+    }
     if jstr(jget(request, "profile"), "modelPolicy") == "allowlist" && method != "share.takeModelPolicy" && method != "share.takeSelectorModelPolicy" {
       req.answer(Err(POLICY_MOVE_UPGRADE))
       return
@@ -65,6 +69,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.borrow" || method == "share.borrowModelPolicy" {
+    if self.pool_console_only() {
+      req.answer(Err("this station's profiles are managed by Monoid Console"))
+      return
+    }
     if jstr(jget(request, "profile"), "modelPolicy") == "allowlist" && method != "share.borrowModelPolicy" {
       req.answer(Err(POLICY_MOVE_UPGRADE))
       return
@@ -301,6 +309,13 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
   let gone = jtrue(request,"gone")
   let new_host = jstr(request,"host")
   let heard = base_codec::json_obj([("heard",base_codec::json_bool(true))])
+  let is_skill = jstr(request,"kind") == "skill" && match self.state.borrowed.get(id) {
+    Some(h) => jstr(base_codec::json_obj(h),"kind") == "skill"
+    None => true
+  }
+  if self.pool_console_only() && !gone && !is_skill {
+    return Ok(base_codec::json_obj([("heard",base_codec::json_bool(true)),("refused",base_codec::json_str("console_only"))]))
+  }
   match self.state.borrowed.get(id) {
     Some(h) => if host_word(jstr(base_codec::json_obj(h),"host"),peer,new_host)? { return Ok(heard) }
     None => ()

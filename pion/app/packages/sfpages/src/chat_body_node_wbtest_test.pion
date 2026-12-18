@@ -751,7 +751,7 @@ test "a long message a block a piece: the pointer on any of its pieces shows its
       t.run_for(ui::move_most_ms)
       if !(more()) { panic("assertion failed at chat_body_node_wbtest.mbt:828: its ⋯ with the pointer on " + p) }
     }
-    t.move_to(2.0, 2.0)
+    t.leave()
     t.run_for(ui::move_most_ms)
     if more() { panic("assertion failed at chat_body_node_wbtest.mbt:832: no ⋯ with the pointer gone") }
   } else { { panic("abort: fail at chat_body_node_wbtest.mbt:809: no agent's message") } }

@@ -164,12 +164,12 @@ fn file_basename(path : String) -> String {
 }
 
 /// Uploads a Feishu attachment: images `<= 10 MiB` go to `/open-apis/im/v1/images` (`msg_type="image"`, `image_key`);
-/// other files go to `/open-apis/im/v1/files` (`file_key`). Returns `(key, msg_type, key_field)`.
+/// other files go to `/open-apis/im/v1/files` (`file_key`). Returns a `FeishuUploadedAttachment`.
 fn feishu_upload_attachment(
   base : String,
   auth : String,
   fpath : String,
-) -> Result[(String, String, String), String] {
+) -> Result[FeishuUploadedAttachment, String] {
   let fname = file_basename(fpath)
   let is_img = feishu_is_image_path(fpath) && match station_sys::read_file_strict(fpath) {
     Ok(bs) => bs.length() > 0 && bs.length() <= FEISHU_IMAGE_MAX_BYTES
@@ -181,7 +181,7 @@ fn feishu_upload_attachment(
     let d = base_codec::json_get(j, "data").unwrap_or(base_codec::json_null())
     let ikey = j_str(d, "image_key")
     if ikey == "" { return Err("Feishu image upload missing image_key") }
-    return Ok((ikey, "image", "image_key"))
+    return Ok(FeishuUploadedAttachment::{ path: fpath, name: fname, msg_type: "image", key_field: "image_key", key: ikey })
   }
   let (ftype, msg_type) = feishu_file_type_for(fpath)
   let (st, resp) = http_multipart_upload(base + "/open-apis/im/v1/files", auth, ftype, fname, fpath, 30000)?
@@ -189,7 +189,7 @@ fn feishu_upload_attachment(
   let d = base_codec::json_get(j, "data").unwrap_or(base_codec::json_null())
   let fkey = j_str(d, "file_key")
   if fkey == "" { return Err("Feishu file upload missing file_key") }
-  Ok((fkey, msg_type, "file_key"))
+  Ok(FeishuUploadedAttachment::{ path: fpath, name: fname, msg_type, key_field: "file_key", key: fkey })
 }
 
 fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : String, multi_hint : String = "", rec_tag : String = "", words : Option[host_upkeep::Words] = None) -> String {
@@ -341,11 +341,13 @@ pub fn feishu_post_message(
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let auth = "Authorization: Bearer " + tok
-  // 1. Upload all attachments before posting the main message.
-  let uploaded : Array[(String, String, String)] = []
+  // 1. Upload all attachments before posting the main message (FB-41).
+  if card.is_none() && text.trim() == "" && files.length() == 0 { return Err("nothing to post") }
+  let uploaded : Array[FeishuUploadedAttachment] = []
   for fpath in files {
     uploaded.push(feishu_upload_attachment(base, auth, fpath)?)
   }
+  let (resolved_text, remaining) = feishu_resolve_inline_images(text, uploaded, card.is_some())
   // 2. Post the main message (interactive card or rich-text post chunks).
   let hdrs = [
     ("Authorization", "Bearer " + tok),
@@ -360,15 +362,15 @@ pub fn feishu_post_message(
   let multi_hint = words.tr("station.feishu.replyMultiHint", [])
   let rec_tag = words.tr("station.card.recommended", [])
   let sends : Array[(String, String)] = match card {
-    Some(c) => [("interactive", build_feishu_card_json(text, c, effective_card_thread, multi_hint=multi_hint, rec_tag=rec_tag, words=Some(words)))]
+    Some(c) => [("interactive", build_feishu_card_json(resolved_text, c, effective_card_thread, multi_hint=multi_hint, rec_tag=rec_tag, words=Some(words)))]
     None => {
-      let posts = feishu_text_posts(text)
+      let posts = feishu_text_posts(resolved_text)
       let out : Array[(String, String)] = []
       for p in posts { out.push(("post", p)) }
       out
     }
   }
-  if sends.length() == 0 && uploaded.length() == 0 { return Err("nothing to post") }
+  if sends.length() == 0 && remaining.length() == 0 { return Err("nothing to post") }
   let mut msg_id = ""
   for s_pair in sends {
     feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
@@ -391,12 +393,12 @@ pub fn feishu_post_message(
     let id = j_str(d, "message_id")
     if id == "" { return Err("Feishu post missing message_id") }
     if msg_id == "" { msg_id = id }
-    if card.is_some() { feishu_remember_asked_card(id, text, effective_card_thread) }
+    if card.is_some() { feishu_remember_asked_card(id, resolved_text, effective_card_thread) }
   }
   // 3. If starting a new Feishu chat with a card (no established card_thread_ts), PATCH so button behaviors carry `t = msg_id`.
   match (card, reply_to_ts) {
     (Some(c), None) if msg_id != "" && card_thread_ts == "" => {
-      let updated_card = build_feishu_card_json(text, c, msg_id, multi_hint=multi_hint, rec_tag=rec_tag, words=Some(words))
+      let updated_card = build_feishu_card_json(resolved_text, c, msg_id, multi_hint=multi_hint, rec_tag=rec_tag, words=Some(words))
       let patch_body = base_codec::json_stringify(base_codec::json_obj([
         ("content", base_codec::json_str(updated_card)),
       ]))
@@ -408,13 +410,12 @@ pub fn feishu_post_message(
     }
     _ => ()
   }
-  // 4. Post each uploaded attachment and propagate any HTTP or business code error; record first receipt if text was empty.
-  for item in uploaded {
+  // 4. Post each remaining uploaded attachment and propagate any HTTP or business code error; record first receipt if text was empty.
+  for item in remaining {
     feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
-    let (key, mtype, key_field) = item
-    let fcontent = base_codec::json_stringify(base_codec::json_obj([(key_field, base_codec::json_str(key))]))
+    let fcontent = base_codec::json_stringify(base_codec::json_obj([(item.key_field, base_codec::json_str(item.key))]))
     let ffields : Array[(String, base_codec::Json)] = [
-      ("msg_type", base_codec::json_str(mtype)),
+      ("msg_type", base_codec::json_str(item.msg_type)),
       ("content", base_codec::json_str(fcontent)),
     ]
     let furl = if reply_to_ts.is_some() {
@@ -586,6 +587,19 @@ fn feishu_mark_card_closed(msg_id : String) -> Unit {
         }
         m.set(msg_id, FeishuAskedCard::{ text: "", thread_ts: "", answered: true })
       }
+    }
+  })
+}
+
+/// Resolves the card body text for `feishu_card_ended` (Node `station/src/feishu/surface.ts:673-680`):
+/// returns `None` if the card was already answered/closed, otherwise prefers the remembered `resolved_text`
+/// (with `image_key`s already substituted) and falls back to `said`.
+fn feishu_card_ended_text(msg_id : String, said : String) -> Option[String] {
+  if msg_id == "" { return Some(said) }
+  FEISHU_ASKED_CARDS.with_lock(fn(m) {
+    match m.get(msg_id) {
+      Some(c) => if c.answered { None } else { Some(c.text) }
+      None => Some(said)
     }
   })
 }

@@ -1282,7 +1282,7 @@ pub fn run_usage_counter(db_path : String, sep : String) -> Int {
       return 1
     }
   }
-  match db.exec("PRAGMA synchronous = NORMAL") {
+  match db.set_synchronous_normal() {
     Ok(_) => ()
     Err(e) => {
       let _ = host_shim::write_stderr_line(e.message)

@@ -294,7 +294,13 @@ test "a match low in a long message is brought into view" {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat_found(r, 3.0, ["有问题随时说"])
   t.run_for(sfpages::found_draw_ms)
-  let line = collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.contains("有问题随时说") })
+  // (the line in the list: the lowest with the words, which ⌘F's bar over it has typed in too)
+  let mut line : Option[ui::TextRun] = Option::None
+  for r in t.text_runs() {
+    if r.text.contains("有问题随时说") && (match line { Some(l) => r.top > l.top, None => true }) {
+      line = Some(r)
+    }
+  }
   match line {
     Some(r) => {
       if !(r.top > 200.0 && r.bottom < 650.0) { panic("assertion failed at search_wbtest.mbt:281: the match was not brought near the middle: \{invar_dbg_text_run(r)}") }
@@ -452,4 +458,22 @@ test "phone search reopens while leaving and keeps the new field alive" {
   t.type_text("签名")
   t.run_for(ui::move_most_ms)
   if t.find("签名证书续期") is None { panic("Reopened phone search did not receive text " + sfpages::finder_query() + " " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+}
+
+///|
+test "a chat opened from a found message, 小屏: ⌘F's bar open in its bar with the words; × lets every mark go" {
+  let t = search_tester()
+  t.type_text("虚拟列表")
+  t.tap_text("帮我把聊天页的列表做成")
+  t.run_for(sfpages::found_draw_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfpages::find_chat() != "" && sfpages::find_query() == "虚拟列表") { panic("assertion failed at search_wbtest: the find's bar not open with the words: \{sfpages::find_query()}") }
+  if !(t.query(.Button, label=sf::t("web-main.find.close")) is Some(_)) { panic("assertion failed at search_wbtest: no find's bar") }
+  if !(search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width)) { panic("assertion failed at search_wbtest: the words not stroked") }
+  t.click(.Button, label=sf::t("web-main.find.close"))
+  t.run_for(sfpages::find_in_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfpages::find_chat() == "") { panic("assertion failed at search_wbtest: the bar still open") }
+  if search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width) { panic("assertion failed at search_wbtest: a stroke left under the words once the bar was closed") }
+  if !(t.find("帮我把聊天页的列表做成虚拟列表") is Some(_)) { panic("abort: fail at search_wbtest: the message not drawn") }
 }

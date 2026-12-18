@@ -8,6 +8,7 @@ import "store"
 test "usage batches return requested stations only, including daily-only and local-only stations" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "usage-batches")
   let db = match store::open_account_db(sh.sh, "usage-batches") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)
@@ -105,6 +106,7 @@ test "absent usage skips repeat reads until a live or external write supplies a 
 
 test "usage plans search station and both rollup windows without a temporary tree" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  seed_empty_account(sh, "usage-plans")
   let db = match store::open_account_db(sh.sh, "usage-plans") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

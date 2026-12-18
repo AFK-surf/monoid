@@ -265,7 +265,7 @@ jobs:
     needs: [plan]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
     env:
       # Workspace cold build peaks at ~530 MB (obj + sig + testbin); keep headroom during run
       # to prevent mid-run CAS thrashing, then prune testbin/bin + LRU before saving on main.
@@ -275,7 +275,12 @@ jobs:
         run: |
           now="$(date +%s)"
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          # (the 4-hourly warm run's 5 minutes: a cold `-D` build of the motion gates ends with too little of 3 to save)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"
+          else
+            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          fi
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
@@ -662,15 +667,8 @@ jobs:
             cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
             exit 1
           fi
-          # (three lanes at once, each its own log, all exit codes asserted; picked by paired runs on 4 cores with a warm
-          # CAS, Phase 2 about 31 s with org_console in it, the same as without it, 13_core_app no slower:
-          #  1) 13 core app packages at nice 0 (critical path);
-          #  2) at nice -n 3: pion/ui/packages/sf normal + 60/120fps motion judge in one shared-pool testbin (no
-          #     duplicate sf link, without starving 13_core_app), then the other 4 pion/ui packages and the organization
-          #     console's native views on the sf and invar it just built (3 s each there; 10 s for ui_other4 beside the
-          #     wasm32 builds, and 16-18 s for the console's own step on a cold CAS before the restore);
-          #  3) wasm32 core, then wasm32 ui, at nice -n 5 so they soak up idle cores;
-          #  the client core's own web packages are built to wasm32 in pion-client-core-contract)
+          # Run the 13 app packages and sf at equal priority. sf builds three test binaries (normal, 60 and 120 fps).
+          # Run the remaining UI and console tests after the app packages so they can overlap the motion tests.
           (
             set -euo pipefail
             t="$(date +%s)"
@@ -678,13 +676,20 @@ jobs:
               -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
               -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
               -p sfdesk -p sf_smoke
-            echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
+            t_app=$(( $(date +%s) - t ))
+            t2="$(date +%s)"
+            nice -n 3 "$PIONC" test --release --json pion/ui \
+              -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
+            t_uo=$(( $(date +%s) - t2 ))
+            t3="$(date +%s)"
+            nice -n 3 "$PIONC" test --release --json pion/org-console/packages/org_console > "$RUNNER_TEMP/test_org_console.json" 2>&1
+            echo "13_core_app: ${t_app}s, ui_other4: ${t_uo}s, org_console: $(( $(date +%s) - t3 ))s" > "$RUNNER_TEMP/time_app.txt"
           ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
           PID_APP=$!
           (
             set -euo pipefail
             t="$(date +%s)"
-            env -u STILLFAIL_APP_MOD nice -n 3 python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+            env -u STILLFAIL_APP_MOD python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
               --shard 1/1 \
               --motion-fps 60,120 \
               --motion-include-file-substr button_reshape \
@@ -696,14 +701,7 @@ jobs:
               --motion-include-file progress_node_wbtest_test.pion \
               --motion-include-file-substr switch_node_wbtest \
               --chunk-size 16 --motion-chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
-            t_sf=$(( $(date +%s) - t ))
-            t2="$(date +%s)"
-            nice -n 3 "$PIONC" test --release --json pion/ui \
-              -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
-            t_uo=$(( $(date +%s) - t2 ))
-            t3="$(date +%s)"
-            nice -n 3 "$PIONC" test --release --json pion/org-console/packages/org_console > "$RUNNER_TEMP/test_org_console.json" 2>&1
-            echo "sf+motion: ${t_sf}s, ui_other4: ${t_uo}s, org_console: $(( $(date +%s) - t3 ))s" > "$RUNNER_TEMP/time_sf.txt"
+            echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
           ) &
           PID_SF=$!
           (
@@ -726,7 +724,7 @@ jobs:
           wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
           wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
-          echo "Phase sf+motion+ui_other4+org_console | 13_core_app | wasm32 + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase sf+motion | 13_core_app+ui_other4+org_console | wasm32 + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
           echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_wasm.txt" 2>/dev/null | paste -sd ', ' -)"
           cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
           for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
@@ -772,8 +770,13 @@ jobs:
             fi
           else
             echo "Skipping CAS cache save (${left}s before JOB_END, 25s reserve required; toolchain+git already saved)"
+            echo "skipped_budget=true" >> "$GITHUB_OUTPUT"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: CAS save skipped (budget)
+        if: steps.save-budget.outputs.skipped_budget == 'true'
+        run: echo "Too little time to save the CAS. The scheduled run can warm it."
 
       - name: Save Pion CAS (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
@@ -910,8 +913,8 @@ jobs:
           key: pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -966,8 +969,13 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
+            echo "skipped_budget=true" >> "$GITHUB_OUTPUT"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: CAS save skipped (budget)
+        if: steps.save-budget.outputs.skipped_budget == 'true'
+        run: echo "Too little time to save the CAS. The scheduled run can warm it."
 
       - name: Save sfpages CAS (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
@@ -1460,7 +1468,12 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          # Allow 32 s for the 3,4/4 replay shards and 13 s for the save and cleanup.
+          min_left=45
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_left=25
+          fi
+          if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -1483,6 +1496,15 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Run sfreplay_flows suite (3,4/4)
+        if: github.event_name != 'schedule'
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard "3,4/4" \
+            --weights-file pion/app/scripts/replay-flows-weights.json \
+            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1605,8 +1627,8 @@ jobs:
           key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -2130,11 +2152,12 @@ jobs:
           key: pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -2324,10 +2347,8 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
-      # (sfapp_pages_test's motion gates, then sfreplay_flows' 1/2 on the same `-D` objects (2/2 in pion-app-realsize),
-      # in a slot of their own: pages-test's builds no `-D INVAR_TEST_MOTION=judge -D INVAR_TEST_FPS=60|120` variant, so
-      # restoring that alone compiled both cold on every run; realsize's and ui-motion's slots hold invar's, pion/ui's and
-      # sfapp's `-D` objects when this one has none yet)
+      # pages-test builds no motion variants. Use ui-motion or realsize for the 60 and 120 fps objects
+      # when the pages-motion cache is empty.
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v6
@@ -2336,14 +2357,14 @@ jobs:
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
@@ -2389,8 +2410,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          # (30 s for sfreplay_flows' motion shard after the save, 25 s for the save and cleanup)
-          if [ "$left" -ge 55 ]; then
+          if [ "$left" -ge 25 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2402,7 +2422,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "Skipping CAS cache save (${left}s before JOB_END, 55s reserve required)"
+            echo "Skipping CAS cache save (${left}s before JOB_END, 25s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -2414,11 +2434,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      # (after the save: its tests' objects stay out of the pages-motion slot; the invar, pion/ui and sfapp `-D` objects
-      # the gates above built are reused here)
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/2)
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 1/2
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2541,10 +2556,10 @@ jobs:
           key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
@@ -2819,7 +2834,7 @@ jobs:
     needs: [plan]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 3
+    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -2827,7 +2842,12 @@ jobs:
         run: |
           now="$(date +%s)"
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          # (the 4-hourly warm run's 5 minutes: a cold `-D` build of the motion gates ends with too little of 3 to save)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"
+          else
+            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          fi
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
@@ -2927,30 +2947,23 @@ jobs:
           key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      # (its graduated 60/120fps motion judge runs 1/2 in pion-app-pages-motion and 2/2 in pion-app-realsize, on the
-      # `-D` objects those build: beside these 94 in one pool it left this job 1-6 s of its 3 minutes)
-      - name: Run full sfreplay_flows suite (1/1)
+      - name: Run replay tests (1,2/4) with motion at 60 and 120 fps (1/2)
         run: |
           set -euo pipefail
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
-          # All 94/94 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
-          # pion/app/scripts/rerecord.sh, never pinned as known red).
-          T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "1/1" \
-            --weights-file pion/app/scripts/replay-flows-weights.json \
-            --chunk-size 2 --jobs 4
-          echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2/4 1/2
 
       - name: Check CAS save budget
         id: save-budget
@@ -2964,7 +2977,7 @@ jobs:
           fi
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
-          if [ "$rem" -ge 35 ]; then
+          if [ "$rem" -ge 25 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2976,8 +2989,13 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
+            echo "skipped_budget=true" >> "$GITHUB_OUTPUT"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: CAS save skipped (budget)
+        if: steps.save-budget.outputs.skipped_budget == 'true'
+        run: echo "Too little time to save the CAS. The scheduled run can warm it."
 
       - name: Save replay-flows CAS (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
@@ -3083,9 +3101,9 @@ jobs:
           key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)

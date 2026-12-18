@@ -37,7 +37,7 @@ fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, statio
     lenders.push(st)
   }
   if lenders.length() < 2 { return }
-  self.preload_profile_parts(lenders)
+  self.preload_profiled_overviews(lenders, fit=true)
 }
 
 /// Only preload stations that the choice can read. Each lookup still checks access and records its dependency.
@@ -62,14 +62,28 @@ fn ClientCore::preload_pool(self : ClientCore, rows : Array[base_codec::Json]) -
       _ => ()
     }
   }
-  if cold.length() >= 2 { self.preload_profile_parts(cold, presence=presence) }
+  if cold.length() >= 2 { self.preload_profiled_overviews(cold, fit=true, presence=presence) }
 }
 
-fn ClientCore::preload_profile_parts(self : ClientCore, lenders : Array[String], presence : Bool = false) -> Unit {
+/// `stations`' profiled overviews (`overview_profiled_raw`) not held yet, two or more read at once and kept as one read
+/// alone is; `fit`: those `overview_readable_cached` tells unreadable left out, fits read at once first (`own` read
+/// whatever its fit); `presence`: only whether each keeps a profile. None where none is kept (fits on a read-only handle).
+fn ClientCore::preload_profiled_overviews(self : ClientCore, stations : Array[String], fit : Bool = false, own : String = "", presence : Bool = false) -> Unit {
+  self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
+  let fits = self.db.verified_tables.contains("station_fit")
+  let across = fits && !self.db.is_read_only()
+  if (!scoped && !across) || (fit && fits && !across) { return }
+  if across { self.sync_borrow_cache() }
+  let cache = self.overview_cache
+  let asked : Array[String] = if own.length() > 0 { [own] } else { [] }
+  let seen : Map[String, Bool] = Map::new()
   let unfit : Array[String] = []
-  for st in lenders {
-    if !self.overview_cache.fit_readable.contains(st) { unfit.push(st) }
+  for st in stations {
+    if st.length() == 0 || st == own || seen.contains(st) { continue }
+    seen.set(st, true)
+    asked.push(st)
+    if fit && across && !cache.fit_readable.contains(st) { unfit.push(st) }
   }
   if unfit.length() == 1 {
     let _ = self.borrow_fit_after_sync(unfit[0])
@@ -77,11 +91,11 @@ fn ClientCore::preload_profile_parts(self : ClientCore, lenders : Array[String],
     return
   }
   let unread : Array[String] = []
-  for st in lenders {
-    if self.overview_cache.fit_readable.get(st) == Some(Some(false)) || self.overview_cache.profiled_overviews.contains(st) { continue }
+  for st in asked {
+    if fit && st != own && cache.fit_readable.get(st) == Some(Some(false)) { continue }
     // (what this evaluation already holds of it is read before what is kept: `overview_profiled_raw`)
-    if scoped && (self.overview_cache.profiled.contains(st) || self.overview_cache.full.contains(st)) { continue }
-    unread.push(st)
+    if (scoped && (cache.profiled.contains(st) || cache.full.contains(st))) || (across && cache.profiled_overviews.contains(st)) { continue }
+    if self.can_read_station_key(st, "chats:" + st) { unread.push(st) }
   }
   if unread.length() < 2 { return }
   if presence {
@@ -90,8 +104,9 @@ fn ClientCore::preload_profile_parts(self : ClientCore, lenders : Array[String],
     let addrs : Array[base_codec::Json] = []
     for st in unread { addrs.push(base_codec::json_str(st)) }
     match store::rows_typed(self.db,
-      "SELECT p.address, (SELECT CASE WHEN count(*) > 1 THEN -1 ELSE coalesce(max(f.type = 'array' AND f.value <> '[]'), 0) END" +
-      " FROM json_each(p.profiled) AS f WHERE f.key = 'profiles') FROM json_each(?1) AS a" +
+      // (a part kept slim names its profiles' count: whether its station keeps any, by `station_profile`'s key)
+      "SELECT p.address, (SELECT CASE WHEN count(*) > 1 THEN -1 ELSE coalesce(max(CASE WHEN f.type = 'integer' THEN " + store::cold_slim_presence_sql(self.db, "p") +
+      " ELSE f.type = 'array' AND f.value <> '[]' END), 0) END FROM json_each(p.profiled) AS f WHERE f.key = 'profiles') FROM json_each(?1) AS a" +
       " CROSS JOIN station_part_profiles p ON p.address = a.value WHERE p.profiled IS NOT NULL AND instr(p.profiled, '\\u') = 0",
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))],
       fn(r : sql::SqlRow) -> (String, Int) { (r.col_text(0), r.col_int(1)) }) {
@@ -107,20 +122,19 @@ fn ClientCore::preload_profile_parts(self : ClientCore, lenders : Array[String],
     }
     return
   }
-  let texts = match store::station_part_batch(self.db, unread, "profiled") {
+  let parsed = match store::station_part_profiled_batch(self.db, unread) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => return
   }
   for st in unread {
     // (as `store::station_view_part` parses what `station_part_source` answers, and `overview_profiled_raw` keeps it)
-    let v = match texts.get(st) {
-      Some((text, _)) => store::station_part_parsed(text)
-      None => base_codec::Json::Null
+    let v = parsed.get(st).unwrap_or(base_codec::Json::Null)
+    let part = if present::cj_is_obj(v) { Some(v) } else { None }
+    if scoped { cache.profiled.set(st, part) }
+    if across {
+      if cache.profiled_overviews.length() >= 512 { cache.profiled_overviews.clear() }
+      cache.profiled_overviews.set(st, part)
     }
-    if self.overview_cache.profiled_overviews.length() >= 512 {
-      self.overview_cache.profiled_overviews.clear()
-    }
-    self.overview_cache.profiled_overviews.set(st, if present::cj_is_obj(v) { Some(v) } else { None })
   }
 }
 

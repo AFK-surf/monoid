@@ -494,10 +494,13 @@ test "the summary threshold matches SQLite for multibyte text" {
   sar_must(summary.to_bytes().length() == 1211, "400 BMP characters and 11 ASCII bytes")
   let _ = sar_ok(db.run_typed("UPDATE session SET summary=?", params=[sql::SqlParam::Text(summary)]))
   let start = s.ran.length()
-  sar_must(sar_text(read().summary) == summary && s.ran.length() == start + 2 && s.ran[start + 1].contains("sd.detail"), "load the omitted session at the byte threshold")
+  sar_must(sar_text(read().summary) == summary && s.ran.length() == start + 1 && !s.ran[start].contains("sd.detail"), "a valid multibyte summary needs no detail")
   let _ = sar_ok(db.run("UPDATE session SET summary=NULL"))
   let next = s.ran.length()
-  sar_must(sar_text(read().detail_session) == "42" && s.ran.length() == next + 1 && !s.ran[next].contains("sd.detail"), "reuse the loaded session")
+  sar_must(sar_text(read().detail_session) == "42" && s.ran.length() == next + 2 && s.ran[next + 1].contains("sd.detail"), "load the omitted session when the summary disappears")
+  let _ = sar_ok(db.run("UPDATE session SET listed=0"))
+  let again = s.ran.length()
+  sar_must(sar_text(read().detail_session) == "42" && s.ran.length() == again + 1 && !s.ran[again].contains("sd.detail"), "reuse the loaded session")
   db.close()
   s.dispose()
 }
@@ -509,28 +512,31 @@ test "a known detail write invalidates only its key and a raw write invalidates 
     sar_session(db, "st", key, 1, Some("{}"), None, Some("{\"jobs\":[1]}"))
   }
   let _ = store::session_agent_cards_many(db, "st", ["a", "b"])
-  let check = fn(key : String, jobs : String, payload : Bool) -> Unit {
+  let check = fn(key : String, jobs : String, payload : Option[Bool]) -> Unit {
     let at = s.ran.length()
     match store::session_agent_cards_many(db, "st", [key]).get(key) {
       Some(c) => sar_must(sar_jobs(c.jobs) == jobs, "jobs " + key)
       None => panic("missing " + key)
     }
-    sar_must(s.ran.length() == at + 1 && s.ran[at].contains("sd.detail") == payload, "detail read " + key)
+    match payload {
+      None => sar_must(s.ran.length() == at, "cached card " + key)
+      Some(detail) => sar_must(s.ran.length() == at + 1 && s.ran[at].contains("sd.detail") == detail, "detail read " + key)
+    }
   }
   let answer = base_codec::json_obj([("jobs", base_codec::json_arr([base_codec::json_int(2)]))])
   sar_must(store::session_detail_put(db, "st", "a", answer), "put changed a")
-  check("a", "[2]", true)
-  check("b", "[1]", false)
+  check("a", "[2]", Some(true))
+  check("b", "[1]", None)
   let burst = sql::Burst::new(db)
   sar_must(sar_ok(store::session_detail_job_in_burst(burst, "st", "a", base_codec::json_obj([("id", base_codec::json_int(3))]))), "job changed a")
   let _ = sar_ok(burst.commit())
-  check("b", "[1]", false)
+  check("b", "[1]", None)
   let at = s.ran.length()
-  check("a", "[{\"id\":3},2]", false)
+  check("a", "[{\"id\":3},2]", Some(false))
   sar_must(s.ran[at].contains("sdj.jobs"), "read only the jobs overlay")
   let _ = sar_ok(db.run("UPDATE session_detail SET detail='{\"jobs\":[4]}' WHERE key='a'"))
-  check("b", "[1]", true)
-  check("a", "[4]", true)
+  check("b", "[1]", Some(true))
+  check("a", "[4]", Some(true))
   db.close()
   s.dispose()
 }

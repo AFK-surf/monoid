@@ -574,6 +574,24 @@ pub fn row_of_ordered(cols : Array[(String, base_codec::Json)]) -> js_json::JVal
   js_json::JValue::Obj(out)
 }
 
+/// An ordered page row (`page_of`) as `row_of_ordered(cols)` then `jval_without(_, "_rowid")` would give it, made in one
+/// go, with its `_rowid` (0 without one).
+pub fn row_of_ordered_without_rowid(cols : Array[(String, base_codec::Json)]) -> (Double, js_json::JValue) {
+  let out : Array[(Array[Int], js_json::JValue)] = []
+  let mut rowid = 0.0
+  for i in 0..<cols.length() {
+    if cols[i].0 == "_rowid" {
+      rowid = match cols[i].1 {
+        base_codec::Json::Num(d, _) => d
+        _ => 0.0
+      }
+    } else {
+      out.push((js_json::utf16_units(cols[i].0), jval_of_json(cols[i].1)))
+    }
+  }
+  (rowid, js_json::JValue::Obj(out))
+}
+
 pub fn jval_param(v : Option[js_json::JValue]) -> base_codec::Json {
   match v {
     Some(js_json::JValue::Num(d)) => sql_db::double_to_json(d)

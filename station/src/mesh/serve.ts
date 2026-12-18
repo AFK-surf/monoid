@@ -893,6 +893,8 @@ function onPersonalLock(cloud: Cloud, admitted: Admitted, named: string, endpoin
 }
 
 export type Members = {
+  darkWake?: () => boolean;
+  onDarkWake?: (cb: (paused: boolean) => void) => () => void;
   leaves?: import("./leaf.ts").LeafAttachments;
   cloud: Cloud;
   admin: Admin;
@@ -921,6 +923,11 @@ export type Members = {
 /// One member's connection: the credential first, nothing served before it checks out; then a request a stream. The
 /// streams are the door's (door.ts); who is let in and what is answered, `admission`'s.
 export function serve(m: Members, conn: Connection): Promise<void> {
+  if (m.darkWake?.()) {
+    log.info("mesh", "member connection refused during macOS dark wake", { device: conn.remoteId().slice(0, 12) });
+    conn.close(0, "station_sleeping");
+    return Promise.reject(new Error("station_sleeping"));
+  }
   if (m.cloud.removed()) {
     conn.close(2, "station_removed");
     return Promise.reject(new Error("station removed"));
@@ -933,6 +940,11 @@ export function serve(m: Members, conn: Connection): Promise<void> {
 /// what its later lines (renewals) and its requests are answered, and what ends the connection meanwhile.
 function admission(m: Members, device: string): Admit {
   return (hello, conn) => {
+    if (m.darkWake?.()) {
+      conn.close(0, "station_sleeping");
+      throw new Error("station_sleeping");
+    }
+    let offPower: (() => void) | undefined;
     const state = () => m.cloud.state!;
     // Which device this is in the workspace's lock: its base key's proof for this endpoint, said once (cloud/lock.ts).
     const proof = lockProof(hello?.lock);
@@ -1031,6 +1043,8 @@ function admission(m: Members, device: string): Admit {
     return {
       line,
       opened: () => {
+        offPower = m.onDarkWake?.((paused) => { if (paused) conn.close(0, "station_sleeping"); });
+        if (m.darkWake?.()) conn.close(0, "station_sleeping");
         // The dial's trace (the device's `mesh.connect`), said on both lines of the connection so the device's record of it
         // and the station's are found together; and the way it came, then the ways it had when it ended (2026-10-30: a
         // phone's handshake with dev-prod went through and nothing came after, and nothing here said what the station saw).
@@ -1075,6 +1089,7 @@ function admission(m: Members, device: string): Admit {
         return (asked) => answerAsked(m, asked, viewer, conn);
       },
       ended: () => {
+        offPower?.();
         expiry?.();
         unlisten();
         told(true);

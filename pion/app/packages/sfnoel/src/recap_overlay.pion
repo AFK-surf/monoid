@@ -1,0 +1,434 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Full-window 2026 Christmas Recap onboarding overlay (App window full-screen, never OS full-screen).
+// Per-window isolated via `ui::WindowSlot`. Supports `NativeView::page` with real-data injection and
+// dark loading curtain, plus a refined native dark fallback summary card in headless / no-WebView hosts.
+
+let recap_bg_ink : Int64 = 0x0A1022FFL
+let recap_gold_ink : Int64 = 0xFFE6B3FFL
+let recap_ivory_ink : Int64 = 0xFFFAF0FFL
+let recap_muted_ink : Int64 = 0xFFF8EAE0L
+let recap_btn_ghost_bg : Int64 = 0xFFFFFF14L
+let recap_btn_ghost_border : Int64 = 0xFFFFFF2EL
+
+///|
+struct RecapSession {
+  id : Int
+  stack : Int
+  mut summary : RecapSummary
+  mut last_pushed_json : String
+  ready : signals::Signal[Bool]
+  fallback_reason : signals::Signal[String]
+  exporting : signals::Signal[Bool]
+  copied : signals::Signal[Bool]
+  mut page : Option[ui::NativeView]
+  mut disposed : Bool
+}
+
+///|
+let recap_session : ui::WindowSlot[Option[RecapSession]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+let recap_seq : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
+
+///|
+let recap_seen_window : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
+
+///|
+let recap_src_slot : ui::WindowSlot[Option[sfbase::Source]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+/// Whether the 2026 Christmas Recap full-window overlay is open in the current window.
+pub fn recap_open() -> Bool {
+  recap_session.get() is Some(_)
+}
+
+///|
+fn recap_dispose_session(sess : RecapSession) -> Unit {
+  if !sess.disposed {
+    sess.disposed = true
+    match sess.page {
+      Some(p) => {
+        p.close()
+        sess.page = Option::None
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
+fn recap_mark_seen(src : Option[sfbase::Source]) -> Unit {
+  recap_seen_window.set(true)
+  let target = match src {
+    Some(s) => Some(s)
+    Option::None => recap_src_slot.untracked()
+  }
+  match target {
+    Some(s) =>
+    (s.call)(
+      "prefs.set",
+      codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::True)])),
+      sfbase::answer_unread,
+    )
+    Option::None => ()
+  }
+}
+
+///|
+/// Closes the 2026 Christmas Recap overlay in the current window and optionally persists `christmasRecapSeen`.
+pub fn recap_close(src? : Option[sfbase::Source], mark_seen? : Bool) -> Unit {
+  let src = match src { Some(s) => s, None => Option::None }
+  let mark_seen = match mark_seen { Some(b) => b, None => true }
+  match recap_session.untracked() {
+    Some(sess) => {
+      recap_dispose_session(sess)
+      recap_session.set(Option::None)
+      if mark_seen {
+        recap_mark_seen(src)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn recap_open_with(src : sfbase::Source) -> Unit {
+  if recap_session.untracked() is Some(prev) {
+    recap_dispose_session(prev)
+  }
+  sfbase::request_christmas_recap_html()
+  let summary = signals::untracked(fn() { recap_data_of(src) })
+  let id = recap_seq.untracked() + 1
+  recap_seq.set(id)
+  let stack = sf::claim_layer_stack()
+  let recap_env = ui::env("STILLFAIL_RECAP")
+  let initial_fallback = if recap_env == "export3x" { "export3x" } else if recap_env == "fallback" { "webgl" } else { "" }
+  recap_session.set(
+    Some(RecapSession::{
+      id: id,
+      stack: stack,
+      summary: summary,
+      last_pushed_json: summary.json,
+      ready: signals::signal(false, same=fn(a, b) { a == b }),
+      fallback_reason: signals::signal(initial_fallback, same=fn(a, b) { a == b }),
+      exporting: signals::signal(false, same=fn(a, b) { a == b }),
+      copied: signals::signal(false, same=fn(a, b) { a == b }),
+      page: Option::None,
+      disposed: false,
+    }),
+  )
+}
+
+///|
+/// Opens the 2026 Christmas Recap overlay manually (replay button in Experimental Settings or Desktop Rail).
+pub fn recap_open_manual(src? : Option[sfbase::Source]) -> Unit {
+  let target = match src {
+    Some(Some(s)) => Some(s)
+    _ => recap_src_slot.untracked()
+  }
+  match target {
+    Some(s) => recap_open_with(s)
+    Option::None => ()
+  }
+}
+
+///|
+/// Opens the 2026 Christmas Recap onboarding overlay automatically once per device when enabled and unseen.
+pub fn recap_maybe_auto_open(src : sfbase::Source) -> Unit {
+  if recap_seen_window.untracked() || recap_session.untracked() is Some(_) {
+    return
+  }
+  if noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting() {
+    return
+  }
+  recap_seen_window.set(true)
+  recap_open_with(src)
+}
+
+///|
+/// Resets per-window recap state (for tests).
+pub fn recap_reset() -> Unit {
+  recap_close(mark_seen=false)
+  recap_seen_window.set(false)
+  recap_seq.set(0)
+  recap_src_slot.set(Option::None)
+}
+
+///|
+fn recap_handle_host_message(src : sfbase::Source, sess : RecapSession, raw : String) -> Unit {
+  if sess.disposed {
+    return
+  }
+  let parsed = match codec::parse_json(raw) {
+    Ok(j) => j
+    Err(_) => return
+  }
+  if settings::text(Some(parsed), "source") != "monoid-christmas" {
+    return
+  }
+  match settings::text(Some(parsed), "event") {
+    "ready" => sess.ready.set(true)
+    "closed" => {
+      let is_current = match recap_session.untracked() {
+        Some(cur) => cur.id == sess.id
+        Option::None => false
+      }
+      if is_current {
+        recap_close(src=Some(src), mark_seen=true)
+      }
+    }
+    "open-url" => {
+      let url = settings::text(Some(parsed), "url")
+      if url == "https://github.com/AFK-surf/monoid" {
+        sfbase::open_in_system(url)
+      }
+    }
+    "save-poster" => recap_export_poster_3x(sess, false, false)
+    "error" => {
+      match sess.page {
+        Some(p) => {
+          p.close()
+          sess.page = Option::None
+        }
+        Option::None => ()
+      }
+      sess.fallback_reason.set("webgl")
+    }
+    _ => ()
+  }
+}
+
+///|
+fn recap_loading_curtain_node(parent : view::View, src : sfbase::Source, sides : () -> (Double, Double)) -> Unit {
+  parent.box(fn(curtain) {
+    curtain
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+    .ground(.Is(recap_bg_ink), loc="src/sfnoel/recap_overlay.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfnoel/recap_overlay.pion@stillfail")
+    .gap(.Is(12.0), loc="src/sfnoel/recap_overlay.pion@stillfail")
+    |> ignore
+    sf::icon_node(curtain, "sparks", 24.0, .Is(recap_gold_ink), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
+    curtain.box(fn(lbl) {
+      lbl
+      .words(
+        .By(fn() { sf::t("web-main.recap.loading") }),
+        ink=recap_muted_ink,
+        look=view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 400, line: 20.0, wrap: false },
+        loc="src/sfnoel/recap_overlay.pion@stillfail",
+      )
+      |> ignore
+    }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+    |> ignore
+    // Top-right Skip pill while loading (aligned with HTML nav `#end` pill so transition has zero jump)
+    curtain.box(fn(top_close) {
+      top_close
+      .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      .padding(.By(fn() {
+        let (_, r) = sides()
+        let top_bar = sf::dmax(0.0, ui::system_bars().top)
+        (0.0, top_bar + 16.0, r + 16.0, 0.0)
+      }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      |> ignore
+      sf::action_box_node(
+        top_close,
+        fn() { sf::t("web-main.recap.skip") },
+        fn(_) { recap_close(src=Some(src), mark_seen=true) },
+        fn(b) {
+          b
+          .height(.Is(Some(34.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          .padding(.Is((14.0, 0.0, 14.0, 0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          .radius(.Is(17.0), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          .ground(.Is(recap_btn_ghost_bg), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          .border(recap_btn_ghost_border, 1.0, loc="src/sfnoel/recap_overlay.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          |> ignore
+          b.box(fn(lbl) {
+            lbl
+            .words(
+              .By(fn() { sf::t("web-main.recap.skip") }),
+              ink=recap_ivory_ink,
+              look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 16.0, wrap: false },
+              loc="src/sfnoel/recap_overlay.pion@stillfail",
+            )
+            .presses(.Is(false))
+            |> ignore
+          }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+          |> ignore
+        },
+        loc="src/sfnoel/recap_overlay.pion@stillfail",
+      )
+      |> ignore
+    }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+    |> ignore
+  }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Mounts the full-window 2026 Christmas Recap overlay directly under `root` (`full_layers_node`).
+/// Lazy-mounted on first open so idle windows (or when the experimental flag is off) pay zero nodes.
+pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -> (Double, Double)) -> Unit {
+  let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
+  recap_src_slot.set(Some(src))
+
+  // Close immediately if the experimental flag is turned off while the overlay is open.
+  root.reacts(fn() { sfbase::christmas_recap_feature.get() }, fn(on) {
+    if !on && recap_session.untracked() is Some(_) {
+      recap_close(src=Some(src), mark_seen=false)
+    }
+  }, at_start=false)
+
+  let mount = fn() {
+    root.pick(fn() {
+      match recap_session.get() {
+        Some(s) => {
+          let (w, h) = root.window()
+          if w > 0.0 && h > 0.0 { s.id } else { 0 }
+        }
+        Option::None => 0
+      }
+    }, fn(n, sid) {
+      if sid == 0 {
+        return
+      }
+      let sess = match recap_session.untracked() {
+        Some(s) if s.id == sid => s
+        _ => return
+      }
+      n.stacked(.Is(sess.stack), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
+      sf::opaque_layer_enter(sess.stack)
+      n.owns(fn() {
+        sf::opaque_layer_leave(sess.stack)
+        recap_dispose_session(sess)
+        match recap_session.untracked() {
+          Some(cur) if cur.id == sess.id => recap_session.set(Option::None)
+          _ => ()
+        }
+      })
+      |> ignore
+
+      sfbase::surface_register(n, fn() {
+        match recap_session.untracked() {
+          Some(cur) if cur.id == sess.id => Some(.ModalOverlay)
+          _ => Option::None
+        }
+      }, fn() { true }, fn(action) {
+        guard action == "web.close" else { return false }
+        recap_close(src=Some(src), mark_seen=true)
+        true
+      })
+
+      sf::fullscreen_overlay_node(n, fn() { recap_close(src=Some(src), mark_seen=true) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      .ground(.Is(recap_bg_ink), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      |> ignore
+
+      // Leave a `#0a1022` top strip for system bars (mobile) or macOS traffic lights / Windows & Linux
+      // `window_keys_node` `.Bar` + drag region (desktop, 38pt) so NativeView::page never covers window controls.
+      let top_bar_h = fn() {
+        if sess.fallback_reason.get() == "export3x" {
+          return 0.0
+        }
+        let top = sf::dmax(0.0, ui::system_bars().top)
+        if sf::native_on() {
+          sf::viewer_room_of(n).0
+        } else if n.window_w() <= sf::viewer_small_w {
+          top
+        } else {
+          sf::dmax(top, 38.0)
+        }
+      }
+
+      n.pick(fn() {
+        let reason = sess.fallback_reason.get()
+        if reason == "export3x" {
+          4
+        } else if reason == "webgl" {
+          3
+        } else if reason == "load_failed" {
+          1
+        } else {
+          match sfbase::christmas_recap_html() {
+            Some(_) => 2
+            Option::None => if sfbase::christmas_recap_failed() { 1 } else { 0 }
+          }
+        }
+      }, fn(slot, state) {
+        slot
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .padding(.By(fn() { (0.0, top_bar_h(), 0.0, 0.0) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        |> ignore
+        if state == 4 {
+          slot.ground(.Is(poster_stage_bg), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
+          recap_poster_canvas_node(slot, sess.summary, false, true)
+        } else if state == 2 {
+          let html = match signals::untracked(sfbase::christmas_recap_html) {
+            Some(h) => h
+            Option::None => ""
+          }
+          let doc = recap_inject_html(html, sess.summary)
+          let page = ui::NativeView::page(doc, said=fn(msg) {
+            recap_handle_host_message(src, sess, msg)
+          })
+          sess.page = Some(page)
+          if page.here() {
+            slot.box(fn(host_box) {
+              host_box
+              .grow(.Is(1.0), loc="src/sfnoel/recap_overlay.pion@stillfail")
+              .padding(.By(fn() {
+                let (l, r) = sides()
+                (l, 0.0, r, 0.0)
+              }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+              |> ignore
+              ui::native(host_box, page, kept=true, loc="src/sfnoel/recap_overlay.pion@stillfail")
+              .grow(.Is(1.0), loc="src/sfnoel/recap_overlay.pion@stillfail")
+              |> ignore
+            }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+            |> ignore
+            // Live-update already-open page if `me`, `stations`, or 30d `usage` topics arrive asynchronously.
+            slot.reacts(fn() {
+              let next = recap_data_of(src)
+              (next.is_example, next.json)
+            }, fn(st) {
+              let (is_ex, js) = st
+              if !sess.disposed && !is_ex && js != "" && js != sess.last_pushed_json {
+                sess.last_pushed_json = js
+                sess.summary = signals::untracked(fn() { recap_data_of(src) })
+                page.script("window.__MONOID_RECAP_UPDATE__&&window.__MONOID_RECAP_UPDATE__(" + js + ",false)")
+              }
+            })
+            slot.show(at_once=true, fn() { !sess.ready.get() && !page.host_done() }, fn(c) {
+              recap_loading_curtain_node(c, src, sides)
+            }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+          } else {
+            page.close()
+            sess.page = Option::None
+            recap_fallback_card_node(slot, src, sess, sides, false)
+          }
+        } else if state == 3 {
+          recap_fallback_card_node(slot, src, sess, sides, false)
+        } else if state == 1 {
+          recap_fallback_card_node(slot, src, sess, sides, true)
+        } else {
+          recap_loading_curtain_node(slot, src, sides)
+        }
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+    }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+  }
+
+  let made = signals::ref_new(false)
+  root.reacts(fn() { recap_session.get() is Some(_) }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
+}

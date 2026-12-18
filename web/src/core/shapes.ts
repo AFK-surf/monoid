@@ -41,6 +41,8 @@ export interface JobChat {
 	archived?: boolean;
 	/** The station the chat is on, when not the job's: a task another station's chat runs there. */
 	station?: string;
+	/** Among the open ones (`longJobs`): its chat's agent at work now (true alone). */
+	working?: boolean;
 }
 
 /** How one of the open ones that is not a job is stopped (`Job.stop`). */
@@ -77,6 +79,45 @@ export interface JobRun {
 	durationText?: string;
 }
 
+/** A job's own schedule as the station keeps it (`schedule_json`), with whether paused and its next run. */
+export interface JobSchedule {
+	/** cron | interval | once */
+	type: string;
+	/** A cron line (`cron`). */
+	expr?: string;
+	/** Seconds between runs (`interval`). */
+	everySec?: number;
+	/** When it runs (`once`), or its intervals count from (`interval`). */
+	atMs?: number;
+	tz: string;
+	/** wake (its agent woken with its prompt) | command (its command run) */
+	mode: string;
+	paused?: boolean;
+	nextRunAt?: number;
+}
+
+/** A schedule as people read it (`Job.scheduleView`). */
+export interface JobScheduleView {
+	/** How often: Every 2 h, Daily 09:00, Once 12/20 09:00. */
+	cadenceText: string;
+	paused: boolean;
+	tz: string;
+	mode: string;
+	modeText: string;
+	nextAt?: number;
+	/** Next 14:05 */
+	nextText?: string;
+	/** in 58 min: told again as it changes. */
+	nextInText?: string;
+	/** scheduled | paused | lastFailed */
+	status?: string;
+	statusText?: string;
+	/** live | off | fail */
+	statusTone?: string;
+	/** 13 runs */
+	runsText?: string;
+}
+
 /**
  * A background job an agent started (a web service when it has a port): shown by its name; the port is how the
  * station reaches a service, not for people.
@@ -111,6 +152,12 @@ export interface Job {
 	detail?: string;
 	/** When its output last grew, in words: 最后输出 · 3 分钟前. */
 	outputSaid?: string;
+	/** When its output last grew, how long ago alone (3 min ago). */
+	outputAgo?: string;
+	/** How long since its output last grew (3 hr). */
+	outputSpan?: string;
+	/** Running, its output still for half an hour or more: true alone. */
+	outputStale?: boolean;
 	/** How long it has been up: 3 小时. */
 	age?: string;
 	/**
@@ -133,6 +180,12 @@ export interface Job {
 	runs?: JobRun[];
 	/** How many runs it had in all (those in `runs` its newest alone). */
 	runCount?: number;
+	/** A job on its own schedule: what the station keeps of it (no prompt). */
+	schedule?: JobSchedule;
+	/** Its schedule as people read it. */
+	scheduleView?: JobScheduleView;
+	/** What a schedule wakes its agent with: in its own read (`GET /jobs/:id`) alone. */
+	prompt?: string;
 }
 
 /** How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project. */
@@ -574,8 +627,6 @@ export interface PrefsView {
 	motion?: string;
 	/** What glass surfaces are made of on this device: `frosted`, `solid`, or none for liquid glass. */
 	glass?: string;
-	/** Glass frost an older app set on this device, 0 to 100; replaced by `glass` (read in its stead only while `glass` is none). */
-	glassFrost?: string;
 	/**
 	 * Haptics on this device: `off`, or none for on (a long press taken, a card answered, what is copied, a
 	 * chat open in front coming to need the viewer).
@@ -846,6 +897,8 @@ export interface PrefsView {
 	monoidHintDismissed?: boolean;
 	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
 	monoidMixedDismissed?: boolean;
+	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
+	christmasRecapSeen?: boolean;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**

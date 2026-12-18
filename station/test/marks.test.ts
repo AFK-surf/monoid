@@ -1,3 +1,4 @@
+import { legacyFolderId, mergeUserFolders, userFoldersOf } from "../../shared/folder-records.ts";
 // What a viewer marks, as admin/mod.rs answers it: read positions, names, pins, keeping, dismissing, closing a card,
 // widget states.
 import assert from "node:assert/strict";
@@ -75,7 +76,7 @@ test("sessions' names, pins and widget states", async () => {
   assert.deepEqual(await ask("POST", "/sessions/s1/title", { title: "x".repeat(100) }), [200, { ok: true }]);
   assert.equal(store.getSession("s1")!.title, "x".repeat(80));
   assert.deepEqual(await ask("POST", "/sessions/nope/title", {}), [404, { error: "unknown session nope", errorCode: { key: "station.refused.chat.gone" } }]);
-  assert.deepEqual(await ask("PUT", "/sessions/s1/pin"), [200, { session: "s1", pinned: true }]);
+  assert.deepEqual(await ask("PUT", "/sessions/s1/pin"), [200, { session: "s1", pinned: true, folder: null }]);
   assert.deepEqual(await ask("DELETE", "/sessions/s1/pin"), [200, { session: "s1", pinned: false }]);
   assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { state: {} }), [400, { error: "path is required" }]);
   assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { path: "w.html", state: { modelContent: { a: 1 } } }), [200, { ok: true }]);
@@ -165,4 +166,95 @@ test("a card whose only id is on a non-closing option is still chosen by label",
   const ids = { type: "options", options: [{ label: "Yes", id: "yes", action: "close" }] };
   assert.equal(matchCloseCardOption(ids, "Yes", "nope"), null);
   assert.deepEqual(matchCloseCardOption(ids, "x", "yes"), { label: "Yes", id: "yes" });
+});
+
+test("pin moves preserve time, conditional undo respects later changes, deletions heal on replay", async () => {
+  const { store, ask } = rig();
+  const pin = "/sessions/s1/pin";
+  assert.equal((await ask("PUT", pin, { folder: "a!" }))[0], 400);
+  await ask("PUT", pin);
+  const at = store.pins(viewer.email).get("s1");
+  assert.deepEqual(await ask("PUT", pin, { folder: "a" }), [200, { session: "s1", pinned: true, folder: "a" }]);
+  assert.equal(store.pins(viewer.email).get("s1"), at);
+  const undo = (expectFolder: string) => ask("POST", "/sessions/batch-pin", { items: [{ session: "s1", pinned: false, expectFolder, expectPinned: true }] });
+  assert.equal((await undo("b"))[1].skipped, 1);
+  assert.equal((await undo("a"))[1].applied, 1);
+  assert.equal(store.pins(viewer.email).size, 0);
+  store.insertSession({ key:"foreign", connect:"ds", runtime:"claude", profile:"cc", workspace:"/w/foreign", token:"tf", createdAt:1,lastActiveAt:1, ws:"other" });
+  store.setPin(viewer.email, "foreign", true, "a");
+  const gone = { folders: { a: { id: "a", gone: true, rev: 2, updatedAt: 10 } } };
+  assert.deepEqual(await ask("PUT", "/folders", gone), [200, gone]);
+  await ask("PUT", pin, { folder: "a" });
+  store.setPin("bob@example.com", "s1", true, "a");
+  assert.deepEqual(await ask("PUT", "/folders", gone), [200, gone]);
+  assert.deepEqual([...store.pins(viewer.email).keys()], ["foreign"]);
+  assert.equal(store.db.prepare("SELECT folder FROM pins WHERE session='foreign'").get()?.folder, "a");
+  assert.equal(store.pins("bob@example.com").size, 1);
+  assert.deepEqual(await ask("GET", "/folders"), [200, gone]);
+  store.close();
+});
+
+test("migration selects personal participation, upgrades top pins and never repeats an undone move", async () => {
+  for (const singleMember of [false,true]) {
+    const { store, chat, ask } = rig();
+    store.joinThread(chat.id, "s1", "ds");
+    store.db.prepare("UPDATE threads SET project='A' WHERE id=?").run(chat.id);
+    store.setPin(viewer.email,"s1",true);
+    const at = store.pins(viewer.email).get("s1");
+    for (const key of ["other", "own", "manual", "pinned", "hidden", "slack", "foreign", "invalid", "alias"]) {
+      store.insertSession({ key, connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/"+key, token: key, createdAt: 1, lastActiveAt: 1 });
+      const t = store.openThread("ember","CHAT",key,null,key === "own" ? "A@X" : "other@example.com");
+      store.joinThread(t.id,key,"ds");
+      store.db.prepare("UPDATE threads SET project='A', hidden_at=? WHERE id=?").run(key === "hidden" ? 1 : null,t.id);
+      if (key === "foreign") store.db.prepare("UPDATE sessions SET ws='other' WHERE key=?").run(key);
+      if (key === "alias") store.db.prepare("UPDATE sessions SET conv='foreign' WHERE key=?").run(key);
+      if (["foreign","alias","invalid"].includes(key)) store.db.prepare("UPDATE threads SET project=? WHERE id=?").run(key === "invalid" ? "bad\u0080" : "Private",t.id);
+      if (key === "pinned") store.setPin(viewer.email,key,true,"mine");
+      if (key === "slack") {
+        store.db.prepare("INSERT INTO identities(viewer,slack_user,at) VALUES(?,?,?)").run(viewer.email,"U1",1);
+        store.insertMessage(newMessage(t.id, "2.4", "person", "U1", "hi"));
+      }
+    }
+    const migrate = () => ask("POST","/folders/migrate-from-projects",{singleMember, extraSessions:["manual","foreign","invalid","alias"]});
+    assert.equal((await ask("POST","/sessions/batch-pin",{items:[{session:"foreign",pinned:true}]}))[0],404);
+    const result = await migrate();
+    assert.deepEqual(result,[200,{migratedCount: singleMember ? 5 : 4, discoveredFolders:[{id:"p_559aead08264",name:"A"}]}]);
+    assert.equal(store.pins(viewer.email).get("s1"),at);
+    assert.equal(store.db.prepare("SELECT folder FROM pins WHERE session='pinned'").get()?.folder,"mine");
+    store.setPin(viewer.email,"s1",false);
+    assert.equal((await migrate())[1].migratedCount,0);
+    assert.equal(store.pins(viewer.email).has("s1"),false);
+    store.close();
+  }
+});
+
+test("offline migrations converge by UTF-8 project name, including after deletion", () => {
+  const id = legacyFolderId("设计📚");
+  assert.equal(id, "p_c5265a7230ed");
+  const migrated = (at: number) => userFoldersOf({
+    folders: { [id]: { id, name: "设计📚", rev: 1, updatedAt: at } },
+    order: { top: ["folder:" + id], rev: 1, updatedAt: at },
+    migratedFromProjects: { rev: 1, at }, migratedStations: { s: at },
+  });
+  const a = migrated(12);
+  const b = migrated(31);
+  assert.deepEqual(mergeUserFolders(a,b), b);
+  assert.deepEqual(mergeUserFolders(b,a), b);
+  const removed = userFoldersOf({ folders: { [id]: { id, gone: true, rev: 1, updatedAt: 1 } } });
+  assert.deepEqual(mergeUserFolders(removed,b).folders, removed.folders);
+  assert.deepEqual(mergeUserFolders(b,removed).folders, removed.folders);
+});
+
+test("folder limits hold on input and on union without silently dropping a record", () => {
+  const folder = (id: string) => ({ id, name: "A", rev: 1, updatedAt: 0 });
+  for (const change of [{ name: "a,b" }, { refs: Array(51).fill("x") }, { rev: 0 }, { icon: "glyph:!" }, { prompt: "x".repeat(4001) }]) {
+    assert.throws(() => userFoldersOf({ folders: { a: { ...folder("a"), ...change } } }));
+  }
+  const full = userFoldersOf({ folders: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [String(i), folder(String(i))])) });
+  assert.equal(Object.keys(mergeUserFolders(full, { folders: { a: folder("a") } }).folders).length, 201);
+  const large = (start: number) => userFoldersOf({ folders: Object.fromEntries(Array.from({length: 100}, (_,i) => {
+    const id = String(start+i);
+    return [id,{ ...folder(id), prompt: "界".repeat(2000) }];
+  })) });
+  assert.throws(() => mergeUserFolders(large(0),large(100)), RangeError);
 });

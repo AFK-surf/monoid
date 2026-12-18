@@ -336,15 +336,16 @@ test "usage-host-r3-regressions: pre-15m recovery, model/window switch + late ca
   db2.close()
   uc_rm_rf(dir2)
 
-  // 5. P1-1: Repeated enqueue_usage_maintenance() never blocks (lock-free AtomicInt) and stop_usage_maintenance cleans up.
-  let wake_slot = UsageMaintSlot::{ woken: AtomicInt::new(0), stop: host_runtime::CancelToken::new() }
+  // 5. P1-1: Repeated enqueue_usage_maintenance() never blocks (one channel send) and stop_usage_maintenance cleans up.
+  let wake_slot = UsageMaintSlot::new()
   set_usage_maint_slot(Some(wake_slot))
   for _ in 0..<10 {
     enqueue_usage_maintenance()
   }
   let seen = wake_slot.woken.load()
+  debug_assert(wake_slot.ch.recv() is Some(true), "one pending token")
   wake_slot.woken.store(0)
-  debug_assert(seen == 10 && wake_slot.woken.load() == 0, "10 lock-free enqueues recorded and consumed (seen=" + seen.to_string() + ")")
+  debug_assert(seen == 10 && wake_slot.woken.load() == 0, "10 enqueues recorded and consumed (seen=" + seen.to_string() + ")")
   stop_usage_maintenance()
   debug_assert(host_runtime::cancelled(wake_slot.stop), "stop_usage_maintenance cancels slot")
 

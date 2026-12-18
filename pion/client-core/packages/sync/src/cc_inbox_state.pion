@@ -1023,7 +1023,7 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
         match bring {
           None => self.inbox_carry_settle(ws, sub, id, key, gen)
           Some(now) => {
-            let sent = self.station_send_k(address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=on_drop, fn(put : StationGot) -> Unit {
+            let sent = self.station_send_k(address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=on_drop, seed_get=true, fn(put : StationGot) -> Unit {
               match put {
                 StationGot::Answered(s2, back) =>
                 if s2 >= 200 && s2 < 300 {

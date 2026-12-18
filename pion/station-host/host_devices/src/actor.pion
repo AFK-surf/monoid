@@ -199,12 +199,12 @@ pub fn DevicesService::list_phones_for_workspace_json(self : DevicesService, wor
 }
 
 pub fn DevicesService::list_phone_grants_json(self : DevicesService, owner_email : String, workspace : String) -> String {
-  if workspace == "" { return "{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}" }
+  if workspace == "" { return "{\"grants\":[],\"revokes\":[],\"signs\":true}" }
   let reply : Channel[String] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply)) {
-    return "{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}"
+    return "{\"grants\":[],\"revokes\":[],\"signs\":true}"
   }
-  reply.recv().unwrap_or("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
+  reply.recv().unwrap_or("{\"grants\":[],\"revokes\":[],\"signs\":true}")
 }
 
 pub fn DevicesService::ask_phone_grant(self : DevicesService, req : grant_proto::PhoneRequestRecord) -> Result[grant_proto::PhoneRequestRecord, String] {
@@ -573,7 +573,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ReclaimRetiredPhone(_, _) => ()
     DeviceCommand::AdmitPhoneListenerConn(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ListPhonesJson(_, reply) => { let _ = reply.send("[]") }
-    DeviceCommand::ListPhoneGrantsJson(_, _, reply) => { let _ = reply.send("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}") }
+    DeviceCommand::ListPhoneGrantsJson(_, _, reply) => { let _ = reply.send("{\"grants\":[],\"revokes\":[],\"signs\":true}") }
     DeviceCommand::AskPhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskPhoneGrantForMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecidePhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }

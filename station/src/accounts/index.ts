@@ -384,6 +384,8 @@ export type AccountsDeps = {
     statusUpdated?(profileId: string): void;
     /// Whether the station the profile is another's of did not answer lately.
     hostName?(profile: Json): string | null;
+    /// Whether this station is locked to Monoid Console-managed pool profiles only.
+    isConsoleOnly?(): boolean;
   };
 };
 
@@ -695,6 +697,7 @@ export class Accounts {
       let last: Map<string, string> | null = null;
       this.stops.push(
         this.machine.changes(() => {
+          if (this.isConsoleOnly()) return;
           this.changed();
           const before = last;
           last = new Map(["claude", "codex"].map((r) => [r, said(r)]));
@@ -714,7 +717,7 @@ export class Accounts {
           for (const p of this.profiles()) if (p.machine === true && p.runtime !== undefined && before.get(p.runtime) !== last.get(p.runtime)) this.afterSignIn(p.id);
         }),
       );
-      this.background.spawn(() => this.machine!.refresh());
+      if (!this.isConsoleOnly()) this.background.spawn(() => this.machine!.refresh());
     }
     if (this.deps.checkOnStart !== false) {
       this.background.after(CHECK_ON_START_MS, () => {
@@ -781,17 +784,27 @@ export class Accounts {
   /// when the config or a check changed: health, decisionModels, the hub's settings and the overview ask it for every
   /// profile of every viewer, and parsing the config each time held the main thread for seconds on a station of many
   /// profiles and devices.
+  /// Whether this station is locked to Monoid Console-managed pool profiles only.
+  isConsoleOnly(): boolean {
+    return this.deps.shared?.isConsoleOnly?.() === true;
+  }
+
+  private refuseConsoleOnly(lang: Lang): void {
+    if (this.isConsoleOnly()) throw saidRefusal(lang, 403, "station.refused.profile.consoleManaged");
+  }
+
   private currentSettings() {
     const raw = this.deps.config.raw();
+    const consoleOnly = this.isConsoleOnly();
     const made = this.settingsMade;
-    if (made !== null && made.raw === raw && made.checks === this.checksChanged) return made;
-    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels);
+    if (made !== null && made.raw === raw && made.checks === this.checksChanged && made.consoleOnly === consoleOnly) return made;
+    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels, consoleOnly);
     const byId = new Map<string, Profile>();
     for (const p of settings.profiles) if (!byId.has(p.id)) byId.set(p.id, p);
-    this.settingsMade = { raw, checks: this.checksChanged, settings, byId };
+    this.settingsMade = { raw, checks: this.checksChanged, consoleOnly, settings, byId };
     return this.settingsMade;
   }
-  private settingsMade: { raw: unknown; checks: number; settings: HubConfig; byId: Map<string, Profile> } | null = null;
+  private settingsMade: { raw: unknown; checks: number; consoleOnly: boolean; settings: HubConfig; byId: Map<string, Profile> } | null = null;
 
   settings(): HubConfig {
     return this.currentSettings().settings;
@@ -977,6 +990,12 @@ export class Accounts {
   /// those who manage the station only; applies to profiles owned by this station. Legacy `workspaces`: the
   /// joined workspaces whose sessions may run on it ([] or null: the home one's only), preserved for older clients.
   async putProfile(id: string, given: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    if (this.isConsoleOnly()) {
+      const rawBefore = this.rawProfile(id);
+      if (!(rawBefore !== undefined && borrowed(rawBefore) && rawBefore.share.origin === "pool")) {
+        throw saidRefusal(lang, 403, "station.refused.profile.consoleManaged");
+      }
+    }
     const checkAcpEdit = (profile: Json | undefined) => {
       if ((given.acp !== undefined || profile?.runtime === "acp" || given.runtime === "acp") &&
           !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
@@ -1418,6 +1437,7 @@ export class Accounts {
 
   /// PUT /profiles/priorities: atomically updates `priority` on owned profiles on this station without re-checking providers.
   async putPriorities(given: unknown, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    this.refuseConsoleOnly(lang);
     if (!isObject(given)) throw new Refusal(400, "priorities must be an object");
     const entries = Object.entries(given);
     if (entries.length === 0) return;
@@ -1513,6 +1533,7 @@ export class Accounts {
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its
   /// sessions go on on another profile of their runtime, or stop when there is none.
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    this.refuseConsoleOnly(lang);
     const checkAcpDelete = (profile: Json | undefined) => {
       if (profile?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
         throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
@@ -1543,6 +1564,7 @@ export class Accounts {
 
   /// POST /profiles: a new keyed profile, made only once its key is checked and works. Its id.
   async newKeyedProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    this.refuseConsoleOnly(lang);
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const acp = input.runtime === "acp";
     if ((acp || input.acp !== undefined) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
@@ -1655,6 +1677,7 @@ export class Accounts {
   /// POST /profiles/machine: a profile on the machine's own login of a runtime, when that login is one a profile can
   /// use (kept in a file). Named by its account. Its id.
   async newMachineProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    this.refuseConsoleOnly(lang);
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const runtime = runtimeOf(input.runtime);
     if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
@@ -1737,6 +1760,7 @@ export class Accounts {
 
   /// POST /profiles/:id/login: a subscription profile signed in (again).
   async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
+    if (!pool) this.refuseConsoleOnly(lang);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     const kind = accessKind(profile);
@@ -1793,6 +1817,7 @@ export class Accounts {
   /// "google-ai-ultra"`: the runtime's harness signed in to the Google AI Ultra plan (ultra.ts; a runtime whose only
   /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
   async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<{ id: string; job: LoginJob }> {
+    if (!pool) this.refuseConsoleOnly(lang);
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
     if (typeof input.service === "string" && input.service !== "") {
@@ -1876,6 +1901,7 @@ export class Accounts {
   /// once Anthropic takes it; no sign-in runs. `login`: a sign-in for a new profile it replaces, dropped once it is made.
   /// Its id.
   async newClaudeTokenProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    this.refuseConsoleOnly(lang);
     const token = await this.claudeTokenGiven(input, lang);
     const homes = join(this.deps.data, "homes");
     const trial = join(homes, `new-${randomBytes(4).toString("hex")}`);
@@ -1918,6 +1944,7 @@ export class Accounts {
   /// Anthropic takes it: a sign-in of it under way is stopped, and what was found of its login before (over, restricted,
   /// an allowance) is of a login it no longer has.
   async giveClaudeTokenTo(id: string, input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    this.refuseConsoleOnly(lang);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") throw new Refusal(400, tr(lang, "station.claudeToken.claudeOnly"));
@@ -1982,6 +2009,9 @@ export class Accounts {
     }
     if (state !== "done" || p.created !== null || p.error !== null) return;
     const lang = stationLang();
+    if (this.isConsoleOnly() && p.pool !== true) {
+      return this.pendingFailed(id, tr(lang, "station.refused.profile.consoleManaged"));
+    }
     // Dropped, or made, while its files were read: nothing more of it.
     const gone = () => this.pending.get(id) !== p || p.created !== null || p.error !== null;
     const signedIn = p.access === "opencode-go" ? await readConsole(p.home) : null;
@@ -2054,6 +2084,9 @@ export class Accounts {
     // Its own browser's process ended first (its profile moves with the home): one not ended keeps the home where it is.
     const running = await this.loginBrowserGone(id);
     if (gone()) return;
+    if (this.isConsoleOnly() && p.pool !== true) {
+      return this.pendingFailed(id, tr(lang, "station.refused.profile.consoleManaged"));
+    }
     if (running !== null) {
       p.error = tr(lang, "station.login.homeFailed", { error: running });
       this.changed();
@@ -4471,6 +4504,7 @@ export class Accounts {
 
   /// The overview's `machineLogins`.
   machineLogins(): MachineLogin[] {
+    if (this.isConsoleOnly()) return [];
     return this.machine?.get() ?? [];
   }
 

@@ -145,3 +145,24 @@ fn job_notice_node(line : view::View, time : () -> String, words : () -> String)
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_quiet_words
+
+pub fn job_exec_station(job : Option[codec::Json], fallback : String) -> String {
+  match settings::text(job, "station") { "" => fallback; station => station }
+}
+
+pub fn job_group(job : Option[codec::Json]) -> String {
+  if settings::flag(job, "service") { return "services" }
+  match job_kind_of(job) {
+    "service" => "services"
+    "schedule" | "watch" => "watches"
+    _ => "jobs"
+  }
+}
+
+pub fn job_group_title(group : String) -> String {
+  sf::t(match group {
+    "services" => "core-logic.jobs.every.services"
+    "watches" => "core-logic.jobs.every.watches"
+    _ => "core-logic.jobs.every.jobs"
+  })
+}

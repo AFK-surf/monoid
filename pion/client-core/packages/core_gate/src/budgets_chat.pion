@@ -146,12 +146,13 @@ fn ba_place(d : BudgetDb,id : Int,th : Int,seq : Int) -> Result[Unit,String] {
   Ok(())
 }
 fn ba_chat(th : Int) -> base_codec::Json { jobj([("topic", js("chat")), ("station", js(BA_ST)), ("thread", ji(th))]) }
-/// the first unread or saved entry opens with a full page on either side at either requested size
+/// the first unread or saved entry opens with a full page on either side, or a weighted window (`chat.window`) with what
+/// fills its screen from it and a few messages above it
 fn budget_open_anchor(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.shared
   for n in 1..<121 { d.entry(478,n,jobj([("station", js(BA_ST)), ("thread", ji(478)), ("n", ji(n)), ("kind", js("message")), ("authorKind", js("person")), ("author", js(BA_EMAIL)), ("text", js("entry "+n.to_string()))]))? }
-  for spec in [(100,40,101,51,120),(120,40,40,1,89),(120,121,0,0,120)] {
-    let (read,place,at,first,last) = spec
+  for spec in [(100,40,101,51,120,91),(120,40,40,1,89,34),(120,121,0,0,120,0)] {
+    let (read,place,at,first0,last0,weighted_first) = spec
     ba_anchor(d,478,120,read)?
     for rows in [30,50] {
       d.restart()?
@@ -160,6 +161,8 @@ fn budget_open_anchor(g : Budgets, world : World) -> Result[Unit, String] {
       let v = d.value(71,ba_chat(478))?
       ba_eq(j_get(v,"at"),if at == 0 { base_codec::Json::Null } else { ji(at) },"anchor")?
       ba_eq(j_get(v,"atOffset"),if at == 40 { base_codec::json_num(3.5) } else { base_codec::Json::Null },"offset")?
+      // (weighted at its saved place 40: 30 shown from it, 6 above)
+      let (first,last) = if rows == 30 && weighted_first > 0 { (weighted_first,if at == 40 { 69 } else { last0 }) } else { (first0,last0) }
       ba_messages(v,if first == 0 { 121-rows } else { first },last)?
     }
   }

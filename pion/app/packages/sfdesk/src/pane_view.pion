@@ -287,12 +287,9 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   let over_bars = peek && !inset
   let shift = if peek { shift } else { 0.0 }
   let rail_extra = if !bar && !wide.tape.get() && !sf::native_on() { rail_window_in() - rail_in_px } else { 0.0 }
-  // (under the window's buttons where they are the system's, at its left: macOS's)
-  let above = if keys_left {
-    if sf::comma_look_now() && !sf::native_on() { comma_band_under() } else { closed_bar_top }
-  } else {
-    bar_in_now()
-  }
+  // (the closed bar's top: under the window's buttons where they are the system's, at its left, macOS's, so its first
+  // place stands where the open rail's does; else the bar's gap from the window)
+  let above = closed_bar_above()
   let (blur, fall, shade) = if peek {
     closed_peek_shadow
   } else {
@@ -642,6 +639,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   nav_hold(src)
   // (a chat's detail asked as a page put beside its chat as it comes on top, before a frame builds it)
   beside_follow(v, src)
+  side_peek_taps(v, src)
   v.owns(fn() {
     side_at_c.dispose()
     rail_at_c.dispose()
@@ -1144,13 +1142,8 @@ pub fn pane_under(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all 
   wide.crowded = r.crowded
   side_crowded()
   let peek_r = rail_left() - bar_gap_now() + (if wide.peeking.get() { r.s } else { 0.0 })
-  // (under the window's buttons where they are the system's, at its left: macOS's)
-  let peek_top = if ui::window_keys_left() {
-    if sf::comma_look_now() && !sf::native_on() { comma_band_under() } else { closed_bar_top }
-  } else {
-    bar_in_now()
-  }
-  side_peek(c, bar_in_now(), r.top + peek_top, peek_r, c.height - r.foot - bar_in_now())
+  // (the peek's hit area from the closed bar's own top, closed_bar_above, as it is drawn)
+  side_peek(c, bar_in_now(), r.top + closed_bar_above(), peek_r, c.height - r.foot - bar_in_now())
   land(src, w)
   // (back, the shell's one way: the frame's node's, pane_view, wide_takes_back)
   // (the pages of closed tabs let go as each closes: service_tab.mbt's tab_let_go)

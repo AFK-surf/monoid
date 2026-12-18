@@ -49,6 +49,8 @@ export type OverviewDeps = {
   /// The workspace's connect directory (connects/directory.ts): every connect of it not removed, on whichever station
   /// holds it, up or not, none of its secrets.
   connectDirectory?: (ws: string) => unknown[];
+  /// Current profile management mode ("standard" or "console_only").
+  profileMode?: () => "standard" | "console_only";
 };
 
 /// This station's link to still.fail cloud, as the pages show it (server.rs MeshFile::status): in the viewer's workspace
@@ -259,7 +261,9 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
   const driveRoots = await roundCached(round, `drv:roots:${driveScope ?? ""}`, () => Promise.all(rootsOf(raw, driveScope).map((p) => (d.rootView ?? rootView)(p))));
   const drive = roundCached(round, `drv:view:${driveScope ?? ""}\0${roScope}`, () => ({ roots: driveRoots, ...(readOnly(viewer) ? {} : { anywhere: true, home: homedir() }) }));
   const permScope = `${roScope}\0${viewer.role}\0${wsScope}`;
+  const consoleOnly = d.profileMode?.() === "console_only" || d.accounts?.isConsoleOnly?.() === true;
   return {
+    ...(consoleOnly ? { profileMode: "console_only" as const } : {}),
     ...(typeof built === "number" && Number.isSafeInteger(built) && built > 0 ? { builtAt: built } : {}),
     ...(interrupted && interrupted.count > 0 ? { interrupted } : {}),
     archiving: roundCached(round, `mgr:archiving:${mgrScope}`, () => archivingView(raw, viewer)),
@@ -290,7 +294,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     // The runtimes this station can sign in to the Google AI Ultra plan (`accounts/ultra.ts`): a station from before
     // says none, so clients do not send `login.new` with `plan` to a station that ignores it.
     ultraRuntimes: roundCached(round, "st:ultraRuntimes", () => (d.accounts !== undefined ? Object.keys(ULTRA) : [])),
-    machineLogins: roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
+    machineLogins: consoleOnly ? [] : roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
     // An OpenCode Go profile can be signed in to the OpenCode Console (accounts/console.ts) rather than given a key.
     consoleSignIn: d.accounts !== undefined,
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (accounts/claude-token.ts:

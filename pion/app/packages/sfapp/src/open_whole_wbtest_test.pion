@@ -479,7 +479,7 @@ test "a chat's 任务 opened beside it on 大屏 over a core that answers its jo
     if early.v != !gates {
       faults.push("gates \{gates}: open before its jobs were answered: \{early.v}")
     }
-    if t.find("在线 · 3 小时") is Option::None {
+    if t.find("在线  3 小时") is Option::None {
       faults.push("gates \{gates}: its job not shown at rest")
     }
   }

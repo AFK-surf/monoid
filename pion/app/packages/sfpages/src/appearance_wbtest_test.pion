@@ -145,27 +145,6 @@ test "外观: 界面材质 is one of 液态玻璃, 磨砂玻璃, 实色 (prefs g
 }
 
 ///|
-test "外观: the frost an older app set stands for its glass (100 实色, above 0 磨砂玻璃) till a material is chosen" {
-  for pair in [("100", "实色"), ("40", "磨砂玻璃"), ("0", "液态玻璃")] { let (frost, shown) = pair;
-    let sets : Array[codec::Json] = []
-    let t = setting_tester(.Appearance, 390.0, platform=2, h=2400.0, over=fn(s) {
-      (s.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("glassFrost", codec::Json::String(frost))]; collections::ordered_map_from_array(pairs) })), fn(_) { })
-      sfbase::Source::{ ..s, call: fn(name, params, done) { if name == "prefs.set" { sets.push(params) }; (s.call)(name, params, done) } }
-    })
-    if !(t.get(.Radio, label=shown).check == Some(view::Check::On)) { panic("assert_eq failed at appearance_wbtest.mbt:131: " + frost) }
-    // chosen here: the old frost let go of with it
-    t.click(.Radio, label="液态玻璃")
-    t.draw()
-    if frost == "0" {
-      if !(sets.is_empty()) { panic("assertion failed at appearance_wbtest.mbt:136: \{frost}: \{repr_array(collections::arr_map(collections::arr_map(sets, fn(j) { j.stringify() }), fn(x) { utf16::debug_quote(x) }))}") }
-    } else {
-      if !(collections::arr_map(sets, fn(j) { j.stringify() }) == ["{\"glass\":null,\"glassFrost\":null}"]) { panic("assert_eq failed at appearance_wbtest.mbt:138: " + frost) }
-      if !(t.get(.Radio, label="液态玻璃").check == Some(view::Check::On)) { panic("assert_eq failed at appearance_wbtest.mbt:139: " + frost) }
-    }
-  }
-}
-
-///|
 test "通用: files dragged into a chat can be sent as files or paths (prefs dropAs)" {
   for pair in [(390.0, 0), (720.0, 0), (1280.0, 0), (1280.0, 3), (1280.0, 5)] { let (w, platform) = pair;
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"

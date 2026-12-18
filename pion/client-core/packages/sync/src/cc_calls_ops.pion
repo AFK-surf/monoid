@@ -580,6 +580,17 @@ fn ClientCore::call_station_read(
       return
     }
     let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
+    // (a station's archive: every page of it, answered as one list, never cached by an ETag of its first)
+    if call_name == "chats.archived" {
+      let fresh_cap = fn() -> ReadCap {
+        caps[0] = ReadCap::json()
+        caps[0]
+      }
+      archived_all_k(streams, base_headers, fresh_cap, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        finish(ex, fk, req.method, req.path, etag_key, None, false)
+      }, still_readable)
+      return
+    }
     read_json_reply_k(streams, req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) if reply.status == 404 && still_readable() => {
@@ -619,9 +630,10 @@ fn ClientCore::call_overlay_op(
   st_target : String,
   chat_id : String,
   arc_was~ : Option[ArcPinWas] = None,
+  folder_end~ : Option[(Bool) -> Unit] = None,
 ) -> Option[protocol::CoreEvent] {
   // (refused, or never asked: the Arc sidebar's top as it was before `chat.pin`, `arc_pinned`)
-  let undo = fn() -> Unit { match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
+  let undo = fn() -> Unit { if let Some(end) = folder_end { end(false) }; match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
   match self.write_refused(st_target) {
     Some(e) => {
       undo()
@@ -637,7 +649,7 @@ fn ClientCore::call_overlay_op(
       protocol::CoreEvent::Err(id, signed_out_error(self.lang))
     } else {
       match res {
-        Ok(v) => protocol::CoreEvent::Ok(id, v, None)
+        Ok(v) => { if let Some(end) = folder_end { end(true) }; protocol::CoreEvent::Ok(id,v,None) }
         Err(e) => {
           undo()
           if op_kind == "session.delete" {

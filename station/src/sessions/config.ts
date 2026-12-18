@@ -38,6 +38,13 @@ export function sameWorkspaceSet(a: unknown, b: unknown): boolean {
   return sa.size === sb.size && [...sa].every((w) => sb.has(w));
 }
 
+/// Whether `p` is a pool-borrowed profile (`share.borrowed === true && share.origin === "pool"`).
+export function isPoolBorrowedProfile(p: unknown): boolean {
+  if (p === null || typeof p !== "object") return false;
+  const s = (p as { share?: unknown }).share as { borrowed?: unknown; origin?: unknown } | null | undefined;
+  return s !== null && typeof s === "object" && s.borrowed === true && s.origin === "pool";
+}
+
 /// Match a receiving station's copy by its share and recipient scope. A previously known email must still match.
 export function samePoolCopy(before: any, after: any): boolean {
   const prev = before?.share;
@@ -199,6 +206,8 @@ export type HubConfig = {
   resumeAfterCrash: boolean;
   /// Automatically start afresh on the next idle turn once compactions reach this count (8 by default); 0 turns it off (routes/context.ts).
   afreshAfterCompactions: number;
+  /// Console-managed profile isolation mode ("console_only": only pool-borrowed profiles are selectable).
+  profileMode?: "standard" | "console_only";
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -232,7 +241,7 @@ function connectBindOf(bind: any, withAuto = true): ConnectBind {
 }
 
 /// `bind.auto` as config.json has it: none unless it names its decision model and every tier's run.
-function autoBindOf(auto: any): { auto?: AutoBind } {
+export function autoBindOf(auto: any): { auto?: AutoBind } {
   if (auto === null || typeof auto !== "object" || Array.isArray(auto)) return {};
   const decisionModel = nonEmpty(auto.decisionModel);
   const tiers = auto.tiers;
@@ -251,12 +260,14 @@ export function hubConfig(
   dataDir: string,
   found: (id: string) => readonly string[] | null = () => null,
   allowed: (id: string) => readonly string[] | null = found,
+  consoleOnly = false,
 ): HubConfig {
   const disabledRuntimes: Runtime[] = Array.isArray(raw?.disabledRuntimes)
     ? [...new Set<Runtime>(raw.disabledRuntimes.map((r: unknown) => runtimeKind(r)).filter((r: Runtime | undefined): r is Runtime => r !== undefined))]
     : [];
   const disabledSet = new Set<Runtime>(disabledRuntimes);
-  const profiles: Profile[] = (Array.isArray(raw?.profiles) ? raw.profiles : []).map((p: any): Profile => {
+  const rawProfiles = Array.isArray(raw?.profiles) ? raw.profiles : [];
+  const profiles: Profile[] = (consoleOnly ? rawProfiles.filter((p: any) => isPoolBorrowedProfile(p)) : rawProfiles).map((p: any): Profile => {
     const seen = new Set<string>();
     const models: string[] = (Array.isArray(p.models) ? p.models : [])
       .map((m: unknown) => String(m).trim())
@@ -535,6 +546,7 @@ export function hubConfig(
     agyColdAfterHour: raw?.agyColdAfterHour === true,
     resumeAfterCrash: raw?.resumeAfterCrash === true,
     afreshAfterCompactions: afreshAfterCompactions(raw?.afreshAfterCompactions),
+    ...(consoleOnly ? { profileMode: "console_only" as const } : {}),
   };
 }
 

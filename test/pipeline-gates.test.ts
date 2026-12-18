@@ -724,12 +724,46 @@ test("hosted releases keep the selected revision, SDK and handoffs", () => {
     assert.doesNotMatch(block, /actions\/setup-mac|mode: save/);
   }
   assert.match(jobBlock(stable, "station-natives-mac"), /ensure --publish-store \$MISSING/);
-  const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
-  assert.ok(sdk.includes("key: android-apk-linux-x64-v1-${{ hashFiles('pion/app/android/apk.lock') }}"));
   assert.match(jobBlock(stable, "desktop-build"), /--hand "\$RUNNER_TEMP\/unsigned"/);
   assert.match(jobBlock(stable, "desktop"), /needs\.desktop-build\.outputs\.hand/);
   const warmer = readFileSync(new URL("../.github/workflows/macos-pion-cache.yml", import.meta.url), "utf8");
   assert.doesNotMatch(jobBlock(warmer, "check"), /vars\.MINI1/);
+});
+
+test("Android restores APK inputs by version and saves a cold build without stripped libraries, exact only with both brands", () => {
+  const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
+  const inputs = /key: android-apk-linux-x64-v3-\$\{\{ hashFiles\(([^)]+)\)/.exec(sdk)?.[1];
+  assert.ok(inputs);
+  for (const path of [
+    "pion/app/android/apk.lock", "pion/app/android/apk.json", "pion/app/android/app/**",
+    "pion/app/android/delta/**", "pion/app/android/host-res/**", "pion/app/pion.lock",
+    "pion/app/scripts/android-pion.sh", "pion/app/scripts/platform/apk-proguard-android-optimize.txt",
+    "pion/tools/apptools/packages/apk/src/build.pion",
+  ]) assert.ok(inputs.includes(`'${path}'`), path);
+  assert.match(sdk, /restore-keys: \|\s+android-apk-linux-x64-v3-\s+android-apk-linux-x64-v2-\s+android-apk-linux-x64-v1-/);
+
+  const steps = jobBlock(pipeline, "android").split(/^      - /m);
+  const budget = steps.find(step => step.startsWith("id: budget"));
+  assert.ok(budget);
+  assert.match(budget, /github\.ref == 'refs\/heads\/main'/);
+  const seconds = Number(/left >= (\d+) \)\); then echo "apk=true"/.exec(budget)?.[1]);
+  assert.ok(seconds >= 30 && seconds <= 60);
+  const clean = steps.findIndex(step => step.includes("run: rm -rf ~/.cache/stillfail-apk/strip"));
+  const save = steps.findIndex(step => step.includes("actions/cache/save@") && step.includes("path: ~/.cache/stillfail-apk"));
+  assert.ok(clean >= 0 && clean < save);
+  for (const index of [clean, save]) {
+    assert.ok(steps[index]!.startsWith("if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'"));
+  }
+  // An exact hit never saves again: a cache missing monoid's dex (its build cut or not begun) never takes the exact
+  // key, but goes by run under the restore prefix, which cache-prune counts as the exact key's kind.
+  assert.ok(steps[save]!.includes(
+    `key: "\${{ (vars.MONOID_CI != 'on' || steps.hand.outputs.built == '1') && steps.sdk.outputs.apk-key || ` +
+    `format('android-apk-linux-x64-v3-{0}-{1}', github.run_id, github.run_attempt) }}"`,
+  ));
+  const hand = steps.find(step => step.startsWith("name: Put its files, and build and sign monoid's"));
+  assert.ok(hand);
+  assert.match(hand, /if \[ "\$ms" = 0 \]; then\n\s+echo "built=1" >> "\$GITHUB_OUTPUT"/);
+  assert.equal(hand.match(/built=1/g)?.length, 1);
 });
 
 test("Android releases use the image's SDK and install only missing packages", { skip: process.platform === "win32" }, (t) => {
@@ -1141,6 +1175,7 @@ test("static: the browser's iroh and the app's page only for the web app or the 
 
 test("monoid-static: wasm32 natives and the app's page only when the web app goes out", () => {
   const block = jobBlock(pipeline, "monoid-static");
+  assert.ok(needsOf(block).includes("static"), "monoid-static must wait for static to save the Brotli cache");
   const natives = nativesSteps(block);
   assert.equal(natives.length, 1);
   assert.match(natives[0]!, /targets: wasm32, manifests: "\$\{\{ needs\.plan\.outputs\.branch_manifests \}\}"/);
@@ -1202,12 +1237,16 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
 
 test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
-  assert.deepEqual(needsOf(block), ["plan", "app-web"]);
+  assert.deepEqual(needsOf(block), ["plan", "app-web", "static"]);
   assert.match(block, /^    continue-on-error: true$/m);
   assert.match(block, /^    timeout-minutes: 5$/m);
   assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
   assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
+  assert.equal(evalJob("deltas-web", { static: "skipped" }, { outputs: { web_beta: "true" } }), true);
+  for (const result of ["failure", "cancelled"]) {
+    assert.equal(evalJob("deltas-web", { static: result }, { outputs: { web_beta: "true" } }), false);
+  }
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
   assert.equal(evalJob("deltas-web", { "app-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
   assert.equal(evalJob("deltas-web", {}, { ...pr, outputs: { web_beta: "true" } }), false);
@@ -1408,4 +1447,133 @@ test("both session gates restore mesh before tests and reject a skipped planned 
     assert.ok(block.indexOf("--restore-mesh") < block.indexOf("native.ts run mesh"));
   }
   assert.match(jobBlock(pionStation, "pion-station-gate"), /"\$PLAN_GATE_NATIVES" = "true" \] && \[ "\$RES_GATE_NATIVES" != "success"/);
+});
+
+// --- natives-mac / publish-mac: one VM per heavy Apple part on macos-26 ----------------------------------------------
+// Two cold shell-apple targets on one 4-core macos-26 never met 5 minutes (main 50116735034, 50117348032).
+const macMatrix = (runner: string, ...parts: string[]) => {
+  const out = execFileSync("bash", ["scripts/mac-natives-matrix.sh", runner, ...parts], { cwd: new URL("..", import.meta.url), encoding: "utf8" });
+  const kv = Object.fromEntries(out.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  assert.deepEqual(Object.keys(kv).sort(), ["mac_matrix", "natives_mac_manifests"]);
+  type Entry = { slot: string; label: string; family: string; lockfile: string; cache_part: string; parts: string };
+  return { include: (JSON.parse(kv.mac_matrix!) as { include: Entry[] }).include, manifests: kv.natives_mac_manifests! };
+};
+
+test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26 and one entry on Mini1", () => {
+  const hosted = '"macos-26"', mini = '["self-hosted","quick"]';
+  assert.deepEqual(macMatrix(hosted), { include: [], manifests: "" });
+  assert.deepEqual(macMatrix(mini, ""), { include: [], manifests: "" });
+
+  const light = macMatrix(hosted, "launcher:darwin-arm64");
+  assert.deepEqual(light.include, [{ slot: "default", label: "darwin-arm64", family: "other", lockfile: "station/native/*/Cargo.lock", cache_part: "", parts: "launcher:darwin-arm64" }]);
+  assert.equal(light.manifests, "natives-mac");
+
+  // (the failing main: both iOS shells missing)
+  const ios = macMatrix(hosted, "shell-apple:ios-arm64 shell-apple:ios-sim-arm64");
+  assert.deepEqual(ios.include.map((e) => [e.slot, e.parts, e.cache_part, e.family, e.lockfile]), [
+    ["shell-ios-arm64", "shell-apple:ios-arm64", "shell-apple-ios-arm64", "client", "client/Cargo.lock"],
+    ["shell-ios-sim-arm64", "shell-apple:ios-sim-arm64", "shell-apple-ios-sim-arm64", "client", "client/Cargo.lock"],
+  ]);
+  assert.equal(ios.manifests, "natives-mac-shell-ios-arm64 natives-mac-shell-ios-sim-arm64");
+
+  const all = ["mesh:darwin-arm64", "launcher:darwin-arm64", "runner:darwin-arm64", "rescue:darwin-arm64", "archive-rs:darwin-arm64",
+    "shell-apple:darwin-arm64", "shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "helper:darwin-arm64"];
+  const full = macMatrix(hosted, all.join(" "));
+  const bySlot = Object.fromEntries(full.include.map((e) => [e.slot, e]));
+  assert.deepEqual(Object.keys(bySlot).sort(), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64", "shell-ios-arm64", "shell-ios-sim-arm64"]);
+  assert.equal(bySlot["default"]!.parts, "launcher:darwin-arm64 runner:darwin-arm64 archive-rs:darwin-arm64 helper:darwin-arm64");
+  assert.deepEqual([bySlot["mesh-darwin-arm64"]!.family, bySlot["mesh-darwin-arm64"]!.lockfile, bySlot["mesh-darwin-arm64"]!.cache_part], ["mesh", "station/native/mesh/Cargo.lock", "mesh-darwin-arm64"]);
+  assert.deepEqual([bySlot["rescue-darwin-arm64"]!.family, bySlot["rescue-darwin-arm64"]!.lockfile, bySlot["rescue-darwin-arm64"]!.cache_part], ["rescue", "station/native/rescue/Cargo.lock", "rescue-darwin-arm64"]);
+  // every part once, none dropped
+  assert.deepEqual(full.include.flatMap((e) => e.parts.split(" ")).sort(), [...all].sort());
+  // each manifest is the natives action's `natives-mac-<sha>` or `natives-mac-*-<sha>`
+  for (const m of full.manifests.split(" ")) assert.match(m + "-SHA", /^natives-mac(-.+)?-SHA$/);
+  assert.equal(full.manifests.split(" ").length, full.include.length);
+
+  // Mini1 (warm target) keeps one entry with every part, as before
+  const one = macMatrix(mini, ...all);
+  assert.deepEqual(one.include, [{ slot: "default", label: "mac", family: "client", lockfile: "client/Cargo.lock", cache_part: "", parts: all.join(" ") }]);
+  assert.equal(one.manifests, "natives-mac");
+});
+
+test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save a target only when main's build was cut", () => {
+  const jobs: [string, string, string][] = [["pipeline.yml", jobBlock(pipeline, "natives-mac"), "natives_mac_runner"], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac"), "mac_runner"]];
+  for (const [file, block, runner] of jobs) {
+    assert.match(block, /^    timeout-minutes: 5$/m, file);
+    assert.match(block, new RegExp(`runs-on: \\$\\{\\{ fromJSON\\(needs\\.plan\\.outputs\\.${runner}\\) \\}\\}`), file);
+    assert.match(block, /strategy:\n      fail-fast: false\n      matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.mac_matrix\) \}\}/, file);
+    assert.match(jobIf(block), /needs\.plan\.outputs\.mac_matrix != '\{"include":\[\]\}'/, file);
+    assert.match(block, /MISSING_MAC: \$\{\{ matrix\.parts \}\}/, file);
+    for (const step of ensureSteps(block)) assert.doesNotMatch(step, /missing_mac_list/, `${file}: builds the entry's parts alone`);
+    assert.match(block, /contains\(matrix\.parts, 'runner:'\) \|\| contains\(matrix\.parts, 'launcher:'\)/, file);
+    // crates by the entry's family and lockfile, client's key shared with natives-mac-shell-station
+    assert.match(block, /key: native-cargo-reg-v2-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
+    // the target: restored for heavy parts, saved under a run key only after main's build failed with time left
+    assert.match(block, /actions\/cache\/restore@v6\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native\/\$\{\{ matrix\.cache_part \}\}\n          key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
+    const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
+    assert.equal(saves.length, 1, `${file}: one target save`);
+    assert.match(saves[0]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
+    const budget = block.split(/^(?=      - )/m).find((s) => s.includes("id: cargo-save-budget"))!;
+    assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome == 'failure' && matrix\.cache_part != ''/, file);
+    assert.match(budget, /left=\$\(\(JOB_END - \$\(date \+%s\)\)\)\n {10}if \[ "\$left" -ge 20 \]/, file);
+    assert.match(block, /key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/, file);
+    assert.match(block, /continue-on-error: true\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native/, file);
+    // heavy parts leave 45 s for the save
+    assert.match(block, /with-timeout\.sh @\$\(\(JOB_END - 45\)\)/, file);
+    for (const step of ensureSteps(block)) {
+      assert.ok(step.includes(PION_TOKEN_ENV), `${file}: ensure has PION_TOKEN`);
+      assert.match(step, /id: build/, file);
+    }
+  }
+
+  // the queue never writes caches (only restore), the branches and main may write crates
+  const natives = jobBlock(pipeline, "natives-mac");
+  const steps = natives.split(/^(?=      - )/m);
+  for (const s of steps.filter((s) => /uses: actions\/cache@v6/.test(s))) assert.match(s, /github\.event_name != 'merge_group'/);
+  assert.ok(steps.some((s) => /github\.event_name == 'merge_group'/.test(s) && /uses: actions\/cache\/restore@v6/.test(s) && /native-cargo-reg-v2-/.test(s)));
+  for (const s of steps.filter((s) => /actions\/cache\/save@v6/.test(s))) assert.doesNotMatch(s, /merge_group/);
+
+  // each entry stages its own manifest, as the natives action matches it (natives-mac-<sha>, natives-mac-*-<sha>)
+  assert.match(natives, /MANIFEST: \$\{\{ matrix\.slot == 'default' && 'natives-mac' \|\| format\('natives-mac-\{0\}', matrix\.slot\) \}\}/);
+  assert.match(natives, /native-handoff\.mjs put "\$RUNNER_TEMP\/natives" "\$RUNNER_TEMP\/\$\{MANIFEST\}\.r2\.json"/);
+  assert.match(natives, /name: "\$\{\{ env\.MANIFEST \}\}-\$\{\{ github\.sha \}\}"/);
+  const action = readFileSync(new URL("../.github/actions/natives/action.yml", import.meta.url), "utf8");
+  assert.match(action, /"natives-mac-\$GITHUB_SHA" "natives-mac-\*-\$GITHUB_SHA"/);
+
+  // check-mac and desktop-build read every entry's manifest, branch_manifests too
+  assert.match(jobBlock(pipeline, "check-mac"), /needs\.natives-mac\.result == 'success' && needs\.plan\.outputs\.natives_mac_manifests \|\| ''/);
+  assert.match(jobBlock(pipeline, "desktop-build"), /manifests: "\$\{\{ needs\.natives-mac\.result == 'success' && needs\.plan\.outputs\.natives_mac_manifests \|\| '' \}\}"/);
+  assert.doesNotMatch(pipeline, /'natives-mac' \|\| ''/);
+  const plan = jobBlock(pipeline, "plan");
+  assert.match(plan, /mac_matrix: \$\{\{ steps\.natives\.outputs\.mac_matrix \}\}/);
+  assert.match(plan, /natives_mac_manifests: \$\{\{ steps\.natives\.outputs\.natives_mac_manifests \}\}/);
+  assert.match(plan, /for m in \$natives_mac_manifests; do branch_manifests\+=\("\$m"\); done/);
+  assert.doesNotMatch(plan, /branch_manifests\+=\(natives-mac\)/);
+  assert.match(jobBlock(mainNatives, "plan"), /mac_matrix: \$\{\{ steps\.plan\.outputs\.mac_matrix \}\}/);
+  assert.match(jobBlock(mainNatives, "publish-mac-reader"), /needs: \[plan, publish-mac\]/);
+});
+
+test("only main's static web deployment saves the shared Brotli cache", () => {
+  for (const [workflow, job] of [["pipeline", "static"], ["pipeline", "monoid-static"], ["pipeline", "deltas-web"], ["stable", "deltas-web"]] as const) {
+    const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
+    const caches = steps.filter(step => step.with?.path === "${{ runner.temp }}/stillfail-web-br");
+    const [restore, save] = caches;
+    assert.equal(caches.length, job === "static" ? 2 : 1);
+    assert.equal(restore?.uses, "actions/cache/restore@v6");
+    assert.equal(restore?.with?.key, "web-br-q11-v1-${{ github.sha }}");
+    assert.equal(restore?.with?.["restore-keys"], "web-br-q11-v1-");
+    if (job === "static") {
+      assert.equal(save?.uses, "actions/cache/save@v6");
+      assert.equal(save?.with?.key, restore?.with?.key);
+      assert.equal(save?.if, "github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && steps.web-br-cache.outputs.cache-hit != 'true'");
+      assert.equal(stepRuns(restore?.if, {}), false);
+      assert.equal(stepRuns(restore?.if, { release_smoke: "true" }), true);
+      assert.equal(stepRuns(restore?.if, { web_beta: "true" }), true);
+    }
+    if (job === "monoid-static") {
+      assert.equal(stepRuns(restore?.if, { web_beta: "true" }), false);
+      assert.equal(stepRuns(restore?.if, {}, { "parts.outputs.parts": "admin" }), false);
+      assert.equal(stepRuns(restore?.if, { web_beta: "true" }, { "parts.outputs.parts": "web-beta" }), true);
+    }
+  }
 });

@@ -268,8 +268,10 @@ fn ClientCore::chat_find_step(self : ClientCore, most : Int) -> Bool {
   if !self.chat_find_kept() || self.db.is_read_only() || self.chat_find_filling() {
     return false
   }
-  // (a row a step was writing in parts is read again as it stands: made here whole, or planned again by the next step)
+  // (a row a step was writing in parts, or rows planned for the steps after, read again as they stand: made here whole,
+  // or planned again by the next step)
   self.station_searches.find_chunk_run = None
+  self.station_searches.find_planned = None
   let db = self.db
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
@@ -313,8 +315,10 @@ pub fn ClientCore::maint_chat_find(self : ClientCore) -> Unit {
 /// The rows are read and their plans worked out before the step's transaction begins, so its budget is spent on writes
 /// alone. A single row whose writes do not fit it is written a part a step (`ChatFindChunkRun`): its part halved as a
 /// step runs out, the row in parts never found meanwhile, and what is left of it read of the database again where
-/// `chat` was written or the app stopped between.
+/// `chat` was written or the app stopped between. A budget of time is the whole step's: what reading and planning spent
+/// is the writes' no more, and past half of it they wait for the next steps (`ChatFindPlannedRun`), never read twice.
 fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
+  let t0 = self.rt.now()
   let s = self.station_searches
   s.find_out_shrank = false
   if !self.chat_find_kept() || self.db.is_read_only() {
@@ -343,27 +347,49 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     }
     None => ()
   }
-  let records = match store::chat_find_unmade(self.db, key, n) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => return store::maint_failed(e)
+  match s.find_planned {
+    Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
+      return self.chat_find_planned_step(b, run, n)
+    } else {
+      s.find_planned = None
+    }
+    None => ()
+  }
+  let records = match store::chat_find_unmade_within(self.db, b, key, n) {
+    sql::Within::Done(rs) => rs
+    sql::Within::Out(_) => return store::MaintStepped::Out
+    sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
+    sql::Within::Failed(e) => return store::maint_failed(e)
   }
   if records.length() == 0 {
     return self.chat_find_stepped([], [], false)
   }
+  let step_ms = match b { Some(bb) => bb.ms; None => None }
   let cap = match b {
-    Some(_) => Some(if self.maint_web() { CHAT_FIND_PLAN_MS_WEB } else { CHAT_FIND_PLAN_MS })
+    Some(_) => Some(chat_find_plan_cap(if self.maint_web() { CHAT_FIND_PLAN_MS_WEB } else { CHAT_FIND_PLAN_MS }, step_ms, self.rt.now() - t0))
     None => None
   }
   let (plans, cut) = self.chat_find_plans(records, cap)
   let more = cut || records.length() >= n
+  // (reading and planning spent half the step's time or more: written from the next step on, never in this one)
+  let wb = match (b, step_ms) {
+    (Some(bb), Some(ms)) => {
+      let spent = self.rt.now() - t0
+      if spent >= ms / 2L {
+        return self.chat_find_held_over(key, plans, more, spent >= ms)
+      }
+      Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
+    }
+    _ => b
+  }
   if b.is_some() && plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
     let run = ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more }
     s.find_chunk_run = Some(run)
-    return self.chat_find_chunk_step(b, run)
+    return self.chat_find_chunk_step(wb, run)
   }
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
-  let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+  let w = store::maint_within(self.db, wb, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
     made_all.clear()
     gone_all.clear()
     chat_find_apply_plans(d, key, plans, made_all, gone_all)
@@ -371,63 +397,18 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   match w {
     sql::Within::Done(_) => self.chat_find_stepped(made_all, gone_all, more)
     sql::Within::Out(_) => {
-      // (one row alone out of its budget is written in parts from the next step on, its plan kept)
+      // (one row alone is written in parts from the next step on; several under a budget of time, fewer a step)
       if b.is_some() && plans.length() == 1 && plans[0].grams() > 1 {
         let total = plans[0].grams()
         self.chat_find_cut(total)
         s.find_chunk_run = Some(ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more })
+      } else if step_ms.is_some() && plans.length() > 1 {
+        s.find_planned = Some(ChatFindPlannedRun::{ gen: s.chat_table_gen.gen, key, plans, at: 0, more_after: more })
       }
       store::MaintStepped::Out
     }
     sql::Within::Refused(why) => store::MaintStepped::Refused(why)
     sql::Within::Failed(e) => store::maint_failed(e)
-  }
-}
-
-/// The part a row is written in cut, `left` grams of it left: halved at least, and to half of what is left where that
-/// is less, so the next step writes it in parts at once; at one gram, it is at its least.
-fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
-  let s = self.station_searches
-  if s.find_gram_chunk <= 1 || left <= 1 {
-    return
-  }
-  let half = s.find_gram_chunk / 2
-  let of_left = if left / 2 < 1 { 1 } else { left / 2 }
-  s.find_gram_chunk = if of_left < half { of_left } else { half }
-  s.find_out_shrank = true
-}
-
-/// One part of the row written in parts (`run`) under `b`; once its last part is written, noted as made (or dropped)
-/// and the part back to `CHAT_FIND_GRAM_CHUNK` for the next row.
-fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun) -> store::MaintStepped {
-  let s = self.station_searches
-  let total = run.plan.grams()
-  let chunk = s.find_gram_chunk
-  match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { store::chat_find_apply_plan_chunk(d, run.key, run.plan, run.at, chunk) }) {
-    sql::Within::Done(at) => {
-      run.at = at
-      if at < total {
-        return store::MaintStepped::More(true)
-      }
-      s.find_chunk_run = None
-      s.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
-      match run.plan.made {
-        Some(m) => self.chat_find_stepped([m], [], run.more_after)
-        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], run.more_after)
-      }
-    }
-    sql::Within::Out(_) => {
-      self.chat_find_cut(total - run.at)
-      store::MaintStepped::Out
-    }
-    sql::Within::Refused(why) => {
-      s.find_chunk_run = None
-      store::MaintStepped::Refused(why)
-    }
-    sql::Within::Failed(e) => {
-      s.find_chunk_run = None
-      store::maint_failed(e)
-    }
   }
 }
 

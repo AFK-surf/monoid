@@ -1,6 +1,5 @@
-// `workspaceMarks` read cold across many stations (`project_workspace_marks`): the marked chats of every station it
-// names and keeps none of yet are read in one statement by the `chat_marks` index, each station kept as
-// `MarksMemo::of_station_state` keeps one read alone, so the read that follows of each reads nothing.
+// Read cold stations together. The shell can use stored counts while it needs no rows.
+// Read the other stations by the chat_marks index, as of_station_state reads one alone.
 
 import "base_codec"
 import "sql"
@@ -139,9 +138,14 @@ fn MarksMemo::preload_cold(
   summary_need_items : Option[(String) -> Bool],
   me : base_codec::Json,
   lang : String,
+  prefs : Option[base_codec::Json],
+  summary_keys : Option[(String) -> Array[String]],
 ) -> sql::SqlResult[Array[MarksWorkspaceInfo]] {
   let merged : Array[MarksWorkspaceInfo] = []
   let cold : Array[String] = []
+  let rows_needed : Map[String, Bool] = Map::new()
+  let sparse = summary && summary_keys.is_some() && !db.is_read_only() && self.ask_settled.length() == 0 &&
+  db.verified_tables.contains(store::CHAT_MARKS_ROW) && db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks")
   // (whether a workspace made whole names it: its rows' state lines made as they are read, and its order kept)
   let need : Map[String, Bool] = Map::new()
   for wr in ws_rows {
@@ -153,12 +157,30 @@ fn MarksMemo::preload_cold(
     }
     merged.push(wr)
     let whole = !marks_ws_summary(summary, summary_need_items, wr.id)
+    let mut keys : Option[Array[String]] = None
     for sr in wr.stations {
       match allow_station {
         Some(pred) => if !pred(sr.address) { continue }
         None => ()
       }
-      if self.stations.contains(sr.address) { continue }
+      let st = sr.address
+      let prior = self.stations.get(st)
+      let snapshot = match prior { Some(old) => old.sum_snapshot; None => None }
+      if prior.is_some() && snapshot.is_none() { continue }
+      // Only a cold or counts-only station can need the inbox's keys.
+      if sparse && !whole && keys.is_none() {
+        if let Some(find) = summary_keys {
+          let ks = parse_fails_gone(prefs, wr.id).keys()
+          for k in find(wr.id) { ks.push(k) }
+          keys = Some(ks)
+        }
+      }
+      let rows = match keys { Some(ks) => self.needs_mark_rows(st, ks); None => true }
+      if rows { rows_needed.set(st, true) }
+      if let Some((gen, losses)) = snapshot {
+        if !rows && gen == db.table_generation("chat") && losses == db.soon_rollback_count() { continue }
+        self.stations.remove(st)
+      }
       match need.get(sr.address) {
         Some(was) => if whole && !was { need.set(sr.address, true) }
         None => {
@@ -168,8 +190,22 @@ fn MarksMemo::preload_cold(
       }
     }
   }
-  if cold.length() < 2 { return sql::SqlResult::Ok(merged) }
-  match self.read_cold_stations(db, cold, need, me, lang) {
+  if cold.length() == 0 { return sql::SqlResult::Ok(merged) }
+  let candidates : Array[String] = []
+  for st in cold { if !rows_needed.contains(st) { candidates.push(st) } }
+  if candidates.length() == 0 && cold.length() == 1 { return sql::SqlResult::Ok(merged) }
+  let viewer = if candidates.length() > 0 {
+    let key = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(self.viewer), base_codec::json_str(ascii_lower(self.email))]))
+    match store::marks_sum_ready(db) {
+      Some(true) => { self.read_sums(db, candidates, key); Some(key) }
+      Some(false) => Some(key)
+      None => None
+    }
+  } else { None }
+  let missing : Array[String] = []
+  for st in cold { if !self.stations.contains(st) { missing.push(st) } }
+  if missing.length() == 0 { return sql::SqlResult::Ok(merged) }
+  match self.read_cold_stations(db, missing, need, me, lang, viewer, rows_needed) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(merged)
   }
@@ -179,11 +215,13 @@ fn MarksMemo::preload_cold(
 /// (each station's in the order its own read gives them), each station kept as `of_station_state` keeps one read
 /// alone, those with no marked chat too; nothing kept where the statement fails.
 fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[String], need : Map[String, Bool],
-  me : base_codec::Json, lang : String) -> sql::SqlResult[Unit] {
+  me : base_codec::Json, lang : String, viewer : Option[String], rows_needed : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let addrs : Array[base_codec::Json] = []
   for st in cold { addrs.push(base_codec::json_str(st)) }
   let arg = base_codec::json_stringify(base_codec::json_arr(addrs))
-  let held = match self.cold_rows(db, arg, true) {
+  let many = cold.length() > 1
+  let cached = self.cold_rows(db, if many { arg } else { cold[0] }, many)
+  let held = match cached {
     Some(rows) => rows
     None => match store::rows_typed(db,
       "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)",
@@ -209,6 +247,8 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   let asked : Array[(String, Int, Int)] = []
   for pair in read {
     let (row, r) = pair
+    // Check before answered_ahead: an entry or a sent message can hide a wait only for this read.
+    if row.waits { rows_needed.set(r.station, true) }
     match marked_asks(row) { Some((th, seq)) => asked.push((r.station, th, seq)); None => () }
   }
   answered_ahead(db, self, asked)
@@ -233,9 +273,26 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
         }
         st.dirty.clear()
         self.stations.set(station, st)
+        if let Some(key) = viewer {
+          if cached.is_some() && !rows_needed.contains(station) { self.marks_pending.hold_sum(db, station, key, st.base.pack()) }
+        }
       }
       None => ()
     }
   }
   sql::SqlResult::Ok(())
+}
+
+// A station address can itself contain slashes. Match every complete prefix,
+// including failures saved by clients before the fail: prefix.
+fn MarksMemo::needs_mark_rows(self : MarksMemo, st : String, keys : Array[String]) -> Bool {
+  if self.outbox_by_station.get(st).unwrap_or(self.empty_unsent).length() > 0 ||
+  self.active_outbox_by_station.get(st).unwrap_or(self.empty_active_outbox).length() > 0 ||
+  self.sent_in_by_station.get(st).unwrap_or(self.empty_sent_in).length() > 0 ||
+  self.changing_by_station.get(st).unwrap_or(self.empty_changing).rows_by_op.length() > 0 { return true }
+  let prefix = st + "/"
+  for k in keys {
+    if k.starts_with(prefix) || k.starts_with("chat:" + prefix) || k.starts_with("fail:" + prefix) { return true }
+  }
+  false
 }

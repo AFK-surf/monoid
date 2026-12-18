@@ -899,7 +899,46 @@ static void test_job_memory_limit(void) {
         L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES=0000000000000000000000000000000000000000000000000000000000000001\0", out)) == 12 * GIB);
 }
 
+static void test_power(void) {
+    // XNU can publish full wake before it replaces the old dark capabilities (CPU + network).
+    assert(sth_power_state_step(STH_POWER_SLEEP, STH_PWR_EV_HAS_POWERED_ON, 1, 9, 0) == STH_POWER_FULL);
+    for (int cur = 0; cur <= STH_POWER_DARK; ++cur) {
+        for (unsigned caps = 0; caps < 16; ++caps) {
+            for (int ok = 0; ok <= 1; ++ok) {
+                for (int prevent = 0; prevent <= 1; ++prevent) {
+                    int dark = ok && !(caps & 2) && !prevent;
+                    assert(sth_power_state_step(cur, STH_PWR_EV_INIT, ok, caps, prevent) == STH_POWER_FULL);
+                    assert(sth_power_state_step(cur, STH_PWR_EV_PAUSED_RECHECK, ok, caps, prevent) ==
+                           (dark ? cur : STH_POWER_FULL));
+                    assert(sth_power_state_step(cur, STH_PWR_EV_WILL_SLEEP, ok, caps, prevent) == STH_POWER_SLEEP);
+                    assert(sth_power_state_step(cur, STH_PWR_EV_WILL_NOT_SLEEP, ok, caps, prevent) == STH_POWER_FULL);
+                    assert(sth_power_state_step(cur, STH_PWR_EV_HAS_POWERED_ON, ok, caps, prevent) == STH_POWER_FULL);
+                }
+            }
+        }
+    }
+#ifdef __APPLE__
+    assert(setenv("STILLFAIL_IGNORE_DARK_WAKE", "1", 1) == 0);
+    assert(sth_power_watch_open() == -1);
+    assert(unsetenv("STILLFAIL_IGNORE_DARK_WAKE") == 0);
+    int baseline = -1;
+    for (int i = 0; i < 16; ++i) {
+        int fd = sth_power_watch_open();
+        assert(fd >= 0);
+        assert(sth_power_watch_read(fd) == STH_POWER_FULL);
+        assert(sth_power_watch_read(fd) == -1);
+        sth_power_watch_close(fd);
+        // The frameworks may retain process-wide descriptors after their first load.
+        if (!i) baseline = sth_open_fd_count();
+        assert(baseline >= 0 && sth_open_fd_count() == baseline);
+    }
+#else
+    assert(sth_power_watch_open() == -1);
+#endif
+}
+
 int main(void) {
+    test_power();
 #ifdef __linux__
     test_dedup_paths();
 #endif

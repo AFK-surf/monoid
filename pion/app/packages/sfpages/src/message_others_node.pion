@@ -42,21 +42,15 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
   let offered = share
   let share = if sf::more_held() { None } else { share }
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
+  if offered is Some(_) || sf::comma_look_now() {
+    v.points(.Is(true)).as_ground() |> ignore
+  }
+  match offered {
+    Some(s) => message_menu_node(v, s)
+    Option::None => ()
+  }
   let node = v.box(fn(row) {
     sf::style_node(row, fn() { if share is Some(_) { msg_row_share() } else { msg_row() } }, loc="src/sfpages/message_others_node.pion@stillfail")
-    match share {
-      // (pointed at over all of it, its ⋯ shown then, nothing pressed for it: an old view's box with an id, hovered;
-      // what is pressed in it, its name, time, links, as ever; a ground, no control: the arrow over it, said by nothing)
-      Some(_) => row.points(.Is(true)).as_ground() |> ignore
-      Option::None =>
-      if sf::comma_look_now() {
-        row.points(.Is(true)).as_ground() |> ignore
-      }
-    }
-    match offered {
-      Some(s) => message_menu_node(row, s)
-      Option::None => ()
-    }
     row.box(fn(col) {
       sf::style_node(col, fn() { if share is Some(_) { msg_main_share() } else { msg_main() } }, loc="src/sfpages/message_others_node.pion@stillfail")
       col.box(fn(head) {
@@ -74,7 +68,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
         }
         if sf::comma_look_now() && !sf::more_held() {
           head.box(fn(tw) {
-            tw.alpha(.By(fn() { if sf::hovered_item_node(row) || (menu_on.v)() { 1.0 } else { 0.0 } }), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
+            tw.alpha(.By(fn() { if sf::hovered_item_node(v) || (menu_on.v)() { 1.0 } else { 0.0 } }), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
             message_time_node(tw, here.tips, time)
           }, loc="src/sfpages/message_others_node.pion@stillfail")
           |> ignore
@@ -102,7 +96,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
               }, at_start=false)
               // (at once, as the old row's hand_shown: shown by where the hand is, no coming or going of its own, so
               // the ⋯ of a row the pointer left is gone as it leaves, not still there beside the next's)
-              room.show(fn() { sf::hovered_item_node(row) || open() }, at_once=true, fn(m) {
+              room.show(fn() { sf::hovered_item_node(v) || open() }, at_once=true, fn(m) {
                 sf::icon_button_node(m, "more", fn() { sf::t("web-main.menu.more") }, fn() {
                   // (the message lit while it shows, by its key: every piece of a long one, as its right click's)
                   let k = signals::untracked(s.key)

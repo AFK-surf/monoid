@@ -14,19 +14,23 @@ struct KeptDecl {
   owner : String
   changed : String
   version : String
+  /// A table of the source's items beside it (`station_profile`, a station's profiles kept once): any write of its
+  /// rows drops the owner's kept row too, made only where it stands.
+  items : String
 }
 
 fn kept_declarations() -> Array[KeptDecl] {
   [
-    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "7"},
-    KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1"},
+    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "7", items: ""},
+    KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1", items: ""},
     // (the rows' text last, after what a read of them asks first: the content digest of the rows (`profiled`), the
     // revision of the profiles' part they were made of and what the accounts' list reads of that part beside them
-    // (`meta`), so a read that holds the rows asks none of their pages)
-    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "10"},
-    KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
+    // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
+    // slim saying none of its profiles)
+    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "11", items: "station_profile"},
+    KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
-    KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
+    KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
   ]
 }
 
@@ -53,6 +57,21 @@ pub fn kept_key_indexes() -> Array[(String, String, String)] {
   out
 }
 
+/// Every kept table, trigger and key index by name, as `ensure_kept_rows` makes them (what an open asks SQLite whether
+/// each is kept as made, `schema_objects_sql`).
+fn kept_open_defs() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for d in kept_declarations() {
+    out.push((d.table, "CREATE TABLE " + d.table + " " + d.columns))
+    for t in d.triggers() { out.push(t) }
+    match kept_key_index(d.table) {
+      Some(k) => out.push(k)
+      None => ()
+    }
+  }
+  out
+}
+
 fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   let drop = fn(row : String) -> String {
     let id = if self.source == "chat" { " AND id = " + row + ".id" } else { "" }
@@ -72,6 +91,11 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     "AFTER UPDATE OF " + self.changed + " ON " + self.source + when + "old." + self.changed + " IS NOT new." + self.changed + " BEGIN " + drop("new") + " END"
   }
   events.push(("set", update))
+  if self.items != "" {
+    events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + drop("new") + " END"))
+    events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + drop("old") + " " + drop("new") + " END"))
+    events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + drop("old") + " END"))
+  }
   let result : Array[(String, String)] = []
   for pair in events {
     let name = self.table + "_" + pair.0
@@ -92,6 +116,8 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
     }
     let mut invalidated = false
     for t in d.triggers() {
+      // (its items' triggers only where their table stands: an older database's read-only handle has none)
+      if d.items != "" && t.1.contains(" ON " + d.items + " ") && !db.verified_tables.contains(d.items) { continue }
       let prior = snapshot.get(t.0).unwrap_or("")
       if spaced(prior) == t.1 { continue }
       if prior != "" { statements.push("DROP TRIGGER " + t.0) }
@@ -155,7 +181,7 @@ pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql:
   "json_set((SELECT json_group_object(o.key, " + value + ") FROM json_each(s.json) o " +
   "WHERE o.key IN ('id','name','online','reconnecting','stateBusy','stateText','summary','problems','joined','mine','emoji','icon','face','line','blocked','protect','lastSeen','version','way','home','host') " +
   "OR (f.readable=1 AND o.key IN ('acceptAutoChats','counts','viewer','autoChats','features','disk','drive','overview'))), '$._overviewUnreadable', json(CASE f.readable WHEN 0 THEN 'true' ELSE 'false' END)) END " +
-  overview_from(db) + " LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
+  " FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
   let projected = match rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> StationDocRow {
     StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
   }) {

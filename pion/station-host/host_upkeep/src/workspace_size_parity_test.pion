@@ -1,3 +1,4 @@
+import "sql_db"
 // Parity tests for `station/test/workspace-size.test.ts`:
 // `WorkspaceWatch` over-limit warning, hourly reminder, partial vs complete cleanup reset,
 // per-(chat, station) restart persistence, concurrent limit-raise retention, `limit` tool validation,
@@ -359,8 +360,8 @@ test "workspace-size parity: top-level patrol_sessions invokes real measure call
   let stop = host_runtime::CancelToken::new()
   let calls = [0]
   let owner = SessionMaintenance::{
-    with_idle: fn(_k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
-    with_archived: fn(_k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_idle: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
     pack_history: fn(_k : String, _c : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
   }
   let res = patrol_sessions(

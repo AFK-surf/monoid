@@ -1,3 +1,4 @@
+import "sfpages"
 import "codec"
 import "collections"
 import "paint"
@@ -68,6 +69,12 @@ pub fn pick_job(id : String) -> Unit {
 }
 
 ///|
+/// A watch's or schedule's second view (配置与日志) shown in the 任务 tab (a screen's fixture).
+pub fn show_job_config() -> Unit {
+  jobs_own_here().config.set(true)
+}
+
+///|
 /// The job opened in the popover (a screen's fixture).
 pub fn open_job_pop(id : String) -> Unit {
   jobs_own_here().open.set(id)
@@ -77,22 +84,15 @@ pub fn open_job_pop(id : String) -> Unit {
 /// Stopping a job from the page (useStopJob, JobStop): its agent is told who did; turning, not pressed again, while
 /// it is being stopped wherever that was asked (the core's `doing`), a red mark a few seconds when that failed.
 fn job_stopping(src : sfbase::Source, station : String, job : Option[codec::Json]) -> (Bool, Option[String]) {
+  let station = sfpages::job_exec_station(job, station)
   let on = [("station", station), ("id", settings::text(job, "id"))]
   (sfbase::core_doing(src, ["job.stop"], on), sfbase::core_failed(src, ["job.stop"], on))
 }
 
 ///|
-fn job_chat_moving(src : sfbase::Source, chat : Option[sfbase::ChatRef]) -> Bool {
-  guard chat is Some(r) else { return false }
-  if sfbase::chat_moving(src, r) { return true }
-  // A station's jobs can be open without the chat. Read just the owning row, never its history.
-  let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
-  settings::field(row.value, "moving") is Some(codec::Json::Object(_))
-}
-
-///|
 fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef]) -> Unit {
-  if signals::untracked(fn() { job_chat_moving(src, chat) }) {
+  let station = sfpages::job_exec_station(job, station)
+  if signals::untracked(fn() { sfpages::job_chat_moving(src, chat) }) {
     sfbase::moving_refused_said()
     return
   }

@@ -195,7 +195,7 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
     None => return false
   }
   let runtimes = entry.runtimes
-  if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude") || !cj_true(overview, "claudeTui")) {
+  if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude")) {
     return false
   }
   if cj_string(pm, "speed") == Some("ultrafast") {

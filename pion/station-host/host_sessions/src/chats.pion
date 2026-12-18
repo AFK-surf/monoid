@@ -1,3 +1,4 @@
+import "job_runs"
 import "base_codec"
 import "host_upkeep"
 import "readops_core"
@@ -628,6 +629,11 @@ fn stop_archived_session_jobs(
   stop_db_job : Option[(String) -> Result[Unit, String]] = None,
 ) -> Result[Unit, sql_db::SqlError] {
   let stopped_ids : Map[String, Bool] = Map::new()
+  // (its schedules, paused ones too: no process of their own, one statement: job_schedules.pion)
+  for id in job_runs::schedules_stop_of_session_in_tx(db, archived, now)? {
+    jobs.end_once(id, now)
+    stopped_ids.set(id, true)
+  }
   for j in jobs.list(Some(archived)) {
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
       match jobs.stop(j.id, now, true) {

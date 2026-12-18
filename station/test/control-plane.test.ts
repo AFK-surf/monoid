@@ -16,7 +16,7 @@ import { Cloud } from "../src/cloud/state.ts";
 import { verifyMember } from "../src/mesh/credential.ts";
 import { readOnlyMay } from "../src/api/admin.ts";
 import { HANDOVER_FLUSH_MS, stationLog } from "../src/ops/log-export.ts";
-import { ControlPlane, Key, Paths, StationConfig, Up } from "../src/services.ts";
+import { ControlPlane, DarkWake, Key, Paths, StationConfig, Up } from "../src/services.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 
 /// Looks every 20 ms until `what` holds: what comes over real connections has no event here. No deadline (it comes,
@@ -265,7 +265,7 @@ test("ControlPlane layer flushes and detaches stationLog before closing CloudTra
 
   const base = Layer.mergeAll(
     Layer.succeed(Paths, { data, app: data }),
-    Up.layer,
+    DarkWake.layer, Up.layer,
   );
   const full = ControlPlane.layer.pipe(
     Layer.provide(Layer.mergeAll(base, Key.layer.pipe(Layer.provide(base)), StationConfig.layer.pipe(Layer.provide(base)))),
@@ -398,7 +398,7 @@ test("ControlPlane layer handed over detaches stationLog within HANDOVER_FLUSH_M
   const cloudFile = join(data, "mesh", "cloud.json");
   const { writeFileSync } = await import("node:fs");
   writeFileSync(cloudFile, JSON.stringify({ ...JSON.parse(readFileSync(cloudFile, "utf8")), origin: hung.origin }));
-  const base = Layer.mergeAll(Layer.succeed(Paths, { data, app: data }), Up.layer);
+  const base = Layer.mergeAll(Layer.succeed(Paths, { data, app: data }), DarkWake.layer, Up.layer);
   const full = ControlPlane.layer.pipe(
     Layer.provide(Layer.mergeAll(base, Key.layer.pipe(Layer.provide(base)), StationConfig.layer.pipe(Layer.provide(base)))),
   );

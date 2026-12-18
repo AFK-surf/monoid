@@ -1,0 +1,15 @@
+{
+  "track": "Power watcher",
+  "scope": "station/test/power.test.ts",
+  "total": 1,
+  "entries": [
+    {
+      "ts_file": "station/test/power.test.ts",
+      "status": "node_only",
+      "pion_tests": [],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Only Node spawns the helper, parses JSON lines and maps child process events to a SubscriptionRef. Pion reads the native fd directly in lifecycle.pion. The shared C state machine and watcher have tests in host_shim_test.c. The Pion connection and presence tests are in dark_wake_parity_test.pion."
+    }
+  ]
+}

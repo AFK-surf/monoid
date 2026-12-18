@@ -347,7 +347,10 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
     _ => []
   }
   match cj_get(v, "machineLogins") {
-    Some(base_codec::Json::Arr(ls)) => v = cj_with(v, "machineLogins", base_codec::json_arr(logins_offered(ls, profiles)))
+    Some(base_codec::Json::Arr(ls)) => {
+      let shown = if fit_only { logins_offered_for_fit(ls) } else { logins_offered(ls, profiles) }
+      v = cj_with(v, "machineLogins", base_codec::json_arr(shown))
+    }
     _ => ()
   }
   v
@@ -363,7 +366,12 @@ pub fn decorate_overview(value : base_codec::Json, c : PresentClock, station : O
   if !cj_is_obj(value) {
     return present_times(value, c)
   }
-  present_times(present_overview(value, c, station), c)
+  let pre = present_overview(value, c, station)
+  // (a station's accounts of one runtime share their catalogs: of several, each made beside the one before)
+  match cj_at(pre, "profiles") {
+    base_codec::Json::Arr(ps) => if ps.length() >= 2 { present_times_siblings(pre, c) } else { present_times(pre, c) }
+    _ => present_times(pre, c)
+  }
 }
 
 /// `#stationShownOf`'s `full`: a station's overview decorated and put through `Overview` (none where this core cannot
@@ -551,6 +559,21 @@ fn ps_string_of(v : Option[base_codec::Json], fallback : String) -> String {
     Some(base_codec::Json::Arr(_)) => ""
     Some(base_codec::Json::Obj(_)) => "[object Object]"
   }
+}
+
+/// All `station_profile_summary` reads beyond the overview, written out: two keys alike make the same summary of the
+/// same overview.
+pub fn station_profile_summary_key(s : StationInfo, by_id : Array[StationInfo], lang : String) -> String {
+  let one = fn(x : StationInfo) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_str(x.id), base_codec::json_str(x.name), base_codec::json_bool(x.online)])
+  }
+  let all : Array[base_codec::Json] = Array::with_capacity(by_id.length())
+  for x in by_id {
+    all.push(one(x))
+  }
+  base_codec::json_stringify(
+    base_codec::json_arr([base_codec::json_str(lang), base_codec::json_str(s.address), base_codec::json_bool(s.joined), one(s), base_codec::json_arr(all)]),
+  )
 }
 
 /// `stationProfileSummary`: a station's profiles by account kind (keys in their order, the others those needing a

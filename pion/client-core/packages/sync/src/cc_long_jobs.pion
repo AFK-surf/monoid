@@ -58,6 +58,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   self.preload_station_memory_kept(["terminals", "screens"], online)
   let mut has_jobs = false
   let held : Array[LongJobsHeld] = []
+  let remote_sources : Map[String, (String, String)] = Map::new()
   for b in briefs {
     if !b.online {
       continue
@@ -76,8 +77,11 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
         Some(base_codec::Json::Obj(_)) => if multi { job_chats.want(addr, present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")) }
         _ => job_chats.want(addr, sess)
       }
-      match present::remote_owner(sess) {
-        Some((owner_st, owner_sess)) => if brief_names.contains(owner_st) { job_chats.want(owner_st, owner_sess) }
+      match task_owner(addr, sess) {
+        Some((owner_st, owner_sess, sandbox)) => if brief_names.contains(owner_st) {
+          job_chats.want(owner_st, owner_sess)
+          if sandbox == "" || owner_st != addr { remote_sources.set(sess, (owner_st, owner_sess)) }
+        }
         None => ()
       }
     }
@@ -94,31 +98,84 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   }
   job_chats.read()
   let slack_at = if multi && has_jobs { self.viewer_slack_users_at(briefs) } else { Map::new() }
+  // (which of the chats the shown jobs and terminals are in are at work now, those alone, read together once: kept as
+  // the chat table stands, carried over the writes told, so a build again reads none)
+  let at_work_asked : Array[(String, String)] = []
+  for h in held {
+    let addr = h.brief.address
+    for j in h.kept_jobs {
+      let chat = present::cj_at(j, "chat")
+      if present::cj_is_obj(chat) {
+        let chat_st = match present::cj_string(chat, "station") { Some(st) if st != "" => st; _ => addr }
+        if !present::cj_true(chat, "archived") { at_work_asked.push((chat_st, present::cj_string(chat, "id").unwrap_or(""))) }
+      } else {
+        match job_chats.of(addr, present::cj_string(j, "session").unwrap_or("")) {
+          Some((cid, _, arch, _, _)) => if !arch { at_work_asked.push((addr, cid)) }
+          None => ()
+        }
+      }
+      match task_owner(addr, present::cj_string(j, "session").unwrap_or("")) {
+        Some((owner_st, owner_sess, _)) => if brief_names.contains(owner_st) {
+          match job_chats.of(owner_st, owner_sess) {
+            Some((cid, _, arch, _, _)) => if !arch { at_work_asked.push((owner_st, cid)) }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    for item in h.kept_tm {
+      match job_chats.of(addr, present::cj_string(item, "chat").unwrap_or("")) {
+        Some((cid, _, arch, _, _)) => if !arch { at_work_asked.push((addr, cid)) }
+        None => ()
+      }
+    }
+  }
+  let running = job_chats.running(at_work_asked)
+  let working_of = fn(station : String, chat : String, archived : Bool) -> Option[(String, base_codec::Json)] {
+    if !archived && chat != "" && running.get(job_chat_key(station, chat)) == Some(true) { Some(("working", base_codec::json_bool(true))) } else { None }
+  }
 
   let named_job = fn(addr : String, j : base_codec::Json) -> base_codec::Json {
     match base_codec::json_get(j, "chat") {
       Some(base_codec::Json::Obj(cfs)) => {
         let _ = cfs
+        let chat = present::cj_at(j, "chat")
+        let cid = present::cj_string(chat, "id").unwrap_or("")
+        let chat_st = match present::cj_string(chat, "station") { Some(st) if st != "" => st; _ => addr }
+        let j = match working_of(chat_st, cid, present::cj_true(chat, "archived")) {
+          Some(w) => present::cj_with(j, "chat", present::cj_with(chat, w.0, w.1))
+          // (a station's word of it at work no longer so: let go of)
+          None => if present::cj_true(chat, "working") { present::cj_with(j, "chat", present::cj_without(chat, "working")) } else { j }
+        }
         if !multi {
           return j
         }
-        let cid = present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")
         let mine = self.long_job_found_mine(addr, job_chats.of(addr, cid), slack_at)
         return present::cj_with(j, "mine", base_codec::json_bool(mine))
       }
       _ => ()
     }
     let sess = present::cj_string(j, "session").unwrap_or("")
-    let found = job_chats.of(addr, sess)
+    // A local sandbox has no source station in its session. Resolve it here,
+    // before the shared from_fn cache keyed only by session.
+    let local_key = match task_owner(addr, sess) {
+      Some((owner, key, sandbox)) if owner == addr && sandbox != "" => key
+      _ => sess
+    }
+    let found = job_chats.of(addr, local_key)
     let mine = !multi || self.long_job_found_mine(addr, found, slack_at)
     let fields : Array[(String, base_codec::Json)] = []
     match found {
-      Some((cid, ctitle, arch, _, _)) =>
-      fields.push(("chat", base_codec::json_obj([
-        ("id", base_codec::json_str(cid)),
-        ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-        ("archived", base_codec::json_bool(arch)),
-      ])))
+      Some((cid, ctitle, arch, _, _)) => {
+        let cf : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(cid)),
+          ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
+          ("archived", base_codec::json_bool(arch)),
+        ]
+        match working_of(addr, cid, arch) { Some(w) => cf.push(w); None => () }
+        fields.push(("chat", base_codec::json_obj(cf)))
+      }
       None => ()
     }
     if !mine { fields.push(("mine", base_codec::json_bool(false))) }
@@ -142,7 +199,11 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     let sname_opt = if several { Some(if b.name.length() > 0 { b.name } else { addr }) } else { None }
     let decorated_jobs : Array[base_codec::Json] = []
     for rj in h.kept_jobs {
-      decorated_jobs.push(named_job(addr, rj))
+      let job = named_job(addr, rj)
+      match task_owner(addr, j_str(job, "session")) {
+        Some((_, _, sandbox)) if sandbox != "" => decorated_jobs.push(present::cj_with(job, "stationName", base_codec::json_str(sandbox)))
+        _ => decorated_jobs.push(job)
+      }
     }
     open_list.push((addr, sname_opt, decorated_jobs))
     next_open_list.push((addr, sname_opt, h.raw_jobs))
@@ -183,15 +244,13 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       let mut t_out = present::cj_with(item, "mine", base_codec::json_bool(mine_tm))
       match found_c {
         Some((fc_id, fc_title, fc_arch, _, _)) => {
-          t_out = present::cj_with(
-            t_out,
-            "chatObj",
-            base_codec::json_obj([
-              ("id", base_codec::json_str(fc_id)),
-              ("title", match fc_title { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-              ("archived", base_codec::json_bool(fc_arch)),
-            ]),
-          )
+          let cf : Array[(String, base_codec::Json)] = [
+            ("id", base_codec::json_str(fc_id)),
+            ("title", match fc_title { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
+            ("archived", base_codec::json_bool(fc_arch)),
+          ]
+          match working_of(addr, fc_id, fc_arch) { Some(w) => cf.push(w); None => () }
+          t_out = present::cj_with(t_out, "chatObj", base_codec::json_obj(cf))
         }
         None => ()
       }
@@ -252,7 +311,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
   let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
   let ran_from_of = fn(sess : String) -> Option[present::JobFrom] {
-    let (owner_st, owner_sess) = match present::remote_owner(sess) {
+    let (owner_st, owner_sess) = match remote_sources.get(sess) {
       Some(p) => p
       None => return None
     }
@@ -262,13 +321,16 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
     let row = job_chats.of(owner_st, owner_sess)
     let chat_j = match row {
-      Some((cid, ctitle, arch, _, _)) =>
-      Some(base_codec::json_obj([
-        ("id", base_codec::json_str(cid)),
-        ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-        ("archived", base_codec::json_bool(arch)),
-        ("station", base_codec::json_str(owner_st)),
-      ]))
+      Some((cid, ctitle, arch, _, _)) => {
+        let cf : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(cid)),
+          ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
+          ("archived", base_codec::json_bool(arch)),
+          ("station", base_codec::json_str(owner_st)),
+        ]
+        match working_of(owner_st, cid, arch) { Some(w) => cf.push(w); None => () }
+        Some(base_codec::json_obj(cf))
+      }
       None => None
     }
     let mine = !multi || self.long_job_found_mine(owner_st, row, slack_at)
@@ -292,7 +354,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     jobs: open_list, screens: screens_list, terminals: terminals_list, bell_on, seen_ids, every,
     origin: clock.origin, owners: ran_from_read, members,
   }
-  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, self.long_jobs_said(briefs), fn(c : present::PresentClock) -> base_codec::Json {
+  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, fn(c : present::PresentClock) -> base_codec::Json {
     present::long_jobs(
       open_list,
       c,
@@ -386,7 +448,7 @@ fn job_surviving_fields(job : base_codec::Json) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
   for kv in present::cj_fields(job) {
     match kv.0 {
-      "tone" | "service" | "open" | "word" | "meta" | "detail" | "outputSaid" | "age" |
+      "tone" | "service" | "open" | "word" | "meta" | "detail" | "outputSaid" | "outputAgo" | "outputSpan" | "outputStale" | "age" |
       "station" | "stationName" | "whereText" | "mine" | "chat" | "notices" => ()
       _ => fields.push(kv)
     }
@@ -452,10 +514,12 @@ fn LongJobsInput::may_match(self : LongJobsInput, next : LongJobsInput, at : Int
 
 fn ClientCore::made_long_jobs(
   self : ClientCore, key : String, clock : present::PresentClock, input : LongJobsInput,
-  owner : (String) -> Option[present::JobFrom], said : String, make : (present::PresentClock) -> base_codec::Json,
+  owner : (String) -> Option[present::JobFrom], make : (present::PresentClock) -> base_codec::Json,
 ) -> base_codec::Json {
   let at = "out\u{1}" + key
-  let holds = made_holds(clock.now, false, clock.offset_min, clock.lang) + "\u{1}" + said
+  // (what it reads of chats is in its input whole: the jobs and terminals as their chats decorate them, and each
+  // remote owner's chat asked again (`owner`), so a commit of chats that moves none of them makes nothing again)
+  let holds = made_holds(clock.now, false, clock.offset_min, clock.lang)
   let save = fn(value : base_codec::Json, time : Int64) -> base_codec::Json {
     let shaped = present::as_shaped("LongJobsView", value)
     self.made.keep(at, MadeEntry::{ of: MadeOf::LongJobs(input, value, shaped), holds, ticks: false, at: time })
@@ -501,16 +565,6 @@ fn long_jobs_members_by_display(members : Array[base_codec::Json], out : Map[Str
       None => out.set(display, (m_em, 1))
     }
   }
-}
-
-/// What the long jobs' view reads beyond what it makes and its members (`LongJobsInput`): how often each station up's
-/// chats were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
-fn ClientCore::long_jobs_said(self : ClientCore, briefs : Array[views::StationBrief]) -> String {
-  let moved : Array[String] = []
-  for b in briefs {
-    if b.online { moved.push(b.address + "=" + self.chat_rows_moved.get(b.address).unwrap_or(0L).to_string()) }
-  }
-  moved.join(",")
 }
 
 /// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).

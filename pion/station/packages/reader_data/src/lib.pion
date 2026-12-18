@@ -475,8 +475,8 @@ pub fn classify_ask(line : String) -> AskKind {
 fn cold_connection(db : Option[sql_db::Db]) -> Unit {
   match db {
     Some(d) => {
-      let _ = d.exec("PRAGMA cache_size = -1048576")
-      let _ = d.exec("PRAGMA shrink_memory")
+      let _ = d.set_cache_size_kib(1048576)
+      d.release_memory()
     }
     None => ()
   }

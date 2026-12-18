@@ -33,6 +33,8 @@ struct TranscriptLengthsGatherer {
   pending : Map[String, Int64]
   written_value : Map[String, Int64]
   counts : Map[String, Int64]
+  deferred_refreshes : Map[String, Bool]
+  flush_on_read : Map[String, Bool]
   versions : Map[String, Int64]
   reader : TranscriptLengthsReader
   on_written : (Array[String]) -> Unit
@@ -45,6 +47,8 @@ fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep(), on_writ
     pending: Map::new(),
     written_value: Map::new(),
     counts: Map::new(),
+    deferred_refreshes: Map::new(),
+    flush_on_read: Map::new(),
     versions: Map::new(),
     reader: TranscriptLengthsReader::new(sep=sep),
     on_written: on_written,
@@ -53,7 +57,23 @@ fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep(), on_writ
   }
 }
 
+fn TranscriptLengthsGatherer::request_live_step_refresh(self : TranscriptLengthsGatherer, session : String, now_mono : Int64) -> Unit {
+  if !self.written_value.contains(session) {
+    let _ = self.request_refresh(session)
+    return
+  }
+  // Keep the current read valid. A step that arrives during that read starts the next window.
+  self.deferred_refreshes.set(session, true)
+  self.schedule(now_mono)
+}
+
+fn TranscriptLengthsGatherer::cancel_deferred(self : TranscriptLengthsGatherer, key : String) -> Unit {
+  let _ = self.deferred_refreshes.remove(key)
+  let _ = self.flush_on_read.remove(key)
+}
+
 fn TranscriptLengthsGatherer::request_refresh(self : TranscriptLengthsGatherer, session : String) -> Int64 {
+  self.cancel_deferred(session)
   self.reader.request(self, session)
 }
 
@@ -101,15 +121,13 @@ fn TranscriptLengthsGatherer::report_write_error(self : TranscriptLengthsGathere
   match w { Some(world) => io_eprintln(world, msg); None => () }
 }
 
-fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None, immediate~ : Bool = false) -> Unit {
   let count = if n < 0L { 0L } else { n }
   self.counts.set(key, count)
   if self.written_value.get(key) == Some(count) && !self.pending.contains(key) {
     return
   }
-  let was_pending = self.pending.contains(key)
-  self.pending.set(key, count)
-  if !self.written_value.contains(key) && !was_pending {
+  if immediate || (!self.written_value.contains(key) && !self.pending.contains(key)) {
     let _ = self.pending.remove(key)
     match write_transcript_lengths(db, [(key, count)], true) {
       Ok(changed) => {
@@ -125,10 +143,12 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
     }
     return
   }
+  self.pending.set(key, count)
   self.schedule(now_mono)
 }
 
 fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+  self.cancel_deferred(key)
   let _ = self.bump_version(key)
   self.note_inner(db, key, n, now_mono, w=w)
 }
@@ -137,8 +157,10 @@ fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db
 /// (drops stale reads superseded by newer refreshes, `note()`, or `clear`).
 fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Bool {
   if self.versions.get(key) != Some(version) { return false }
-  if self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
-    self.note_inner(db, key, n, now_mono, w=w)
+  let immediate = self.flush_on_read.contains(key)
+  if immediate { let _ = self.flush_on_read.remove(key) }
+  if immediate || self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
+    self.note_inner(db, key, n, now_mono, w=w, immediate=immediate)
   }
   true
 }
@@ -169,7 +191,15 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
 
 fn TranscriptLengthsGatherer::tick(self : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64, w~ : Option[World] = None) -> Unit {
   match self.due_at {
-    Some(at) if now_mono >= at => self.flush(db, now_mono, blocking=false, w=w)
+    Some(at) if now_mono >= at => {
+      self.flush(db, now_mono, blocking=false, w=w)
+      let sessions = self.deferred_refreshes.keys()
+      self.deferred_refreshes.clear()
+      for session in sessions {
+        self.flush_on_read.set(session, true)
+        let _ = self.reader.request(self, session)
+      }
+    }
     _ => ()
   }
 }
@@ -339,9 +369,15 @@ fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReade
   }
 }
 
+fn attach_lengths_reader(data : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  let db = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000)?
+  let _ = db.set_read_pragmas()
+  Ok(db)
+}
+
 fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
   if data == "" { return }
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+  let db = match attach_lengths_reader(data) {
     Ok(d) => d
     Err(e) => { io_eprintln(w, "transcript_lengths reader db attach: " + e.message); return }
   }

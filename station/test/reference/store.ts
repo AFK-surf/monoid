@@ -1317,11 +1317,11 @@ export function openedChats(s: Store, parents: string[] | null = null): Map<stri
 // ── pins, kept chats ──
 
 /// The chats a viewer pinned (by their session's key), with when. For an incremental read, seek only its keys.
-export const PINS_OF = "SELECT session, at FROM pins WHERE viewer = ?1 AND session IN (SELECT value FROM json_each(?2))";
-export function pins(s: Store, viewer: string, sessions: string[] | null = null): Map<string, number> {
-  const found = sessions === null ? all(s, "SELECT session, at FROM pins WHERE viewer = ?", viewer)
+export const PINS_OF = "SELECT * FROM pins WHERE viewer = ?1 AND session IN (SELECT value FROM json_each(?2))";
+export function pinRows(s: Store, viewer: string, sessions: string[] | null = null): [string, number, string | null][] {
+  const found = sessions === null ? all(s, "SELECT * FROM pins WHERE viewer = ?", viewer)
     : sessions.length === 0 ? [] : all(s, PINS_OF, viewer, JSON.stringify(sessions));
-  return new Map(found.map((r) => [r.session, r.at]));
+  return found.map(r => [r.session, r.at, r.folder]);
 }
 
 /// Chats kept instead of offered for archiving. Null selects every viewer.

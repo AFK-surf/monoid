@@ -62,6 +62,17 @@ test("station files share one compile cache for the run; changes and errors stay
     assert.deepEqual(readdirSync(join(root, "tmp")), [], "the run's scratch and cache are gone");
     return { status: result.status, log: result.stdout + result.stderr };
   };
+  // Two files register tests in the same helper. Large weights make even short tests appear in the timing report.
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(join(root, "scripts/station-slice.sh"), "test/one.test.ts:600 test/two.test.ts:600");
+  write("test/helper.ts", 'import { test } from "node:test"; test("shared", () => {});');
+  const entries = ["test/one.test.ts", "test/two.test.ts"];
+  for (const file of entries) write(file, 'import "./helper.ts";');
+  const timing = run(entries, { STILLFAIL_NODE_TEST_JOBS: "2", STILLFAIL_TEST_TIMING: "1" });
+  assert.equal(timing.status, 0, timing.log);
+  assert.match(timing.log, /\[timing\] station all: 2 files,/);
+  for (const file of entries) assert.ok(timing.log.includes(file + ":"), timing.log);
+  assert.doesNotMatch(timing.log, /helper\.ts:/);
   // (the second file changes changed.ts: a later run starts from it as written)
   const ok = run(["test/a-first.test.ts", "test/b-second.test.ts"]);
   assert.equal(ok.status, 0, ok.log);

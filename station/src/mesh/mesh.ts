@@ -13,7 +13,7 @@ import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream 
 import { stationFeature } from "../features.ts";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
-import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
+import { AdminApi, ControlPlane, DarkWake, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
 import { readerBinary } from "../read/mb-reader.ts";
 import { DeviceTools, accessOf } from "../device/tools.ts";
 import { TOOLS_ALPN, adminSessions, presenceTools, serveTools } from "./tools.ts";
@@ -56,6 +56,7 @@ export const MeshLive = Layer.effectDiscard(
     const native = yield* MeshNative;
     const admin = yield* AdminApi;
     const up = yield* Up;
+    const darkWake = yield* DarkWake;
     // What it shares with the agents' side (services.ts MeshSide), filled by the one that has it.
     const side = yield* MeshSide;
     const own = yield* Own;
@@ -150,7 +151,7 @@ export const MeshLive = Layer.effectDiscard(
       const irohCall = peerCall(endpoint, cloud.state, undefined, { reaches: (target, workspace) => side.outside?.reaches(target, workspace) === true }, undefined, {},
         (target, workspace) => meshDirectory?.scopeFor(target, workspace));
       const hub = yield* followHub(plane, () => config.raw(), {
-        station: endpoint.id(), data, iroh: irohCall, peers, side,
+        darkWake, station: endpoint.id(), data, iroh: irohCall, peers, side,
         admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential, sleep: onHubSleep ? { store, onSleep: onHubSleep } : undefined,
         dial: hubDialFor(native),
         answerDirectory: (peer, workspace, request) => meshDirectory === undefined
@@ -287,7 +288,14 @@ export const MeshLive = Layer.effectDiscard(
       if (traces.enabled) traces.exportTo((spans, signal) => Effect.runPromise(plane.traces(spans, signal)));
       // The station's log, waiting since it started (ops/log-export.ts).
       stationLog.sendWith((body, signal) => Effect.runPromise(plane.logs(body, signal)), plane);
-      const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
+      const powerListeners = new Set<(paused: boolean) => void>();
+      yield* Effect.forkScoped(SubscriptionRef.changes(darkWake).pipe(
+        Stream.runForEach((paused) => Effect.sync(() => { for (const cb of [...powerListeners]) cb(paused); })),
+      ));
+      const members: Members = {
+        darkWake: () => SubscriptionRef.getUnsafe(darkWake),
+        onDarkWake: (cb) => { powerListeners.add(cb); return () => { powerListeners.delete(cb); }; },
+        ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
       // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.
       const route = endpoint.route?.bind(endpoint);

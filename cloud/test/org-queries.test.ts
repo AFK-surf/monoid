@@ -18,20 +18,23 @@ async function seed(h: Harness, org: string, n: { teams: number; people: number;
     teams.push({ id, path });
     await put("INSERT INTO org_teams (org, id, parent_id, path, depth, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", org, id, parent?.id ?? null, path, path.split("/").length - 3, `Team ${i}`, at);
   }
+  // (a role of its own, bound beside the built-in ones: read with them, never once a binding)
+  await put("INSERT INTO org_roles (org, id, name, scope_kinds_json, permissions_json, created_by, created_at) VALUES (?, ?, 'Ops', '[\"org\",\"team\"]', '[\"infra.manage\"]', 'seed', ?)", org, `r_${org.slice(-6)}`, at);
   for (let i = 0; i < n.people; i++) {
     const sub = `seed-${org.slice(-6)}-${i}`;
     await put("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, at);
     await put("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', 'seed', ?)", org, sub, at);
     await put("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?)", org, teams[i % teams.length]!.id, sub, at);
-    if (i % 10 === 0) await put("INSERT INTO org_control_grants (id, org, principal_type, principal_id, role, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'admin', 'team', ?, 'seed', ?)", `g_${sub}`, org, sub, teams[i % teams.length]!.id, at);
+    if (i % 5 === 0) await put("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, ?, 'team', ?, 'seed', ?)", `r_${sub}`, org, sub, `r_${org.slice(-6)}`, teams[i % teams.length]!.id, at);
+    if (i % 10 === 0) await put("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'team_admin', 'team', ?, 'seed', ?)", `g_${sub}`, org, sub, teams[i % teams.length]!.id, at);
   }
   const workspaces: string[] = [];
   for (let i = 0; i < n.workspaces; i++) {
     const ws = `${org.slice(-20)}W${String(i).padStart(5, "0")}`;
     workspaces.push(ws);
     await put("INSERT INTO workspaces (id, name, created_by, created_at, org, team_id) VALUES (?, ?, 'seed', ?, ?, ?)", ws, `W${i}`, at, org, teams[i % teams.length]!.id);
-    await put("INSERT INTO org_workspace_access (id, org, workspace, principal_type, principal_id, role, granted_by, created_at) VALUES (?, ?, ?, 'team', ?, 'member', 'seed', ?)", `a_${ws}`, org, ws, teams[i % teams.length]!.id, at);
-    await put("INSERT INTO org_workspace_access (id, org, workspace, principal_type, principal_id, role, granted_by, created_at, expires_at) VALUES (?, ?, ?, 'user', ?, 'admin', 'seed', ?, ?)", `b_${ws}`, org, ws, `seed-${org.slice(-6)}-${i % n.people}`, at, at + 3600);
+    await put("INSERT INTO org_role_bindings (id, org, scope_type, scope_id, principal_type, principal_id, role_id, granted_by, created_at) VALUES (?, ?, 'workspace', ?, 'team', ?, 'ws_member', 'seed', ?)", `a_${ws}`, org, ws, teams[i % teams.length]!.id, at);
+    await put("INSERT INTO org_role_bindings (id, org, scope_type, scope_id, principal_type, principal_id, role_id, granted_by, created_at, expires_at) VALUES (?, ?, 'workspace', ?, 'user', ?, 'ws_admin', 'seed', ?, ?)", `b_${ws}`, org, ws, `seed-${org.slice(-6)}-${i % n.people}`, at, at + 3600);
   }
   const pools: string[] = [];
   for (let i = 0; i < n.pools; i++) {
@@ -65,7 +68,7 @@ test("an org's lists and access reviews are read in as many reads however large 
     assert.equal((await json(olga("GET", `/v1/orgs/${big}/access?workspace=${many.ws}`))).members.length > 1, true);
     const dir = await h.object("DIRECTORY", "primary");
     const reads = async (call: string, ...args: unknown[]) => dir.queriesOf(call, ...args);
-    for (const call of ["org", "orgTeams", "orgMembers", "orgGrants", "orgWorkspaces", "orgPools", "orgStations", "orgProvisionKeys"]) {
+    for (const call of ["org", "orgTeams", "orgMembers", "orgGrants", "orgRoles", "orgBindings", "orgWorkspaces", "orgPools", "orgStations", "orgProvisionKeys"]) {
       const [a, b] = [await reads(call, sub.olga, small), await reads(call, sub.olga, big)];
       assert.equal(typeof a, "number", `${call}: ${a}`);
       assert.equal(a, b, `${call}: ${a} reads for one of each, ${b} for the larger`);

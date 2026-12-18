@@ -375,13 +375,67 @@ struct HubRead {
   on_head : (Int, Array[(String, String)]) -> Bool
   on_piece : (Bytes) -> Bool
   mut headed : Bool
+  mut continuous : Bool
+  mut decoder : Option[base_codec::Json]
+  mut whole : Bool
+}
+
+// A negotiated stream has one decoder. The legacy flag always means an independent frame.
+// FIN may accompany the trailer or follow it in a separate empty DATA.
+fn HubRead::decode_k(self : HubRead, flags : Int, body : Bytes, k : (effect::Exit[Bytes]) -> Unit) -> Unit {
+  let sh = self.link.sh
+  if !self.continuous { hub_unpack_k(sh, flags, body, k); return }
+  let fin = (flags & HUB_FIN) != 0
+  let bad = fn() -> Unit { k(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR))) }
+  if (flags & HUB_ZSTD) != 0 || (self.whole && body.length() > 0) { bad(); return }
+  if body.length() == 0 {
+    if fin && !self.whole { bad() } else { k(effect::Exit::Succeeded(body)) }
+    return
+  }
+  match self.decoder {
+    None => effect::uninterruptible_k(fn(done : (effect::Exit[shell::Answer]) -> Unit) -> Unit {
+      // Store the handle before leaving the shield. A pending interruption
+      // replaces the result with Interrupted, but finish must still close it.
+      sh.call_k("zstd.open", base_codec::json_obj([]), fn(reply : effect::Exit[shell::Answer]) -> Unit {
+        if let effect::Exit::Succeeded(answer) = reply {
+          self.decoder = base_codec::json_get(answer.json, "id")
+        }
+        done(reply)
+      })
+    }, fn(opened : effect::Exit[shell::Answer]) -> Unit {
+      match opened {
+        effect::Exit::Succeeded(_) => {
+          if self.decoder.is_none() { bad() }
+          else if effect::is_interrupted() { k(effect::Exit::Interrupted) }
+          else { self.decode_k(flags, body, k) }
+        }
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        _ => bad()
+      }
+    })
+    Some(id) => {
+      let args = base_codec::json_obj([("id", id), ("most", base_codec::json_int(HUB_UNPACK_LIMIT))])
+      sh.call_k("zstd.push", args, fn(reply : effect::Exit[shell::Answer]) -> Unit {
+        match reply {
+          effect::Exit::Succeeded(answer) => {
+            self.whole = j_bool(answer.json, "whole")
+            let piece = answer.bytes.unwrap_or(Bytes::new(0))
+            if (fin && !self.whole) || piece.length() > HUB_UNPACK_LIMIT { bad() }
+            else { k(effect::Exit::Succeeded(piece)) }
+          }
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          _ => bad()
+        }
+      }, bytes=Some(body))
+    }
+  }
 }
 
 fn HubRead::body_k(
   self : HubRead, flags : Int, body : Bytes, granted_at_arrival : Int64, k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let st = self.stream
-  hub_unpack_k(self.link.sh, flags, body, fn(ex : effect::Exit[Bytes]) -> Unit {
+  self.decode_k(flags, body, fn(ex : effect::Exit[Bytes]) -> Unit {
     match ex {
       effect::Exit::Failed(e) => {
         self.link.reject_stream(st, HUB_PROTOCOL_ERROR)
@@ -505,6 +559,8 @@ fn HubRead::next_k(self : HubRead, k : (effect::Exit[Unit]) -> Unit) -> Unit {
             Some(meta) => match hub_reply_head(meta.text) {
               Some((status, headers)) => {
                 self.headed = true
+                self.continuous = st.lane == HUB_SSE_PRIO && status == 200 &&
+                header_said(headers, "stillfail-hub-sse") == Some("zstd")
                 if self.on_head(status, headers) {
                   self.body_k(frame.flags, meta.body, granted_at_arrival, k)
                 } else {
@@ -708,7 +764,7 @@ fn SharedHubLink::exchange_k(
     }
     on_piece(piece)
   }
-  let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head_cancel, on_piece: on_piece_reset, headed: false }
+  let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head_cancel, on_piece: on_piece_reset, headed: false, continuous: false, decoder: None, whole: false }
   // (a stream's own deadline for its response head, `hub-wire.ts` `HUB_REQ_TIMEOUT_MS`, counted from before its OPEN
   // waits for the writer: an OPEN already made is reset after it, one still waiting is never made)
   let deadline = self.sh.rt.fork_quiet_named("hub-head-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -755,7 +811,12 @@ fn SharedHubLink::exchange_k(
     if !reading || (st.error.is_none() && (!st.sent_fin || !st.received_fin)) {
       self.reset_stream(st, HUB_CANCEL)
     }
-    k(end)
+    match read.decoder {
+      None => k(end)
+      Some(id) => effect::uninterruptible_k(fn(done : (effect::Exit[shell::Answer]) -> Unit) -> Unit {
+        self.sh.call_k("zstd.close", base_codec::json_obj([("id", id)]), done)
+      }, fn(_ : effect::Exit[shell::Answer]) -> Unit { k(end) })
+    }
   }
   self.enqueue(HubOut::{
     make: fn() -> Option[HubFrame] {
@@ -772,6 +833,9 @@ fn SharedHubLink::exchange_k(
         return None
       }
       let headers : Array[base_codec::Json] = []
+      if req.sse {
+        headers.push(base_codec::json_arr([base_codec::json_str("stillfail-hub-sse"), base_codec::json_str("zstd")]))
+      }
       for pair in req.headers_now() {
         headers.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
       }

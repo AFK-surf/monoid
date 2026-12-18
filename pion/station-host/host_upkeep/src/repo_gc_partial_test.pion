@@ -2,7 +2,7 @@
 // `station/test/repo-branch-cleanup.test.ts` says of the Node station: a partial clone missing a tree its own commit
 // names is rolled up without a gc, every promisor object stays in a promisor pack, a new pack bearing an old one's name
 // is kept, only whole packs with no `.keep` and not cruft are taken, a multi-pack-index goes with the packs removed, a
-// pack that cannot be removed is left whole, and a git without `pack-objects --stdin-packs` has nothing removed.
+// pack that cannot be removed is left whole, and older git reads object IDs from the selected indexes.
 
 import "host_runtime"
 import "host_shim"
@@ -287,20 +287,72 @@ test "a roll-up past the pack limit still, its packs in use, is a failure" (w : 
   rgp_done(home)
 }
 
-test "a git whose pack-objects takes no --stdin-packs removes nothing and says the git needed" (w : World) {
-  station_sys::set_world(w)
-  let home = wqu_tmp_dir("gc-oldgit")
-  let repo = rgp_whole_clone(home, 3)
-  let packs = rgp_packs(repo)
+fn rgp_old_git_case(home : String, kind : String, failure : String) -> Unit {
+  let partial = kind == "partial"
+  let repo = if partial { rgp_partial_clone(home, 2, 2) } else { rgp_whole_clone(home, if kind == "loose" { 0 } else { 2 }) }
+  if partial {
+    debug_assert(station_sys::rename(home + "/remote.git", home + "/offline"), "disconnect origin")
+  } else {
+    let _ = rgp_git(home, repo, ["hash-object", "-w", "--stdin"])
+  }
+  let (all0, promisor0) = rgp_objects(home, repo)
+  let local : Array[String] = []
+  for b in rgp_packs(repo) {
+    if !rgp_has(repo, b + ".promisor") { local.push(b) }
+  }
+  debug_assert(local.length() == (if kind == "loose" { 0 } else { 2 }), "local packs")
+  let idx = if local.length() > 0 { rgp_pack_dir(repo) + "/" + local[0] + ".idx" } else { "" }
+  if failure == "index" {
+    debug_assert(station_sys::rename(idx, idx + ".saved"), "save index")
+    debug_assert(station_sys::write_file_atomic(idx, "bad".to_bytes()), "truncate index")
+  }
   let real = rgp_station_git(home)
+  let calls = [0, 0]
   let old_git = fn(dir : String, args : Array[String], timeout : Int64, bg : Bool, input : String) -> (Bool, String) {
-    if args.contains("--stdin-packs") { return (false, "error: unknown option `stdin-packs'\nusage: git pack-objects [<options>] <base-name>") }
+    if args.contains("--stdin-packs") {
+      calls[0] = calls[0] + 1
+      return (false, "error: unknown option 'stdin-packs'")
+    }
+    if args.contains("pack-objects") {
+      debug_assert(!args.contains("--unpacked"), "only explicit IDs")
+      calls[1] = calls[1] + 1
+      if failure == "pack" && calls[1] == (if partial { 2 } else { 1 }) { return (false, "fatal: no space") }
+    }
     real(dir, args, timeout, bg, input)
   }
   let (ok, err) = station_jobs::roll_up_packs(station_jobs::sys_fs(), repo, old_git, 60000L)
-  debug_assert(!ok && err.contains("git 2.32 or newer"), err)
-  debug_assert(rgp_packs(repo).length() == packs.length(), "nothing removed")
+  debug_assert(calls[0] == 1, "one probe")
+  if failure == "" {
+    debug_assert(ok, err)
+    debug_assert(rgp_packs(repo).length() == (if partial { 2 } else { 1 }), "one pack per group")
+    let (_, count) = rgp_run(home, repo, ["count-objects"], "", true)
+    debug_assert(count.starts_with("0 objects"), count)
+  } else {
+    debug_assert(!ok && err.contains(if failure == "index" { "could not read pack index" } else { "no space" }), err)
+    debug_assert(rgp_packs(repo).length() == local.length() + (if partial { 1 } else { 0 }), "only the first group changed")
+    for b in local {
+      debug_assert(rgp_has(repo, b + ".pack") && rgp_has(repo, b + ".idx"), "keep " + b)
+    }
+    if failure == "index" {
+      debug_assert(station_sys::unlink(idx) && station_sys::rename(idx + ".saved", idx), "restore index")
+    }
+  }
+  let (all1, promisor1) = rgp_objects(home, repo)
+  debug_assert(rgp_lost(all0, all1).length() == 0 && all0.length() == all1.length(), "same objects")
+  debug_assert(rgp_lost(promisor0, promisor1).length() == 0 && promisor0.length() == promisor1.length(), "same promisor objects")
   rgp_done(home)
+}
+
+test "old git packs partial, whole and loose clones by object ID" (w : World) {
+  station_sys::set_world(w)
+  for kind in ["partial", "whole", "loose"] { rgp_old_git_case(wqu_tmp_dir("gc-oldgit"), kind, "") }
+}
+
+test "old git keeps every pack in the failed group" (w : World) {
+  station_sys::set_world(w)
+  for kind in ["whole", "partial"] {
+    for failure in ["index", "pack"] { rgp_old_git_case(wqu_tmp_dir("gc-oldgit"), kind, failure) }
+  }
 }
 
 fn rgp_incompressible_bytes(seed : Int64, len : Int) -> Bytes {

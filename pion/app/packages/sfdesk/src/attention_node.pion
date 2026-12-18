@@ -34,7 +34,8 @@ pub fn attention_panel_node(v : view::View, src : sfbase::Source) -> Unit {
     match workspace() {
       // (read only while something is kept stopped here)
       // (read only while something is kept stopped here)
-      Some(w) if !open_jobs_gone.is_empty() => Some(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value)
+      // (and again as a stop of one is done: open_jobs_settled)
+      Some(w) if !open_jobs_gone.is_empty() => Some((src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, open_jobs_settled.get()))
       _ => Option::None
     }
   }, fn(now) {

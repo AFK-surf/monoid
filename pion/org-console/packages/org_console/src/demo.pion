@@ -176,6 +176,19 @@ fn stage(a : App, page : String) -> Unit {
       if page != "teamAdmin" { a.team_filter = "t_rd" }
       if page == "members_drawer" { inspect(a, a.members[1]) }
     }
+    // (a department just made, no one in it yet; one taking in people already here; an invitation from a department)
+    "team_empty" => {
+      a.page = "teams"
+      a.teams.push(json(team_row("t_exec", "", "/t_exec/", "总裁办")))
+      a.team_filter = "t_exec"
+    }
+    "teamAddMembers" => {
+      a.page = "teams"
+      a.team_filter = "t_oncall"
+      open_dialog(a, "teamAddMembers", team(a, "t_oncall"))
+      a.selected = ["chen", "kai"]
+    }
+    "invite_team" => { a.page = "teams"; a.team_filter = "t_client"; open_dialog(a, "add", a.info) }
     "pools_stations" => { a.page = "infra"; a.tab = "pools" }
     "agents" | "infra" => { a.page = "infra"; a.tab = "agents" }
     "pool_detail" => { a.page = "infra"; a.subview = "pool"; a.sub_id = "p_build"; a.edit.set("构建沙箱池") }

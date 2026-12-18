@@ -1,0 +1,39 @@
+pub fn StationEvents::job_status(self : StationEvents, id : String) -> Option[JobStatus] {
+  self.jobs.get(id)
+}
+
+pub fn StationEvents::open_jobs(self : StationEvents) -> Array[JobStatus] {
+  let out : Array[JobStatus] = []
+  for i in 0..<self.job_order.length() {
+    match self.jobs.get(self.job_order[i]) {
+      Some(j) => if j.open { out.push(j) }
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn StationEvents::open_job_count(self : StationEvents) -> Int {
+  let mut n = 0
+  for i in 0..<self.job_order.length() {
+    match self.jobs.get(self.job_order[i]) {
+      Some(j) => if j.open { n += 1 }
+      None => ()
+    }
+  }
+  n
+}
+
+fn StationEvents::forget_job(self : StationEvents, id : String) -> Unit {
+  if self.jobs.get(id) is Some(old) {
+    if old.session is Some(key) { (self.on_job_removed)(key) }
+  }
+  self.jobs.remove(id)
+}
+
+fn StationEvents::track_job(self : StationEvents, j : JobStatus) -> Unit {
+  if self.jobs.get(j.id).is_none() {
+    self.job_order.push(j.id)
+  }
+  self.jobs.set(j.id, j)
+}

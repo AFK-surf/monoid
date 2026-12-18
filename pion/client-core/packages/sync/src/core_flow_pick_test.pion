@@ -76,7 +76,7 @@ fn flow_pick_create(core : ClientCore, station : ChStation, id : Int) -> String 
   body
 }
 
-test "core-flows: Ultrafast survives new-chat and preset selection and is refused on a station without model speeds" {
+test "core-flows: Ultrafast survives new-chat and preset selection and is refused where no account offers it" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -87,11 +87,11 @@ test "core-flows: Ultrafast survives new-chat and preset selection and is refuse
   ch_must(ch_pref(core, "choice:frequent").contains("\"speed\":\"ultrafast\""), "persisted frequent configuration preserves Ultrafast: " + frequent)
   let _ = ch_ok(core, 3, "pick.save", flow_pick_params("connect-new:preset", selected))
   ch_must(ch_text(ch_pick(core, 4, ch_st("st1"), "connect-new:preset"), ["value", "speed"]) == "ultrafast", "preset picker preserves Ultrafast")
-  ch_overview(core, "st1", ch_ov1().replace("\"modelSpeeds\":true", "\"modelSpeeds\":false"))
+  ch_overview(core, "st1", ch_ov1().replace("\"fast\":true,\"check\":{\"state\":\"ok\"}", "\"fast\":true,\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[]}"))
   sc_put_chat(core, ch_st("st1"), "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"p2"}]}
   )
   let (_, message) = ch_refused(core, 5, "pick.save", flow_pick_params("session:s-1", ",\"speed\":\"ultrafast\""))
-  ch_must(message.contains("Ultrafast"), "an older station refuses the unavailable speed")
+  ch_must(message.contains("Ultrafast"), "an account offering no Ultrafast refuses the speed")
 }
 
 test "core-flows: the Claudes default TUI returns after a one-chat override" {
@@ -108,7 +108,7 @@ test "core-flows: the Claudes default TUI returns after a one-chat override" {
   ch_must(flow_pick_create(core, station, 24).contains("\"tui\":true"), "the following chat uses the saved default again")
 }
 
-test "core-flows: account subsets intersect across models and an old station refuses a multi-account write" {
+test "core-flows: account subsets intersect across models" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -124,14 +124,6 @@ test "core-flows: account subsets intersect across models and an old station ref
   let _ = ch_ok(core, 3, "pick.set", flow_pick_params(session, sonnet + ",\"profiles\":[\"p3\",\"p4\"]"))
   let empty = ch_pick(core, 4, ch_st("st1"), session)
   ch_must(ch_s(empty, "whoLevel") == "amber" && ch_s(empty, "dropped").contains("Sonnet"), "empty intersection shows the reason for using all runnable accounts")
-  ch_overview(core, "st1", (overview.slice(0, overview.length() - 2) + more).replace("\"accountSubsets\":true", "\"accountSubsets\":false"))
-  let _ = ch_refused(core, 5, "pick.save", flow_pick_params(session, ",\"model\":\"claude-opus-5-5\",\"profiles\":[\"p1\",\"p3\"]"))
-  let _ = rt.run_ready()
-  ch_must(station.count("POST", "/sessions/s-1/settings") == 0, "an older station never receives an unsupported subset")
-  let _ = ch_call(core, 6, "pick.save", flow_pick_params(session, ",\"model\":\"claude-opus-5-5\",\"profiles\":[\"p3\"]"))
-  let _ = rt.run_ready()
-  let single = station.body_of("POST", "/sessions/s-1/settings")
-  ch_must(single.contains("\"profile\":\"p3\"") && !single.contains("\"profiles\""), "one selected account reaches the old station as a pin")
 }
 
 test "core-flows: a chat's fast setting sends true and false while new chats omit the default" {
@@ -162,7 +154,7 @@ test "core-flows: a chat's fast setting sends true and false while new chats omi
   ch_must(!flow_pick_create(core, station, 34).contains("\"fast\""), "new chat omits account default speed")
 }
 
-test "core-flows: a remembered Ultrafast setting stays visible when its station loses model speeds" {
+test "core-flows: a remembered Ultrafast setting stays visible when its account no longer offers it" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -170,7 +162,7 @@ test "core-flows: a remembered Ultrafast setting stays visible when its station 
   let selected = ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"speed\":\"ultrafast\""
   let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", selected))
   ch_must(flow_pick_create(core, station, 20).contains("\"speed\":\"ultrafast\""), "the selected configuration is used")
-  ch_overview(core, "st1", ch_ov1().replace("\"modelSpeeds\":true", "\"modelSpeeds\":false"))
+  ch_overview(core, "st1", ch_ov1().replace("\"fast\":true,\"check\":{\"state\":\"ok\"}", "\"fast\":true,\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[]}"))
   sc_put_chat(core, addr, "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"p2","fast":true}]}
   )
   let scope_name = "session:s-1"
@@ -185,7 +177,7 @@ test "core-flows: a remembered Ultrafast setting stays visible when its station 
   let _ = ch_call(core, 3, "pick.save", flow_pick_params(scope_name, selected))
   let _ = rt.run_ready()
   let body = station.body_of("POST", "/sessions/s-1/settings")
-  ch_must(body.contains("\"fast\":false") && !body.contains("\"speed\""), "the old station receives the Standard switch")
+  ch_must(body.contains("\"fast\":false") && body.contains("\"speed\":\"standard\""), "the station receives the Standard switch")
   station.answer("POST", "/sessions/s-1/settings", 200, "{}")
   let _ = rt.run_ready()
   ch_must(ch_text(ch_later(core, 3), ["ok", "notice"]) == i18n::tr("zh", "core-logic.choose.speed.ultrafast_changed"), "the caller hears why the speed changed")
@@ -194,7 +186,7 @@ test "core-flows: a remembered Ultrafast setting stays visible when its station 
   ch_must(!ch_pref(core, "choice:frequent").contains("\"speed\":\"ultrafast\""), "forgetting removes the remembered setting")
 }
 
-test "core-flows: Claude TUI changes an existing chat and a preset on supporting stations" {
+test "core-flows: Claude TUI changes an existing chat and a preset" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -212,10 +204,6 @@ test "core-flows: Claude TUI changes an existing chat and a preset on supporting
   ch_must(ch_text(ch_pick(core, 3, addr, preset), ["value", "tui"]) == "true", "a preset keeps TUI")
   let _ = ch_ok(core, 4, "pick.save", flow_pick_params(preset, ",\"tui\":false"))
   ch_must(ch_text(ch_pick(core, 5, addr, preset), ["value", "tui"]) != "true", "a preset can go back to Print")
-  ch_overview(core, "st1", ch_ov1().replace("\"claudeTui\":true", "\"claudeTui\":false"))
-  let _ = ch_refused(core, 6, "pick.save", flow_pick_params(session, ",\"tui\":true"))
-  let _ = rt.run_ready()
-  ch_must(station.count("POST", "/sessions/s-1/settings") == 1, "an older station receives no unsupported TUI change")
 }
 
 fn flow_pick_profile_parts(rt : effect::Runtime) -> SimAccountDb {
@@ -285,7 +273,7 @@ test "core-flows: model effort defaults and saved speed are independent of picke
   ch_must(cj_string(ch_pick(core, 6, addr, session), "fastText").is_none(), "the picker follows the same account change")
 }
 
-test "core-flows: a connect offers a runtime change only where its station can save it" {
+test "core-flows: a connect offers a runtime change" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -295,12 +283,8 @@ test "core-flows: a connect offers a runtime change only where its station can s
   let old = overview.slice(0, overview.length() - 1) + suffix
   ch_overview(core, "st1", old)
   let scope_name = "connect:c1"
-  let fixed = ch_pick(core, 1, addr, scope_name)
-  ch_must(ch_s(fixed, "runtimeFixed") == "true" && !ch_s(fixed, "options").contains("gpt-6-astra") &&
-    present::cj_arr(fixed, "runtimes").length() == 0, "an older station offers only the connect's own runtime")
-  ch_overview(core, "st1", old.replace("\"connects\":", "\"connectRuntimeChange\":true,\"connects\":"))
   let available = ch_pick(core, 2, addr, scope_name)
-  ch_must(ch_s(available, "runtimeFixed") == "false" && ch_s(available, "options").contains("gpt-6-astra"), "a capable station offers the other runtime")
+  ch_must(ch_s(available, "runtimeFixed") == "false" && ch_s(available, "options").contains("gpt-6-astra"), "its station offers the other runtime")
   let _ = ch_ok(core, 3, "pick.set", flow_pick_params(scope_name, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""))
   let _ = ch_call(core, 4, "pick.save", flow_pick_params(scope_name))
   let _ = rt.run_ready()
@@ -545,12 +529,12 @@ test "core-flows: fusion is fetched on demand and a legacy AGY model resolves in
   ch_must(ch_s(after, "liked") == "[\"gpt-oss-120b\"]" && !ch_s(after, "combos").contains("gemini-4-carbon"), "forgetting canonical choices removes the legacy records")
 }
 
-test "core-flows: a remembered model alias can be used and forgotten on an older station" {
+test "core-flows: a remembered model alias can be used and forgotten where its speed is not offered" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
   let addr = ch_st("st1")
-  ch_overview(core, "st1", ch_ov1().replace("\"modelSpeeds\":true", "\"modelSpeeds\":false"))
+  ch_overview(core, "st1", ch_ov1().replace("\"fast\":true,\"check\":{\"state\":\"ok\"}", "\"fast\":true,\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[]}"))
   sc_put_chat(core, addr, "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"p2","fast":null}]}
   )
   let _ = store::put_workspace_pref(core.db, CH_WS, "choice:frequent", #|[{"model":"openai/gpt-6-astra","runtime":"codex","effort":"high","speed":"ultrafast","count":4,"last":200}]
@@ -563,8 +547,8 @@ test "core-flows: a remembered model alias can be used and forgotten on an older
   let _ = ch_call(core, 2, "pick.save", flow_pick_params(scope_name, choice))
   let _ = rt.run_ready()
   let body = station.body_of("POST", "/sessions/s-1/settings")
-  ch_must(body.contains("\"model\":\"gpt-6-astra\"") && body.contains("\"fast\":false") && !body.contains("\"speed\""),
-    "the older station receives the canonical model and its Standard switch: " + body)
+  ch_must(body.contains("\"model\":\"gpt-6-astra\"") && body.contains("\"fast\":false") && body.contains("\"speed\":\"standard\""),
+    "the station receives the canonical model and its Standard switch: " + body)
   station.answer("POST", "/sessions/s-1/settings", 200, "{}")
   let _ = rt.run_ready()
   ch_must(ch_text(ch_later(core, 2), ["ok", "notice"]) == i18n::tr("zh", "core-logic.choose.speed.ultrafast_changed"), "the speed fallback is explained")
@@ -605,7 +589,7 @@ test "core-flows: account subsets reach new chats and connects and rapid session
   ch_must(station.count("POST", path) == 2, "both session changes reached the station exactly once")
 }
 
-test "core-flows: repick clears a saved subset and an older station uses the first migrated pin" {
+test "core-flows: repick clears a saved subset" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -626,13 +610,6 @@ test "core-flows: repick clears a saved subset and an older station uses the fir
   station.answer("POST", "/sessions/s-1/settings", 200, "{\"profile\":\"p4\"}")
   let _ = rt.run_ready()
   ch_must(ch_text(ch_later(core, 3), ["ok", "profile"]) == "p4", "repick can choose an account outside the prior subset")
-  ch_overview(core, "st1", ov.replace("\"accountSubsets\":true", "\"accountSubsets\":false"))
-  let _ = ch_ok(core, 4, "newChat.migrate", #|{"choices":{"st1":{"model":"claude-opus-5-5","runtime":"claude","profiles":["p1","p3"]}}}
-  )
-  let migrated = ch_pick(core, 5, addr, "new")
-  ch_must(ch_text(migrated, ["value", "profile"]) == "p1", "the old station panel uses the first migrated pin")
-  let body = flow_pick_create(core, station, 22)
-  ch_must(body.contains("\"profile\":\"p1\"") && !body.contains("\"profiles\""), "the older station receives a single migrated pin")
 }
 
 test "core-flows: the picker and composer recompute speed when the account or model changes" {

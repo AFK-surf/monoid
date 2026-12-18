@@ -263,6 +263,7 @@ fn ClientCore::with_chat_station(
     out = present::cj_with(out, "canBrowser", base_codec::json_bool(true))
   }
   let terminal = store::station_has_capability(overview, "terminal")
+  if store::station_has_capability(overview,"folders") { out = present::cj_with(out,"folders",base_codec::json_bool(true)) }
   let projects = store::station_has_capability(overview, "projects")
   if usable && terminal && role != "viewer" {
     out = present::cj_with(out, "canTerminal", base_codec::json_bool(true))
@@ -328,7 +329,7 @@ fn ClientCore::with_chat_station(
     }
     self.chat_again_in(cold_in, host.now_ms)
   }
-  out
+  if j_has(out,"pinFolder") { views::live_pin_row(out,shared_field(self.folder_doc(ws),"folders")) } else { out }
 }
 
 /// A link as `Link`'s shape sends it (`conform.ts`): `state`, `message` where said, `retrying` where so, `old` and why it
@@ -800,6 +801,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
   // (safe mode's stations, to say those it does not name with the others' trouble)
   let safe_guard = self.choose_guard(ws)
   let mut projects = false
+  let mut folders = false
   let mut writable = false
   let interrupted : Array[base_codec::Json] = []
   let ins : Array[views::StationTroubleIn] = []
@@ -826,6 +828,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
       states[i] = present::cj_without(states[i], "offline")
     }
     let part = parts.get(b.address).unwrap_or(base_codec::Json::Null)
+    if !rigs.contains(b.id) && store::station_has_capability(part,"folders") { folders = true }
     if !rigs.contains(b.id) && store::station_has_capability(part, "projects") {
       projects = true
       writable = writable || (state == "online" && b.online && role != "viewer")
@@ -866,6 +869,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     }
   }
   let mut out = v
+  if folders { out = present::cj_with(out,"folders",base_codec::json_bool(true)) }
   if projects {
     out = present::cj_with(out, "projects", base_codec::json_bool(true))
   }
@@ -895,7 +899,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
   }
   out = present::cj_with(out, "members", members)
   // (what `ChatsView` declares and this list does not say, said as none: `conform.ts` of the topic's shape)
-  for field in ["groups", "more", "trouble", "syncing", "interrupted", "projects", "projectsWritable"] {
+  for field in ["groups", "more", "trouble", "syncing", "interrupted", "folders", "projects", "projectsWritable"] {
     if base_codec::json_get(out, field).is_none() {
       out = present::cj_with(out, field, base_codec::Json::Null)
     }
@@ -1034,6 +1038,8 @@ fn ClientCore::emit_pending_chat_view(
     origin=self.cloud_origin,
     made_key=made_key,
     // (named as its `chatRow` and `chatWatch` name it: what it was asked with, an ask's none)
+    pin_folder=match op.ask { Some(ask) => present::cj_string(ask,"folder"); None => None },
+    project=match op.ask { Some(ask) => present::cj_string(ask, "project"); None => None },
     title=if op.ask.is_none() { Some(op.title) } else { None },
   )
   Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)), None))

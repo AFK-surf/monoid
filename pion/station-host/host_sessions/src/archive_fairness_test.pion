@@ -35,8 +35,8 @@ test "archive fairness: permanent first failure does not consume a second room's
   let order : Array[String] = []
   let mut scans = 0
   db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if sql.contains("SELECT key,workspace,cwd FROM sessions") {
-      debug_assert(rows == 1, "one other room")
+    if sql == SESSION_PATHS_PAGE {
+      debug_assert(rows == 2, "own room and one other")
       scans += 1
     }
   }))

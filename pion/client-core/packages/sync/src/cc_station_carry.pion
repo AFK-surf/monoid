@@ -156,6 +156,7 @@ fn ClientCore::station_send_k(
   bare : Bool = false,
   reads : Bool = false,
   require_json : Bool = false,
+  seed_get : Bool = false,
 ) -> Bool {
   // (`reads`: a request that changes nothing there, a read-only member's too, as `requests.call` sends it)
   if !self.station_read_open(st) || (!reads && self.write_refused(st).is_some()) {
@@ -169,6 +170,8 @@ fn ClientCore::station_send_k(
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   // (`bare`: no body, as `requests.call` sends a `null` one)
+  // (where the `GET` a `seed_get` answer is kept as lives: the station as it was named as this was sent)
+  let seed_key = if seed_get { Some(etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path)) } else { None }
   let bytes = if bare { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
   let headers = if bare { [("accept", "application/json")] } else { [("accept", "application/json"), ("content-type", "application/json")] }
   // (`reads`: said as a read, as `requests.call` with `READS` says one: never waking a sleeping station, never kept as
@@ -188,15 +191,33 @@ fn ClientCore::station_send_k(
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
             let ok = reply.status >= 200 && reply.status < 300
+            // (the body as JSON, where it is: read once)
+            let parsed = if reply.body.length() == 0 {
+              None
+            } else {
+              match base_codec::json_parse(bytes_to_str(reply.body)) {
+                base_codec::JsonParseResult::Ok(j) => Some(j)
+                base_codec::JsonParseResult::Err(_) => None
+              }
+            }
             let said = if reply.body.length() == 0 {
               // (`require_json`: an empty answer said done is no JSON either, as `station_get_k` and `requests.call` read it)
               if ok && require_json { None } else { Some(base_codec::json_obj([])) }
             } else {
-              match base_codec::json_parse(bytes_to_str(reply.body)) {
-                base_codec::JsonParseResult::Ok(j) => Some(j)
+              match parsed {
+                Some(j) => Some(j)
                 // (`require_json`: an answer said done that is no JSON is none, as `requests.call` fails it)
-                base_codec::JsonParseResult::Err(_) => if ok && require_json { None } else { Some(base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])) }
+                None => if ok && require_json { None } else { Some(base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])) }
               }
+            }
+            // (`seed_get`: a write answered 200 with what a `GET` of its path would say, tagged as that `GET` is: kept as
+            // that `GET`'s, so the read its own event brings on is answered 304, `inbox_carry`; only an answer that is
+            // JSON, under the station named as it was sent)
+            match (seed_key, etag_header_of(reply.headers), parsed) {
+              (Some(key), Some(tag), Some(j)) if reply.status == 200 && etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path) == key => {
+                let _ = self.etag_cache.put(key, EtagCacheEntry::{ etag: tag, raw: bytes_to_str(reply.body), json: j, bytes: reply.body.length() })
+              }
+              _ => ()
             }
             match said {
               Some(s) => k(StationGot::Answered(reply.status, s))

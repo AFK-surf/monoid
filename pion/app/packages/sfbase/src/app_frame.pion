@@ -83,6 +83,11 @@ pub fn remote_workspace_off_reset() -> Unit {
 pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 ///|
+/// 实验性功能 › 2026 圣诞回顾 (`christmasRecap`) as the prefs were last told (features_from_prefs). Followed.
+// monoid-process-global: the device's 实验性功能 switch, one for every window as the prefs are
+pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
 // monoid-process-global: what sfpages puts away of the new 远程's transient parts as its switch goes off (its panel, the plan, a carry), set once as it is linked
 pub let remote_workspace_off_hook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
@@ -111,6 +116,7 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     }
   }
   agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
+  christmas_recap_feature.set(settings::feature_from(prefs, "christmasRecap"))
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
     cmd_quote_told.v = cq
@@ -278,18 +284,12 @@ pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
 }
 
 ///|
-/// The glass chosen on this device, from the prefs' `glass` (`frosted`, `solid`; "" liquid glass, the default), or,
-/// where none is set, from the frost an older app set (`glassFrost`, "0".."100": 100 solid, above 0 frosted).
-// (`glassFrost` is read here only till 2026-12-03, 7 days after the three materials ship; then `glass` alone)
-pub fn glass_chosen(glass : String, frost : String) -> String {
+/// The glass chosen on this device, from the prefs' `glass` (`frosted`, `solid`; "" liquid glass, the default; the
+/// frost an older app set is moved into it by the core as the prefs are read).
+pub fn glass_chosen(glass : String) -> String {
   match glass {
     "frosted" | "solid" => glass
-    _ =>
-    match frost {
-      "" | "0" => ""
-      "100" => "solid"
-      _ => "frosted"
-    }
+    _ => ""
   }
 }
 
@@ -331,7 +331,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   })
   // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by Invar
   // (Comma's look has no glass: its surfaces solid whatever is chosen)
-  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
+  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"))) })
   // (but for its scroll edges: the soft blur under a bar's bare title kept, as the system keeps it under a flat bar)
   ui::set_glass_edge_blurs(settings::feature_from(prefs, "commaLook"))
   // haptics as this device is set (the prefs' `haptics`: off), else on

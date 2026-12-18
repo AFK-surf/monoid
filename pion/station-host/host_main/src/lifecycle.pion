@@ -8,11 +8,44 @@ import "net"
 import "host_runtime"
 import "json"
 import "host_mesh"
+import "host_shim"
 import "sql_db"
 
-enum Control { Signal; ChannelReady; Directory; Previous }
+enum Control { Signal; ChannelReady; Directory; Previous; Power }
 
-fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
+// Seed the inbox before the plane can dial, then pass the same fd to the supervisor.
+fn start_power(w : World, plane : host_mesh::PlaneInbox) -> AtomicInt {
+  let fd = host_shim::power_watch_open()
+  let power = AtomicInt::new(fd)
+  if fd >= 0 && (!host_runtime::keep_from_children(fd) || !read_power(w, Some(plane), fd)) {
+    close_power(power)
+  }
+  power
+}
+
+fn close_power(power : AtomicInt) -> Unit {
+  let fd = take_watch_fd(power)
+  if fd >= 0 { host_shim::power_watch_close(fd) }
+}
+
+fn read_power(w : World, plane : Option[host_mesh::PlaneInbox], fd : Int) -> Bool {
+  let status = host_shim::power_watch_read(fd)
+  if status == -1 { return true }
+  if status == -2 {
+    host_upkeep::station_log_warn(w, "power", "macOS power watcher closed; failing open to full wake", [])
+    match plane { Some(p) => p.set_dark_wake(false); None => () }
+    return false
+  }
+  let paused = status > 0
+  match plane { Some(p) => p.set_dark_wake(paused); None => () }
+  let state = if status == 2 { "dark" } else if status == 1 { "sleep" } else { "full" }
+  host_upkeep::station_log_info(w, "power", "macOS power state changed", [
+    ("state", base_codec::json_str(state)), ("paused", base_codec::json_bool(paused)),
+  ])
+  true
+}
+
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
   let monitor = HealthMonitor::new()
   let writes = HealthWrites::new()
@@ -26,7 +59,7 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes))
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes))
         // (no health.json after the supervision: the next owner's is the one to stand)
         writes.stop()
         // (however the supervision ended, a signal or the launcher gone too: the presence socket first, before the
@@ -136,6 +169,7 @@ fn supervise_loop_with(
   cpu_profile : CpuProfileCoordinator,
   ops : SuperviseLoopOps,
   monitor : Option[HealthMonitor] = None,
+  on_power : () -> Unit = fn() -> Unit { () },
 ) -> Result[Unit, String] {
   let initial_fd = watch.load()
   if initial_fd < 0 {
@@ -160,6 +194,7 @@ fn supervise_loop_with(
           handle_directory_watch_event(watch, mask, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
           (ops.answer_requests)()
         }
+        Source(Power, _) => on_power()
         Source(Previous, _) => ()
         Timeout => ()
       }
@@ -224,7 +259,7 @@ fn supervise_loop_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile, power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit, String] {
   if (signals >= 0 && !r.add(w, signals, Signal, net::EV_READ)) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -341,7 +376,26 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       }
     },
   }
-  supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon))
+  let on_power = fn() -> Unit {
+    let fd = power.load()
+    if fd >= 0 && !read_power(w, plane, fd) {
+      r.remove(w, fd)
+      close_power(power)
+    }
+  }
+  let fd = power.load()
+  if fd >= 0 {
+    if r.add(w, fd, Power, net::EV_READ) {
+      on_power()
+    } else {
+      close_power(power)
+      match plane { Some(p) => p.set_dark_wake(false); None => () }
+    }
+  }
+  let result = supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon), on_power=on_power)
+  if power.load() >= 0 { r.remove(w, power.load()) }
+  close_power(power)
+  result
 }
 
 extern "C" fn host_watch_dir(path : Ptr) -> Int

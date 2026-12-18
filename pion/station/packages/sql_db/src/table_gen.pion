@@ -22,10 +22,12 @@ pub fn mesh_announcements_write_gen() -> Int { SHARED_MESH_ANNOUNCEMENTS_GEN.loa
 // `ws`, `thread_sessions` or `jobs` (`sessions_original_runtime` writes `original_runtime` alone).
 let SHARED_THREAD_WS_GEN : AtomicInt = AtomicInt::new(0)
 let SHARED_JOB_WS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_JOBS_SCHEDULE_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn thread_ws_write_gen() -> Int { SHARED_THREAD_WS_GEN.load() }
 
 pub fn job_ws_write_gen() -> Int { SHARED_JOB_WS_GEN.load() }
+pub fn jobs_schedule_write_gen() -> Int { SHARED_JOBS_SCHEDULE_GEN.load() }
 
 // The workspace's live projects and tags (host_sessions peer_projects.pion) read only `sessions`, `thread_sessions`,
 // `threads` and `handed_over`, and of `sessions` and `threads` only the columns `PROJECTS_LIVE_*_COLUMNS` name besides
@@ -57,6 +59,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
   let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
   let _ = SHARED_JOB_WS_GEN.fetch_add(1)
+  let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
 }
 
@@ -72,6 +75,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "device_builds" => true
     "device_builds_since" => true
     "model_stars" => true
+    "user_folders" => true
+    "folder_migrations" => true
     "progress_prefs" => true
     "workspace_settings" => true
     "preset_projects" => true
@@ -185,7 +190,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_projects_live_write {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
 }
@@ -207,6 +212,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_job_ws_write = false
     let _ = SHARED_JOB_WS_GEN.fetch_add(1)
   }
+  if self.pending_jobs_schedule_write {
+    self.pending_jobs_schedule_write = false
+    let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
+  }
   if self.pending_projects_live_write {
     self.pending_projects_live_write = false
     let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
@@ -218,6 +227,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_mesh_announcements_write = true
   self.pending_thread_ws_write = true
   self.pending_job_ws_write = true
+  self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
 }
 
@@ -245,6 +255,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
       if thread_ws_write_touches(tbl, sql) { self.pending_thread_ws_write = true }
       if job_ws_write_touches(tbl, sql) { self.pending_job_ws_write = true }
+      if jobs_schedule_write_touches(tbl, sql) { self.pending_jobs_schedule_write = true }
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
       if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
@@ -380,6 +391,13 @@ fn thread_ws_write_touches(tbl : String, sql : String) -> Bool {
     "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
     _ => false
   }
+}
+
+// The predicate and key of jobs_schedule_due. No trigger on another table writes jobs.
+let JOBS_SCHEDULE_COLUMNS : ImmArray[String] = ["kind", "state", "paused", "next_run_at", "rowid", "_rowid_", "oid"]
+
+fn jobs_schedule_write_touches(tbl : String, sql : String) -> Bool {
+  tbl == "jobs" && update_touches_any(sql, JOBS_SCHEDULE_COLUMNS)
 }
 
 /// Whether a write naming `tbl` alone can change a job's workspace a member event is sent by (`job_ws_write_gen`).

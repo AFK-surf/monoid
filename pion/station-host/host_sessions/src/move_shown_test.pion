@@ -163,7 +163,7 @@ test "move: only a failed show stays visible, even if the store is gone or settl
     let mut id = ""
     let result = h.hand_with(
       dir, "st-a", "w1", parity_words(), "st-b", "Office", "w1", "chat:a",
-      fn(_k : String) -> Array[String] { [] },
+      fn(_k : String) -> Result[Array[String], (String, Array[String])] { Ok([]) },
       fn(_jobs : Array[String]) -> Unit { () },
       fn(o : host_upkeep::HandOut, _hubs : Array[base_codec::Json]) -> Result[Unit,String] {
         id = o.id

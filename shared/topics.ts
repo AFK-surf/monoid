@@ -59,6 +59,8 @@ export const TOPICS = {
     tag: ["string", "skip"],
     groupBy: ["string", "skip"],
   },
+  folders: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
+  folder: { scope: S, id: S, cursor: ["string", "skip"] },
   projects: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
   project: { scope: S, name: S, cursor: ["string", "skip"] },
   tags: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },

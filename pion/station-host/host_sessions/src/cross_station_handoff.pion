@@ -682,7 +682,7 @@ fn handoff_read_route_owner_off_actor(
     None => {
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {
-          let _ = db.exec("PRAGMA query_only = ON;")
+          let _ = db.set_query_only(true)
           let cur = match db.first(
             "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
             [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],

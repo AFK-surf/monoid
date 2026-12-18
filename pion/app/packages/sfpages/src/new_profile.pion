@@ -475,7 +475,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
           if id != "" {
             login_code_sent(core, "login.code", settings::obj([("station", settings::str(station)), ("id", settings::str(id)), ("code", settings::str(code))]), sent, refused)
           }
-        }, copied, runtime=fn() { settings::text(settings::field(d(), "signIn"), "runtime") }, kind=fn() { settings::text(settings::field(d(), "signIn"), "kind") }, lead=fn() { kiro_sign_in_lead(settings::text(settings::field(d(), "signIn"), "access")) }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["login.browser"], on()) }, fn(what) {
+        }, copied, kind=fn() { settings::text(settings::field(d(), "signIn"), "kind") }, lead=fn() { kiro_sign_in_lead(settings::text(settings::field(d(), "signIn"), "access")) }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["login.browser"], on()) }, fn(what) {
           let id = n.login.untracked()
           if id != "" {
             settings::act(core, what, "login.browser", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), then=fn(v) {

@@ -107,19 +107,16 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     Some(pc) if pc.from > 0 || (pc.rows is Some((r, _)) && r > 0) => {
       let tail = pc.last && signals::untracked(fn() { agent_piece_needs_tail(m(), (here.view)().projects) })
       let row = message_row_frame_node(v, key, side, top, fn(r) {
+        // Each slice offers the same menu across the full row.
+        match share {
+          Some(s) => {
+            r.points(.Is(true)).as_ground() |> ignore
+            message_menu_node(r, s)
+          }
+          Option::None => ()
+        }
         r.box(fn(col) {
           sf::style_node(col, fn() { msg_main() }, loc="src/sfpages/message_agent_node.pion@stillfail")
-          // (pointed at as its first slice is, the first's ⋯ shown while the pointer is on any of them (the list's
-          // View::list_item_pointed); a right click on it offers what one on the first does)
-          match share {
-            Some(s) => {
-              if !sf::more_held() {
-                col.points(.Is(true)).as_ground() |> ignore
-              }
-              message_menu_node(col, s)
-            }
-            Option::None => ()
-          }
           col.box(fn(p) {
             picked_of_by(p, key)
             sf::style_node(p, fn() { agent_prose_piece() }, loc="src/sfpages/message_agent_node.pion@stillfail")

@@ -42,7 +42,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     Ok(Some(r)) => text_column(r, "workspace")
     _ => ""
   }
-  let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     let tids : Array[Int64] = []
     match t.all("SELECT thread FROM thread_sessions WHERE session=?1", [k]) {
       Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
@@ -64,6 +64,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     }
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })
+  if cleanup.is_ok() { enqueue_usage_maintenance() }
   let _ = station_sys::unlink(handoff_in_path(data, session_key))
   if handoff_id != "" {
     let _ = station_sys::unlink(handoff_id_path(data, handoff_id))

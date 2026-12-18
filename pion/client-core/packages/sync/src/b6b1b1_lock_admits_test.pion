@@ -782,6 +782,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     Some(two_only) => ho_must(base_codec::json_stringify(two_only).to_bytes().length() <= 1500 && base_codec::json_get(two_only, "logs").is_some() && base_codec::json_get(two_only, "log").is_none(), "Bug #7 [39.5]: kept logs, omitted duplicate legacy log")
     None => panic("Bug #7 [39.5] failed")
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, Scheme A brands/hints, and all 6 subcases of carried unbound first-device admission" {

@@ -57,7 +57,7 @@ fn csh_chat_seed_native(db : sql_db::Db, dir : String, key : String, ws : String
     [sql_db::int64_to_json(tid), base_codec::json_int(msg_count)],
   )
   let _ = db.run(
-    "INSERT OR IGNORE INTO pins(viewer, session, at) VALUES('lin@example.com',?1,2000)",
+    "INSERT OR IGNORE INTO pins(viewer, session, at, folder) VALUES('lin@example.com',?1,2000,'blue')",
     [base_codec::json_str(key)],
   )
   tid
@@ -146,6 +146,7 @@ test "cross_station_handoff_chat: E2E native chat handoff preserves key, LONG_CH
   })
   debug_assert(outcome.ok, "handoff staging should succeed: " + outcome.error)
   debug_assert(outcome.thread_b > 0L, "target thread_b created")
+  guard db_b.first("SELECT folder FROM pins WHERE session=?1 AND viewer='lin@example.com'",[base_codec::json_str(key)]) is Ok(Some(pin)) && text_column(pin,"folder") == "blue" else { panic("handoff lost pin folder") }
   // Before activate, B's session must be invisible (`coming:ws-1`).
   let b_ws_before = match db_b.first("SELECT ws, came_from, began_on FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => (text_column(r, "ws"), text_column(r, "came_from"), text_column(r, "began_on"))

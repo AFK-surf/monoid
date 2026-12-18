@@ -79,7 +79,9 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  enqueue_usage_maintenance()
+  Ok(())
 }
 
 fn handoff_chat_emit_moved_event(
@@ -346,7 +348,7 @@ fn handoff_chat_recompute_deltas_ro(data : String, key : String, thread_a : Int6
   let empty = (base_codec::json_arr([]), base_codec::json_arr([]))
   if thread_a <= 0L { return empty }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return empty }
-  let _ = db.exec("PRAGMA query_only = ON;")
+  let _ = db.set_query_only(true)
   let de : Array[base_codec::Json] = []
   let dd : Array[base_codec::Json] = []
   match db.all("SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500", [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_n)]) {
@@ -367,7 +369,7 @@ fn handoff_chat_is_committed_ro(data : String, key : String, to_id : String) -> 
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let _ = db.exec("PRAGMA query_only = ON;")
+  let _ = db.set_query_only(true)
   let res = match db.first(
     "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 LIMIT 1",
     [base_codec::json_str(key), base_codec::json_str(to_id)],

@@ -21,6 +21,9 @@ import "sql_db"
 /// How many runs a job keeps.
 pub let JOB_RUNS_KEEP : Int = 200
 
+/// A job's runs past its newest `?2` let go.
+let JOB_RUNS_TRIM : String = "DELETE FROM job_runs WHERE job_id = ?1 AND id NOT IN (SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2)"
+
 /// How long a run's summary is at most (UTF-16 units), what a person reads of it.
 pub let JOB_RUN_SUMMARY_MOST : Int = 200
 
@@ -30,15 +33,43 @@ pub let JOB_RUN_SAID_MOST : Int = 160
 /// The outcomes a report may say.
 pub let JOB_RUN_OUTCOMES : ImmArray[String] = ["changed", "ok", "noop", "failed"]
 
+/// The index the station's one timer for schedules reads the next due by (`JOBS_NEXT_DUE`).
+pub let JOBS_DUE_INDEX : String = "CREATE INDEX IF NOT EXISTS jobs_schedule_due ON jobs (next_run_at) WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL"
+
+/// The index a chat's paused schedules are counted by (`schedules_paused_of`): they hold a place among its 20.
+pub let JOBS_PAUSED_INDEX : String = "CREATE INDEX IF NOT EXISTS jobs_schedule_paused ON jobs (session_key) WHERE kind = 'schedule' AND state = 'paused'"
+
+/// When the next schedule is due (`next_due`), by `jobs_schedule_due`.
+pub let JOBS_NEXT_DUE : String = "SELECT MIN(next_run_at) AS at FROM jobs INDEXED BY jobs_schedule_due WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL"
+
 /// Its table and indexes, a statement each.
 pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
   "CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)",
   "CREATE INDEX IF NOT EXISTS job_runs_by_job ON job_runs (job_id, started_at DESC)",
   "CREATE INDEX IF NOT EXISTS job_runs_by_turn ON job_runs (turn_id) WHERE turn_id IS NOT NULL AND outcome = 'running'",
+  // (what each move back's stop of a schedule did here, by the `op` its asker keeps: schedule_store.pion
+  // `move_job_stop_said`)
+  "CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT PRIMARY KEY, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL)",
 ]
 
+// With outcome fixed, the index returns pending wakes in rowid order. Never build it over a large history at open.
+let JOB_RUNS_UNBOUND_INDEX : String = "CREATE INDEX IF NOT EXISTS job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL"
+let JOB_RUNS_UNBOUND_INLINE_CAP : Int = 512
+
+/// An existing index or a history too large to index at open needs no write lock.
+pub fn unbound_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if db.has_schema("index", "job_runs_unbound")? { return Ok(true) }
+  Ok(db.first("SELECT 1 FROM job_runs LIMIT 1 OFFSET ?1", [base_codec::json_int(JOB_RUNS_UNBOUND_INLINE_CAP)])?.is_some())
+}
+
+fn install_unbound(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if unbound_ready(db)? { return Ok(()) }
+  db.exec(JOB_RUNS_UNBOUND_INDEX)
+}
+
 /// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
-/// kept are its newest JOB_RUNS_KEEP alone) (a store from before has none of them).
+/// kept are its newest JOB_RUNS_KEEP alone), and its schedule (`schedule_json`, `prompt`, `paused`, `next_run_at`,
+/// `last_slot`, and the index the station's one timer reads its next by) (a store from before has none of them).
 pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   for s in JOB_RUNS_SCHEMA {
     db.exec(s)?
@@ -47,7 +78,18 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "jobs", "kind", "TEXT")?
   add_column_if_missing(db, "jobs", "summary", "TEXT")?
   add_column_if_missing(db, "jobs", "run_count", "INTEGER NOT NULL DEFAULT 0")?
-  Ok(())
+  // (a job's own schedule: schedule.pion)
+  add_column_if_missing(db, "jobs", "schedule_json", "TEXT")?
+  add_column_if_missing(db, "jobs", "prompt", "TEXT")?
+  add_column_if_missing(db, "jobs", "paused", "INTEGER NOT NULL DEFAULT 0")?
+  add_column_if_missing(db, "jobs", "next_run_at", "INTEGER")?
+  add_column_if_missing(db, "jobs", "last_slot", "TEXT")?
+  add_column_if_missing(db, "jobs", "move_lease", "TEXT")?
+  db.exec(JOBS_DUE_INDEX)?
+  db.exec(JOBS_PAUSED_INDEX)?
+  if !db.autocommit() { return install_unbound(db) }
+  if unbound_ready(db)? { return Ok(()) }
+  db.tx(install_unbound)
 }
 
 fn add_column_if_missing(db : sql_db::Db, table : String, column : String, col_type : String) -> Result[Unit, sql_db::SqlError] {
@@ -109,10 +151,7 @@ pub fn job_run_open_in_tx(t : sql_db::Db, job_id : String, trigger : String, at_
     ],
   )?
   let _ = t.run("UPDATE jobs SET run_count = run_count + 1 WHERE id = ?1", [base_codec::json_str(job_id)])?
-  let _ = t.run(
-    "DELETE FROM job_runs WHERE job_id = ?1 AND id NOT IN (SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2)",
-    [base_codec::json_str(job_id), base_codec::json_int(JOB_RUNS_KEEP)],
-  )?
+  let _ = t.run(JOB_RUNS_TRIM, [base_codec::json_str(job_id), base_codec::json_int(JOB_RUNS_KEEP)])?
   Ok(match row { Some(r) => row_str(r, "id"); None => "" })
 }
 

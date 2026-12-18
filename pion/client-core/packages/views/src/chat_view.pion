@@ -701,7 +701,7 @@ pub fn project_chat(
   // Parse local optimistic overlays from `changing` for this thread.
   let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
   // (a classification asked from here, `chat.classify`: what its `row` says over the station's, `local.ts` `asChanging`)
-  let mut classify_overlay : Array[(String, base_codec::Json)] = chat_row_ov.classify
+  let classify_overlay = chat_row_ov.classify
   for i in 0..<changing_rows.length() {
     let cj = parse_json_or_null(changing_rows[i].json)
     let c_thread = match j_opt_int(cj, "thread") {
@@ -1334,6 +1334,7 @@ pub fn project_chat(
     let note = i18n::tr(lang, "core-views.station.offline", [("name", sname)])
     out.push(("offlineNote", base_codec::json_str(note)))
   }
+  project_pin_folder(out,chat_doc,chat_row_ov)
   match chat_row_ov.pin_override {
     Some(pb) => out.push(("pinned", base_codec::json_bool(pb)))
     None => match base_codec::json_get(chat_doc, "pinned") {
@@ -1379,19 +1380,11 @@ pub fn project_chat(
   out.push(("asks", base_codec::json_arr(asks)))
   // Its classification as its row has it (the row follows the station; the thread is as the page last read it), what
   // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
-  let classified = match chat_meta {
-    Some(_) => chat_doc
-    None => thread_json
+  let classified = match chat_doc {
+    base_codec::Json::Obj(_) => chat_doc
+    _ => thread_json
   }
-  if tag_changes.length() == 0 {
-    push_chat_classified(out, classified, classify_overlay)
-  } else {
-    let fields : Array[(String, base_codec::Json)] = []
-    push_chat_classified(fields, classified, classify_overlay)
-    if shown_tags(base_codec::json_obj(fields), tag_changes, station) is base_codec::Json::Obj(shown) {
-      for pair in shown { out.push(pair) }
-    }
-  }
+  push_chat_classified_shown(out, classified, classify_overlay, tag_changes, station)
   push_opt_int(out, "firstEntry", oldest_opt)
   push_opt_int(out, "lastEntry", newest_opt)
   // The unread line (`attend.ts` `chat`'s `unreadLine`, as the chat opens): over the first message past what the viewer

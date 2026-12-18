@@ -193,7 +193,7 @@ fn wants_of_path(path : String) -> String {
 
 /// What a stream opened now would ask for.
 fn StationEvents::wants_now(self : StationEvents) -> String {
-  events_path(self.wants_host, self.wants_open, None, logins=self.wants_logins, logs=self.wants_logs)
+  self.subscription_path(None)
 }
 
 /// A new stream opening in the place of one open: what came of it until the stream loop takes it. Each reference it
@@ -331,7 +331,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     None => ()
   }
   self.stop_probe_retry()
-  let path = events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
+  let path = self.subscription_path(self.last_event_id)
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
   // (a stream of its own: `station.connect`, from as it is asked for to as it opens, its `GET /events` under it)
   let trace = match self.woke.reports {

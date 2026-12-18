@@ -149,15 +149,15 @@ fn parse_session_jobs_raw(raw : String) -> Option[Array[base_codec::Json]] {
 
 fn keep_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String, raw : Option[String]) -> Unit {
   if db.is_closed() || !row_cache_trusted(db) || db.table_generation("session") != sg || jobs_generation(db) != jg { return }
-  projection_put(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
+  projection_put_pair(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
 }
 
 fn cached_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[Option[String]] {
-  match projection_hit(db, CACHE_SESSION_JOBS, sg, jg, entry) {
+  match projection_hit_pair(db, CACHE_SESSION_JOBS, sg, jg, entry) {
     Some(t) => return Some(if t.starts_with("1") { Some(t.slice(1, t.length())) } else { None })
     None => ()
   }
-  match projection_hit(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
+  match projection_hit_pair(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
     Some(card) => match card_session_jobs_text(card) {
       Some(raw) => {
         keep_jobs(db, sg, jg, entry, raw)
@@ -181,7 +181,7 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     }
   }
   let q = if has_session_detail_jobs(db) {
-    "SELECT COALESCE((" + JOBS_LOOKUP + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
+    "SELECT COALESCE((" + jobs_sql(db, JOBS_ONE) + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
   } else if has_session_detail(db) {
     "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
   } else {
@@ -232,7 +232,7 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
     let one = batch.length() == 1
     let rows : Map[String, String] = Map::new()
     if split {
-      let q = if one { JOBS_LOOKUP } else { JOBS_MANY_LOOKUP }
+      let q = jobs_sql(db, if one { JOBS_ONE } else { JOBS_MANY_LOOKUP })
       match db.query_each(q, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
         if one { rows.set(batch[0], r.col_text(0)) } else { rows.set(r.col_text(0), r.col_text(1)) }
         true
@@ -261,7 +261,7 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
       out.set(key, jobs)
       // agent_reads publishes entries only after the entire query succeeds.
       let entry = open_reads_key(st, key)
-      match projection_hit(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
+      match projection_hit_pair(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
         Some(card) if card == "" => keep_jobs(db, sg, jg, entry, None)
         Some(card) => match card_session_jobs_text(card) {
           Some(raw) => keep_jobs(db, sg, jg, entry, raw)
@@ -313,8 +313,35 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   }
 }
 
+// A station's tag is the generation at which its owners were read. Only
+// the outer generation advances across writes known to preserve that list.
+let CACHE_SESSION_LISTED_OWNERS : String = "session_listed_owners"
+
+pub fn session_listed_owners_note(db : sql::Sql, read_gen : Int64, st : String) -> Unit {
+  if !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == read_gen {
+    projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, "")
+  }
+}
+
+pub fn session_listed_owners_valid(db : sql::Sql, st : String, cached_gen : Int64) -> Bool {
+  projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st) == Some("")
+}
+
+pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64, st : Option[String], invalidate_st : Bool) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  if after != before_session_gen + 1L { return }
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == before_session_gen => {
+      if invalidate_st && st is Some(key) { rows.remove(key) }
+      db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
+    }
+    _ => ()
+  }
+}
+
 /// Summary and listing writes change the card and surface of just these keys.
-pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String]) -> Unit {
+pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String], owners_unchanged : Bool = false) -> Unit {
   session_detail_caches_preserved(db, before_session_gen)
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
@@ -328,6 +355,7 @@ pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int6
       _ => ()
     }
   }
+  session_listed_owners_preserved(db, before_session_gen, Some(st), !owners_unchanged)
 }
 
 // Keep other sessions only if the cache was current before the write and both tables
@@ -344,6 +372,7 @@ fn session_detail_no_jobs_on_write(
   let after_sess = db.table_generation("session")
   let after_sd = db.table_generation("session_detail")
   if after_sd != before_detail_gen + 1L || after_sess != before_session_gen + expected_sess_delta { return }
+  if expected_sess_delta == 1L { session_listed_owners_preserved(db, before_session_gen, None, false) }
   match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
     Some((gen, map)) if gen == before_detail_gen => {
       map.remove(open_reads_key(st, key))
@@ -358,5 +387,64 @@ fn session_detail_no_jobs_on_write(
       db.row_caches.set(CACHE_SESSION_DETAIL_NO_JOBS, (after_sess, map))
     }
     _ => ()
+  }
+}
+
+// All rows share both generations. Reserve the empty key for the second
+// one so a single-session write can advance it without visiting other rows.
+fn projection_hit_pair(db : sql::Sql, name : String, outer : Int64, inner : Int64, entry : String) -> Option[String] {
+  if entry == "" || db.is_closed() || !row_cache_trusted(db) { return None }
+  match db.row_caches.get(name) {
+    Some((gen, rows)) if gen == outer && rows.get("") == Some((Some(inner), "")) => match rows.get(entry) {
+      Some((None, text)) => Some(text)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn projection_put_pair(db : sql::Sql, name : String, outer : Int64, inner : Int64, entry : String, text : String) -> Unit {
+  if entry == "" { return }
+  let rows = match db.row_caches.get(name) {
+    Some((gen, m)) if gen == outer && m.get("") == Some((Some(inner), "")) => m
+    _ => Map::new()
+  }
+  if rows.length() >= ROW_CACHE_MAX + 1 && !rows.contains(entry) { rows.clear() }
+  rows.set("", (Some(inner), ""))
+  rows.set(entry, (None, text))
+  db.row_caches.set(name, (outer, rows))
+}
+
+// Split-table triggers touch only this key. A rollback or unclassified
+// write advances every generation and fails the exact statement counts.
+fn preserve_projections(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  sg : Int64,
+  dg : Int64,
+  jg : Int64,
+  sessions : Int64,
+  details : Int64,
+  jobs : Int64,
+) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  let detail = db.table_generation("session_detail")
+  let total = jobs_generation(db)
+  if after != sg + sessions || detail != dg + details || total != jg + details + jobs { return }
+  let entry = open_reads_key(st, key)
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_JOBS, CACHE_ELSEWHERE_BASE] {
+    let base = name == CACHE_ELSEWHERE_BASE
+    if base && sessions == 0L && details == 0L { continue }
+    let before = if base { dg } else { jg }
+    match db.row_caches.get(name) {
+      Some((gen, rows)) if gen == sg && rows.get("") == Some((Some(before), "")) => {
+        rows.remove(entry)
+        rows.set("", (Some(if base { detail } else { total }), ""))
+        db.row_caches.set(name, (after, rows))
+      }
+      _ => ()
+    }
   }
 }

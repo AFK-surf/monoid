@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { iamOf, json, later, orgSetUp, orgWorkspace, rows, type Harness } from "./org-fixture.ts";
+import { iamOf, json, later, orgSetUp, orgWorkspace, rows, type Answer, type Harness } from "./org-fixture.ts";
 
 /** A seeded generator (mulberry32): the same steps every run. */
 function seeded(seed: number) {
@@ -36,7 +36,7 @@ async function orgSnapshot(h: Harness, org: string) {
 
 /** Who a workspace's rules let in at `now`, read plainly from the rows: `sub:role`, sorted. */
 async function referenceIamMembers(h: Harness, ws: string, now: number, snapshot: Awaited<ReturnType<typeof orgSnapshot>>): Promise<string[]> {
-  const rules = await rows(h, "SELECT principal_type, principal_id, role, expires_at FROM org_workspace_access WHERE workspace = ?", ws);
+  const rules = await rows(h, "SELECT principal_type, principal_id, CASE role_id WHEN 'ws_admin' THEN 'admin' ELSE 'member' END AS role, expires_at FROM org_role_bindings WHERE scope_type = 'workspace' AND scope_id = ?", ws);
   const { active, teamsOf, above } = snapshot;
   const roles = new Map<string, string>();
   for (const sub of active) {
@@ -65,7 +65,7 @@ for (const seed of [7, 2026, 31337]) test(`members by rules equal the oracle aft
     for (let step = 0; step < 70; step++) {
       const now = await later(h, 0);
       const op = r.pick(["team", "team", "move", "delete", "join", "join", "leave", "suspend", "activate", "offboard", "rule", "rule", "unrule", "expire"] as const);
-      let done: { status: number } | null = null;
+      let done: Answer | null = null;
       if (op === "team") {
         done = await olga("POST", `/v1/orgs/${org}/teams`, { name: `T${step}`, ...(teams.length && r.int(3) ? { parent_id: r.pick(teams) } : {}) });
       } else if (op === "move" && teams.length > 1) {
@@ -101,8 +101,10 @@ for (const seed of [7, 2026, 31337]) test(`members by rules equal the oracle aft
         await (await h.object("DIRECTORY", "primary")).sweepAt(Date.now());
       }
       if (done) {
-        // (only what the rules refuse fails: a cycle, a depth, a team with teams under it, a last owner)
-        assert.ok(done.status < 300 || [400, 409].includes(done.status), `${op} ${done.status}`);
+        // (only what the rules refuse fails: a cycle, a depth, a team with teams under it, a last owner, the owner putting
+        // themselves into a workspace by a team for good: break-glass alone lets them in)
+        const why = done.status === 403 ? ((await done.clone().json()) as { error: string }).error : null;
+        assert.ok(done.status < 300 || [400, 409].includes(done.status) || (why === "break_glass_required" && (op === "join" || op === "move")), `${op} ${done.status} ${why}`);
         counts[`${op}:${done.status < 300 ? "ok" : done.status}`] = (counts[`${op}:${done.status < 300 ? "ok" : done.status}`] ?? 0) + 1;
       }
       teams = (await rows(h, "SELECT id FROM org_teams WHERE org = ? ORDER BY id", org)).map((t) => t.id as string);

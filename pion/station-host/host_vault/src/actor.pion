@@ -406,9 +406,9 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
       return
     }
   }
-  let installed = db.exec("PRAGMA query_only = ON").is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
+  let installed = db.set_query_only(true).is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
   if installed {
-    let _ = db.exec("PRAGMA busy_timeout = " + VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+    let _ = db.set_busy_timeout_ms(VAULT_READER_RUNTIME_BUSY_TIMEOUT_MS)
   }
   let _ = ready.send(installed)
   let state = VaultReader::new()

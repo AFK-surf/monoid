@@ -65,6 +65,12 @@ struct Count {
 
 test "a rolling cache's kind" {
   let k = fn(key : String, want : String) { cache_prune_must(kind_str(kind_of(key)) == want, key + ": " + kind_str(kind_of(key))) }
+  let apk_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  k("android-apk-linux-x64-v1-" + apk_hash, "Some(android-apk-linux-x64-v1)")
+  k("android-apk-linux-x64-v2-" + apk_hash, "Some(android-apk-linux-x64-v2)")
+  k("android-apk-linux-x64-v3-" + apk_hash, "Some(android-apk-linux-x64-v3)")
+  // a release that built still.fail's app but not monoid's saves by run, the exact key's kind: superseded by it
+  k("android-apk-linux-x64-v3-50076105075-1", "Some(android-apk-linux-x64-v3)")
   k("mbui-apk-09b758a048c406bf0db415ad3709264632d1cb5b", "Some(mbui-apk)")
   k("mbui-linux-store-lto-app-00b78fb4840fdc3e", "Some(mbui-linux-store-lto-app)")
   // A Mac runner image changes its compiler launcher. Each launcher's store must retain its own newest cache.
@@ -562,6 +568,23 @@ test "sub-1MB per-run check caches prune when superseded while content markers a
   cache_prune_must(ids_opt(gone) == "Some([sc-old, cl-old])", ids_opt(gone))
 }
 
+test "a release's APK cache saved by run without monoid's goes once the exact key that finished it is saved" {
+  let heads = heads_of(["refs/heads/main"])
+  let t = iso_s("2026-12-17T16:00:00Z")
+  let h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 400000000L, created: t, accessed: t }
+  let caches = [
+    Cache::{ ..c, id: "seed", key: "android-apk-linux-x64-v3-50076105075-1", created: t - 600.0, accessed: t - 300.0 },
+    Cache::{ ..c, id: "exact", key: "android-apk-linux-x64-v3-" + h, created: t, accessed: t },
+    Cache::{ ..c, id: "v2", key: "android-apk-linux-x64-v2-" + h, created: t - 900.0, accessed: t - 300.0 },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([seed])", ids_opt(gone))
+  // the seed alone is the newest of its kind, kept for the next release to restore
+  let alone = select_prune_targets([caches[0]], "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(alone) == "Some([])", ids_opt(alone))
+}
+
 test "versioned and toolchain-keyed Pion caches share a family and retire once superseded" {
   let h = 3600.0
   let mb = 1000000L
@@ -664,6 +687,22 @@ test "the scale gate's corpus keeps main's two newest, every other kind its newe
   let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
   cache_prune_must(ids_opt(gone) == "Some([ml-1, sc-1])", ids_opt(gone))
   cache_prune_must(kept_of("pion-scale-corpus-v1") == 2 && kept_of("mbui-linux-moon-arm64") == 1, "kept_of")
+}
+
+test "main keeps the two newest web Brotli caches" {
+  let key = "web-br-q11-v1-f501856fe53df7d8a9a54575e4bce9453eef596a"
+  cache_prune_must(kind_str(kind_of(key)) == "Some(web-br-q11-v1)", "web cache kind")
+  let heads = heads_of(["refs/heads/main"])
+  let t = iso_s("2026-12-10T20:00:00Z")
+  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 30000000L, created: t, accessed: t }
+  let caches = [
+    Cache::{ ..c, id: "br-1", key: "web-br-q11-v1-aaaaaaaaaaaaaaaa111111111111111111111111", created: t - 900.0, accessed: t - 900.0 },
+    Cache::{ ..c, id: "br-2", key: "web-br-q11-v1-aaaaaaaaaaaaaaaa222222222222222222222222", created: t - 600.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "br-3", key: "web-br-q11-v1-aaaaaaaaaaaaaaaa333333333333333333333333", created: t, accessed: t },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([br-1])", ids_opt(gone))
+  cache_prune_must(kept_of("web-br-q11-v1") == 2, "keep the two newest web caches")
 }
 
 test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfile and toolchain changes" {
@@ -961,4 +1000,42 @@ test "the motion gates' slots are kinds of their own beside the slots they resto
     )
     cache_prune_must(ids_opt(gone) == "Some([])", motion + ": " + ids_opt(gone))
   }
+}
+
+test "main's cut Mac Rust targets go 4 hours after last made or read, the natives' Cargo caches never so" {
+  let h = 3600.0
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let now = iso_s("2026-12-17T23:00:00Z")
+  let arm = "native-mac-cargo-v1-shell-apple-ios-arm64-50127306894-1"
+  let sim = "native-mac-cargo-v1-shell-apple-ios-sim-arm64-50127306894-1"
+  let c = Cache::{ id: "0", key: arm, ref_: main, size: 165L * 1000000L, created: now - 5.0 * h, accessed: now - 5.0 * h }
+  let gone = fn(cs : Array[Cache]) -> String { ids_opt(select_prune_targets(cs, main, heads, now, never_missing)) }
+  cache_prune_must(is_cut_mac_cargo_cache(arm) && is_cut_mac_cargo_cache(sim), "cut keys")
+  cache_prune_must(kind_str(kind_of(arm)) == "Some(native-mac-cargo-v1-shell-apple-ios-arm64)", kind_str(kind_of(arm)))
+  // made or read under 4 hours ago, it stays (a run resuming it reads it)
+  cache_prune_must(gone([Cache::{ ..c, created: now - 3.0 * h, accessed: now - 3.0 * h }]) == "Some([])", "fresh")
+  cache_prune_must(gone([Cache::{ ..c, accessed: now - 4.0 * h + 1.0 }]) == "Some([])", "read lately")
+  cache_prune_must(gone([Cache::{ ..c, created: now - 4.0 * h + 1.0 }]) == "Some([])", "made lately")
+  // neither for 4 hours: it goes though it is its kind's only one
+  cache_prune_must(gone([Cache::{ ..c, created: now - 4.0 * h, accessed: now - 4.0 * h }]) == "Some([0])", "at 4h")
+  cache_prune_must(
+    gone([c, Cache::{ ..c, id: "1", key: sim, size: 150L * 1000000L }]) == "Some([1, 0])",
+    "both of 2026-12-17",
+  )
+  // two cuts of a part in a row: the older goes at once by its kind, the newer stays under 4 hours
+  let newer = Cache::{ ..c, id: "n", key: "native-mac-cargo-v1-shell-apple-ios-arm64-50127309999-1", created: now - h, accessed: now - h }
+  cache_prune_must(gone([Cache::{ ..c, id: "o", created: now - 2.0 * h, accessed: now - h }, newer]) == "Some([o])", "two cuts")
+  // the natives' own Cargo caches idle on main are never taken for cut targets
+  for key in [
+    "native-shell-cargo-v2-win32-x64-1.95.0-0123456789abcdef0123456789abcdef",
+    "native-cargo-reg-v2-client-0123456789abcdef0123456789abcdef",
+    "native-mac-cargo-v1-shell-apple-ios-arm64-0123456789abcdef0123456789abcdef",
+  ] {
+    cache_prune_must(!is_cut_mac_cargo_cache(key), key)
+    cache_prune_must(gone([Cache::{ ..c, key: key, created: now - 24.0 * h, accessed: now - 24.0 * h }]) == "Some([])", key)
+  }
+  // a missing time keeps it
+  cache_prune_must(gone([Cache::{ ..c, created: 0.0 }]) == "Some([])", "no created")
+  cache_prune_must(gone([Cache::{ ..c, accessed: 0.0 }]) == "Some([])", "no accessed")
 }

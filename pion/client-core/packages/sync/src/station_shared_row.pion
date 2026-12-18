@@ -140,6 +140,7 @@ fn marks_json_of(
   lossless : Array[Bool],
 ) -> base_codec::Json {
   let reads : Array[(String, base_codec::Json)] = []
+  let folders : Array[(String,base_codec::Json)] = []
   let pins : Array[(String, base_codec::Json)] = []
   let kept : Array[base_codec::Json] = []
   let hidden : Array[base_codec::Json] = []
@@ -156,6 +157,8 @@ fn marks_json_of(
         }
         None => lose()
       }
+    } else if kind == "pinFolder" {
+      if let Ok(pair) = base_codec::json_parse(v) { folders.push((k,pair)) } else { lose() }
     } else if kind == "kept" || kind == "hidden" || kind == "muted" {
       match base_codec::parse_int64_str(k) {
         Some(n) => {
@@ -186,6 +189,7 @@ fn marks_json_of(
     ("kept", base_codec::json_arr(kept)),
     ("dismissed", base_codec::json_arr(dismissed)),
   ]
+  if folders.length() > 0 { out.push(("pinFolders",base_codec::json_obj(folders))) }
   if hidden_known { out.push(("hidden", base_codec::json_arr(hidden))) }
   if muted_known { out.push(("muted", base_codec::json_arr(muted))) }
   base_codec::json_obj(out)
@@ -441,6 +445,7 @@ fn project_shared_marks(
     None => base_codec::json_null()
   }
   let mut out = j_set_field(row, "pinned", pin)
+  out = with_folder_mark(out,if pin is base_codec::Json::Null { mark("pinFolder",j_str(row,"id")) } else { None })
   let thread = match j_opt_int64(row, "thread") {
     Some(th) => th.to_string()
     None => {
@@ -609,6 +614,7 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
   }
   for row in rows {
     add("pin", j_str(row, "id"))
+    add("pinFolder", j_str(row, "id"))
     match j_opt_int64(row, "thread") {
       Some(thread) => {
         let id = thread.to_string()

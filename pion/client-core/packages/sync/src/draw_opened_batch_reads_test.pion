@@ -84,6 +84,25 @@ fn dob_moves(core : ClientCore, st : String, n : Int) -> Unit {
   }
 }
 
+// A scan of a coroutine reads only its output. Require the same parent and
+// subquery number, and exactly one child that seeks this station's slots.
+fn dob_profile_scan(rows : Array[Array[base_codec::Json]], scan : Array[base_codec::Json]) -> Bool {
+  let detail = sql::col_text(scan, 3)
+  if !detail.starts_with("SCAN (subquery-") { return false }
+  let source = "CO-ROUTINE " + detail.slice(5, detail.length())
+  for row in rows {
+    if sql::col_int(row, 1) != sql::col_int(scan, 1) || sql::col_text(row, 3) != source { continue }
+    let mut found = false
+    for child in rows {
+      if sql::col_int(child, 1) != sql::col_int(row, 0) { continue }
+      if found || sql::col_text(child, 3) != "SEARCH sp USING PRIMARY KEY (address=?)" { return false }
+      found = true
+    }
+    return found
+  }
+  false
+}
+
 fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
   let lines : Array[String] = []
   match db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
@@ -92,7 +111,7 @@ fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -
         let detail = sql::col_text(row, 3)
         lines.push(detail)
         dob_must(!detail.contains("TEMP B-TREE") && !detail.contains("AUTOMATIC"), "no sort: " + detail)
-        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE"), "no table read whole: " + detail)
+        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || dob_profile_scan(rows, row), "no table read whole: " + detail)
       }
     }
     sql::SqlResult::Err(e) => panic("draw opened batch reads: plan: " + e.message)

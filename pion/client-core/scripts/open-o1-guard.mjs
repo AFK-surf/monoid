@@ -37,6 +37,7 @@ const PUBLISHED_CHAT_COLUMNS = [
   ],
   ["creator", "(json_extract(j, '$.creator'))"],
   ["created_at", "(CASE WHEN json_type(j, '$.createdAt') IN ('integer', 'real') THEN json_extract(j, '$.createdAt') END)"],
+  ["pin_folder", "(CASE json_type(j, '$.pinFolder') WHEN 'text' THEN json_extract(j, '$.pinFolder') END)"],
 ];
 
 const norm = (s) => s.replace(/\s+/g, " ").trim();

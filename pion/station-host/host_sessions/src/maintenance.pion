@@ -513,12 +513,6 @@ pub fn orphan_room_lease(box : host_runtime::Mailbox[Request]) -> (String, () ->
   }
 }
 
-fn same_room(path : String,ws : String) -> Bool {
-  if path == "" { return false }
-  let real = station_sys::realpath(path).unwrap_or(path)
-  real == ws || real.starts_with(ws + "/") || ws.starts_with(real + "/")
-}
-
 fn lease_room(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,at : Int64,archived : Bool) -> Bool {
   if owner.active.contains(key) || owner.warm.contains(key) || has_suspended_turn(owner, key) { return false }
   let check = if archived { "archived_at=?2" } else { "last_active_at=?2 AND archived_at IS NULL" }
@@ -616,85 +610,44 @@ fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner :
   }
 }
 
-fn exclusive_paths(
-  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None, archive_room : Option[String] = None,
-) -> Bool {
-  let ws = match db.first("SELECT workspace FROM sessions WHERE key=?",[base_codec::json_str(key)]) {
-    Ok(Some(row)) => match station_sys::realpath(text_column(row,"workspace")) { Some(p) => p; None => return false }
-    _ => return false
-  }
-  if let Some(room) = archive_room {
-    if archive_path_name(ws) != room + "/workspace" { return false }
-  }
-  // Other sessions may share this room through an explicit cwd or a symlink.
-  let mut after = ""
-  while true {
-    if let Some(t) = stop { if host_runtime::cancelled(t) { return false } }
-    // Release the SQLite snapshot before resolving paths on disk.
-    let page : Array[(String, String)] = []
-    let paged = db.each_row("SELECT key,workspace,cwd FROM sessions WHERE key>?1 AND key<>?2 ORDER BY key LIMIT 256",[base_codec::json_str(after),base_codec::json_str(key)],fn(cur : sql_db::RowCursor) -> Unit {
-      page.push((cur.str(1), cur.str(2)))
-      after = cur.str(0)
-    })
-    if paged is Err(_) { return false }
-    for paths in page {
-      if let Some(t) = stop { if host_runtime::cancelled(t) { return false } }
-      let (workspace, cwd) = paths
-      if let Some(room) = archive_room {
-        if archive_conflict(workspace, room, missing_workspace=true) || archive_conflict(cwd, room) { return false }
-      } else if same_room(workspace, ws) || (cwd != workspace && same_room(cwd, ws)) { return false }
-    }
-    if page.length() < 256 { break }
-  }
-  true
-}
-
-fn with_room(data : String,box : host_runtime::Mailbox[Request],rooms : RoomUses,key : String,at : Int64,archived : Bool,work : () -> Result[Unit,String]) -> Result[Bool,String] {
+fn with_room(db : sql_db::Db,cache : SessionPathsCache,box : host_runtime::Mailbox[Request],rooms : RoomUses,key : String,at : Int64,archived : Bool,work : () -> Result[Unit,String]) -> Result[Bool,String] {
   let reply : Channel[Bool] = Channel::new(1)
   if !box.send(Request::Lease(key,at,archived,reply)) { return Err("station stopping") }
   wake()
   if reply.recv() != Some(true) { return Ok(false) }
-  let result = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(db) => {
-      let only = exclusive_paths(db,key)
-      db.close()
-      if only { match work() { Ok(_) => Ok(true); Err(e) => Err(e) } } else { Ok(false) }
-    }
-    Err(e) => Err(e.message)
-  }
+  let result = if exclusive_paths_cached(db, key, cache=Some(cache)) {
+    match work() { Ok(_) => Ok(true); Err(e) => Err(e) }
+  } else { Ok(false) }
   if box.send(Request::Release(key)) { wake() } else { rooms.end(key) }
   result
 }
 
 pub fn session_maintenance_for_box(w : World, data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep::SessionMaintenance {
-  let with_lease = fn(key : String, at : Int64, archived : Bool, work : () -> Result[Unit, String]) -> Result[Bool, String] {
+  let cache = SessionPathsCache::new()
+  let with_lease = fn(db : sql_db::Db, key : String, at : Int64, archived : Bool, work : () -> Result[Unit, String]) -> Result[Bool, String] {
     let reply : Channel[Bool] = Channel::new(1)
     if !box.send(Request::Lease(key, at, archived, reply)) { return Err("station stopping") }
     wake()
     if reply.recv() != Some(true) { return Ok(false) }
-    let result = match sql_db::Db::attach(data + "/stillfail.db") {
-      Ok(db) => {
-        let only = exclusive_paths(db, key)
-        db.close()
-        if only { match work() { Ok(_) => Ok(true); Err(e) => Err(e) } } else { Ok(false) }
-      }
-      Err(e) => Err(e.message)
-    }
+    let result = if exclusive_paths_cached(db, key, cache=Some(cache)) {
+      match work() { Ok(_) => Ok(true); Err(e) => Err(e) }
+    } else { Ok(false) }
     let _ = box.send(Request::Release(key))
     wake()
     result
   }
   host_upkeep::SessionMaintenance::{
-    with_idle: fn(k : String, at : Int64, action : () -> Result[Unit, String]) -> Result[Bool, String] { with_lease(k, at, false, action) },
-    with_archived: fn(k : String, at : Int64, action : () -> Result[Unit, String]) -> Result[Bool, String] { with_lease(k, at, true, action) },
+    with_idle: fn(db : sql_db::Db, k : String, at : Int64, action : () -> Result[Unit, String]) -> Result[Bool, String] { with_lease(db, k, at, false, action) },
+    with_archived: fn(db : sql_db::Db, k : String, at : Int64, action : () -> Result[Unit, String]) -> Result[Bool, String] { with_lease(db, k, at, true, action) },
     pack_history: fn(k : String, t : host_runtime::CancelToken) -> Result[Unit, String] { pack_session_history(w, data, k, t=t) },
   }
 }
 
 fn patrol_rooms(w : World,data : String,box : host_runtime::Mailbox[Request],rooms : RoomUses,limits : host_upkeep::WorkspaceWatch,stop : host_runtime::CancelToken) -> Unit {
+  let cache = SessionPathsCache::new()
   let owner = host_upkeep::SessionMaintenance::{
-    with_idle:fn(k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(data,box,rooms,k,at,false,action) },
-    with_archived:fn(k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(data,box,rooms,k,at,true,action) },
+    with_idle:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,false,action) },
+    with_archived:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,true,action) },
     pack_history:fn(k : String,t : host_runtime::CancelToken) -> Result[Unit,String] { pack_session_history(w,data,k,t=t) }
   }
   match host_upkeep::patrol_sessions(Some(w),stop,data,owner,0L,fn(db : sql_db::Db,now : Int64) -> Result[Unit,String] { measure_working(w,data,db,box,limits,now,stop) }) { Err(e) => io_eprintln(w,e); _ => () }

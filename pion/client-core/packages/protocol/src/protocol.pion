@@ -232,7 +232,10 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("groupBy", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
-  if name == "projects" || name == "tags" {
+  if name == "folder" {
+    return Some([("scope", ParamKind::PStr, ParamHow::HReq), ("id", ParamKind::PStr, ParamHow::HReq), ("cursor", ParamKind::PStr, ParamHow::HSkip)])
+  }
+  if name == "folders" || name == "projects" || name == "tags" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("cursor", ParamKind::PStr, ParamHow::HSkip),
@@ -698,7 +701,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "workspaceWays" || n == "projects" || n == "project" || n == "tags" || n == "hub"
+  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub"
 }
 
 /// Sensitive topics (`client/core-ts/src/topic-policy.ts:91-231`):

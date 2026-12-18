@@ -108,8 +108,8 @@ fn suite_wave8_reclaim_rebuildable_orphans(w : World) -> Unit {
 
   let visited : Array[String] = []
   let owner = host_upkeep::SessionMaintenance::{
-    with_archived: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(true) },
-    with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+    with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(true) },
+    with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
       visited.push(k)
       if k == "s-job" { return Ok(false) }
       f()?
@@ -153,7 +153,7 @@ fn suite_wave8_reclaim_rebuildable_orphans(w : World) -> Unit {
   let cancel_tok = host_runtime::CancelToken::new()
   let cancel_owner = host_upkeep::SessionMaintenance::{
     ..owner,
-    with_idle: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] {
+    with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] {
       host_runtime::cancel(cancel_tok)
       Err("interrupted")
     },

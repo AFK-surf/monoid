@@ -68,6 +68,12 @@ pub fn s1a_get_etag_for(viewer : Viewer, canonical_path_and_query : String, lang
   "\"" + crypto::sha256_hex(payload.to_bytes()).slice(0, 32) + "\""
 }
 
+/// The tag a `GET` of `path` answered `body` gets (`apply_s1a_get_tag`), for a write answered with what that `GET` would
+/// say (`PUT /inbox-state`: admin.ts `applyS1aTag`).
+pub fn s1a_get_etag_as_read(viewer : Viewer, path : String, req_headers : String, body : String) -> String {
+  s1a_get_etag_for(viewer, s1a_canonical_path(path), s1a_lang_code(req_headers), body)
+}
+
 /// Applies universal `s1a:get:v1` conditional ETag / 304 validation to a member response.
 /// Preserves any existing `etag` header (e.g. `/overview`, `/chats?marks=1&own=1`, `/chats?shared=1`,
 /// `/usage`, `/usage/workload`, `/profiles/pace`, `/lock/person`), skips non-GET / non-200 /

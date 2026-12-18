@@ -56,6 +56,7 @@ fn oi_parent(items : Array[base_codec::Json], id : String = "parent-0") -> base_
 
 /// An account of 400 sub-chats on `ws/a` (every tenth archived), 20 moves of other chats kept, and the list of them.
 fn oi_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (ClientCore, Array[base_codec::Json]) {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)

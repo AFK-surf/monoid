@@ -831,6 +831,7 @@ fn CloudArchive::stage_archive(self : CloudArchive, writer : ArchiveWriter, conv
   cat.set(manifest_key,Some(manifest_plain.to_string()))?
   cat.set("m:"+archive_id,Some(tags.join(" ")))?
   let receipt = station_store::CloudReceipt::{
+    target_scope: delete_target_scope(target),
     conversation_key: anchor,
     target_id: target.id,
     ws: ws,

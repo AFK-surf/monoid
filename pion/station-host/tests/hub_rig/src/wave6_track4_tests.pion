@@ -224,8 +224,8 @@ fn suite_wave6_reclaim_rebuildable_orphans(w : World) -> Unit {
     let attempts : Map[String, Int] = Map::new()
     let packed_keys : Array[String] = []
     let owner_fail = host_upkeep::SessionMaintenance::{
-      with_idle: fn(_k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
-      with_archived: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+      with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+      with_archived: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
         let n = attempts.get(k).unwrap_or(0) + 1
         attempts.set(k, n)
         if k == "a-0" {

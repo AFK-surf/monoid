@@ -206,6 +206,7 @@ test "chat.around time drops replies after a database switch or a permission cha
     let before = core.db
     quote_test_ask(core, 1, "T")
     if swap {
+      seed_empty_account(sh, "gap-new")
       let fresh = match store::open_account_db(sh.sh, "gap-new") {
         sql::SqlResult::Ok(h) => h.db
         sql::SqlResult::Err(_) => panic("new database")

@@ -334,6 +334,11 @@ export class PeerGone extends Error {
 const MAY_HAVE_RUN = Symbol("peer-may-have-run");
 export const mayHaveRun = (error: unknown): boolean =>
   error !== null && typeof error === "object" && (error as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] === true;
+/// `error` marked as thrown after its request was written (`mayHaveRun`).
+export const markMayHaveRun = <E extends object>(error: E): E => {
+  (error as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] = true;
+  return error;
+};
 
 /// A peer's answer to a sync it will never take (Pion host_mesh `peer_sync_unavailable`, word for word): a method it does
 /// not know (`unknown … method`, `no such method`, peer.ts's `unsupported peer method`/`request`), a station from
@@ -607,7 +612,7 @@ export function peerCall(
     };
     const mark = <T>(e: T): T => {
       if (wrote && !(e instanceof Refused) && !(e instanceof NoBytes) && e !== null && typeof e === "object") {
-        (e as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] = true;
+        markMayHaveRun(e as object);
       }
       return e;
     };

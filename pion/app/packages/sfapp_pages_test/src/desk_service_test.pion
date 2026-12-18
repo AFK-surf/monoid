@@ -1301,7 +1301,7 @@ test "desk: 任务 beside the chat, the web service over the whole window sent b
   let (t, wid) = beside_then_window(src, held, "src/sfapp_pages_test/desk_service_test.mbt:1100:11-1100:101@stillfail")
   if !(bars_in(t, wid) == 1) { panic("assert_eq failed: its bar in its window") }
   if !(t.all(.Button, label="刷新").length() == 0) { panic("assert_eq failed: none of its bar here") }
-  if !(t.find("后台任务") is Some(_)) { panic("assertion failed: 任务 drawn in the panel meanwhile, never blank") }
+  if !(t.find("定时与监控") is Some(_)) { panic("assertion failed: 任务 drawn in the panel meanwhile, never blank") }
   t.close_window_beside(wid)
   t.frame()
   t.run_for(ui::move_most_ms)

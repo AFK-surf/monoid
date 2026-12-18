@@ -242,7 +242,7 @@ fn visit_archive(
   lease : (String, Int64, String, String) -> Option[ImmArray[String]],
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Unit,
-  age : Int64, policy_changed : () -> Unit = fn() -> Unit {},
+  age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
 ) -> Bool {
   let room = match archived_room(data, ws) { Some(p) => p; None => return false }
   if !contents(key, room) || host_runtime::cancelled(stop) { return false }
@@ -256,7 +256,7 @@ fn visit_archive(
     for path in paths {
       if archive_conflict(path, room) { return false }
     }
-    if !exclusive_paths(db, key, stop=Some(stop), archive_room=Some(room)) { return false }
+    if !exclusive_paths_cached(db, key, cache=cache, stop=Some(stop), archive_room=Some(room)) { return false }
     if host_runtime::cancelled(stop) { return false }
     if !archive_policy_current(data, age) { policy_changed(); return false }
     if host_runtime::cancelled(stop) { return false }
@@ -311,6 +311,17 @@ fn EmptyWorkspaceJob::finish(self : EmptyWorkspaceJob, scan : Option[ArchiveSwee
   wake()
 }
 
+// The sweep's own connection to the store: writes refused, and the read connection's page cache and temporary b-trees
+// in memory (`sql_db::READ_CONN_PRAGMAS`) for the scans of each archived chat's rooms, set as the connection's own
+// (`Db::set_read_pragmas`), which lets go no cache the process keeps by its shared write generations.
+fn archive_reader(data : String) -> Option[sql_db::Db] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
+  match db.set_read_pragmas(query_only=true) {
+    Ok(_) => Some(db)
+    Err(_) => { db.close(); None }
+  }
+}
+
 fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
   let mut saved : Option[ArchiveSweep] = None
   self.progress.with_lock(fn(p) {
@@ -321,11 +332,11 @@ fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
     Some(cur) if cur.age == self.age => cur
     _ => ArchiveSweep::new(self.now, self.age)
   }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db") {
-    Ok(d) => d
-    Err(_) => { self.finish(Some(scan), ArchiveStep::Retry); return }
+  let db = match archive_reader(self.data) {
+    Some(d) => d
+    None => { self.finish(Some(scan), ArchiveStep::Retry); return }
   }
-  let outcome = if db.exec("PRAGMA query_only = ON").is_ok() { self.inspect(w, db, scan) } else { ArchiveStep::Retry }
+  let outcome = self.inspect(w, db, scan)
   db.close()
   self.finish(if outcome is Done(_) { None } else { Some(scan) }, outcome)
 }
@@ -365,9 +376,10 @@ fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::
     if let Some(ch) = self.on_done { let _ = ch.try_send(key) }
   }
   let mut changed = false
+  let paths_cache = SessionPathsCache::new()
   let result = scan.page(db, self.stop, disk, fn(key : String, at : Int64, ws : String, low : Bool) -> Bool {
     visit_archive(db, self.stop, self.data, key, at, ws, low, disk, holds, lease, release, empty,
-      self.age, fn() -> Unit { changed = true }) || changed || retry
+      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache)) || changed || retry
   })
   // Discard this page and its cutoff before recomputing the policy.
   if changed { return ArchiveStep::Done(Some(clock_now_ms(w) + ARCHIVE_RETRY_MS)) }

@@ -264,7 +264,7 @@ fn handoff_chat_export_pages_ro(
     Ok(d) => d
     Err(e) => return Err("failed to open store for handoff export: " + e.message)
   }
-  match db.exec("PRAGMA query_only = ON;") {
+  match db.set_query_only(true) {
     Ok(_) => ()
     Err(e) => { db.close(); return Err(e.message) }
   }

@@ -108,6 +108,7 @@ fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit
   events.job_shown = fn(st : String, id : String) -> Bool { self.job_shown(st, id) }
   let st = events.station
   // (a session's detail a job's event changed: what shows it told again, its chat's and its card's: `#tellSession`)
+  events.on_job_removed = fn(key : String) -> Unit { self.frame_touched.owners.add(st, key) }
   events.on_job_detail = fn(key : String) -> Unit { self.transcript_touch(st, key) }
   // (an event of what its searches find: those shown asked again, `sync.ts:2826` `#searchStale`)
   events.on_searched = fn() -> Unit { self.search_station_changed(st) }
@@ -149,7 +150,7 @@ fn ClientCore::jobs_surface_shown_for(self : ClientCore, st : String) -> Bool {
     } else if t.name == "chatJobs" {
       let s = topic_text(t, "station")
       let eff = if s.length() > 0 { s } else { self.station }
-      if eff.length() > 0 && self.job_station_is(eff, st) {
+      if eff.length() > 0 && choose_scope_of(self.membership.canonicalize(eff, fallback_ws=self.workspace)) == ws {
         return true
       }
     } else if t.name == "job" {
@@ -204,7 +205,10 @@ fn ClientCore::jobs_surface_topic_shown(self : ClientCore, topic : protocol::Top
       return
     }
     let st = self.membership.canonicalize(raw, fallback_ws=self.workspace)
-    self.ensure_jobs_fetched_for_surface(if st.length() > 0 { st } else { raw })
+    let ws = choose_scope_of(st)
+    for addr in self.station_event_keys() {
+      if choose_scope_of(addr) == ws { self.ensure_jobs_fetched_for_surface(addr) }
+    }
   } else if topic.name == "longJobs" || topic.name == "fleet" {
     let sc = topic_text(topic, "scope")
     let ws = if sc.length() > 0 { sc } else { self.workspace }
@@ -219,19 +223,14 @@ fn ClientCore::jobs_surface_topic_shown(self : ClientCore, topic : protocol::Top
 pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
   if resumed && self.jobs_listed_in_db(st) {
     self.jobs_kept.resumed_jobs_read.set(st, true)
-    match self.station_events(st) {
-      Some(ev) => {
-        if ev.hydrate_authoritative_jobs_from_db() > 0 {
-          self.outbox.tell(CoreEvent::JobChanged(st, "", true))
-          self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-            t.name == "longJobs" || t.name == "chatJobs" || t.name == "fleet"
-          })
-        }
-      }
-      None => ()
+    // Restoring the list is synchronous. A synthetic JobChanged would refresh
+    // the same subscriptions again when the frame drains.
+    let restored = match self.station_events(st) {
+      Some(ev) => ev.hydrate_authoritative_jobs_from_db() > 0
+      None => false
     }
     self.job_unheld(st, None)
-    self.jobs_link_moved(st)
+    self.jobs_link_moved(st, restored=restored)
   } else {
     self.jobs_kept.resumed_jobs_read.remove(st)
     if !resumed {
@@ -423,13 +422,21 @@ fn ClientCore::job_told(self : ClientCore, st : String, id : String) -> Unit {
 
 /// A station's link moved (up, down, let go of): its cards with nothing held told again, a card waiting on it saying it
 /// is down at once (`topics.ts` `LINKED`'s `job`).
-pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String) -> Unit {
+pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String, restored~ : Bool = false) -> Unit {
   match self.station_links.get(st) {
     Some(seen) if seen.state != "online" => self.jobs_kept.resumed_jobs_read.remove(st)
     _ => ()
   }
+  // Remote jobs are visible in their owner's chat only while the executor is online.
+  let owners = JobOwners::new()
+  if self.station_events(st) is Some(ev) {
+    for job in ev.open_jobs() { if job.session is Some(key) { owners.add(st, key, remote_only=!restored) } }
+  }
+  let changed = self.chat_jobs_changed(owners)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "job" && self.job_station_is(topic_text(t, "station"), st) && store::job_held(self.db, st, topic_text(t, "id")).is_none()
+    if restored && (t.name == "longJobs" || t.name == "fleet") { return true }
+    if t.name == "chatJobs" { return !owners.keys.is_empty() && changed(t) }
+    t.name == "job" && self.job_station_is(topic_text(t, "station"), st) && (restored || store::job_held(self.db, st, topic_text(t, "id")).is_none())
   })
 }
 
@@ -528,4 +535,10 @@ fn ClientCore::job_topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     Some(sy) => sy.jobs_prioritize(false)
     None => ()
   }
+}
+
+/// A job as a chat's list keeps it (its session's detail): never a schedule's prompt nor what woke its runs, its own
+/// page's alone (`GET /jobs/:id`), which a station from before sent with every `job` (`present::job_listed`).
+fn job_listed(payload : base_codec::Json) -> base_codec::Json {
+  present::job_listed(payload)
 }

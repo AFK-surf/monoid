@@ -96,8 +96,10 @@ LONGER = {
     ("beta-station.yml", "wait-natives"): 12,
     # The station's L4ES image (main's, path-filtered, after the merge): a ~1 GB image downloaded, repacked and put.
     ("monoid-station-image.yml", "image"): 20,
-    # pion-ui's 4-hourly cache warmer alone (`!= 'schedule' && 3 || 5`; blocks no PR, queue or push): a cold build of
-    # sfpages' motion gates' `-D` testbins leaves 17 s of 3 minutes, under the save's reserve, so no run of 3 ever saves them.
+    # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
+    # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
+    ("pion-ui.yml", "pion-ui-check"): 5,
+    ("pion-ui.yml", "pion-app-replay-flows"): 5,
     ("pion-ui.yml", "pion-app-sfpages"): 5,
 }
 

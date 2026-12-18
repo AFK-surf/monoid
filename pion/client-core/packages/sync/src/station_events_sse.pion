@@ -110,54 +110,6 @@ fn said_changes_marks(payload : base_codec::Json) -> Bool {
   }
 }
 
-/// Find rowids by ID and session before reading JSON. To merge a UNION of full rows in order, SQLite can
-/// scan every chat at the station for the session. Each index covers its rowids, and IN reads each match once
-/// even if both keys match. Leave the session index optional so the query also works while it is rebuilt.
-let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat WHERE rowid IN (SELECT rowid FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION ALL SELECT rowid FROM chat WHERE station = ?1 AND session = ?2)"
-
-/// `CHAT_OF_ID_OR_SESSION`'s keys alone.
-let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
-
-fn StationEvents::apply_sse_pin(
-  self : StationEvents,
-  b : sql::Burst,
-  payload : base_codec::Json,
-  changed_chats : Array[String],
-) -> sql::SqlResult[Int] {
-  let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  let at_val = j_opt_u64(payload, "at")
-  // (read whole before any is written: what is read is the rows as they were)
-  match store::rows_typed(b.db, CHAT_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> (Int, String, String) {
-    (r.col_int(0), r.col_text(1), r.col_text(2))
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for ri in 0..<rows.length() {
-        let (arch, cid, json) = rows[ri]
-        match base_codec::json_parse(json) {
-          base_codec::JsonParseResult::Ok(cj) => {
-            let updated = j_set_field(cj, "pinned", opt_i64_json(at_val))
-            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), [
-              match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
-              sql::SqlParam::Text(self.station),
-              sql::SqlParam::Int(arch),
-              sql::SqlParam::Text(cid),
-            ]) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                self.note_untracked_chat_write(1L)
-                changed_chats.push(cid)
-              }
-            }
-          }
-          base_codec::JsonParseResult::Err(_) => ()
-        }
-      }
-    }
-  }
-  sql::SqlResult::Ok(1)
-}
-
 fn StationEvents::apply_sse_session_pending(
   self : StationEvents,
   b : sql::Burst,
@@ -169,8 +121,8 @@ fn StationEvents::apply_sse_session_pending(
   match self.read_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
-      if found is Some((_, summary, _)) {
-        match base_codec::json_parse(summary) {
+      if found is Some(row) {
+        match base_codec::json_parse(row.summary) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
             let same_pending = match prev_pending {
@@ -444,14 +396,15 @@ fn StationEvents::apply_sse_job(
 ) -> sql::SqlResult[Int] {
   let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  // (in place in its session's detail first, as `onJob` puts it, held over or not)
-  match store::session_detail_job_in_burst(b, self.station, sess, payload) {
+  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`)
+  let listed = job_listed(payload)
+  match store::session_detail_job_in_burst(b, self.station, sess, listed) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
     sql::SqlResult::Ok(false) => ()
   }
   let st = j_str(payload, "state")
-  let open = st == "running" || (st == "exited" && !j_is_null_or_absent(payload, "port"))
+  let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
   let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> (Double, String, Option[String], Int) {
     (r.col_double(0), r.col_text(1), r.col_opt_text(2), r.col_int(3))
   }) {
@@ -820,6 +773,7 @@ fn StationEvents::write_overview(
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
   raw : Option[String] = None,
+  hold_readings : Bool = false,
 ) -> sql::SqlResult[Int] {
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
@@ -827,8 +781,8 @@ fn StationEvents::write_overview(
   match shortcut { Some(r) => return r; None => () }
   // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
   let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
-  // (written whole, it says its readings as they are now: none held over it after)
-  self.readings_let_go()
+  // (written whole, it says its readings as they are now: none held over it after; else held over it, `profiles_patch_held`)
+  if !hold_readings { self.readings_let_go(flushed=true) }
   let (before, chats_before) = self.read_part_revisions(b)
   let db_fit_prior = if b.db.verified_tables.contains("station_fit") { self.overview_fit_db_prior(b.db) } else { None }
   let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
@@ -836,7 +790,6 @@ fn StationEvents::write_overview(
   let (was_proven, profiles_checked) : (Bool, Array[Bool]) = (self.profiles_part_proven(b.db, spp_gen_before), [])
   let delta_trusted = self.borrow_delta_trusted(b.db, baselines_held, was_proven)
   let cold_proven = was_proven && self.rd.cold_pair && store::row_cache_trusted(b.db) && before.contains("profiles") && before.contains("profiled")
-  let prior = if b.db.verified_tables.contains("profile_row") { self.profile_key_before(b, spp_gen_before) } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
   let pc_edit = match moved_edits { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
   let clear_mark = if b.db.verified_tables.contains("pc_dirty") && !pc_edit {
@@ -861,23 +814,15 @@ fn StationEvents::write_overview(
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
-  let profiles_gen = b.db.table_generation("station_overview_profiles")
+  let profiles_gen = b.db.table_generation("station_profile")
+  let skip_primary = hold_readings && self.station_row_holds(b.db, split)
   let (json_text, json_fields, json_index, json_profiles) = match value {
-    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None })
+    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None }, join=!skip_primary)
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
-  let prepared = match (self.rd.prepared, prior_fields, before.get("profiled")) {
-    (None, Some(fs), Some(rev)) if prior != "" &&
-    (match moved_edits { Some(ed) => edits_touch_any(ed, OVERVIEW_PROFILED_FIELDS); None => true }) =>
-    match base_codec::json_obj_get(fs, "profiles") {
-      Some(base_codec::Json::Arr(ps)) => views::previous_profile_rows(b.db, self.station, prior, rev, ps, present::cj_arr(value, "profiles"))
-      _ => None
-    }
-    _ => self.rd.prepared
-  }
-  let profiles_text = if split >= 0 { Some(json_fields[json_index.get("profiles").unwrap_or(0)].text) } else { None }
+  let prev_profiles = match previous { Some(p) if self.rd.profiles_split_proven => p.profiles; _ => None }
   match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
-    profiles_text~, split_proven=self.rd.profiles_split_proven && previous.is_some(), pc_edit~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
@@ -889,6 +834,8 @@ fn StationEvents::write_overview(
       }
       self.rd.profiles_split_proven = split >= 0
       if n == 0 {
+        // (nothing written: the readings it let go of are said apart)
+        if self.rd.told == 1 { self.rd.told = 2 }
         store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
@@ -943,17 +890,6 @@ fn StationEvents::write_overview(
       }
       self.burst_rows_writes.push((rows_before, rows_tables_of(b.db)))
       if pc_edit || clear_mark { self.rd.pc_reloaded = false }
-      let rewrite = prior != "" && before.get("profiled") != after.get("profiled")
-      if rewrite {
-        // The revision was read back after this direct write, with the same burst still open.
-        let locked = if direct && cold_proven && profiles_checked.length() > 0 &&
-        store::station_part_row_gen_sync(b.db, self.station, true) != spp_gen_before { Some(b) } else { None }
-        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled"), prepared, locked) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-      }
-      if b.db.verified_tables.contains("profile_row") { self.profile_key_after(b, prior, direct, spp_gen_before, rewrite) }
       let check_model = match page_edits {
         Some(ed) => self.last_model_overview.is_none() || edits_touch_any(ed, MODEL_OVERVIEW_FIELDS)
         None => true
@@ -1130,8 +1066,8 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
     }
   }
-  // (a station tells its machine's, disk's, processes' and copies' raw values with every patch: where they and the rest
-  // are as held, nothing is written nor told, `data.ts` `patchOverview`)
+  // (a station tells its machine's, disk's, processes' and copies' raw values in a patch where what it compares of them
+  // moved: where they and the rest are as held, nothing is written nor told, `data.ts` `patchOverview`)
   match live_moves {
     Some(seen) if edits.contains("move") => seen[0] = true
     _ => ()
@@ -1148,7 +1084,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
       for m in moved { next.push(m) }
       self.rd.held.put(self.db.id, self.station, next)
-      self.rd.told = true
+      self.rd.told = 2
       return sql::SqlResult::Ok(0)
     }
     None => ()
@@ -1171,6 +1107,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
   }
   self.woke.overview_dirty_gen += 1
+  match self.profiles_patch_held(b, kept, readings, edits, events) { Some(r) => return r; None => () }
   // (written whole with the readings it says now: none held over it after)
   let next = overview_with_edits(fields, edits)
   // The disk and copies held over the saved document are also being written now.

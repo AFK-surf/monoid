@@ -21,7 +21,7 @@ fn read_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : 
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let _ = db.exec("PRAGMA query_only = ON")
+  let _ = db.set_query_only(true)
   let res = match db.first("SELECT body FROM rig_adds WHERE ws = ?1 AND rig = ?2 LIMIT 1", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
     Ok(Some(row)) => match sql_db::row_val(row, "body") {
       Str(raw) if raw != "" => match form::parse_json(raw) {
@@ -44,7 +44,7 @@ fn read_persisted_rig_add_pin(store : station_cloud::CloudStore, ws : String, ri
     Ok(d) => d
     Err(_) => return None
   }
-  let _ = db.exec("PRAGMA query_only = ON")
+  let _ = db.set_query_only(true)
   let res = match db.first("SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2 LIMIT 1", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
     Ok(Some(row)) => match sql_db::row_val(row, "pin") {
       Str(raw) if raw != "" => Some(raw)

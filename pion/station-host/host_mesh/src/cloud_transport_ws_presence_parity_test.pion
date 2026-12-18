@@ -131,7 +131,7 @@ fn ctp_make_plane(fs : FaultFs, origin : String, cfg_path : String, serial_start
     client: station_cloud::PresenceClient::new(store, key),
     version: "0.1.9300",
     serial: serial_start,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,

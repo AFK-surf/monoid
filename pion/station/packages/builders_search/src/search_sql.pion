@@ -77,6 +77,27 @@ pub fn search_job_session_next_sql(after_expr : String, end_expr : String) -> St
   "\n              ORDER BY session_key LIMIT 1"
 }
 
+let UNSCOPED_JOB_SESSIONS_BATCH : Int = 32
+
+// Each seek skips all jobs of the previous key. SQLite keeps the key's type and bytes between seeks.
+// The upper bound excludes NULL, so a NULL result always ends the walk.
+fn job_session_seeks(lower : String, end_expr : String, limit : Int) -> String {
+  let seek = "SELECT session_key FROM jobs INDEXED BY jobs_by_session WHERE "
+  let upper = "session_key <= " + end_expr + " ORDER BY session_key LIMIT 1"
+  "WITH RECURSIVE ks(k, n) AS (SELECT (" + seek + lower + upper + "), 1" +
+  " UNION ALL SELECT (" + seek + "session_key > ks.k AND " + upper + "), ks.n + 1" +
+  " FROM ks WHERE ks.k IS NOT NULL AND ks.n < " + limit.to_string() +
+  ") SELECT k AS session_key, CAST(k AS BLOB) AS bytes, typeof(k) AS storage FROM ks WHERE k IS NOT NULL"
+}
+
+pub fn search_job_sessions_first_sql(end_expr : String, limit : Int = UNSCOPED_JOB_SESSIONS_BATCH) -> String {
+  job_session_seeks("", end_expr, limit)
+}
+
+pub fn search_job_sessions_next_sql(after_expr : String, end_expr : String, limit : Int = UNSCOPED_JOB_SESSIONS_BATCH) -> String {
+  job_session_seeks("session_key > " + after_expr + " AND ", end_expr, limit)
+}
+
 pub fn small_job_scope_of(
   db : sql_db::Db,
   asker : Asker,
@@ -235,7 +256,12 @@ pub fn thread_ends_sql(marks : String, batch : Bool = false) -> String {
 }
 
 /// Last job of each session in `marks` (an `IN` list), on `jobs_by_session` alone.
-pub fn jobs_window_ends_sql(marks : String) -> String {
+pub fn jobs_window_ends_sql(marks : String, known : Bool = false) -> String {
+  // Unscoped keys already have jobs. Seek each last row directly so one long session cannot delay P4.
+  if known {
+    return "WITH keys(k) AS (VALUES (" + marks.replace(",", "),(") +
+    ")) SELECT k AS session_key, (SELECT MAX(rowid) FROM jobs INDEXED BY jobs_by_session WHERE session_key = k) AS n FROM keys WHERE k IS NOT NULL"
+  }
   "SELECT session_key, MAX(rowid) AS n FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (" +
   marks +
   ") GROUP BY session_key"

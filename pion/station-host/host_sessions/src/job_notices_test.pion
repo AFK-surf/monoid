@@ -1,3 +1,5 @@
+import "host_http"
+import "host_runtime"
 import "station_sys"
 import "base_codec"
 import "sql_db"
@@ -548,4 +550,32 @@ test "a run its job reported is left as it said, whatever is handed back or ends
   store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
   store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"summary") == "CI failed","as it said")
+}
+
+test "rig mailbox accepts a job report only with its token" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("rig-report")
+  let job = station_store::JobRecord::{
+    id:"j2",session_key:"live",name:"build",command:"true",cwd:dir,port:None,token:"tok-2",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j2.log",watch:false,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let jobs = station_jobs::JobManager::new(dir,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"",jobs_tell(db,InboxNotices::new(),fn(_ : String) -> Unit {}),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let box : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let requests = match box { Ok(v) => v; Err(e) => panic(e) }
+  for token in ["tok-2", "nobody"] {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(requests.try_send(Request::Http(Command::JobReport("Bearer " + token, "build passed"), host_http::Pending::waiting(ch))), "queued")
+    drain_rig_requests(requests, fn(_, _, _) { panic("unexpected notice") }, fn(_, _) {},
+      on_report=fn(auth, text, done) { let _ = done.send(job_report_at(db, jobs, auth, text, 20L)) },
+    )
+    match ch.try_recv() {
+      Ok(Some(r)) => debug_assert(r.status == (if token == "tok-2" { 200 } else { 400 }), "report status")
+      _ => panic("missing report reply")
+    }
+  }
+  let runs = runs_of(db, "j2")
+  debug_assert(runs.length() == 1 && text_column(runs[0], "summary") == "build passed", "one report")
+  db.close()
 }

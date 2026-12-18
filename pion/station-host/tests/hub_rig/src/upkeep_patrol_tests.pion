@@ -1,3 +1,4 @@
+import "sql_db"
 // host_upkeep's patrol (patrol.pion) on a clock and a disk the suites give: its rounds as storage.ts `Upkeep` runs
 // them, and the relief as agents.ts `relieving` gives it.
 
@@ -40,8 +41,8 @@ fn PtRig::patrol(self : PtRig) -> host_upkeep::Patrol {
         Ok(true)
       },
       maintenance: host_upkeep::SessionMaintenance::{
-        with_idle: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
-        with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+        with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+        with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
         pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
       },
     }),

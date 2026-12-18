@@ -17,7 +17,7 @@ test "the station's bind is Node's: its protocols in Node's order, defaults left
   let bind = station_bind(Bytes::new(32), ["https://relay.example/"], env, "bbr", "")
   debug_assert(bind.op == "iroh.bind", bind.op)
   // (front.ts `FrontEndpoint.bind`: no `dht` but false, no `relayOnly`, no `bindAddr` unset, no `dscp` unset)
-  let want = "{\"alpns\":" + hex_list(["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"]) + ",\"relayUrls\":[\"https://relay.example/\"],\"discovery\":true,\"congestion\":\"bbr\",\"backupKeepAliveMs\":5000,\"backupIdleMs\":15000}"
+  let want = "{\"alpns\":" + hex_list(["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"]) + ",\"relayUrls\":[\"https://relay.example/\"],\"discovery\":true,\"congestion\":\"bbr\",\"backupKeepAliveMs\":15000,\"backupIdleMs\":45000}"
   let got = base_codec::json_stringify(bind.args)
   debug_assert(got == want, got)
 }
@@ -42,7 +42,7 @@ test "STILLFAIL_NO_BACKUP_SLOW_TIMING and network.backupSlowTiming disable slow 
 test "what the environment says is bound as Node binds it" {
   let env = BindEnv::of(Some("1"), Some("1"), Some("127.0.0.1:4100"), Some("46"))
   let got = base_codec::json_stringify(station_bind(Bytes::new(32), [], env, "cubic", "tok").args)
-  for part in ["\"discovery\":false", "\"dht\":false", "\"bindAddr\":\"127.0.0.1:4100\"", "\"congestion\":\"cubic\"", "\"dscp\":46", "\"relayToken\":\"tok\"", "\"backupKeepAliveMs\":5000", "\"backupIdleMs\":15000"] {
+  for part in ["\"discovery\":false", "\"dht\":false", "\"bindAddr\":\"127.0.0.1:4100\"", "\"congestion\":\"cubic\"", "\"dscp\":46", "\"relayToken\":\"tok\"", "\"backupKeepAliveMs\":15000", "\"backupIdleMs\":45000"] {
     debug_assert(got.contains(part), got + " lacks " + part)
   }
   debug_assert(!got.contains("relayOnly"), got)
@@ -50,7 +50,7 @@ test "what the environment says is bound as Node binds it" {
   // (an empty address is none, as Node takes it; no DSCP named is none)
   let plain = BindEnv::of(Some("0"), Some("0"), Some(""), None)
   let unset = base_codec::json_stringify(station_bind(Bytes::new(32), [], plain, "bbr", "").args)
-  debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true") && unset.contains("\"backupKeepAliveMs\":5000"), unset)
+  debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true") && unset.contains("\"backupKeepAliveMs\":15000"), unset)
 }
 
 test "a DSCP the environment names wrong refuses the bind, as Node's does" {

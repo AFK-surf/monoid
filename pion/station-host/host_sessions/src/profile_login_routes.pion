@@ -15,9 +15,10 @@ fn profile_login_same_workspace(p : ProfileLogin, ws : String) -> Bool {
 
 fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, path : String, publish : () -> Unit) -> Option[Option[host_http::Reply]] {
   if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }
+  let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
+  if self.is_console_only() { return Some(Some(console_managed_refusal(words))) }
   let ws = ask.viewer.workspace
   if ask.method == "POST" && path == "/logins" {
-    let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
     let r = self.logins.start_login(ask.body,workspace=ws,words=Some(words))
     if r.status == 200 { publish() }
     return Some(Some(r))

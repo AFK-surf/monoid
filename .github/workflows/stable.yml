@@ -1139,6 +1139,7 @@ jobs:
         with:
           sparse-checkout: |
             /scripts/
+            /shared/brotli-cache.ts
             /shared/delta.ts
             /shared/release-signed.ts
             /shared/release-keys.ts
@@ -1166,8 +1167,15 @@ jobs:
           if [ -d "$RUNNER_TEMP/web-art/mbui" ]; then
             cp -a "$RUNNER_TEMP/web-art/mbui/." "$RUNNER_TEMP/app/"
           fi
+      - uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/stillfail-web-br
+          key: web-br-q11-v1-${{ github.sha }}
+          restore-keys: web-br-q11-v1-
       - name: Web WASM deltas
         env:
+          STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PREV_APP_HASH: ${{ needs.web.outputs.prev_stillfail_web_hash }}
           PREV_CORE_HASH: ${{ needs.web.outputs.prev_core_hash }}

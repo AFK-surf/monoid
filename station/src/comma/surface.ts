@@ -36,7 +36,7 @@ import { ConnectedSurface } from "../connects/surface.ts";
 import { type Handler, type InboundFile, type ModelChoice, type Person, type ThreadRef, isNotice } from "../sessions/chat.ts";
 import { sessionKey } from "../sessions/hub.ts";
 import type { Attachment, Store } from "../store/store.ts";
-import { type CommaStats, type IndexRow, type RevIndex, IndexSync, heldFrom, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
+import { type CommaStats, type IndexRow, type RevIndex, INDEX_BEHIND_MOST, IndexSync, heldFrom, indexPageAdvanced, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
 import { type CommaTasks, type Start, type Task, type TaskLinks, type TaskMemory, type TaskPlace, TASK_CHANNEL, validTaskLinks, validTaskMemory } from "./tasks.ts";
 import { TASK_BACK_OPS, TASK_OPS } from "./peer.ts";
 import { type CommaPeerInfo, commaDisplayName, commaPeerFromFrame, commaTeamLabel } from "./identity.ts";
@@ -923,6 +923,7 @@ export class CommaSurface extends ConnectedSurface {
       const initial = await readIndex(() => probePage(stats));
       if (initial === null) return;
       let page = initial.value;
+      let stalled = 0;
       while (live()) {
         let answer: Json;
         try {
@@ -942,6 +943,13 @@ export class CommaSurface extends ConnectedSurface {
         if (!live()) return;
         const held = heldFrom(answer);
         if (held === null) return;
+        // A rebuild can repeat the same reset and lose the next page again. Only a data ACK or Idle clears the count.
+        const progress = indexPageAdvanced(page, held);
+        if (progress === "advanced" && !page.reset) stalled = 0;
+        else if (progress === "stuck" || (progress === "behind" && ++stalled >= INDEX_BEHIND_MOST)) {
+          if (live()) log.info("comma", "an index was not sent", { connect: this.id, method, error: "index_not_advanced" });
+          return;
+        }
         const read = await readIndex(() => sync.next(held));
         if (read === null) return;
         const next = read.value;
@@ -951,6 +959,7 @@ export class CommaSurface extends ConnectedSurface {
           continue;
         }
         // Nothing more to send: until the statistics change, a second's changes together.
+        stalled = 0;
         await Promise.race([moved, closed]);
         moved = new Promise<void>((resolve) => (changed = resolve));
         await wall.sleep(1000);

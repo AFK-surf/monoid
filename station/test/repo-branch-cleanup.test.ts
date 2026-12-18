@@ -30,7 +30,7 @@ import {
   runRepoGit,
   storageEntry,
 } from "../src/ops/storage.ts";
-import { type RepoGcFailure, rollUpPacks } from "../src/ops/repo-branches.ts";
+import { type RepoGcFailure, parsePackIndexOids, rollUpPacks } from "../src/ops/repo-branches.ts";
 import { REPO_IDLE_MS, relieveRepos } from "../src/sessions/lifecycle.ts";
 import { Rig, testClock } from "./hub-fakes.ts";
 
@@ -500,22 +500,135 @@ describe("shared clone packs", () => {
     assert.match(done.stderr ?? "", /still \d+ packs/);
   });
 
-  test("a git whose pack-objects takes no --stdin-packs removes nothing and says the git needed", async () => {
+  function oldGitFixture(kind: "partial" | "whole" | "loose") {
     const data = makeTemp("sf-repo-packs-oldgit-");
+    if (kind === "partial") {
+      const { repo } = partialCloneFixture(data, { promisorPacks: 2, localPacks: 2 });
+      renameSync(join(data, "remote.git"), join(data, "offline"));
+      return repo;
+    }
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
-    for (let i = 0; i < 3; i++) {
-      writeFileSync(join(repo, `o${i}.txt`), `${i}\n`);
-      git(repo, ["add", "."]);
-      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `o${i}`]);
+    if (kind === "whole") {
+      packLoose(repo);
+      git(repo, ["hash-object", "-w", "--stdin"], {}, "packed");
       packLoose(repo);
     }
-    const packs = packNames(repo);
-    const oldGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) =>
-      args.includes("--stdin-packs") ? { ok: false, stdout: "", stderr: "error: unknown option `stdin-packs'\nusage: git pack-objects [<options>] <base-name>" } : runRepoGit(dir, args, timeoutMs, background, input);
-    const done = await rollUpPacks(repo, oldGit, 60_000);
+    git(repo, ["hash-object", "-w", "--stdin"], {}, "loose");
+    return repo;
+  }
+
+  test("repo git uses C diagnostics and disables lazy fetch through the environment", async () => {
+    const repo = makeTemp("sf-repo-git-env-");
+    git(repo, ["init", "-q"]);
+    const done = await runRepoGit(repo, ["-c", 'alias.show-env=!echo "$LC_ALL/$GIT_NO_LAZY_FETCH"', "show-env"]);
+    assert.equal(done.ok, true, done.stderr);
+    assert.equal(done.stdout.trim(), "C/1");
+  });
+
+  test("a pack failure other than option rejection keeps the packs without retry", async () => {
+    const repo = oldGitFixture("whole");
+    const before = packNames(repo);
+    const calls: string[][] = [];
+    const done = await rollUpPacks(repo, async (_dir, args) => {
+      calls.push(args);
+      return { ok: false, stdout: "", stderr: "fatal: out of memory" };
+    }, 60_000);
     assert.equal(done.ok, false);
-    assert.match(done.stderr ?? "", /git 2\.32 or newer/);
-    assert.deepEqual(packNames(repo), packs, "nothing removed");
+    assert.equal(done.stderr, "fatal: out of memory");
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.includes("pack-objects") && calls[0]!.includes("--stdin-packs"));
+    assert.deepEqual(packNames(repo), before);
+    assert.ok(before.every((base) => existsSync(join(packDirOf(repo), base + ".idx"))));
+  });
+
+  function oldGit(failGroup = 0) {
+    let probes = 0;
+    let groups = 0;
+    const run: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+      if (args.includes("--stdin-packs")) {
+        probes++;
+        return { ok: false, stdout: "", stderr: "error: unknown option 'stdin-packs'" };
+      }
+      if (args.includes("pack-objects")) {
+        assert.ok(!args.includes("--unpacked"));
+        assert.match(input ?? "", /^(?:[0-9a-f]{40}\n)+$/);
+        if (++groups === failGroup) return { ok: false, stdout: "", stderr: "fatal: no space" };
+      }
+      return runRepoGit(dir, args, timeoutMs, background, input);
+    };
+    return { run, probes: () => probes };
+  }
+
+  for (const kind of ["partial", "whole", "loose"] as const) {
+    test(`old git packs a ${kind} clone by object ID`, async () => {
+      const repo = oldGitFixture(kind);
+      const before = objectsByPack(repo);
+      assert.ok(looseOf(repo).length > 0);
+      if (kind === "loose") assert.equal(packNames(repo).length, 0);
+      const git = oldGit();
+      const done = await rollUpPacks(repo, git.run, 60_000);
+      assert.equal(done.ok, true, done.stderr);
+      assert.equal(git.probes(), 1);
+      assert.equal(packNames(repo).length, kind === "partial" ? 2 : 1);
+      assert.deepEqual(objectsByPack(repo), before);
+      assert.deepEqual(looseOf(repo), []);
+    });
+  }
+
+  for (const kind of ["whole", "partial"] as const) {
+    for (const corrupt of [true, false]) {
+      test(`old git keeps the failed group (${kind}, ${corrupt ? "bad index" : "pack failure"})`, async () => {
+        const repo = oldGitFixture(kind);
+        const before = objectsByPack(repo);
+        const pd = packDirOf(repo);
+        const local = () => packNames(repo).filter((b) => !existsSync(join(pd, b + ".promisor")));
+        const packs = local();
+        assert.ok(packs.length >= 2);
+        const idx = join(pd, packs.at(-1) + ".idx");
+        const saved = readFileSync(idx);
+        if (corrupt) {
+          rmSync(idx);
+          writeFileSync(idx, saved.subarray(0, 12));
+        }
+        const done = await rollUpPacks(repo, oldGit(corrupt ? 0 : kind === "partial" ? 2 : 1).run, 60_000);
+        assert.equal(done.ok, false);
+        assert.match(done.stderr ?? "", corrupt ? /could not read pack index/ : /no space/);
+        assert.deepEqual(local(), packs);
+        assert.equal(packNames(repo).length, packs.length + Number(kind === "partial"));
+        if (corrupt) {
+          assert.deepEqual(readFileSync(idx), saved.subarray(0, 12));
+          writeFileSync(idx, saved);
+        }
+        assert.deepEqual(objectsByPack(repo), before);
+      });
+    }
+  }
+
+  test("pack indexes require a valid version, monotone fanout and exact length", () => {
+    for (const [v, width, large] of [[1, 20, 0], [2, 20, 0], [2, 32, 0], [2, 20, 8]] as const) {
+      const start = v === 1 ? 1028 : 1032;
+      const idx = Buffer.alloc(start + 3 * width + (v === 1 ? 0 : 8) + large);
+      if (v === 2) {
+        idx.writeUInt32BE(0xff744f63);
+        idx.writeUInt32BE(2, 4);
+        if (large) idx[start + width + 4] = 128;
+      }
+      idx.writeUInt32BE(1, v === 1 ? 1020 : 1028);
+      idx.fill(255, start, start + width);
+      assert.deepEqual(parsePackIndexOids(idx), ["ff".repeat(width)]);
+      assert.equal(parsePackIndexOids(idx.subarray(0, -1)), null);
+      assert.equal(parsePackIndexOids(Buffer.concat([idx, Buffer.alloc(1)])), null);
+      idx.writeUInt32BE(2, 100);
+      assert.equal(parsePackIndexOids(idx), null);
+      if (v === 2) {
+        idx.writeUInt32BE(0, 100);
+        idx[7] = 3;
+        assert.equal(parsePackIndexOids(idx), null);
+        idx[7] = 2;
+        idx[0] = 0;
+        assert.equal(parsePackIndexOids(idx), null);
+      }
+    }
   });
 
   test("P0: rollUpPacks preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume", async () => {

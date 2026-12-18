@@ -179,8 +179,8 @@ export class Directory extends DurableObject<Env> {
 
     initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() });
     if (sockets.where(env) === "objects") this.handOff();
-    // (an org access rule's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
-    const ends = this.#db.one("SELECT MIN(expires_at) AS at FROM org_workspace_access WHERE expires_at IS NOT NULL")?.at;
+    // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
+    const ends = this.#db.one("SELECT MIN(expires_at) AS at FROM org_role_bindings WHERE expires_at IS NOT NULL")?.at;
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
@@ -227,12 +227,12 @@ export class Directory extends DurableObject<Env> {
   }
 
   /**
-   * Drops station sockets silent at `now`; says whether any station is still connected. The org access rules ended by
-   * the Directory's own clock are taken out first, the alarm set for the next to end (directory/orgs.ts
-   * `sweepExpiredAccess`).
+   * Drops station sockets silent at `now`; says whether any station is still connected. The org bindings ended by the
+   * Directory's own clock are taken out first, the alarm set for the next to end (directory/orgs.ts
+   * `sweepExpiredBindings`).
    */
   protected sweep(now: number): boolean {
-    const next = this.#orgs.sweepExpiredAccess(nowSeconds());
+    const next = this.#orgs.sweepExpiredBindings(nowSeconds());
     if (next !== null) void this.#sockets.activityExpiry(next * 1000);
     return this.#sockets.sweep(now);
   }
@@ -987,7 +987,35 @@ export class Directory extends DurableObject<Env> {
   }
 
   removeGrant(sub: string, id: string, grant: string) {
-    this.#orgs.removeGrant(sub, id, grant);
+    return this.#orgs.removeGrant(sub, id, grant);
+  }
+
+  orgRoles(sub: string, id: string) {
+    return this.#orgs.orgRoles(sub, id);
+  }
+
+  createRole(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.createRole(sub, id, input);
+  }
+
+  updateRole(sub: string, id: string, role: string, input: Record<string, unknown>) {
+    return this.#orgs.updateRole(sub, id, role, input);
+  }
+
+  deleteRole(sub: string, id: string, role: string): void {
+    this.#orgs.deleteRole(sub, id, role);
+  }
+
+  orgBindings(sub: string, id: string) {
+    return this.#orgs.orgBindings(sub, id);
+  }
+
+  addBinding(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.addBinding(sub, id, input);
+  }
+
+  removeBinding(sub: string, id: string, binding: string) {
+    return this.#orgs.removeBinding(sub, id, binding);
   }
 
   orgWorkspaces(sub: string, id: string) {

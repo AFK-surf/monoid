@@ -68,6 +68,7 @@ struct HubRuntime {
   streams : Map[Int64, HubMember]
   members : Map[Int64, Int64]
   unpacking : Map[Int64, HubUnpack]
+  encoders_opening : Map[Int64, Int64]
   mut packing : Int64
   mut packed : Option[HubPacked]
   mut output : Array[HubPacked]
@@ -117,7 +118,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
-    packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
+    encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(),
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, idle_ms, clock_ms,
   }
@@ -286,6 +287,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.inbox.is_dark_wake() { return }
   self.sync_marks_tick(now, secs)
   self.sync_records_tick(now, secs)
   self.hub_peer_tick(now, secs)
@@ -445,7 +447,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
   let h = self.hub
   if d.id == h.opening {
     h.opening = 0L
-    let stale = h.stale_open
+    let stale = h.stale_open || self.inbox.is_dark_wake()
     h.stale_open = false
     match station_http::decode_ws_open_done(d) {
       Ok(id) if stale => { let _ = self.call("ws.close", socket_arg(id)) }

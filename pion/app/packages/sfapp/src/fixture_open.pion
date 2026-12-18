@@ -114,12 +114,17 @@ pub fn open_fixture(mode : String) -> Unit {
       sfdesk::open_job_pop("j-ci")
     }
     "home-attention" | "home-attention-login" | "home-shared-bell" => sfdesk::open_attention()
+    // (the sidebar foot's 运行中 list open over its chip)
+    "chat-jobs-unified-side" => sfdesk::pick_job("j-pack")
+    "home-foot-unified" | "home-foot-dense" => sfdesk::wide.jobs_open.set(true)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     "chat-letters-side" => {
       sfdesk::letters_to_list(r)
       dui.letters_held.set(r.station + "\u{1}" + r.session, 7.0)
     }
+    // (a schedule's 配置与日志 beside the chat)
+    "chat-jobs-schedule-config-side" => sfdesk::show_job_config()
     "chat-model-pop" | "chat-model-pop-acp" => sfpages::open_triple(r.station, "session:s-c1")
     "chat-model-accounts" => sfpages::open_triple_accounts(r.station, "session:s-c1")
     // (what is typed is looked for as the bar is first drawn)
@@ -199,7 +204,8 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
     "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
-    "chat-jobs" => open_chat_jobs(src, r)
+    "chat-job-remote" => open_job(src, r, "j-pack")
+    "chat-jobs-unified" | "chat-jobs" => open_chat_jobs(src, r)
     // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
     // the passage quoted; on a phone in a sheet over it)
     "chat-side-new" | "chat-side-sheet" => {
@@ -237,6 +243,10 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     "chat-job-reflect" => {
       dui.job_tab = 0
       open_job(src, r, "j-reflect")
+    }
+    "chat-job-schedule" | "chat-job-schedule-paused" | "chat-job-schedule-config" => {
+      dui.job_tab = if mode == "chat-job-schedule-config" { 1 } else { 0 }
+      open_job(src, r, "j-sched")
     }
     _ => ()
   }

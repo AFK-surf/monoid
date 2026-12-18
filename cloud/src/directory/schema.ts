@@ -260,12 +260,14 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
 }
 
 /**
- * Enterprise organizations (directory/orgs.ts, directory/org-iam.ts), as RFD v3.1 has them: an org's people and the
- * emails invited to it, one team tree, control-plane grants, workspace access rules (projected into `members` as
+ * Enterprise organizations (directory/orgs.ts, directory/org-iam.ts), as RFD v4.1 has them: an org's people and the
+ * emails invited to it, one team tree, its own control-plane roles and one table of role bindings (control-plane roles
+ * over the org or a team's subtree; `ws_admin` / `ws_member` over a workspace, projected into `members` as
  * `source = 'iam'`), compute pools and the workspaces they serve one way, and the stations it holds (an agent station
- * serving one workspace at most, a compute node one pool). Every table keys by its org. The model before it (org roles,
- * break-glass, per-binding caps, claimed stations) is dropped once (`org-iam-v31`): no org of it was in use. A
- * workspace of no org is left as it is.
+ * serving one workspace at most, a compute node one pool). Every table keys by its org. The model before RFD v3.1
+ * (org roles, break-glass, per-binding caps, claimed stations) is dropped once (`org-iam-v31`): no org of it was in use.
+ * RFD v3.1's control grants and workspace access rules are moved into the bindings once (`org-rbac-v4`). A workspace
+ * of no org is left as it is.
  */
 export function migrateOrgs(db: DirectoryDb): void {
   const has = (table: string) => new Set(db.rows(`PRAGMA table_info(${table})`).map((r) => r.name as string));
@@ -286,9 +288,57 @@ export function migrateOrgs(db: DirectoryDb): void {
     db.run("INSERT INTO migrations (name, at) VALUES ('org-iam-v31', ?)", nowSeconds());
   }
   db.ctx.storage.sql.exec(ORG_TABLES);
+  migrateOrgRbac(db);
 }
 
-/** The org tables (RFD v3.1 §5), each keyed by its org; their `CHECK`s keep what may not be from being written. */
+/**
+ * RFD v3.1's control grants (`org_control_grants`) and workspace access rules (`org_workspace_access`) moved into the
+ * role bindings once, in one transaction with dropping them (`org-rbac-v4`): an owner stays an owner, an admin over
+ * the org an `org_admin`, over a team a `team_admin`, an auditor an `auditor`, a rule's admin a `ws_admin` and its
+ * member a `ws_member`, each with who gave it, why and until when. An owner by a team (no binding is: owners are
+ * people) is each of that team's people then, the team's subtree's, as owners of their own. Rules saying the same
+ * thing twice keep the longest. An email invited as an owner (`control_role`) is invited by `initial_role_id`.
+ */
+export function migrateOrgRbac(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'org-rbac-v4'")) return;
+  const tables = new Set(db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('org_control_grants', 'org_workspace_access')").map((r) => r.name as string));
+  db.ctx.storage.transactionSync(() => {
+    if (tables.has("org_control_grants")) {
+      db.run(`INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at, expires_at)
+        SELECT g.id, g.org, g.principal_type, g.principal_id,
+          CASE WHEN g.role = 'admin' AND g.scope_type = 'team' THEN 'team_admin' WHEN g.role = 'admin' THEN 'org_admin' ELSE g.role END,
+          g.scope_type, g.scope_id, g.granted_by, '', g.created_at, NULL
+        FROM org_control_grants g WHERE NOT (g.role = 'owner' AND g.principal_type = 'team') AND g.org IN (SELECT id FROM orgs)
+        ORDER BY g.created_at, g.id ON CONFLICT DO NOTHING`);
+      db.run(`INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at, expires_at)
+        SELECT g.id || ':' || tm.sub, g.org, 'user', tm.sub, 'owner', 'org', g.org, g.granted_by, 'team:' || g.principal_id, g.created_at, NULL
+        FROM org_control_grants g JOIN org_teams pt ON pt.org = g.org AND pt.id = g.principal_id
+        JOIN org_teams t ON t.org = g.org AND t.path >= pt.path AND t.path < substr(pt.path, 1, length(pt.path) - 1) || '0'
+        JOIN org_team_members tm ON tm.org = g.org AND tm.team_id = t.id
+        WHERE g.role = 'owner' AND g.principal_type = 'team' AND g.org IN (SELECT id FROM orgs)
+        GROUP BY g.id, tm.sub ORDER BY g.created_at, g.id ON CONFLICT DO NOTHING`);
+    }
+    if (tables.has("org_workspace_access")) {
+      db.run(`INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at, expires_at)
+        SELECT a.id, a.org, a.principal_type, a.principal_id, CASE a.role WHEN 'admin' THEN 'ws_admin' ELSE 'ws_member' END, 'workspace', a.workspace,
+          a.granted_by, a.reason, a.created_at, a.expires_at
+        FROM org_workspace_access a WHERE a.org IN (SELECT id FROM orgs) ORDER BY a.created_at, a.id
+        ON CONFLICT (org, principal_type, principal_id, role_id, scope_type, scope_id) DO UPDATE SET
+          expires_at = CASE WHEN org_role_bindings.expires_at IS NULL OR excluded.expires_at IS NULL THEN NULL ELSE MAX(org_role_bindings.expires_at, excluded.expires_at) END,
+          reason = CASE WHEN org_role_bindings.reason = '' THEN excluded.reason ELSE org_role_bindings.reason END`);
+    }
+    const invited = new Set(db.rows("PRAGMA table_info(org_invited)").map((r) => r.name as string));
+    if (!invited.has("initial_role_id")) db.run("ALTER TABLE org_invited ADD COLUMN initial_role_id TEXT CHECK (initial_role_id IS NULL OR initial_role_id = 'owner')");
+    if (invited.has("control_role")) {
+      db.run("UPDATE org_invited SET initial_role_id = 'owner' WHERE control_role = 'owner'");
+      db.run("ALTER TABLE org_invited DROP COLUMN control_role");
+    }
+    db.ctx.storage.sql.exec("DROP TABLE IF EXISTS org_control_grants; DROP TABLE IF EXISTS org_workspace_access;");
+    db.run("INSERT INTO migrations (name, at) VALUES ('org-rbac-v4', ?)", nowSeconds());
+  });
+}
+
+/** The org tables (RFD v4.1 §3), each keyed by its org; their `CHECK`s keep what may not be from being written. */
 const ORG_TABLES = `
   CREATE INDEX IF NOT EXISTS workspaces_by_org ON workspaces (org) WHERE org IS NOT NULL;
   CREATE TABLE IF NOT EXISTS orgs (
@@ -305,11 +355,11 @@ const ORG_TABLES = `
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, sub));
   CREATE INDEX IF NOT EXISTS org_members_by_user ON org_members (sub);
-  -- (control_role: the control-plane role an email takes up as it first signs in, as the operator's first owner does)
+  -- (initial_role_id: the role an email is bound to as it first signs in, as the operator's first owner is: an owner's alone)
   CREATE TABLE IF NOT EXISTS org_invited (
     org TEXT NOT NULL REFERENCES orgs(id), email TEXT NOT NULL, initial_teams_json TEXT NOT NULL DEFAULT '[]',
-    control_role TEXT CHECK (control_role IS NULL OR control_role IN ('owner', 'admin', 'auditor')),
-    added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, email));
+    added_by TEXT NOT NULL, added_at INTEGER NOT NULL,
+    initial_role_id TEXT CHECK (initial_role_id IS NULL OR initial_role_id = 'owner'), PRIMARY KEY (org, email));
   CREATE INDEX IF NOT EXISTS org_invited_by_email ON org_invited (email);
   CREATE TABLE IF NOT EXISTS org_teams (
     org TEXT NOT NULL REFERENCES orgs(id), id TEXT NOT NULL, parent_id TEXT, path TEXT NOT NULL,
@@ -320,24 +370,26 @@ const ORG_TABLES = `
     org TEXT NOT NULL, team_id TEXT NOT NULL, sub TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, team_id, sub),
     FOREIGN KEY (org, team_id) REFERENCES org_teams(org, id), FOREIGN KEY (org, sub) REFERENCES org_members(org, sub));
   CREATE INDEX IF NOT EXISTS org_team_members_by_user ON org_team_members (org, sub);
-  CREATE TABLE IF NOT EXISTS org_control_grants (
+  -- (an org's own roles, control-plane alone: the built-in ones are code, org-iam.ts BUILTIN_ROLES)
+  CREATE TABLE IF NOT EXISTS org_roles (
+    org TEXT NOT NULL REFERENCES orgs(id), id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+    scope_kinds_json TEXT NOT NULL, permissions_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (org, id), UNIQUE (org, name));
+  CREATE TABLE IF NOT EXISTS org_role_bindings (
     id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id),
     principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'team')), principal_id TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'auditor')),
-    scope_type TEXT NOT NULL CHECK (scope_type IN ('org', 'team')), scope_id TEXT NOT NULL,
-    granted_by TEXT NOT NULL, created_at INTEGER NOT NULL,
-    CHECK ((role IN ('owner', 'auditor') AND scope_type = 'org') OR role = 'admin'),
-    CHECK ((scope_type = 'org' AND scope_id = org) OR scope_type = 'team'));
-  CREATE INDEX IF NOT EXISTS org_control_grants_by_scope ON org_control_grants (org, scope_type, scope_id);
-  CREATE INDEX IF NOT EXISTS org_control_grants_by_principal ON org_control_grants (org, principal_type, principal_id);
-  CREATE TABLE IF NOT EXISTS org_workspace_access (
-    id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id), workspace TEXT NOT NULL,
-    principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'team')), principal_id TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
-    granted_by TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER);
-  CREATE INDEX IF NOT EXISTS org_ws_access_by_ws ON org_workspace_access (org, workspace);
-  CREATE INDEX IF NOT EXISTS org_ws_access_by_principal ON org_workspace_access (org, principal_type, principal_id);
-  CREATE INDEX IF NOT EXISTS org_ws_access_by_expires ON org_workspace_access (expires_at) WHERE expires_at IS NOT NULL;
+    role_id TEXT NOT NULL,
+    scope_type TEXT NOT NULL CHECK (scope_type IN ('org', 'team', 'workspace')), scope_id TEXT NOT NULL,
+    granted_by TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER,
+    UNIQUE (org, principal_type, principal_id, role_id, scope_type, scope_id),
+    CHECK ((scope_type = 'org' AND scope_id = org) OR scope_type IN ('team', 'workspace')),
+    CHECK (role_id != 'owner' OR (scope_type = 'org' AND principal_type = 'user' AND expires_at IS NULL)),
+    CHECK ((role_id IN ('ws_admin', 'ws_member') AND scope_type = 'workspace')
+      OR (role_id NOT IN ('ws_admin', 'ws_member') AND scope_type IN ('org', 'team'))));
+  CREATE INDEX IF NOT EXISTS org_rb_by_scope ON org_role_bindings (org, scope_type, scope_id);
+  CREATE INDEX IF NOT EXISTS org_rb_by_principal ON org_role_bindings (org, principal_type, principal_id);
+  CREATE INDEX IF NOT EXISTS org_rb_by_role ON org_role_bindings (org, role_id);
+  CREATE INDEX IF NOT EXISTS org_rb_by_expires ON org_role_bindings (expires_at) WHERE expires_at IS NOT NULL;
   CREATE TABLE IF NOT EXISTS org_pools (
     org TEXT NOT NULL REFERENCES orgs(id), id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', team_id TEXT,
     isolation_mode TEXT NOT NULL DEFAULT 'shared_os' CHECK (isolation_mode IN ('sandboxed', 'shared_os')),

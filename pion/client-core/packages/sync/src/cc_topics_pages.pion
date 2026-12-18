@@ -5,6 +5,7 @@
 import "base_codec"
 import "present"
 import "protocol"
+import "sql"
 import "store"
 
 /// The workspace's view gate these pages share (`#stationsOr`): an error where it may not be read, `Waiting` while its
@@ -31,8 +32,9 @@ fn topic_scope(self : ClientCore, topic : protocol::Topic) -> String {
 
 /// A station's overview as the accounts read it (`#stationShownOf(…).profile`): each profile as the clients show it.
 fn ClientCore::profiles_overview_of(self : ClientCore, st : String) -> base_codec::Json {
-  match self.choose_overview(st) {
-    Some(o) => {
+  match self.overview_profiled_raw(st) {
+    Some(raw) => {
+      let o = self.puts_overview_shown(st, raw)
       let ps : Array[base_codec::Json] = []
       for p in present::cj_arr(o, "profiles") {
         // (one shown deleted is none: `profile_removed`)
@@ -100,7 +102,10 @@ fn ClientCore::evaluate_profile_topic(self : ClientCore, id : Int64, topic : pro
     Err(ev) => return Some(ev)
   }
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
-    self.preload_workspace_overviews(ws, infos)
+    // (what this scope and the cache shared across evaluations miss of each station's profiles, read at once)
+    let addrs : Array[String] = []
+    for s in infos { addrs.push(s.address) }
+    self.preload_profiled_overviews(addrs)
     let stations = self.profiles_stations(ws, infos)
     let key = match topic.param("key") {
       Some(base_codec::Json::Str(k)) => Some(k)
@@ -245,11 +250,11 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
       ("station", base_codec::json_str(st)),
       ("stationName", base_codec::json_str(s.name)),
       ("connect", match present::cv_connect_shown(connect, me, members, false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
-      ("runtimeChanges", base_codec::json_bool(present::cj_true(overview, "connectRuntimeChange"))),
+      ("runtimeChanges", base_codec::json_bool(true)),
     ]
     if !present::cj_none(pairing) { fs.push(("telegramPairing", pairing)) }
     match pairing_qr { Some(q) => fs.push(("telegramPairingQr", q)); None => () }
-    match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }
+    match present::connect_auto(connect, lang=self.lang) { Some(a) => fs.push(("auto", a)); None => () }
     match present::connect_visibility(connect) { Some(v) => fs.push(("defaultVisibility", base_codec::json_str(v))); None => () }
     let fields = match rows {
       Some(r) => present::connect_session_page(connect, r.0, r.1, r.2, shown_of(c), chat_of, self.lang)

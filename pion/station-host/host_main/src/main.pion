@@ -102,7 +102,7 @@ fn is_pion_reader_argv0(argv0 : String) -> Bool {
 
 fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
   if args.length() < 2 { return false }
-  if args[1].starts_with("--smoke-") { return true }
+  if args[1] == "--watch-power" || args[1].starts_with("--smoke-") { return true }
   let mut i = 1
   let mut has_reader_flag = false
   while i < args.length() {
@@ -723,6 +723,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
       spawn(owners, fn() -> Unit { tracker.enter("rig_cloud_sync"); run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig); tracker.leave(w, "rig_cloud_sync") })
       let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
+      let power = start_power(w, plane)
       let presence_seed = host_runtime::shared_bytes(key.seed)
       let presence_id = key.id
       spawn(owners,fn() -> Unit { tracker.enter("presence"); host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),station_cloud::StationKey::{seed:host_runtime::local_bytes(presence_seed),id:presence_id},plane,sleep_host=sleep_host,app=app); tracker.leave(w, "presence") })
@@ -841,7 +842,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         if ok {
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),stop_began=stop_at) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
             Ok(_) => ()
           }
@@ -869,6 +870,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         host_sessions::wake()
         host_runtime::cancel(token)
       })
+      // Also closes on startup failure before the supervisor takes the fd.
+      close_power(power)
     } else { failed.store(1); host_runtime::cancel(token) }
     plane.input.close()
     member_authority.close()

@@ -33,9 +33,9 @@ fn WsRecordsStore::new(data : String) -> WsRecordsStore { WsRecordsStore::{ path
 fn wsr_err(e : sql_db::SqlError) -> String { e.message }
 
 fn ws_records_ensure(db : sql_db::Db) -> Result[Unit, String] {
-  let _ = db.exec("PRAGMA journal_mode = WAL")
-  let _ = db.exec("PRAGMA synchronous = NORMAL")
-  let _ = db.exec("PRAGMA busy_timeout = 1000")
+  let _ = db.set_journal_wal()
+  let _ = db.set_synchronous_normal()
+  let _ = db.set_busy_timeout_ms(1000)
   let version = match db.all("PRAGMA user_version", []) {
     Ok(rows) if rows.length() > 0 => sql_db::row_int(rows[0], "user_version")
     Ok(_) => 0
