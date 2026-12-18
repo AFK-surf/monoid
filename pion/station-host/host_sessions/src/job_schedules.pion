@@ -278,11 +278,11 @@ fn schedule_short(text : String) -> String {
   if js_json::utf16_len(text) <= 40 { text } else { js_json::utf16_slice(text, 0, 40) }
 }
 
-// A schedule as the agent reads it (jobs.ts `jobJson`, its `kind`): none where `id` is no schedule.
-fn schedule_job_json(db : sql_db::Db, id : String) -> Option[base_codec::Json] {
-  let r = match db.first("SELECT * FROM jobs WHERE id = ?1 AND kind = 'schedule'", [base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => return None }
+let SCHEDULE_VIEW_COLUMNS : String = "id, session_key, name, command, cwd, state, exit_code, started_at, ended_at, restarts, log"
+
+fn schedule_job_json_of_row(r : Map[String, base_codec::Json]) -> base_codec::Json {
   let num = fn(k : String) -> base_codec::Json { match r.get(k) { Some(base_codec::Json::Num(n, s)) => base_codec::Json::Num(n, s); _ => base_codec::json_null() } }
-  Some(base_codec::json_obj([
+  base_codec::json_obj([
     ("id", base_codec::json_str(text_column(r, "id"))),
     ("session", base_codec::json_str(text_column(r, "session_key"))),
     ("name", base_codec::json_str(text_column(r, "name"))),
@@ -298,16 +298,24 @@ fn schedule_job_json(db : sql_db::Db, id : String) -> Option[base_codec::Json] {
     ("log", base_codec::json_str(text_column(r, "log"))),
     ("watch", base_codec::json_bool(text_column(r, "state") == "running")),
     ("kind", base_codec::json_str("schedule")),
-  ]))
+  ])
+}
+
+// A schedule as the agent reads it (jobs.ts `jobJson`, its `kind`): none where `id` is no schedule.
+fn schedule_job_json(db : sql_db::Db, id : String) -> Option[base_codec::Json] {
+  match db.first("SELECT " + SCHEDULE_VIEW_COLUMNS + " FROM jobs WHERE id = ?1 AND kind = 'schedule'", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => Some(schedule_job_json_of_row(r))
+    _ => None
+  }
 }
 
 // The schedules of `session` as the agent reads them, the newest first (job_list's, beside the JobManager's).
 fn schedule_jobs_of(db : sql_db::Db, session : String) -> Array[(Int64, base_codec::Json)] {
   let out : Array[(Int64, base_codec::Json)] = []
-  match db.all("SELECT id, started_at FROM jobs WHERE session_key = ?1 AND kind = 'schedule' ORDER BY started_at DESC LIMIT 500", [base_codec::json_str(session)]) {
+  match db.all("SELECT " + SCHEDULE_VIEW_COLUMNS + " FROM jobs WHERE session_key = ?1 AND kind = 'schedule' ORDER BY started_at DESC LIMIT 500", [base_codec::json_str(session)]) {
     Ok(rows) => {
       for r in rows {
-        match schedule_job_json(db, text_column(r, "id")) { Some(v) => out.push((int_column(r, "started_at"), v)); None => () }
+        out.push((int_column(r, "started_at"), schedule_job_json_of_row(r)))
       }
     }
     Err(_) => ()
@@ -435,12 +443,13 @@ fn up_jobs_in_reply(w : World, db : sql_db::Db, jobs : station_jobs::JobManager,
   reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
 }
 
-let SCHEDULE_CARRIED_COLUMNS : String = "id, COALESCE(schedule_json, '') AS schedule_json, COALESCE(prompt, '') AS prompt, paused, last_slot, COALESCE(summary, '') AS summary, run_count"
+let SCHEDULE_CARRIED_EXTRA_COLUMNS : String = "COALESCE(schedule_json, '') AS schedule_json, COALESCE(prompt, '') AS prompt, paused, last_slot, COALESCE(summary, '') AS summary, run_count"
+let SCHEDULE_CARRIED_COLUMNS : String = SCHEDULE_VIEW_COLUMNS + ", " + SCHEDULE_CARRIED_EXTRA_COLUMNS
 
 // Schedule `r` (its row, SCHEDULE_CARRIED_COLUMNS) as a move carries it.
 fn schedule_carried_row(db : sql_db::Db, r : Map[String, base_codec::Json]) -> Option[base_codec::Json] {
-  match schedule_job_json(db, text_column(r, "id")) {
-    Some(base_codec::Json::Obj(fields)) => {
+  match schedule_job_json_of_row(r) {
+    base_codec::Json::Obj(fields) => {
       let slot = match sql_db::row_val(r, "last_slot") { Str(s) => base_codec::json_str(s); _ => base_codec::json_null() }
       fields.push(("schedule", base_codec::json_obj([
         ("json", base_codec::json_str(text_column(r, "schedule_json"))),
@@ -479,7 +488,7 @@ fn schedule_stop_for_move(db : sql_db::Db, jobs : station_jobs::JobManager, sess
         None => ()
       }
     }
-    let row = match t.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + ", state, session_key, COALESCE(move_lease, '') AS move_lease FROM jobs WHERE id = ?1 AND kind = 'schedule'", [base_codec::json_str(id)])? {
+    let row = match t.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + ", COALESCE(move_lease, '') AS move_lease FROM jobs WHERE id = ?1 AND kind = 'schedule'", [base_codec::json_str(id)])? {
       Some(r) => r
       None => return Ok(MoveStop::Gone(""))
     }

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
-import { installJobRuns, scheduleRunsCutOff, scheduleWakesUntold, SCHEDULE_CUT_OFF_SQL, SCHEDULE_WAKES_SQL } from "../src/store/job-runs.ts";
+import { installJobRuns, scheduleRunsCutOff, scheduleWakesUntold, SCHEDULE_CUT_OFF_SQL, SCHEDULE_WAKES_SQL, stopSchedulesOf } from "../src/store/job-runs.ts";
 
 function open() {
   const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY, state TEXT, command TEXT, session_key TEXT DEFAULT 's', name TEXT DEFAULT 'test', ended_at INTEGER, exit_code INTEGER)");
+  db.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY, state TEXT, command TEXT, session_key TEXT DEFAULT 's', name TEXT DEFAULT 'test', started_at INTEGER DEFAULT 0, ended_at INTEGER, exit_code INTEGER)");
   installJobRuns(db);
   return db;
 }
@@ -70,5 +70,48 @@ for (const indexed of [true, false]) test(`schedule restart settles only interru
     assert.deepEqual(scheduleWakesUntold(db).map(r => r.runId), ["wake", "done"]);
     db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<199) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'p'||i,'wake','manual',1,'running','page' FROM n");
     assert.deepEqual(scheduleWakesUntold(db).map(r => r.runId), ["wake", "done", ...Array.from({ length: 199 }, (_, i) => "p" + (i + 1))]);
+  } finally { db.close(); }
+});
+
+test("jobs_schedule_by_session serves session schedule queries before and after ANALYZE", () => {
+  const db = open();
+  try {
+    db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+      INSERT INTO jobs(id,state,session_key,started_at) SELECT 'o'||i,'exited','s1',1000+i FROM n;
+      INSERT INTO jobs(id,state,session_key,started_at,kind) VALUES ('sc1','running','s1',9001,'schedule'),('sc2','paused','s1',9002,'schedule'),('sc3','stopped','s1',9003,'schedule')`);
+    const queries: [string, SQLInputValue[]][] = [
+      ["SELECT id, started_at FROM jobs WHERE session_key = ?1 AND kind = 'schedule' ORDER BY started_at DESC LIMIT 500", ["s1"]],
+      ["SELECT id FROM jobs WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') LIMIT 100", ["s1"]],
+      ["UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') RETURNING id", ["s1", 9999]],
+    ];
+    for (const analyze of [false, true]) {
+      if (analyze) db.exec("ANALYZE");
+      for (const [sql, params] of queries) {
+        const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params).map((r) => String(r.detail)).join("\n");
+        assert.match(plan, /USING INDEX jobs_schedule_by_session/);
+        assert.doesNotMatch(plan, /SCAN jobs\b|TEMP B-TREE/);
+      }
+    }
+    assert.deepEqual(stopSchedulesOf(db, "s1", 9999).sort(), ["sc1", "sc2"]);
+  } finally { db.close(); }
+});
+
+test("jobs_schedule_by_session installs inline through 512 jobs, including inside a transaction", () => {
+  const db = open();
+  const indexed = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='jobs_schedule_by_session'").get();
+  try {
+    assert.ok(indexed());
+    db.exec("DROP INDEX jobs_schedule_by_session");
+    db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513) INSERT INTO jobs(id,state,session_key,started_at) SELECT 'j'||i,'exited','s1',i FROM n");
+    installJobRuns(db);
+    assert.equal(indexed(), false);
+    db.exec("DELETE FROM jobs WHERE id='j513'");
+    db.exec("BEGIN IMMEDIATE");
+    installJobRuns(db);
+    db.exec("COMMIT");
+    assert.ok(indexed());
+    db.exec("DROP INDEX jobs_schedule_by_session");
+    installJobRuns(db);
+    assert.ok(indexed());
   } finally { db.close(); }
 });
