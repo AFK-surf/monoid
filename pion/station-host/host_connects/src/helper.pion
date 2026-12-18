@@ -627,6 +627,15 @@ pub fn DesktopHelper::request(self : DesktopHelper, w : World, stop : host_runti
   }
 }
 
+/// A request of a Helper already running, never started for it (no hello, install or launch): a search's ask that
+/// must keep within its own time, answered at once with an error where none runs.
+pub fn DesktopHelper::request_ready(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000) -> Result[base_codec::Json, String] {
+  match self.endpoint_rich(w, stop, fields, timeout) {
+    Ok(doc) => Ok(doc)
+    Err(r) => Err(r.message)
+  }
+}
+
 fn DesktopHelper::request_rich(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000, force : Bool = false) -> Result[base_codec::Json, HelperRefusal] {
   match self.ensure(w, stop, force=force) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
   self.endpoint_rich(w, stop, fields, timeout)

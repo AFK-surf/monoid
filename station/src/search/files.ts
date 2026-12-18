@@ -57,13 +57,24 @@ export type FileSearchDeps = {
   home?: string;
   /// Spotlight's paths for a query, under `within` (none: anywhere), at most `most` (a test's own; null: walk the folders
   /// as where there is no Spotlight).
-  spotlight?: ((query: string, within: string[], most: number, signal?: AbortSignal) => Promise<string[]>) | null;
+  spotlight?: ((query: string, within: string[], most: number, signal?: AbortSignal, ms?: number) => Promise<string[]>) | null;
   /// The time, as the walk's end is told by (a test's own).
   now?: () => number;
   /// The folders macOS keeps from the station (Documents, Desktop, Downloads), asked through still.fail Helper where it
   /// holds their grant: those it may search now (`tops`, of the folders asked), and its Spotlight there.
   helper?: { granted(tops: string[]): string[]; search(top: string, query: string, most: number, protect: string[]): Promise<string[]> } | null;
 };
+
+/// `p`, or `none` once `ms` passed (null: `p` alone, as long as it takes); the timer let go as `p` settles. A caller's
+/// budget cut so never stops what another caller of the same search still waits for.
+function within<T>(p: Promise<T>, ms: number | null, none: T): Promise<T> {
+  if (ms === null) return p;
+  return new Promise<T>((resolve) => {
+    // timer: a deadline (a search's own budget)
+    const stop = wall.after(Math.max(0, ms), () => resolve(none));
+    p.then((v) => { stop(); resolve(v); }, () => { stop(); resolve(none); });
+  });
+}
 
 const under = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
@@ -90,8 +101,8 @@ const noisy = (path: string, home: string) => {
   return under(path, join(home, "Library"));
 };
 
-/// `mdfind` asked: its paths as they come, stopped at `most` or after WAIT_MS.
-export function mdfind(query: string, within: string[], most: number, signal?: AbortSignal): Promise<string[]> {
+/// `mdfind` asked: its paths as they come, stopped at `most` or after `ms` (WAIT_MS).
+export function mdfind(query: string, within: string[], most: number, signal?: AbortSignal, ms = WAIT_MS): Promise<string[]> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve([]);
     const args = ["-0", ...within.flatMap((w) => ["-onlyin", w]), query];
@@ -107,7 +118,7 @@ export function mdfind(query: string, within: string[], most: number, signal?: A
       resolve(paths);
     };
     let stop = () => {};
-    stop = wall.after(WAIT_MS, done);
+    stop = wall.after(ms, done);
     // (heard before its stdout: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", done);
     child.on("close", done);
@@ -225,10 +236,16 @@ export class FileSearch {
   /// The files the words find for `asker`: those whose name has the first word first, then the most recently changed.
   /// The same search within KEPT_MS is answered as it was, one asked again as the chats changed within ASKED_AGAIN_MS
   /// (one a device seems to ask again, within ASKED_AGAIN_GUESS_MS); the machine is searched AT_ONCE searches at a time (one that
-  /// waited TURN_MS finds none), a person's search typed on in place of the one before it.
-  async query(words: string[], asker: Asker, limit: number): Promise<Group | null> {
+  /// waited TURN_MS finds none), a person's search typed on in place of the one before it. `budgetMs`: the search's own
+  /// (search.ts), its wait for a turn, Spotlight and the walk each cut to what is left of it.
+  async query(words: string[], asker: Asker, limit: number, budgetMs?: number): Promise<Group | null> {
     if (words.length === 0) return null;
     const now = this.#deps.now ?? (() => wall.now());
+    const until = typeof budgetMs === "number" && Number.isFinite(budgetMs) && budgetMs > 0 ? now() + budgetMs : null;
+    /// What is left of `most` ms by the budget.
+    const left = (most: number) => (until === null ? most : Math.min(most, Math.max(0, until - now())));
+    /// What this caller waits at most: the rest of its budget (a search kept or shared answers it no later).
+    const cut = () => (until === null ? null : Math.max(0, until - now()));
     const writer = asker.scopes.includes("write");
     const key = JSON.stringify([words, asker.workspace, asker.home, writer, limit, this.#deps.personal(), this.#deps.roots(asker.home ? null : asker.workspace)]);
     for (const [k, f] of this.#found) if (now() - f.at > ASKED_AGAIN_MS) this.#found.delete(k);
@@ -238,11 +255,11 @@ export class FileSearch {
     const age = kept ? now() - kept.at : Infinity;
     const guessed = mine !== null && this.#asked.has(mine) && kept !== undefined;
     if (mine !== null) this.#asked.set(mine, now());
-    if (kept && (age <= KEPT_MS || (asker.again === true && age <= ASKED_AGAIN_MS) || (guessed && age <= ASKED_AGAIN_GUESS_MS))) return kept.files;
+    if (kept && (age <= KEPT_MS || (asker.again === true && age <= ASKED_AGAIN_MS) || (guessed && age <= ASKED_AGAIN_GUESS_MS))) return within(kept.files, cut(), null);
     // (asked again, nothing is being typed: it takes no one's place, and no one's takes its)
-    const files = this.#turn(asker.again === true || guessed ? undefined : asker.typist, words.join(" "))
+    const files = this.#turn(asker.again === true || guessed ? undefined : asker.typist, words.join(" "), left(TURN_MS))
       .then((stop) =>
-        stop === null ? null : this.#search(words, asker, limit, stop.signal).then((found) => (stop.signal.aborted ? null : found)).finally(() => this.#next(stop)),
+        stop === null ? null : this.#search(words, asker, limit, stop.signal, left, until !== null).then((found) => (stop.signal.aborted ? null : found)).finally(() => this.#next(stop)),
       )
       .catch(() => null);
     this.#found.set(key, { at: now(), files });
@@ -250,12 +267,12 @@ export class FileSearch {
     void files.then((f) => {
       if (f === null && this.#found.get(key)?.files === files) this.#found.delete(key);
     });
-    return files;
+    return within(files, cut(), null);
   }
 
   /// A search's turn: its controller once it may go, null when a later one typed on took its place or it waited
-  /// TURN_MS.
-  #turn(typist: string | undefined, typed: string): Promise<AbortController | null> {
+  /// `wait` (TURN_MS, less what is left of a budget).
+  #turn(typist: string | undefined, typed: string, wait = TURN_MS): Promise<AbortController | null> {
     const before = (w: { typist?: string; typed: string }) => typist !== undefined && w.typist === typist && (typed.startsWith(w.typed) || w.typed.startsWith(typed));
     for (const g of this.#going.filter(before)) g.stop.abort();
     for (const w of this.#waiting.filter(before)) w.drop();
@@ -268,7 +285,7 @@ export class FileSearch {
       };
       if (this.#going.length < AT_ONCE) return go();
       const waiting = { ...(typist !== undefined ? { typist } : {}), typed, go: () => (stopWait(), go()), drop: () => (stopWait(), resolve(null)) };
-      const stopWait = wall.after(TURN_MS, () => {
+      const stopWait = wall.after(wait, () => {
         this.#waiting = this.#waiting.filter((w) => w !== waiting);
         resolve(null);
       });
@@ -283,7 +300,9 @@ export class FileSearch {
     this.#waiting.shift()?.go();
   }
 
-  async #search(words: string[], asker: Asker, limit: number, signal: AbortSignal): Promise<Group | null> {
+  async #search(words: string[], asker: Asker, limit: number, signal: AbortSignal, budget: (most: number) => number = (most) => most, timed = false): Promise<Group | null> {
+    // Out of the budget once its turn came: nothing looked for.
+    if (budget(1) <= 0) return null;
     const writer = asker.scopes.includes("write");
     const pinned = this.#deps.roots(asker.home ? null : asker.workspace);
     // A read-only member: only what their workspace pinned.
@@ -313,18 +332,23 @@ export class FileSearch {
       const guarded = writer ? PROTECTED.map((n) => join(home, n)) : kept(pinned);
       const viaHelper = helper ? helper.granted(guarded) : [];
       const said = spotlightQuery(words);
+      const ms = budget(WAIT_MS);
       asks = writer
-        ? [spotlight(spotlightQuery(words, false), [home], MOST, signal), ...(said !== null ? [spotlight(said, [home], MOST_SAID, signal)] : []), spotlight(spotlightQuery(words, false), APPS, 50, signal)]
-        : open(pinned).length > 0 ? [spotlight(said ?? spotlightQuery(words, false), open(pinned), MOST, signal)] : [];
+        ? [spotlight(spotlightQuery(words, false), [home], MOST, signal, ms), ...(said !== null ? [spotlight(said, [home], MOST_SAID, signal, ms)] : []), spotlight(spotlightQuery(words, false), APPS, 50, signal, ms)]
+        : open(pinned).length > 0 ? [spotlight(said ?? spotlightQuery(words, false), open(pinned), MOST, signal, ms)] : [];
       // (still.fail Helper's search is not stopped: a search stopped does not wait for it)
       const stopped = new Promise<string[]>((resolve) => signal.addEventListener("abort", () => resolve([]), { once: true }));
-      for (const top of viaHelper) asks.push(Promise.race([helper!.search(top, said ?? spotlightQuery(words, false), MOST_SAID, protect).catch(() => []), stopped]));
+      for (const top of viaHelper) {
+        // (with a budget, as long as Spotlight may take of it, none once it is spent)
+        if (timed && budget(1) <= 0) { left = true; break; }
+        asks.push(within(Promise.race([helper!.search(top, said ?? spotlightQuery(words, false), MOST_SAID, protect).catch(() => []), stopped]), timed ? budget(WAIT_MS) : null, []));
+      }
     } else {
       const tops = writer ? [home] : pinned;
       const walked = await walk(tops, words, {
         skip: protect,
         most: MOST,
-        ms: WALK_MS,
+        ms: budget(WALK_MS),
         now: this.#deps.now ?? (() => wall.now()),
         signal,
         ...(tops.length === 1 ? { enoughNamed: limit + 1, kept: listable } : {}),
@@ -337,6 +361,8 @@ export class FileSearch {
     const named = (p: string) => basename(p).toLowerCase().includes(first);
     const known = await Promise.all(
       listed.map(async (path) => {
+        // Out of the budget: the files not yet looked at are more.
+        if (timed && budget(1) <= 0) { left = true; return null; }
         try {
           const st = await stat(path);
           return { path, dir: st.isDirectory(), size: st.size, at: st.mtimeMs };

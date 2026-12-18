@@ -835,6 +835,11 @@ pub fn compare_units(a : String, b : String) -> Int {
 
 /// Return serialized JSON strings for each non-empty group, sorted by kind in UTF-16 order.
 pub fn Pages::result_raw(self : Pages) -> Array[String] {
+  self.result_raw_truncated(fn(_k : String) -> Bool { false })
+}
+
+/// As `result_raw`, each group of a kind `cut` says was left unread at a deadline with `more: true`.
+pub fn Pages::result_raw_truncated(self : Pages, cut : (String) -> Bool) -> Array[String] {
   let names : Array[String] = []
   for i in 0..<self.kind_names.length() {
     names.push(self.kind_names[i])
@@ -859,7 +864,7 @@ pub fn Pages::result_raw(self : Pages) -> Array[String] {
           }
         }
         if hits.length() > 0 {
-          let more_str = if k.count > self.want { "true" } else { "false" }
+          let more_str = if k.count > self.want || cut(name) { "true" } else { "false" }
           let grp = "{\"kind\":" +
           sql_db::stringify_json(base_codec::json_str(name)) +
           ",\"more\":" +

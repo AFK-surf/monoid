@@ -1,4 +1,5 @@
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "base_codec"
 import "station_common"
@@ -327,7 +328,13 @@ fn UpkeepRoutes::dispatch(self : UpkeepRoutes,w : World,t : host_runtime::Cancel
       let inv = (self.retirement)(v,t)?
       Ok(retire_preview(db,t,data,v.workspace,v.home,inv.accounts,inv.connects,inv.jobs)?.to_json())
     }
-    Search(v,ask) => Ok(search_query(db,data,t,v,upkeep_routes_wire::SearchQuery::from_json(ask)?,self.search)?.to_json())
+    Search(v,ask) => {
+      let until_ms = match base_codec::json_parse(ask) {
+        Ok(raw) => match search_budget_ms(raw) { Some(b) => Some(host_shim::now_ms()+b); None => None }
+        Err(_) => None
+      }
+      Ok(search_query(db,data,t,v,upkeep_routes_wire::SearchQuery::from_json(ask)?,self.search,until_ms=until_ms)?.to_json())
+    }
     Login(v,ask) => {
       if !v.manage { return Err("station management required") }
       Ok(create_login(w,data,t,v,ask,self.login)?.to_json())
