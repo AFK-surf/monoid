@@ -316,17 +316,21 @@ test "remote_jobs_ends cache: live JobManager jobs answer with 0 SQL; with notic
   rig.done()
 }
 
-test "remote_jobs_ends cache: an id the store lacks is never kept as absent" (w : World) {
+test "remote_jobs_ends cache: an id the store lacks is kept as absent and invalidated on insert" (w : World) {
   station_sys::set_world(w)
   let rig = rjc_rig("absent")
   let sql = [0]
   let (v1, n1) = rig.ask(["j-late"], false, sql)
   debug_assert(n1 == 1 && base_codec::json_get(v1, "j-late").is_none(), "absent")
-  let (_, n2) = rig.ask(["j-late"], false, sql)
-  debug_assert(n2 == 1, "an absent id is read again")
+  rjc_same(v1, rig.direct(["j-late"], false), "first absent read")
+  let sql2 = [0]
+  let (v2, n2) = rig.ask(["j-late"], false, sql2)
+  debug_assert(n2 == -1 && sql2[0] == 0 && base_codec::json_get(v2, "j-late").is_none(), "absent id answered from memory with 0 SQL")
+  rjc_same(v2, rig.direct(["j-late"], false), "cached absent read")
   rig.insert("j-late", "exited", Some(5L))
   let (v3, n3) = rig.ask(["j-late"], false, sql)
   debug_assert(n3 == 1 && rjc_state(v3, "j-late") == "exited", "read as soon as it is there")
+  rjc_same(v3, rig.direct(["j-late"], false), "after insert")
   rig.done()
 }
 
@@ -347,21 +351,23 @@ test "remote_jobs_ends cache: a pruned job row drops what was kept of it alone; 
     Err(e) => panic("prune: " + e.message)
   }
   debug_assert(pruned == 3, "pruned 3, got " + pruned.to_string())
-  for with_notices in [false, true] {
-    let (v1, n1) = rig.ask(ids, with_notices, sql)
-    debug_assert(n1 == 3, "only the 3 pruned read again after a prune, read " + n1.to_string())
-    debug_assert(base_codec::json_get(v1, ids[0]).is_none(), "a pruned job is gone")
-    rjc_same(v1, rig.direct(ids, with_notices), "after prune")
-  }
+  let (v1, n1) = rig.ask(ids, false, sql)
+  debug_assert(n1 == 3, "only the 3 pruned read again after a prune, read " + n1.to_string())
+  debug_assert(base_codec::json_get(v1, ids[0]).is_none(), "a pruned job is gone")
+  rjc_same(v1, rig.direct(ids, false), "after prune ends")
+  let (v1n, n1n) = rig.ask(ids, true, sql)
+  debug_assert(n1n == -1, "pruned ids cached as absent so notices ask queues 0 lane jobs, read " + n1n.to_string())
+  debug_assert(base_codec::json_get(v1n, ids[0]).is_none(), "a pruned job is gone with notices")
+  rjc_same(v1n, rig.direct(ids, true), "after prune notices")
   let (_, n2) = rig.ask(ids, false, sql)
-  debug_assert(n2 == 3, "kept again but the 3 pruned, never kept as absent: read " + n2.to_string())
+  debug_assert(n2 == -1, "all kept including the 3 pruned as absent: read " + n2.to_string())
   match rig.db.run("DELETE FROM jobs WHERE id = ?1", [base_codec::json_str(ids[5])]) {
     Ok(_) => ()
     Err(e) => panic("delete: " + e.message)
   }
   station_store::note_jobs_deleted()
   let (v3, n3) = rig.ask(ids, false, sql)
-  debug_assert(n3 == 20 && base_codec::json_get(v3, ids[5]).is_none(), "a delete naming no job drops all kept")
+  debug_assert(n3 == 17 && base_codec::json_get(v3, ids[5]).is_none(), "a delete naming no job drops terminal ends while keeping absent cache, read " + n3.to_string())
   rig.done()
 }
 
@@ -602,7 +608,7 @@ fn rjc_ended(text : String) -> base_codec::Json {
 // (an entry with one notice whose text is `n` bytes counts 32 + 16 + n)
 fn rjc_keep(desk : RemoteJobsEndsDesk, jobs : station_jobs::JobManager, id : String, text : String) -> Unit {
   desk.settle_gens()
-  let w = JobsEndsWaiter::{ ids: [id], hits: Map::new(), with_notices: true, del_gen: desk.del_gen, notices_gen: desk.notices_gen, reply: fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () } }
+  let w = JobsEndsWaiter::{ ids: [id], asked: [id], hits: Map::new(), with_notices: true, del_gen: desk.del_gen, notices_gen: desk.notices_gen, added_gen: sql_db::capture_jobs_added_gen(), reply: fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () } }
   desk.keep_ended(jobs, w, base_codec::json_obj([(id, rjc_ended(text))]))
 }
 

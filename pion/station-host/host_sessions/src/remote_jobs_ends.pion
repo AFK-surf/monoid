@@ -22,9 +22,11 @@ struct RemoteJobsEndsJob {
 
 // An ended job's end, and with it its newest notices, is kept in memory once read: `#remote` asks for the same
 // thousands of ended tasks again and again, and only a row deleted or a notice added later changes what it reads
-// (`station_store` `job_cache_gens.pion`), each dropping what was kept of that job. Bounded: cleared whole once full.
-let TERMINAL_ENDS_MOST : Int = 16384
-let TERMINAL_NOTICES_MOST : Int = 8192
+// (`station_store` `job_cache_gens.pion`), each dropping what was kept of that job. Absent ids are also kept until a
+// row is added to `jobs` / `job_ends` (`sql_db::jobs_added_since`). Bounded: cleared whole once full.
+let TERMINAL_ENDS_MOST : Int = 131072
+let TERMINAL_NOTICES_MOST : Int = 65536
+let ABSENT_ENDS_MOST : Int = 65536
 // (what the notices kept count as `jobs_ends_notice_units` counts them: their text in UTF-8 bytes, as Pion's
 // `String::length` counts it, with 32 an entry and 16 a notice beside)
 let TERMINAL_NOTICE_UNITS_MOST : Int = 8388608
@@ -49,11 +51,14 @@ struct TerminalJobNotices {
 
 struct JobsEndsWaiter {
   ids : Array[String]
+  // (the missing ids actually queried from SQLite)
+  asked : Array[String]
   // (what memory answered: the read on the lane was for the other ids alone)
   hits : Map[String, base_codec::Json]
   with_notices : Bool
   del_gen : Int
   notices_gen : Int
+  added_gen : Option[Int]
   reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
 }
 
@@ -65,9 +70,12 @@ struct RemoteJobsEndsDesk {
   terminal_ends : Map[String, TerminalJobEnd]
   // id -> `{state, endedAt, notices}` as the store read it, of an ended job alone
   terminal_notices : Map[String, TerminalJobNotices]
+  // id -> confirmed absent in store (omitted from result unless live in JobManager)
+  absent_ends : Map[String, Bool]
   mut notice_units : Int
   mut del_gen : Int
   mut notices_gen : Int
+  mut added_gen : Int
 }
 
 fn RemoteJobsEndsDesk::new() -> RemoteJobsEndsDesk {
@@ -77,9 +85,11 @@ fn RemoteJobsEndsDesk::new() -> RemoteJobsEndsDesk {
     next: 0L,
     terminal_ends: Map::new(),
     terminal_notices: Map::new(),
+    absent_ends: Map::new(),
     notice_units: 0,
     del_gen: station_store::jobs_deleted_gen(),
     notices_gen: station_store::job_notices_gen(),
+    added_gen: sql_db::jobs_added_gen(),
   }
 }
 
@@ -339,6 +349,28 @@ fn RemoteJobsEndsDesk::settle_gens(self : RemoteJobsEndsDesk) -> Unit {
       }
     }
   }
+  if sql_db::jobs_added_gen() != self.added_gen {
+    match sql_db::jobs_added_since(self.added_gen) {
+      Some((cur, touches)) => {
+        for t in touches {
+          match t {
+            sql_db::JobAddedTouch::All => {
+              self.absent_ends.clear()
+              break
+            }
+            sql_db::JobAddedTouch::Id(id) => {
+              self.absent_ends.remove(id)
+            }
+          }
+        }
+        self.added_gen = cur
+      }
+      None => {
+        self.absent_ends.clear()
+        self.added_gen = sql_db::jobs_added_gen()
+      }
+    }
+  }
 }
 
 fn RemoteJobsEndsDesk::forget_notices(self : RemoteJobsEndsDesk, id : String) -> Unit {
@@ -372,6 +404,9 @@ fn RemoteJobsEndsDesk::kept(
 ) -> Option[base_codec::Json] {
   match jobs.get(id) {
     Some(j) => {
+      if self.absent_ends.contains(id) {
+        self.absent_ends.remove(id)
+      }
       let ended_at = match j.ended_at {
         Some(at) if job_state_ended(j.state) => Some(at)
         _ => None
@@ -435,8 +470,13 @@ fn RemoteJobsEndsDesk::keep_ended(
       None => notices_fresh = false
     }
   }
+  let seen_in_db : Map[String, Bool] = Map::new()
   for pair in pairs {
     let (id, entry) = pair
+    seen_in_db.set(id, true)
+    if self.absent_ends.contains(id) {
+      self.absent_ends.remove(id)
+    }
     if gone.contains(id) {
       self.forget_kept(id)
       continue
@@ -469,6 +509,38 @@ fn RemoteJobsEndsDesk::keep_ended(
       }
       self.terminal_notices.set(id, next)
       self.notice_units += next.units
+    }
+  }
+  if w.asked.length() > 0 && !sql_db::jobs_added_committing() {
+    match w.added_gen {
+      Some(g0) => match sql_db::jobs_added_since(g0) {
+        Some((_, touches)) => {
+          let mut all_added = false
+          let added_ids : Map[String, Bool] = Map::new()
+          for t in touches {
+            match t {
+              sql_db::JobAddedTouch::All => {
+                all_added = true
+                break
+              }
+              sql_db::JobAddedTouch::Id(aid) => added_ids.set(aid, true)
+            }
+          }
+          if !all_added {
+            for id in w.asked {
+              if seen_in_db.contains(id) || gone.contains(id) || added_ids.contains(id) || jobs.get(id).is_some() {
+                continue
+              }
+              if self.absent_ends.length() >= ABSENT_ENDS_MOST && !self.absent_ends.contains(id) {
+                self.absent_ends.clear()
+              }
+              self.absent_ends.set(id, true)
+            }
+          }
+        }
+        None => ()
+      }
+      None => ()
     }
   }
 }
@@ -527,7 +599,11 @@ fn RemoteJobsEndsDesk::start(
       for id in ids {
         match self.kept(jobs, id, with_notices) {
           Some(e) => hits.set(id, e)
-          None => missing.push(id)
+          None => if jobs.get(id).is_none() && self.absent_ends.contains(id) {
+            ()
+          } else {
+            missing.push(id)
+          }
         }
       }
       // (all answered from memory: no read, no lane)
@@ -537,12 +613,15 @@ fn RemoteJobsEndsDesk::start(
       }
       self.next += 1L
       let req_id = self.next
+      let req_added_gen = sql_db::capture_jobs_added_gen()
       self.waiters.set(req_id, JobsEndsWaiter::{
         ids: ids,
+        asked: missing,
         hits: hits,
         with_notices: with_notices,
         del_gen: self.del_gen,
         notices_gen: self.notices_gen,
+        added_gen: req_added_gen,
         reply: reply,
       })
       let job = RemoteJobsEndsJob::{ id: req_id, db_path: data + "/stillfail.db", ids: missing.to_imm(), with_notices: with_notices, box: box }

@@ -8,6 +8,8 @@
 // The generation is read with no lock (the cache's every ask compares it first). It is stored under the log's lock
 // once the log holds what it counts, so whoever reads it finds every job it counts in the log, or a wipe past it.
 
+import "sql_db"
+
 pub let JOB_CACHE_LOG_CAP : Int = 512
 
 // What changed, newest `JOB_CACHE_LOG_CAP` named jobs: each with the generation it was said at. Every change at or
@@ -124,4 +126,9 @@ pub fn job_notices_gen() -> Int {
 /// The generation now and the jobs whose notices changed after `since_gen`; None when some may not be named.
 pub fn job_notices_since(since_gen : Int) -> Option[(Int, ImmArray[String])] {
   JOB_NOTICES_LOG.with_lock(fn(l : JobCacheLog) -> Option[(Int, ImmArray[String])] { l.since(since_gen) })
+}
+
+/// Said after a writer bypassing `sql_db` inserts or upserts a row in `jobs` (`host_devices` `DevicesStore::upsert_job`).
+pub fn note_jobs_added_id(id : String) -> Unit {
+  sql_db::note_jobs_added_id(id)
 }
