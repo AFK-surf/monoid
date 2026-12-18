@@ -102,7 +102,23 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     _ => ()
   }
   out = chat_placed(out, page, self.db)
-  match present::as_shaped("ChatView", out, tolerant=true) { base_codec::Json::Null => out; x => x }
+  match topic {
+    Some(t) => {
+      let tk = protocol::topic_key(t)
+      let shaped = match self.device_pages.chat_shaped.get(tk) {
+        Some((prev_raw, prev_shaped)) => present::as_shaped_struct_reuse("ChatView", out, prev_raw, prev_shaped, tolerant=true)
+        None => present::as_shaped("ChatView", out, tolerant=true)
+      }
+      match shaped {
+        base_codec::Json::Null => out
+        x => {
+          self.device_pages.put_chat_shaped(tk, out, x)
+          x
+        }
+      }
+    }
+    None => match present::as_shaped("ChatView", out, tolerant=true) { base_codec::Json::Null => out; x => x }
+  }
 }
 
 // Only the chat subscription carries its resolved page through to chat_shown_out. A read for another

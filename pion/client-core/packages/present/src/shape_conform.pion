@@ -768,6 +768,86 @@ pub fn as_shaped_struct_reuse(name : String, value : base_codec::Json, prev_raw 
   if ctx.status == 0 { x } else { as_shaped(name, value, tolerant=tolerant) }
 }
 
+fn sh_vec_reuse_index(item : base_codec::Json, i : Int, delta : Int, pxs : Array[base_codec::Json]) -> Int {
+  let pn = pxs.length()
+  if i < pn && physical_equal(item, pxs[i]) {
+    return i
+  }
+  let d = i + delta
+  if d >= 0 && d < pn && d != i && physical_equal(item, pxs[d]) {
+    return d
+  }
+  if i > 0 && i - 1 < pn && physical_equal(item, pxs[i - 1]) {
+    return i - 1
+  }
+  if i + 1 < pn && physical_equal(item, pxs[i + 1]) {
+    return i + 1
+  }
+  -1
+}
+
+/// `sh_walk_vec` reusing previously walked items whose raw value is physically equal to an item in `pxs`
+/// (valid when `pxs.length() == wxs.length()`, so every prior item mapped 1:1 with `status == 0`).
+fn sh_walk_vec_reusing(
+  v : base_codec::Json,
+  xs : Array[base_codec::Json],
+  inner : SchTy,
+  pxs : Array[base_codec::Json],
+  wxs : Array[base_codec::Json],
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let n = xs.length()
+  if n == 0 {
+    return v
+  }
+  let delta = pxs.length() - n
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let item = xs[i]
+    let hit = sh_vec_reuse_index(item, i, delta, pxs)
+    if hit >= 0 {
+      let reused = wxs[hit]
+      match out {
+        Some(o) => o.push(reused)
+        None =>
+        if !physical_equal(reused, item) {
+          out = Some(sh_items_upto(xs, i, n))
+          match out {
+            Some(o) => o.push(reused)
+            None => ()
+          }
+        }
+      }
+      continue
+    }
+    let x = sh_walk(item, inner, ctx)
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push(x)
+        None =>
+        if !physical_equal(x, item) {
+          out = Some(sh_items_upto(xs, i, n))
+          match out {
+            Some(o) => o.push(x)
+            None => ()
+          }
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_items_upto(xs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
 /// `sh_walk_struct_any` of an object whose keys are each there once, a field whose value is the very one `prior` holds
 /// of its key taken as `walked` holds it (none there: a none left out).
 fn sh_walk_struct_reusing(
@@ -797,15 +877,25 @@ fn sh_walk_struct_reusing(
     match found[j] {
       None => ()
       Some(x) => {
-        let same = match prior.get(fields[j].name) {
-          Some(px) => physical_equal(px, x)
-          None => false
+        let y = match prior.get(fields[j].name) {
+          Some(px) => {
+            if physical_equal(px, x) {
+              found[j] = Some(walked.get(fields[j].name).unwrap_or(base_codec::Json::Null))
+              continue
+            }
+            let inner_ty = match fields[j].ty {
+              SchTy::Vec(inner) => Some(inner)
+              SchTy::Opt(SchTy::Vec(inner)) => Some(inner)
+              _ => None
+            }
+            match (inner_ty, x, px, walked.get(fields[j].name)) {
+              (Some(inner), base_codec::Json::Arr(xs), base_codec::Json::Arr(pxs), Some(base_codec::Json::Arr(wxs))) if pxs.length() == wxs.length() =>
+              sh_walk_vec_reusing(x, xs, inner, pxs, wxs, ctx)
+              _ => sh_walk(x, fields[j].ty, ctx)
+            }
+          }
+          None => sh_walk(x, fields[j].ty, ctx)
         }
-        if same {
-          found[j] = Some(walked.get(fields[j].name).unwrap_or(base_codec::Json::Null))
-          continue
-        }
-        let y = sh_walk(x, fields[j].ty, ctx)
         if ctx.status == 0 {
           found[j] = Some(y)
         } else {

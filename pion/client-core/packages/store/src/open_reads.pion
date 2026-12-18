@@ -9,7 +9,19 @@ import "sql"
 let CACHE_OUTBOX : String = "outbox_row"
 let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
 let CACHE_SESSION_JOBS : String = "session_jobs"
+let CACHE_SESSION_JOBS_OVERLAY : String = "session_jobs_overlay"
 let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
+
+fn overlay_encode(raw : Option[String]) -> String {
+  match raw {
+    Some(t) => "1" + t
+    None => "0"
+  }
+}
+
+fn overlay_decode(encoded : String) -> Option[String] {
+  if encoded.starts_with("1") { Some(encoded.slice(1, encoded.length())) } else { None }
+}
 
 fn open_reads_key(station : String, rest : String) -> String {
   station.length().to_string() + ":" + station + ":" + rest
@@ -305,7 +317,7 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
-  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS] {
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY] {
     match db.row_caches.get(cache) {
       Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
       _ => ()
@@ -340,8 +352,50 @@ pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64
   }
 }
 
-/// Summary and listing writes change the card and surface of just these keys.
-pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String], owners_unchanged : Bool = false) -> Unit {
+fn session_summary_try_update_one(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  key : String,
+  listed : Bool,
+  summary : String,
+) -> Option[(String, AgentProjection)] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let entry = open_reads_key(st, key)
+  let jg = jobs_generation(db)
+  match projection_hit_pair(db, CACHE_SESSION_AGENT_CARD, before_session_gen, jg, entry) {
+    Some(card) if card != "" => ()
+    _ => return None
+  }
+  let meta = match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
+    Some((dg, rows)) if DbGuard::new(["session_detail"]).matches_gens(db, [dg]) => match rows.get(entry) {
+      Some((Some(0L), text)) => text
+      _ => return None
+    }
+    _ => return None
+  }
+  let overlay_opt = if has_session_detail_jobs(db) {
+    match projection_hit_pair(db, CACHE_SESSION_JOBS_OVERLAY, before_session_gen, jg, entry) {
+      Some(raw) => overlay_decode(raw)
+      None => return None
+    }
+  } else {
+    None
+  }
+  match agent_reuse_values(summary, listed, false, true, overlay_opt, Some(meta)) {
+    Some(proj) => Some((entry, proj))
+    None => None
+  }
+}
+
+fn session_summary_caches_preserve(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  keys : Array[String],
+  owners_unchanged : Bool,
+  updated : Option[(String, AgentProjection)],
+) -> Unit {
   session_detail_caches_preserved(db, before_session_gen)
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
@@ -349,13 +403,44 @@ pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int6
   for cache in [CACHE_SESSION_AGENT_CARD, CACHE_ELSEWHERE_BASE] {
     match db.row_caches.get(cache) {
       Some((gen, map)) if gen == before_session_gen => {
-        for key in keys { map.remove(open_reads_key(st, key)) }
+        match updated {
+          Some((entry, proj)) => {
+            let next = if cache == CACHE_SESSION_AGENT_CARD { proj.card } else { proj.base }
+            if map.contains(entry) {
+              map.set(entry, (None, next))
+            } else {
+              map.remove(entry)
+            }
+          }
+          None => {
+            for key in keys { map.remove(open_reads_key(st, key)) }
+          }
+        }
         db.row_caches.set(cache, (after, map))
       }
       _ => ()
     }
   }
   session_listed_owners_preserved(db, before_session_gen, Some(st), !owners_unchanged)
+}
+
+/// Summary and listing writes change the card and surface of just these keys.
+pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String], owners_unchanged : Bool = false) -> Unit {
+  session_summary_caches_preserve(db, before_session_gen, st, keys, owners_unchanged, None)
+}
+
+/// Single-row summary upsert: update cached card and surface in place when detail and jobs overlay are still current.
+pub fn session_summary_caches_preserved_one(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  st : String,
+  key : String,
+  listed : Bool,
+  summary : String,
+  owners_unchanged : Bool = false,
+) -> Unit {
+  let updated = session_summary_try_update_one(db, before_session_gen, st, key, listed, summary)
+  session_summary_caches_preserve(db, before_session_gen, st, [key], owners_unchanged, updated)
 }
 
 // Keep other sessions only if the cache was current before the write and both tables
@@ -434,7 +519,7 @@ fn preserve_projections(
   let total = jobs_generation(db)
   if after != sg + sessions || detail != dg + details || total != jg + details + jobs { return }
   let entry = open_reads_key(st, key)
-  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_JOBS, CACHE_ELSEWHERE_BASE] {
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_ELSEWHERE_BASE] {
     let base = name == CACHE_ELSEWHERE_BASE
     if base && sessions == 0L && details == 0L { continue }
     let before = if base { dg } else { jg }
