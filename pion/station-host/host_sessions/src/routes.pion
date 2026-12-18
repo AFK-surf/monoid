@@ -256,6 +256,7 @@ pub enum Request {
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
   SiteSigninFound(SiteSigninReady)
+  SiteSigninRechecked(SiteSigninRechecked)
   SiteSigninPostFailed(String)
   ReplaySiteSignins
   SiteSigninFilled(SiteSigninFilled)
