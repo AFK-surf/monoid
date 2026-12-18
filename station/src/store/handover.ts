@@ -17,7 +17,7 @@ type Row = Record<string, unknown>;
 /// The tables a chat's rows are in, in the order they are put in (what a row names before it).
 /// What its agents spent (`usage`, `usage_files`, `session_usage`) last, sent only to a station that says it takes them
 /// (`handover.begin`'s `usage`).
-export const CHAT_TABLES = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "cut_off_let_be", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"] as const;
+export const CHAT_TABLES = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "cut_off_let_be", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"] as const;
 export type ChatTable = (typeof CHAT_TABLES)[number];
 /// Of each thread: its own rows (by its log's number), and each viewer's marks of it.
 export const BY_N: readonly ChatTable[] = ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files"];
@@ -25,6 +25,8 @@ export const MARKS: readonly ChatTable[] = ["reads", "hidden_chats", "muted_chat
 /// A viewer's showing of a chat its connect hid (`shown_chats`): a mark sent only to a station that says it keeps them
 /// (`handover.begin`'s `shownChats`).
 export const SHOWN_MARKS: readonly ChatTable[] = ["shown_chats"];
+/// Unread `@`-mention marks (`thread_mentions`): sent only to a station that advertises `threadMentions`.
+export const MENTION_MARKS: readonly ChatTable[] = ["thread_mentions"];
 /// A person's letting be of a chat a restart cut off (`cut_off_let_be`, by session and the turn let be): sent after its
 /// turns, only to a station that says it keeps them (`handover.begin`'s `cutOffLetBe`). Without it, a chat let be here
 /// was offered again there after that station's next restart.
@@ -74,6 +76,7 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
     case "hidden_chats":
     case "shown_chats":
     case "muted_chats":
+    case "thread_mentions":
     case "kept_chats":
       return all(`${viewers(table)} SELECT * FROM ${table} WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND thread = ? AND viewer > ? ORDER BY viewer LIMIT ?`, of as number, (after as string | null) ?? "", limit);
     case "dismissed": {
@@ -142,6 +145,7 @@ export function afterOf(table: ChatTable, row: Row): After {
     case "hidden_chats":
     case "shown_chats":
     case "muted_chats":
+    case "thread_mentions":
     case "kept_chats":
     case "pins":
       return row.viewer;
@@ -290,6 +294,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
     else if (table === "hidden_chats") told({ type: "hidden", viewer: k.viewer, thread: k.thread, hidden: true });
     else if (table === "shown_chats") told({ type: "hidden", viewer: k.viewer, thread: k.thread, hidden: false });
     else if (table === "muted_chats") told({ type: "muted", viewer: k.viewer, thread: k.thread, muted: true });
+    else if (table === "thread_mentions") told({ type: "mentioned", viewer: k.viewer, thread: k.thread, n: null });
     else if (table === "kept_chats") told({ type: "dismissed", viewer: k.viewer, kept: { thread: k.thread, kept: true } });
     else if (table === "dismissed") told({ type: "dismissed", viewer: k.viewer, card: { thread: k.thread, n: k.n } });
     else if (table === "pins") told({ type: "pins", viewer: k.viewer, session: k.session, at: null });
@@ -591,6 +596,31 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           told({ type: "read", viewer: r.viewer, thread: r.thread, n: r.n });
           db.prepare("UPDATE reads SET n = MAX(n, ?) WHERE viewer = ? AND thread = ?").run(r.n as number, r.viewer as string, r.thread as number);
           ctx.counts.rows.reads = (ctx.counts.rows.reads ?? 0) + 1;
+        }
+        break;
+      }
+      case "thread_mentions": {
+        const t = thread(r.thread);
+        if (t === undefined || typeof r.viewer !== "string") break;
+        const email = r.viewer.toLowerCase();
+        r.viewer = email;
+        r.thread = t.id;
+        r.n = n(t, r.n);
+        const rn = r.n as number;
+        const was = db.prepare("SELECT * FROM thread_mentions WHERE viewer = ? AND thread = ?").get(email, t.id) as Row | undefined;
+        if (was === undefined) {
+          if (insert(db, "thread_mentions", r, " OR IGNORE").changes > 0) {
+            (ctx.made.rows.thread_mentions ??= []).push({ viewer: email, thread: t.id });
+            ctx.counts.rows.thread_mentions = (ctx.counts.rows.thread_mentions ?? 0) + 1;
+            told({ type: "mentioned", viewer: email, thread: t.id, n: rn });
+          }
+        } else {
+          if (Number(was.n) < rn) {
+            madeBeforeKeys(ctx, "thread_mentions", ["viewer", "thread"], { ...was });
+            db.prepare("UPDATE thread_mentions SET n = ?, at = ? WHERE viewer = ? AND thread = ?").run(rn, r.at as number, email, t.id);
+            told({ type: "mentioned", viewer: email, thread: t.id, n: rn });
+          }
+          ctx.counts.rows.thread_mentions = (ctx.counts.rows.thread_mentions ?? 0) + 1;
         }
         break;
       }

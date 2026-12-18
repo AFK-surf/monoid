@@ -70,6 +70,9 @@ pub let READS_OF_SQL : String = "SELECT r.thread, r.n FROM (SELECT 1 WHERE EXIST
 /// primary key gave them).
 pub let MUTED_OF_SQL : String = "SELECT m.thread FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM muted_chats WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN muted_chats m ON m.viewer = ?1 AND m.thread = j.value"
 
+/// The viewer's (?1, lower case) `@`-mention watermarks of some chats (?2, `readops_core::id_set`'s ids, deterministic order).
+pub let MENTIONED_OF_SQL : String = "SELECT m.thread, m.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM thread_mentions WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN thread_mentions m ON m.viewer = ?1 AND m.thread = j.value"
+
 /// The sessions not archived (`readops_core::SHOWN_SESSIONS_SQL`'s, in its order: what follows them, `clientKeys` and the
 /// openers and shares, is in it) by `sessions_live`, only what says whether the viewer sees one: no session's wide
 /// columns are read.
@@ -1056,6 +1059,7 @@ pub fn chat_marks(
   let reads : Map[String, base_codec::Json] = Map::new()
   let hidden : Array[base_codec::Json] = []
   let muted : Array[base_codec::Json] = []
+  let mentioned : Map[String, base_codec::Json] = Map::new()
   let add_unique_threads = fn(rows : Array[Map[String, base_codec::Json]], out : Array[base_codec::Json]) -> Unit {
     let seen : Map[String, Bool] = Map::new()
     for i in 0..<rows.length() {
@@ -1082,6 +1086,14 @@ pub fn chat_marks(
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
     add_unique_threads(m_rows, muted)
+    let mn_rows = match db.all(MENTIONED_OF_SQL, [base_codec::json_str(jscase::lower(email)), ids_j]) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for i in 0..<mn_rows.length() {
+      let r = mn_rows[i]
+      mentioned.set(readops_core::js_text(readops_core::field(r, "thread")), readops_core::field(r, "n"))
+    }
   }
   // (the threads' `default_hidden` read with them above: only the viewer's own hiding and showing are looked up)
   match hidden_of(db, email, hide_ids, default_hidden) {
@@ -1098,6 +1110,7 @@ pub fn chat_marks(
         ("kept", base_codec::json_arr(kept_list)),
         ("hidden", base_codec::json_arr(hidden)),
         ("muted", base_codec::json_arr(muted)),
+        ("mentioned", by_thread(mentioned)),
         ("pins", base_codec::json_obj(pins)),
         ("selves", base_codec::json_arr(selves_json)),
         ("dismissed", base_codec::json_arr(dismissed_list)),
@@ -1444,6 +1457,7 @@ pub fn chat_marks(
       ("kept", base_codec::json_arr(kept_list)),
       ("hidden", base_codec::json_arr(hidden)),
       ("muted", base_codec::json_arr(muted)),
+      ("mentioned", by_thread(mentioned)),
       ("pins", base_codec::json_obj(pins)),
       ("openers", base_codec::json_obj(openers)),
       ("opened", base_codec::json_obj(opened)),

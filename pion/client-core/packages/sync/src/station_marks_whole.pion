@@ -12,7 +12,7 @@ fn whole_marks(payload : base_codec::Json) -> Map[String, SharedMarkChange] {
   let add = fn(kind : String, key : String, value : String) -> Unit {
     marks.set(kind + ":" + key, SharedMarkChange::{ kind, key, value: Some(value) })
   }
-  for field in [("reads", "read"), ("pins", "pin")] {
+  for field in [("reads", "read"), ("pins", "pin"), ("mentioned", "mentioned")] {
     match shared_field(payload, field.0) {
       base_codec::Json::Obj(items) => {
         for item in items {
@@ -62,10 +62,19 @@ fn StationEvents::apply_whole_marks_in_burst(
     sql::SqlResult::Ok(marks) => marks
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  let mentioned_known = shared_field(payload, "mentioned") is base_codec::Json::Obj(_)
   let changes : Array[SharedMarkChange] = []
   for key in wanted.keys() {
     match wanted.get(key) {
-      Some(mark) if previous.get(key) != mark.value => changes.push(mark)
+      Some(mark) if previous.get(key) != mark.value => {
+        if mark.kind == "mentioned" {
+          let prev_n = base_codec::parse_int64_str(previous.get(key).unwrap_or("")).unwrap_or(0L)
+          let next_n = base_codec::parse_int64_str(mark.value.unwrap_or("")).unwrap_or(0L)
+          if next_n > prev_n { changes.push(mark) }
+        } else {
+          changes.push(mark)
+        }
+      }
       _ => ()
     }
   }
@@ -74,6 +83,7 @@ fn StationEvents::apply_whole_marks_in_burst(
       let sep = key.index_of(":")
       let kind = key.slice(0, sep)
       let id = key.slice(sep + 1, key.length())
+      if kind == "mentioned" && !mentioned_known { continue }
       changes.push(SharedMarkChange::{ kind, key: id, value: None })
     }
   }

@@ -7,6 +7,7 @@
 import "base_codec"
 import "host_shim"
 import "jscase"
+import "readops_chats"
 import "sql_db"
 import "station_common"
 import "station_conv"
@@ -1065,6 +1066,7 @@ pub fn insert_message_in_tx(
   deliver_to : Array[String] = [],
   notice : Option[EntryNotice] = None,
   from_bot : Bool = false,
+  mentioned_out~ : Option[Array[String]] = None,
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
   let explicit_ts : Option[String] = msg.ts
@@ -1142,6 +1144,13 @@ pub fn insert_message_in_tx(
   match bring_back_in_tx(t, msg.thread, msg.author_kind, msg.author) {
     Ok(_) => ()
     Err(e) => return Err(e)
+  }
+  match (mentioned_out, msg.text) {
+    (Some(out), Some(txt)) => {
+      let mvs = readops_chats::record_thread_mentions_in_tx(t, msg.thread, next_n, msg.at, msg.author_kind, msg.author, txt)?
+      for mv in mvs { out.push(mv) }
+    }
+    _ => ()
   }
   Ok((next_n, true))
 }

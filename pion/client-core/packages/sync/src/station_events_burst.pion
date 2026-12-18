@@ -713,6 +713,7 @@ fn finish_chat_change(
           None => ()
         }
       }
+      if r.json.contains("\"mentionedSeq\"") || r.json.contains("\"readSeq\"") { merged = merge_mention_watermarks(merged, r.prev_fields()) }
     }
     _ => ()
   }

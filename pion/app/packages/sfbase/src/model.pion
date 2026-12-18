@@ -107,6 +107,7 @@ pub struct ChatItem {
   pub kept : Bool
   pub hidden : Option[Bool]
   pub muted : Option[Bool]
+  pub mentioned_seq : Option[Int64]
   pub client_key : String
   pub opener : Option[Opener]
   pub may_share : Bool
@@ -462,6 +463,10 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     muted: match settings::field(s, "muted") {
       Some(codec::Json::True) => Some(true)
       Some(codec::Json::False) => Some(false)
+      _ => Option::None
+    },
+    mentioned_seq: match settings::field(s, "mentionedSeq") {
+      Some(codec::Json::Number(n, _)) if n > 0.0 => Some(n.to_int64())
       _ => Option::None
     },
     client_key: settings::text(s, "clientKey"),

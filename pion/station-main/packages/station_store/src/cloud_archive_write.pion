@@ -405,7 +405,7 @@ pub fn cloud_receipt_stale(db : sql_db::Db, anchor : String, target_id : String,
 }
 
 let THREAD_SIDE_TABLES : ImmArray[String] = [
-  "thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats",
+  "thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions",
   "kept_chats", "dismissed", "closed_cards", "proposal_outcomes", "deferred_files",
 ]
 

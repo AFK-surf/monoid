@@ -341,13 +341,23 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
     lang: self.lang,
     new_id: fn() -> String { self.notice_id_made() },
   }
-  let added = self.notices.heard.changed(station, changes, first, look)
-  if added.length() == 0 {
+  let (normal, mention_only) = self.notices.heard.changed_split(station, changes, first, look)
+  if normal.length() == 0 && mention_only.length() == 0 {
     return
   }
   // (whatever handles them after, here or elsewhere, finds their chats in 待处理: kept as they are heard, before any
-  // pop-up is decided, so one in front or rested here too)
-  self.inbox_keep_heard(added)
+  // pop-up is decided, so one in front or rested here too; mention-only notices do not enter 待处理)
+  if normal.length() > 0 {
+    self.inbox_keep_heard(normal)
+  }
+  let added : Array[views::NoticeItemInput] = if mention_only.length() == 0 {
+    normal
+  } else {
+    let all : Array[views::NoticeItemInput] = []
+    for n in normal { all.push(n) }
+    for n in mention_only { all.push(n) }
+    all
+  }
   let sid = match station.index_of("/") {
     i if i >= 0 => station.slice(i + 1, station.length())
     _ => station

@@ -539,7 +539,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         if (paths.length > 0) text = placeFigures(text, files);
         thread = { thread: existingRow!, connect };
         posted = begun.ts;
-        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
       } else {
         const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
         const letterFiles = paths.length > 0 && members.length > 0
@@ -589,7 +589,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
       thread = { thread: row, connect };
       posted = begun.ts;
       joinedNew = true;
-      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
     }
   } else {
     thread = existing;
@@ -606,7 +606,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         text = kept;
       }
     } else posted = await chat.post(here, text, files, shown);
-    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
   }
   const offered = card !== null ? `${cardSaid(card)} Card message ts: ${posted}.` : "";
   hub.shared(thread.thread.id, n, key, text);

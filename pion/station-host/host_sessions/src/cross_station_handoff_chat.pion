@@ -318,7 +318,7 @@ fn handoff_chat_export_pages_ro(
       }
     }
     // Paginate viewer-keyed core thread tables (fail closed on any SQL error).
-    for table in ["reads", "hidden_chats", "muted_chats", "kept_chats"] {
+    for table in ["reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats"] {
       let mut after_v = ""
       while true {
         let rows = match db.all(
@@ -646,8 +646,18 @@ fn execute_native_chat_handoff_with(
       return fail(last_err, !abort_ok)
     }
     write_out("staging", thread_b, target_link)
+    let mut target_has_mentions = false
+    for pair in probed {
+      if pair.0 == to_id {
+        target_has_mentions = prop(pair.1, "threadMentions") is Bool(true)
+        break
+      }
+    }
     let mut rows_err = ""
     for p_idx in 0..<pages.length() {
+      if !target_has_mentions && field(pages[p_idx], "table") == "thread_mentions" {
+        continue
+      }
       let page_req = base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_CHAT_ROWS)),
         ("workspace", base_codec::json_str(job.ws)),

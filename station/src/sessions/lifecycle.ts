@@ -196,7 +196,7 @@ export function say(hub: Hub, thread: number, user: string, text: string, attach
   };
   checkChat();
   const before = once === undefined ? undefined : () => { once.before(); checkChat(); };
-  const [n, fresh] = hub.store.insertMessage({ thread, ts: hub.nextTs(), authorKind: "person", author: user, text, attachments, quotes, client }, before, once?.inserted);
+  const [n, fresh] = hub.store.insertMessage({ thread, ts: hub.nextTs(), authorKind: "person", author: user, text, attachments, quotes, client, recordMentions: true }, before, once?.inserted);
   // A different process may have used the same timestamp. It is not this keyed write and must not be delivered as it.
   if (once !== undefined && !fresh) throw new Error("message timestamp already used; retry the write");
   const sessions = once?.targets() ?? hub.store.threadSessions(thread).map((m) => m.session);

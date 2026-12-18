@@ -3,6 +3,7 @@ import { canonical } from "../../../shared/preset-records.ts";
 import { modelSpeed, type ModelSpeed } from "../../../shared/model-speed.ts";
 import { PROGRESS_DEFAULT, type ProgressChoice, progressOf } from "../../../shared/progress-prefs.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
+import { memberMentionsIn } from "../read/mentions.ts";
 // All durable station state, in one SQLite file (the Rust station's store.rs ported: the same file, schema, SQL and rules, so
 // the Rust station and this one open each other's data). One read-write connection, used synchronously; every method is
 // the Rust `Store` method of the same name in camelCase, with its parameters in the same order.
@@ -572,7 +573,7 @@ export const LAST_KNOWN = `SELECT MAX(n) AS n FROM (${lastRead("n")} UNION ALL S
 // These marks are keyed by viewer first. For a large table seek once per viewer instead of scanning everybody's other
 // chats. On a small table a scan can be cheaper, especially when most viewers have one mark. A rowid span bounds the
 // number of rows without counting them; the viewer probes are capped so choosing a plan does not scan a long history.
-function deleteViewerMarks(table: "reads" | "dismissed" | "kept_chats" | "hidden_chats" | "shown_chats" | "muted_chats" | "pins", key: "thread" | "session") {
+function deleteViewerMarks(table: "reads" | "dismissed" | "kept_chats" | "hidden_chats" | "shown_chats" | "muted_chats" | "thread_mentions" | "pins", key: "thread" | "session") {
   const choice = `WITH RECURSIVE few(viewer, count) AS (
     SELECT (SELECT viewer FROM ${table} ORDER BY viewer LIMIT 1), 1
     UNION ALL SELECT (SELECT viewer FROM ${table} WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1
@@ -601,6 +602,7 @@ const KEPT_MARKS = deleteViewerMarks("kept_chats", "thread");
 const HIDDEN_MARKS = deleteViewerMarks("hidden_chats", "thread");
 const SHOWN_MARKS = deleteViewerMarks("shown_chats", "thread");
 const MUTED_MARKS = deleteViewerMarks("muted_chats", "thread");
+const MENTION_MARKS = deleteViewerMarks("thread_mentions", "thread");
 const PIN_MARKS = deleteViewerMarks("pins", "session");
 export const DELETE_READS_OF_THREAD = READ_MARKS.indexed;
 export const DELETE_DISMISSED_OF_THREAD = DISMISSED_MARKS.indexed;
@@ -3582,6 +3584,7 @@ export class Store {
           this.#deleteMarks(HIDDEN_MARKS, thread);
           this.#deleteMarks(SHOWN_MARKS, thread);
           this.#deleteMarks(MUTED_MARKS, thread);
+          this.#deleteMarks(MENTION_MARKS, thread);
           this.#run("DELETE FROM threads WHERE id = ?", thread);
         }
         // SQLite can reuse these rowids before the next export, even in a surviving thread.
@@ -4368,6 +4371,7 @@ export class Store {
         before !== undefined,
         undefined,
         files !== undefined && files.length > 0 ? (n) => { inserted?.(n); this.#recordDeferredFilesIn(m.thread, n, files); } : inserted,
+        m.recordMentions === true,
       );
       if (files !== undefined && files.length > 0) changes.push({ type: "thread", id: m.thread, entries: [] });
       return [entry.n, true];
@@ -7271,21 +7275,43 @@ export class Store {
   }
 
   /// Appends an entry as the thread's next.
-  #append(entry: EntryRow, changes: Changes, before?: () => void, tryWrite = before !== undefined, committed?: () => void, inserted?: (n: number) => void): EntryRow {
+  #append(entry: EntryRow, changes: Changes, before?: () => void, tryWrite = before !== undefined, committed?: () => void, inserted?: (n: number) => void, recordMentions = false): EntryRow {
     if (entry.kind === "message" && entry.authorKind === "agent" && entry.agentIdentity === undefined) {
       const r = this.#one("SELECT s.model, s.effort, CASE WHEN r.session_key IS NULL THEN s.runtime ELSE COALESCE(r.runtime, s.original_runtime, s.runtime) END AS runtime FROM sessions s LEFT JOIN runtime_sessions r ON r.session_key = s.key AND r.id = s.runtime_session_id WHERE s.key = ?", entry.author);
       entry.agentIdentity = r ? { model: r.model, effort: r.effort, runtime: r.runtime } : undefined;
     }
+    const mentionedViewers: string[] = [];
     this.#tx(() => {
       before?.();
       const n: number | null = this.#one("SELECT MAX(n) AS n FROM entries WHERE thread = ?", entry.thread).n;
       entry.n = (n ?? this.#lastKnown(entry.thread)) + 1;
       this.#insertEntry(entry);
+      if (recordMentions && entry.kind === "message" && (entry.authorKind === "person" || entry.authorKind === "agent")) {
+        const text = entry.text ?? "";
+        if (text.includes("[@") && this.#one("SELECT surface FROM threads WHERE id = ?", entry.thread)?.surface === "chat") {
+          const exclude = entry.authorKind === "person" && typeof entry.author === "string" ? entry.author.toLowerCase() : null;
+          for (const email of memberMentionsIn(text, exclude)) {
+            const row = this.#one(
+              `INSERT INTO thread_mentions (viewer, thread, n, at)
+               VALUES (?1, ?2, ?3, ?4)
+               ON CONFLICT (viewer, thread) DO UPDATE
+                 SET n = excluded.n, at = excluded.at
+                 WHERE excluded.n > thread_mentions.n
+               RETURNING viewer`,
+              email, entry.thread, entry.n, entry.at,
+            );
+            if (row !== undefined) mentionedViewers.push(email);
+          }
+        }
+      }
       inserted?.(entry.n);
     }, tryWrite);
     committed?.();
     // As a read of it gives it: what is told of it is made from this (api/events.ts), not read back.
     changes.push({ type: "thread", id: entry.thread, entries: [stored(entry)] });
+    for (const viewer of mentionedViewers) {
+      changes.push({ type: "mentioned", viewer, thread: entry.thread, n: entry.n });
+    }
     this.#bringBack(entry, changes);
     return entry;
   }

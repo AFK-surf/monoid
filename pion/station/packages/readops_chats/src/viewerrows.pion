@@ -92,6 +92,7 @@ pub struct Own {
   pub kept : Map[String, Bool]
   pub hidden : Map[String, Bool]
   pub muted : Map[String, Bool]
+  pub mentioned : Map[String, base_codec::Json]
   pub pin_folders : Map[String, base_codec::Json]
   pub pins : Map[String, base_codec::Json]
 }
@@ -213,6 +214,16 @@ pub fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -
       obj_set(row, "archiveReminderDismissed", base_codec::json_bool(own.kept.contains(k)))
       obj_set(row, "hidden", base_codec::json_bool(own.hidden.contains(k)))
       obj_set(row, "muted", base_codec::json_bool(own.muted.contains(k)))
+      match own.mentioned.get(k) {
+        Some(mv) => {
+          let mn = readops_core::num(mv)
+          let rn = readops_core::num(match own.reads.get(k) { Some(v) => v; None => base_codec::json_num(0.0) })
+          if mn > 0.0 && mn > rn {
+            obj_set(row, "mentionedSeq", mv)
+          }
+        }
+        None => ()
+      }
       let which_list = ["card", "need", "decision"]
       for i in 0..<which_list.length() {
         let which = which_list[i]
@@ -433,6 +444,19 @@ fn viewer_chats(
       Err(e) => return Err(e)
     }
   }
+  let mentioned : Map[String, base_codec::Json] = Map::new()
+  if threads.length() > 0 {
+    let mn_rows = match db.all(
+      "SELECT m.thread, m.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM thread_mentions WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN thread_mentions m ON m.viewer = ?1 AND m.thread = j.value",
+      [base_codec::json_str(jscase::lower(email)), threads_j],
+    ) {
+      Ok(v) => v
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<mn_rows.length() {
+      mentioned.set(readops_core::js_text(readops_core::field(mn_rows[i], "thread")), readops_core::field(mn_rows[i], "n"))
+    }
+  }
   let pin_folders : Map[String, base_codec::Json] = Map::new()
   let pins : Map[String, base_codec::Json] = Map::new()
   let pin_rows = match chat_scope {
@@ -540,6 +564,7 @@ fn viewer_chats(
     kept: kept,
     hidden: hidden,
     muted: muted,
+    mentioned: mentioned,
     pins: pins,
     pin_folders: pin_folders,
   }

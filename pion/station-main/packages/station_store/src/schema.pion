@@ -1245,7 +1245,7 @@ pub fn ensure_restore_target_schema(
   "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (" +
   "'threads', 'sessions', 'thread_sessions', 'entries', 'letters', 'turns', " +
   "'runtime_sessions', 'closed_cards', 'entry_proposals', 'proposal_outcomes', " +
-  "'reads', 'hidden_chats', 'muted_chats', 'kept_chats', 'dismissed', 'pins', 'opened_chats')"
+  "'reads', 'hidden_chats', 'muted_chats', 'thread_mentions', 'kept_chats', 'dismissed', 'pins', 'opened_chats')"
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let cur_ver = match user_version(t) {
       Ok(v) => v
@@ -1285,7 +1285,7 @@ pub fn ensure_restore_target_schema(
       Ok(None) => 0.to_int64()
       Err(e) => return Err(e)
     }
-    if final_restore_tables != 17.to_int64() {
+    if final_restore_tables != 18.to_int64() {
       return Err(sql_db::sql_error(1, "incomplete_restore_schema"))
     }
     Ok(())

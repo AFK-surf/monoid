@@ -1,7 +1,52 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
+
+/// Builds a `StoreChange`-shaped `"mentioned"` change row for SSE (`member_events_shared.pion`) and
+/// incremental replica copies (`copies_pass.pion`). Monotonic watermark (`n` only increases).
+fn mentioned_change_json(viewer : String, thread_id : Int64, n : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("mentioned")),
+    ("viewer", base_codec::json_str(viewer)),
+    ("thread", sql_db::int64_to_json(thread_id)),
+    ("n", sql_db::int64_to_json(n)),
+  ])
+}
+
+/// Dispatches committed `thread_mentions` watermark changes to both SSE (`MemberEvents`) and incremental copies (`CopiesHandle`).
+fn tell_mentioned_changes(
+  events : Option[MemberEvents],
+  copies : Option[host_upkeep::CopiesHandle],
+  thread_id : Int64,
+  viewers : Array[String],
+  n : Int64,
+) -> Unit {
+  if viewers.length() == 0 { return }
+  let rows : Array[base_codec::Json] = []
+  for v in viewers {
+    rows.push(mentioned_change_json(v, thread_id, n))
+  }
+  match events { Some(ev) => ev.changed(rows); None => () }
+  match copies { Some(c) => c.told(base_codec::json_stringify(base_codec::json_arr(rows))); None => () }
+}
+
+/// Forwards any `"mentioned"` change rows from a `changes` batch to `copies.told` (incremental replica).
+fn forward_mentioned_to_copies(copies : Option[host_upkeep::CopiesHandle], rows : Array[base_codec::Json]) -> Unit {
+  match copies {
+    Some(c) => {
+      let mention_rows : Array[base_codec::Json] = []
+      for r in rows {
+        if field(r, "type") == "mentioned" { mention_rows.push(r) }
+      }
+      if mention_rows.length() > 0 {
+        c.told(base_codec::json_stringify(base_codec::json_arr(mention_rows)))
+      }
+    }
+    None => ()
+  }
+}
 
 /// Handles `SharesChanged(raw)` on the sessions actor: forwards thread changes to connected clients
 /// and admin listeners, then dispatches agent `@`-mention cloud pushes.
@@ -17,6 +62,7 @@ fn actor_handle_shares_changed(
   let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
   if rows.length() > 0 {
     remoting.events.changed(rows)
+    forward_mentioned_to_copies(owner.copies, rows)
     let _ = admin.send(host_http::Publication::{ name: "changes", data: raw })
     cloud_notify_agent_posted(Some(w), db, data, owner, rows, clock_now_ms(w))
   }

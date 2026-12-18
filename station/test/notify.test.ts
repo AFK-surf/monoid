@@ -1,7 +1,7 @@
 // What the chats' people hear about: a turn told by how it ended, a person's message to the others,
 // the station's ⚠️ to everyone; gathered and handed on once.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,6 +14,8 @@ import { Cloud } from "../src/cloud/state.ts";
 import { ops } from "./reference/ops.ts";
 import { blockedAsk, openStore } from "./reference/store.ts";
 import { turnNotice, wentWrong } from "./reference/notices.ts";
+import { memberMentionsIn } from "../src/read/mentions.ts";
+import { dropImport, importRows, newCtx } from "../src/store/handover.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 
 const turn = (declared: string | null, outcome: string, need?: string) => ({ kind: "message", outcome, declared, need, startedAt: 100, endedAt: 200 });
@@ -499,6 +501,101 @@ test("Node saidNotices puts @-mentioned recipient first in to (before 25 partici
   } finally {
     notifier.close();
     await readers.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Node thread_mentions: shared parser vectors, monotonic watermark, agent keeps owner, mixed-case read projection, handover rollback, and delete", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-thread-mentions-"));
+  const dbPath = join(dir, "stillfail.db");
+  const store = Store.open(dbPath);
+  const events: Array<{ type: string; viewer?: string; thread?: number; n?: number }> = [];
+  const off = store.subscribe((c) => {
+    if (c.type === "mentioned") events.push(c as any);
+  });
+  try {
+    // Shared parser vectors (#11): same fixture read by Pion `mentions_notify_test.pion`.
+    const vectors = JSON.parse(readFileSync(new URL("./fixtures/mention-vectors.json", import.meta.url), "utf8")) as Array<{
+      name: string; text: string; exclude: string | null; expected: string[];
+    }>;
+    for (const v of vectors) {
+      assert.deepEqual(memberMentionsIn(v.text, v.exclude), v.expected, `vector: ${v.name}`);
+    }
+    // Inline code span > 2048 chars
+    assert.deepEqual(memberMentionsIn("`" + "x".repeat(2100) + "[@No](mailto:no@example.com)`"), []);
+
+    store.insertSession({
+      key: "k-m", connect: "chat", scope: "all", runtime: "claude", profile: "cc",
+      workspace: dir, token: "tok", createdAt: 1000, lastActiveAt: 1000, createdBy: "lin@example.com", ws: "ws-home",
+    });
+    const tid = store.openThread("chat", "CHAT", "3.1", "Marks", "lin@example.com").id;
+    store.joinThread(tid, "k-m", "chat");
+
+    // Non-chat surface (e.g. slack) must NOT record thread_mentions
+    const slackTid = store.openThread("slack", "C123", "9.1", "Slack", "lin@example.com").id;
+    store.insertMessage({ ...newMessage(slackTid, "9.2", "person", "bob@example.com", "hi [@Alice](mailto:alice@example.com)"), recordMentions: true });
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS c FROM thread_mentions WHERE thread = ?").get(slackTid) as { c: number }).c, 0);
+    assert.equal(events.length, 0);
+
+    // Opt-in (Fix 3): opening message / default insertMessage without recordMentions:true writes NO row and emits NO event.
+    store.insertMessage(newMessage(tid, "3.15", "agent", "k-m", "Opening [@Nobody](mailto:nobody@example.com)"));
+    assert.equal(store.db.prepare("SELECT 1 FROM thread_mentions WHERE viewer = 'nobody@example.com'").get(), undefined);
+    assert.equal(events.length, 0);
+
+    // Person message mentioning mixed-case ALICE@Example.com and self bob@example.com
+    const [n1] = store.insertMessage({ ...newMessage(tid, "3.2", "person", "bob@example.com", "请 [@Alice](mailto:ALICE@Example.com) 和 [@Bob](mailto:bob@example.com) 看一下"), recordMentions: true });
+    assert.equal(n1, 2);
+    const rows1 = (store.db.prepare("SELECT viewer, n FROM thread_mentions WHERE thread = ? ORDER BY viewer").all(tid) as Array<{ viewer: string; n: number }>).map((r) => ({ viewer: r.viewer, n: r.n }));
+    assert.deepEqual(rows1, [{ viewer: "alice@example.com", n: 2 }]);
+    assert.deepEqual(events, [{ type: "mentioned", viewer: "alice@example.com", thread: tid, n: 2 }]);
+
+    // Agent message does NOT exclude its own owner (lin@example.com), matching PR A notices.pion.
+    events.length = 0;
+    const [n2] = store.insertMessage({ ...newMessage(tid, "3.3", "agent", "k-m", "回复 [@Lin](mailto:lin@example.com) 并抄送 [@Zhou](mailto:zhou@example.com)"), recordMentions: true });
+    assert.equal(n2, 3);
+    const rows2 = (store.db.prepare("SELECT viewer, n FROM thread_mentions WHERE thread = ? ORDER BY viewer").all(tid) as Array<{ viewer: string; n: number }>).map((r) => ({ viewer: r.viewer, n: r.n }));
+    assert.deepEqual(rows2, [{ viewer: "alice@example.com", n: 2 }, { viewer: "lin@example.com", n: 3 }, { viewer: "zhou@example.com", n: 3 }]);
+    assert.deepEqual(events, [
+      { type: "mentioned", viewer: "lin@example.com", thread: tid, n: 3 },
+      { type: "mentioned", viewer: "zhou@example.com", thread: tid, n: 3 },
+    ]);
+
+    // Watermark model: setRead NEVER deletes thread_mentions and emits NO mentioned event (even mixed-case).
+    events.length = 0;
+    store.setRead("Zhou@Example.com", tid, 5);
+    assert.equal(events.length, 0);
+    assert.equal((store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'zhou@example.com' AND thread = ?").get(tid) as { n: number } | undefined)?.n, 3);
+
+    // Mention at n <= existing reads.n IS still recorded (monotonic watermark; derived at projection time).
+    store.setRead("Lin@Example.com", tid, 10);
+    events.length = 0;
+    const [n3] = store.insertMessage({ ...newMessage(tid, "3.4", "person", "bob@example.com", "再提 [@Lin](mailto:lin@example.com)"), recordMentions: true });
+    assert.equal(n3, 4);
+    assert.equal((store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'lin@example.com' AND thread = ?").get(tid) as { n: number } | undefined)?.n, 4);
+    assert.deepEqual(events, [{ type: "mentioned", viewer: "lin@example.com", thread: tid, n: 4 }]);
+
+    // Handover import conflict takes MAX(n), reads import does NOT delete thread_mentions,
+    // and dropImport rollback restores local n=4 instead of deleting the row (#7).
+    const ctx = newCtx({ from: "other", fromData: dir, toData: dir, connects: {}, profiles: {}, ws: "ws-home" });
+    ctx.threads[String(tid)] = { id: tid, fresh: false, linear: true, lettersLinear: true, ns: {}, ls: {} };
+    const touched = { sessions: new Set<string>(), threads: new Set<number>() };
+    importRows(store.db, ctx, "thread_mentions", [{ viewer: "LIN@example.com", thread: tid, n: 8, at: 9000 }], touched);
+    assert.equal((store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'lin@example.com' AND thread = ?").get(tid) as { n: number } | undefined)?.n, 8);
+    importRows(store.db, ctx, "thread_mentions", [{ viewer: "lin@example.com", thread: tid, n: 5, at: 9100 }], touched);
+    assert.equal((store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'lin@example.com' AND thread = ?").get(tid) as { n: number } | undefined)?.n, 8);
+    importRows(store.db, ctx, "reads", [{ viewer: "lin@example.com", thread: tid, n: 12, at: 9200 }], touched);
+    assert.equal((store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'lin@example.com' AND thread = ?").get(tid) as { n: number } | undefined)?.n, 8);
+    dropImport(store.db, ctx);
+    assert.equal((store.db.prepare("SELECT n FROM thread_mentions WHERE viewer = 'lin@example.com' AND thread = ?").get(tid) as { n: number } | undefined)?.n, 4, "dropImport must restore previous local watermark n=4");
+
+    // Non-member mention is removed only when thread is deleted.
+    store.insertMessage({ ...newMessage(tid, "3.5", "person", "bob@example.com", "通知 [@Outsider](mailto:outsider@example.com)"), recordMentions: true });
+    assert.ok(store.db.prepare("SELECT 1 FROM thread_mentions WHERE viewer = 'outsider@example.com' AND thread = ?").get(tid));
+    store.deleteSession("k-m");
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS c FROM thread_mentions WHERE thread = ?").get(tid) as { c: number }).c, 0);
+  } finally {
+    off();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
