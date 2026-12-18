@@ -166,11 +166,13 @@ fn autoarchive_turn_blocks(db : sql_db::Db, k : base_codec::Json, allow_block~ :
   }
 }
 
+let SESSION_EXTERNAL_ONLY_CHAT_SQL : String = "SELECT 1 FROM thread_sessions ts CROSS JOIN threads th ON th.id = ts.thread WHERE ts.session = ?1 AND th.surface = ?2 LIMIT 1"
+
 fn session_is_external_only(db : sql_db::Db, k : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
   let has_any = db.first("SELECT 1 FROM thread_sessions WHERE session = ?1 LIMIT 1", [k])?.is_some()
   if !has_any { return Ok(false) }
   let has_chat = db.first(
-    "SELECT 1 FROM thread_sessions ts JOIN threads th ON th.id = ts.thread WHERE ts.session = ?1 AND th.surface = ?2 LIMIT 1",
+    SESSION_EXTERNAL_ONLY_CHAT_SQL,
     [k, base_codec::json_str(station_store::STILLFAIL_SURFACE)],
   )?.is_some()
   Ok(!has_chat)

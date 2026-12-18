@@ -485,12 +485,14 @@ fn post_password_card(
   }
 }
 
+let PERSON_FOR_MEMBERS_SQL : String = " FROM thread_sessions ts CROSS JOIN threads t ON t.id = ts.thread CROSS JOIN entries e ON e.thread = ts.thread WHERE ts.session = ?1 AND t.surface = 'chat' AND e.kind = 'message' AND e.author_kind = 'person' AND e.author IS NOT NULL AND e.author <> ''"
+
 /// P2-3: Resolve the person who approves a request, matching `station/src/sessions/starter.ts`
 /// and `station/src/passwords/passwords.ts` `#personFor`:
 /// - Named `person` (email) is accepted if they wrote in this chat from still.fail (or match starter).
 /// - External platform starter (`slack:...`) without a mapped email returns `PLATFORM_STARTER_UNKNOWN`.
 fn person_for(db : sql_db::Db, session : String, person : String) -> Result[String, String] {
-  let members_sql = " FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread JOIN threads t ON t.id = e.thread WHERE ts.session = ?1 AND t.surface = 'chat' AND e.kind = 'message' AND e.author_kind = 'person' AND e.author IS NOT NULL AND e.author <> ''"
+  let members_sql = PERSON_FOR_MEMBERS_SQL
   let mut starter = match db.first("SELECT created_by FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => jscase::lower(row_text(r, "created_by").trim())
     _ => ""
