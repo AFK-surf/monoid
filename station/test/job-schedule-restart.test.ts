@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test } from "node:test";
 import { installJobRuns, scheduleRunsCutOff, scheduleWakesUntold, SCHEDULE_CUT_OFF_SQL, SCHEDULE_WAKES_SQL, stopSchedulesOf } from "../src/store/job-runs.ts";
 
@@ -79,7 +79,7 @@ test("jobs_schedule_by_session serves session schedule queries before and after 
     db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
       INSERT INTO jobs(id,state,session_key,started_at) SELECT 'o'||i,'exited','s1',1000+i FROM n;
       INSERT INTO jobs(id,state,session_key,started_at,kind) VALUES ('sc1','running','s1',9001,'schedule'),('sc2','paused','s1',9002,'schedule'),('sc3','stopped','s1',9003,'schedule')`);
-    const queries: [string, unknown[]][] = [
+    const queries: [string, SQLInputValue[]][] = [
       ["SELECT id, started_at FROM jobs WHERE session_key = ?1 AND kind = 'schedule' ORDER BY started_at DESC LIMIT 500", ["s1"]],
       ["SELECT id FROM jobs WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') LIMIT 100", ["s1"]],
       ["UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') RETURNING id", ["s1", 9999]],
