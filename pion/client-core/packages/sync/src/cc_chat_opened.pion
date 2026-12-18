@@ -16,6 +16,10 @@ struct OpenedKeptEntry {
   mut pack_persisted : Bool
   pack_dirty : Map[String, Bool]
   mut pack_tail : Int
+  // (how many of `asked` the kept list's edges name)
+  mut pack_edges_len : Int
+  // (`updated_at` of the list it wrote or read)
+  mut pack_updated_at : Int64
   mut id : Int64
   station : String
   parent_key : String
@@ -1123,7 +1127,7 @@ fn ClientCore::chat_opened_cached(
     let entry = OpenedKeptEntry::{
       id,
       from_pack: false,
-      pack_persisted: false, pack_dirty: Map::new(), pack_tail: 0,
+      pack_persisted: false, pack_dirty: Map::new(), pack_tail: 0, pack_edges_len: 0, pack_updated_at: -1L,
       station,
       parent_key,
       split_raw,

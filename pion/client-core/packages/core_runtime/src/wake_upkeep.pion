@@ -72,8 +72,9 @@ fn wake_upkeep(sess : RuntimeSession, next_due : Option[Int64]) -> Int64 {
       if s.stopped { continue }
       match (at - 1) % SLOT_UPKEEP_STEPS {
         0 => {
-          wake.slot_md_more = flush_session_md_stores(s)
-          if wake.slot_md_more { wake.more = true }
+          let (md_more, flush_more) = flush_session_md_stores(s, yield_now=yield_now)
+          wake.slot_md_more = md_more
+          if md_more || flush_more { wake.more = true }
           steps.note("flush", "", from)
         }
         1 => {

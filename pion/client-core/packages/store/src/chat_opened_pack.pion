@@ -34,7 +34,7 @@ pub fn sql_ensure_chat_opened_pack() -> String {
 let PACK_VERSION_SQL : String = "COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'moved_ver'), 0)"
 
 pub fn opened_pack_read(db : sql::Sql, key : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-  match db.all("SELECT ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json FROM chat_opened_pack WHERE parent_station=?1 AND parent_id=?2 AND lang=?3 AND brand=?4 AND moved_ver=" + PACK_VERSION_SQL, params=key) {
+  match db.all("SELECT ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at FROM chat_opened_pack WHERE parent_station=?1 AND parent_id=?2 AND lang=?3 AND brand=?4 AND moved_ver=" + PACK_VERSION_SQL, params=key) {
     sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(rows[0])
     _ => None
   }
@@ -52,8 +52,16 @@ pub fn opened_pack_dirty(db : sql::Sql, key : Array[base_codec::Json]) -> Option
   }
 }
 
-// Order writes with a database-local clock, even if several lists are flushed together.
-pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : String) -> sql::SqlResult[Int] {
+/// When the list kept of `key` (`parent_station, parent_id, lang, brand` as `moved` stands) was last written
+/// (`updated_at`, only ever growing), -1 where none is.
+pub fn opened_pack_at(db : sql::Sql, key : Array[base_codec::Json]) -> Int64 {
+  match db.all("SELECT updated_at FROM chat_opened_pack WHERE parent_station=?1 AND parent_id=?2 AND lang=?3 AND brand=?4 AND moved_ver=" + PACK_VERSION_SQL, params=key) { sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_int64(rows[0], 0); _ => -1L }
+}
+
+// Order writes with a database-local clock, even if several lists are flushed together. `edges` names every edge of the
+// list (`full_edges`), or only those that moved of a list already kept whose edges are all written (none goes, none is
+// let go of: its row stands).
+pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : String, full_edges : Bool = true) -> sql::SqlResult[Int] {
   let key = [fields[0], fields[1]]
   let stale = "SELECT parent_station, parent_id FROM chat_opened_pack ORDER BY updated_at DESC LIMIT -1 OFFSET " + OPENED_PACK_MAX.to_string()
   return sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -64,13 +72,16 @@ pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : 
     let gone = "DELETE FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND (sub_station, sub_req_id) IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 EXCEPT SELECT json_extract(k.value,'$[0]'), json_extract(k.value,'$[1]') FROM json_each(?3) AS k)"
     let add = "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) SELECT e.st, e.req, ?1, ?2, CASE WHEN e.allowed=0 OR EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) THEN 0 ELSE 1 END FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e WHERE true ON CONFLICT(sub_station, sub_req_id, parent_station, parent_id) DO UPDATE SET dirty = excluded.dirty WHERE chat_opened_edge.dirty IS NOT excluded.dirty"
     let edge_params = [key[0], key[1], base_codec::json_str(edges)]
+    // (a parent with no edge yet has none to let go of: its difference is never sorted)
+    let had = full_edges && (match b.all("SELECT 1 FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 LIMIT 1", params=[key[0], key[1]]) { sql::SqlResult::Ok(rows) => rows.length() > 0; _ => true })
     for op in [
-      (put, fields),
-      (gone, edge_params),
-      (add, edge_params),
-      ("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) IN (" + stale + ")", []),
-      ("DELETE FROM chat_opened_pack WHERE (parent_station,parent_id) IN (" + stale + ")", []),
+      (put, fields, true),
+      (gone, edge_params, had),
+      (add, edge_params, edges != "[]"),
+      ("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) IN (" + stale + ")", [], full_edges),
+      ("DELETE FROM chat_opened_pack WHERE (parent_station,parent_id) IN (" + stale + ")", [], full_edges),
     ] {
+      if !op.2 { continue }
       match b.run(op.0, params=op.1) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
