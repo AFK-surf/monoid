@@ -969,7 +969,10 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
         }
-        filter_panel_rule_node(col, bleed?=rule_bleed)
+        // (Comma's look: 显示模式 and 范围 are one block of settings rows, no rule between them)
+        if !comma {
+          filter_panel_rule_node(col, bleed?=rule_bleed)
+        }
       }
       // Section 2: Scope (none on a board that has no scope to pick)
       if !(in_board && mine_only) {
