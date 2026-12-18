@@ -2330,6 +2330,9 @@ fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : Str
     }
     had
   })
+  signals::start_batch()
+  composer_commit_quote_comments(src, w)
+  signals::end_batch()
   if quote_had {
     w.field.focus()
   }
