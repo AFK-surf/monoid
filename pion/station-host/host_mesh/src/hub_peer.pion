@@ -242,7 +242,9 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, wake)
   match station_mesh::hub_encode(frame) {
     Ok(text) => {
-      h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, background: is_bg, deadline: now + deadline })
+      // (waits past the hub's own deadline, as hub-client.ts `ask` does, so the hub's `timeout` comes first and is
+      // never raced by a fallback asking again what the other station may have taken)
+      h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, background: is_bg, deadline: now + deadline + HUB_ANSWER_MORE_MS })
       let _ = self.hub_enqueue(HubText(text), text.length())
     }
     Err(_) if cfg.fallback => return false
@@ -548,6 +550,8 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)
     NoLink => ask.answer.tell_unreached(why)
+    // (as a direct ask timed out after it was written: peer_stream.pion's `end_unreached(stopped=true)`)
+    TimedOut => ask.answer.tell_unreached(why, stopped=true)
     _ => ask.answer.tell(Err(why))
   }
 }

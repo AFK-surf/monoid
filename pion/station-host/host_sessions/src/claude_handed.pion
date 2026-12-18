@@ -319,8 +319,8 @@ fn kimi_handed_arrived_with(owner : TurnOwner, profile : String, resume : () -> 
   replay()
 }
 
-// What asked for a process while its login was being read, done as it is (`replay_parked`) by the entry that asked
-// it, anew: a retry (its session, its body), a compaction (its session, whether the context cap asked it) or a resume
+// What asked for a process while its login was being read or lent, done as it is (`replay_parked`) by the entry that
+// asked it, anew: a retry (its session, its body), a compaction (its session, whether the context cap asked it) or a resume
 // (`ResumeFrom`). None of it is kept on disk: a station stopping drops it. A turn's start is no such thing: its turn
 // is held as an opening run meanwhile (`wait_login_start`).
 enum Parked {
@@ -395,6 +395,13 @@ fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn :
   }
   owner.borrow.park(wait_key.unwrap_or(profile), p)
   true
+}
+
+// `park_for_login` for a login lent by its station (`Borrowing::waits` asked it): kept for the loan of `profile` in
+// workspace `ws` (`lend_key`) and asked again as its answer comes (share_status_host.pion `drain_borrow_wake`), a
+// failure then told as its own would be.
+fn park_for_loan(owner : TurnOwner, profile : String, ws : String, key : String, turn : String, p : Parked) -> Bool {
+  park_for_login_with(owner, profile, key, turn, p, fn() -> Result[Running,String] { held_run(profile, turn, [], "") }, wait_key=Some(lend_key(profile, ws)))
 }
 
 // The place session `key` held while what it kept waited for its login, let go of (its run's input by `release`).
