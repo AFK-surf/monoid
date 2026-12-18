@@ -949,10 +949,19 @@ fn rail_transfers_node(r : view::View, src : sfbase::Source, tips : sf::TipLayer
 ///|
 /// The app's and stations' updates (brand.mbt) as a key of the rail in `u`, over the workspace beside transfers: uses the
 /// shared `@sf.update_mark_node` (crossfade between the update arrow-in-ring when offered or ready, progress ring or
-/// spinner while downloading, and rising arrow while checking/installing), alert dot hung on its corner when failed,
-/// tooltip at its right (shown while busy too, dismissed on press).
+/// spinner while downloading, and rising arrow while checking/installing), alert dot hung on its corner when failed;
+/// the pointer resting on it, the card of how it stands at its right, its foot along the key's (rail_update_card_node:
+/// shown while busy too, the pointer free to go into it and press its button; the key pressed, closed at once).
 fn rail_update_node(u : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
-  let key = rail_key_node(u, tips, at, fn() { false }, fn() { rail_update_said(src).0 }, fn() { rail_update_pressed(src) }, tipped=false, disabled=rail_update_busy, lit=false, fn(k) {
+  let card : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
+  let go = fn() {
+    match card.v {
+      Some(h) => (h.close)()
+      Option::None => ()
+    }
+    rail_update_pressed(src)
+  }
+  rail_key_node(u, tips, at, fn() { false }, fn() { rail_update_said(src).0 }, go, tipped=false, disabled=rail_update_busy, lit=false, fn(k) {
     k.sq.box(fn(m) {
       sf::update_mark_node(m, rail_icon_size, k.ink, rail_update_busy, rail_update_coming, loc="src/sfdesk/rail_node.pion@stillfail")
     }, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -962,7 +971,12 @@ fn rail_update_node(u : view::View, src : sfbase::Source, tips : sf::TipLayer, a
       rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, fn() { "alert" }) }, under?=under, glass?=glass)
     }, loc="src/sfdesk/rail_node.pion@stillfail")
   })
-  sf::tip_node(tips, u, fn() { rail_update_said(src).1 }, side=.Right, within=true, pressed=fn() { key.pressed() }) |> ignore
+  |> ignore
+  // (its slot a ground: the pointer on it while the key takes no press, checking or installing, still on it, its card kept)
+  sf::ground_node(u) |> ignore
+  card.v = Some(sf::hover_card_node(tips, u, fn(c) { rail_update_card_node(c, src, go) }, tile=true, padded=false, side=.Right, along=.End, pointed=fn() { u.pointed_in() }, loc="src/sfdesk/rail_node.pion@stillfail"))
+  // (the hand let go with the key: what it closes holds it, which would keep both)
+  u.owns(fn() { card.v = Option::None }) |> ignore
 }
 
 ///|

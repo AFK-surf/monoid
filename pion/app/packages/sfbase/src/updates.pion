@@ -757,6 +757,56 @@ fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNo
 }
 
 ///|
+/// What a card of the update (sfdesk's rail_update_card_node) reads of it, each once, in its own place: this build's
+/// version (`from`, "" where it has none), the newer build's (`to`, "" where none is known), how many builds newer
+/// (`ahead`, 0 where its number is not known), what it downloads (`size`, 0 not known), what it brings (`news`), and
+/// whether its download is waiting for the network to come back (`retrying`).
+pub struct UpdateFacts {
+  pub from : String
+  pub to : String
+  pub ahead : Int
+  pub size : Double
+  pub news : Array[String]
+  pub retrying : Bool
+}
+
+///|
+/// How the update stands as facts (UpdateFacts), of the newer build known (update_now's).
+pub fn update_facts() -> UpdateFacts {
+  let here = this_version()
+  let from = if here > 0 { "0.1.\{here}" } else { "" }
+  match update.available.get() {
+    Some(v) => {
+      let to = settings::text(Some(v), "versionName")
+      let code = settings::number(Some(v), "versionCode").to_int()
+      let build = if code > 0 { code } else { update_build_of(to) }
+      let news : Array[String] = []
+      for n in settings::items(Some(v), "news") {
+        if n is codec::Json::String(line) && line.trim() != "" {
+          news.push(line)
+        }
+      }
+      UpdateFacts::{ from: from, to: to, ahead: if here > 0 && build > here { build - here } else { 0 }, size: update_size(v), news: news, retrying: update_how.get().phase == "retrying" }
+    }
+    Option::None => UpdateFacts::{ from: from, to: "", ahead: 0, size: 0.0, news: [], retrying: false }
+  }
+}
+
+///|
+/// The build number a version name ends in (0.1.16279: 16279), 0 where it ends in none.
+fn update_build_of(name : String) -> Int {
+  let parts = name.split(".")
+  if parts.length() == 0 {
+    return 0
+  }
+  let last = parts[parts.length() - 1]
+  match utf16::parse_int(utf16::slice(last, 0, utf16::len(last))) {
+    Ok(n) if n > 0 => n
+    _ => 0
+  }
+}
+
+///|
 /// The newer build's version where one is ready for the person's word (or wants their leave): "" otherwise.
 fn update_ready_version() -> String {
   match update_now() {
