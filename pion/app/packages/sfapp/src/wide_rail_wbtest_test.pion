@@ -1157,7 +1157,7 @@ test "wide: 重启更新 a mark alone, its card as the pointer rests on it says 
   if !(said("+8699").length() == 1) { panic("how many builds newer: \{all()}") }
   if !(said("已下载").length() == 1) { panic("its tag: \{all()}") }
   // when it goes in, said without the versions again (the old line ran them together: 0.1.9999 twice)
-  if !(collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("退出 ") && w.0.ends_with(" 时自动安装") && w.5 > 0.5 })) { panic("when it goes in: \{all()}") }
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "退出时自动安装" && w.5 > 0.5 })) { panic("when it goes in: \{all()}") }
   if collections::arr_iter(t.words()).any(fn(w) { w.0.contains("重启以更新到") || (w.0.contains(" · ") && w.0.contains("0.1.")) }) { panic("nothing run together: \{all()}") }
   // what it brings: its first two, and how many more
   if !(said("改进：对话列表滑到底时不再多停一下").length() == 1 && said("修复：图片预览关闭后偶尔留下一块空白").length() == 1) { panic("its news: \{all()}") }
@@ -1804,61 +1804,61 @@ test "wide: the settings' list is never folded nor shown a while over the page: 
 }
 
 ///|
-/// The update card's mark: its 24-square ground (right of the rail's key `key_right`) and the middle of what is drawn
-/// in it (its glyph's tiles and lines, the ring's of a download's too).
-fn rail_card_mark_middles(t : ui::Tester, key_right : Double) -> Option[((Double, Double), (Double, Double))] {
-  let squares : Array[(Double, Double, Double, Double)] = []
+/// The update card's head right of the rail's key `key_right`, its title `title` (x, y, w, h): the middle of what its
+/// mark draws left of the title on the title's line (its glyph's tiles and lines, a download's ring whole), and any
+/// ground drawn under the mark (none now: the mark stands bare).
+fn rail_card_mark_middle(t : ui::Tester, key_right : Double, title : (Double, Double, Double, Double)) -> (Option[(Double, Double)], Int) {
+  let (tx, ty, _, th) = title
+  let x0 = key_right
+  let x1 = tx - 1.0
+  let y0 = ty - 6.0
+  let y1 = ty + th + 6.0
+  let within = fn(a : Double, b : Double, c : Double, d : Double) { a >= x0 && c <= x1 && b >= y0 && d <= y1 }
+  let mut left = x1
+  let mut top = y1
+  let mut right = x0
+  let mut bottom = y0
+  let mut any = false
+  let mut grounds = 0
   for r in t.drawn_rects() {
-    if (r.2 - 24.0).abs() < 0.5 && (r.3 - 24.0).abs() < 0.5 && r.0 > key_right { squares.push((r.0, r.1, r.2, r.3)) }
+    if within(r.0, r.1, r.0 + r.2, r.1 + r.3) && r.2 >= 12.0 && r.3 >= 12.0 && r.2 <= 32.0 { grounds = grounds + 1 }
   }
   for r in t.drawn_rect_corners() {
-    if (r.2 - 24.0).abs() < 0.5 && (r.3 - 24.0).abs() < 0.5 && r.0 > key_right { squares.push((r.0, r.1, r.2, r.3)) }
+    if within(r.0, r.1, r.0 + r.2, r.1 + r.3) && r.2 >= 12.0 && r.3 >= 12.0 && r.2 <= 32.0 { grounds = grounds + 1 }
   }
-  for sq in squares {
-    let (x, y, w, h) = sq
-    let within = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double) { x0 >= x - 0.5 && x1 <= x + w + 0.5 && y0 >= y - 0.5 && y1 <= y + h + 0.5 && x1 - x0 < w - 1.0 }
-    let mut left = x + w
-    let mut top = y + h
-    let mut right = x
-    let mut bottom = y
-    let mut any = false
-    for s in t.drawn_shapes() {
-      if within(s.0, s.1, s.0 + s.2, s.1 + s.3) {
-        any = true
-        left = sf::dmin(left, s.0)
-        right = sf::dmax(right, s.0 + s.2)
-        top = sf::dmin(top, s.1)
-        bottom = sf::dmax(bottom, s.1 + s.3)
-      }
-    }
-    for l in t.drawn_lines() {
-      if within(sf::dmin(l.0, l.2), sf::dmin(l.1, l.3), sf::dmax(l.0, l.2), sf::dmax(l.1, l.3)) {
-        any = true
-        left = sf::dmin(left, sf::dmin(l.0, l.2))
-        right = sf::dmax(right, sf::dmax(l.0, l.2))
-        top = sf::dmin(top, sf::dmin(l.1, l.3))
-        bottom = sf::dmax(bottom, sf::dmax(l.1, l.3))
-      }
-    }
-    // a download's ring: its circle, whole however far it has come
-    for a in t.drawn_arcs() {
-      if within(a.0 - a.2, a.1 - a.2, a.0 + a.2, a.1 + a.2) {
-        any = true
-        left = sf::dmin(left, a.0 - a.2)
-        right = sf::dmax(right, a.0 + a.2)
-        top = sf::dmin(top, a.1 - a.2)
-        bottom = sf::dmax(bottom, a.1 + a.2)
-      }
-    }
-    if any {
-      return Some(((x + w / 2.0, y + h / 2.0), ((left + right) / 2.0, (top + bottom) / 2.0)))
+  for s in t.drawn_shapes() {
+    if within(s.0, s.1, s.0 + s.2, s.1 + s.3) {
+      any = true
+      left = sf::dmin(left, s.0)
+      right = sf::dmax(right, s.0 + s.2)
+      top = sf::dmin(top, s.1)
+      bottom = sf::dmax(bottom, s.1 + s.3)
     }
   }
-  Option::None
+  for l in t.drawn_lines() {
+    if within(sf::dmin(l.0, l.2), sf::dmin(l.1, l.3), sf::dmax(l.0, l.2), sf::dmax(l.1, l.3)) {
+      any = true
+      left = sf::dmin(left, sf::dmin(l.0, l.2))
+      right = sf::dmax(right, sf::dmax(l.0, l.2))
+      top = sf::dmin(top, sf::dmin(l.1, l.3))
+      bottom = sf::dmax(bottom, sf::dmax(l.1, l.3))
+    }
+  }
+  // a download's ring: its circle, whole however far it has come
+  for a in t.drawn_arcs() {
+    if within(a.0 - a.2, a.1 - a.2, a.0 + a.2, a.1 + a.2) {
+      any = true
+      left = sf::dmin(left, a.0 - a.2)
+      right = sf::dmax(right, a.0 + a.2)
+      top = sf::dmin(top, a.1 - a.2)
+      bottom = sf::dmax(bottom, a.1 + a.2)
+    }
+  }
+  (if any { Some(((left + right) / 2.0, (top + bottom) / 2.0)) } else { Option::None }, grounds)
 }
 
 ///|
-test "wide: the update card's mark stands in the middle of its square, coming, failed and ready alike" {
+test "wide: the update card's mark stands bare on its title's line, coming, failed and ready alike; ready's dot of light in the middle of its ring" {
   let t = wide_tester([], mode="chat")
   sffixture::fixture_update("0.1.9999")
   sffixture::fixture_update_goes("0.1.9999", "downloading", percent=40, away=false)
@@ -1867,22 +1867,35 @@ test "wide: the update card's mark stands in the middle of its square, coming, f
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label=update_said_now())).rect
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
-  let centred = fn(stage : String) {
-    let m = match rail_card_mark_middles(t, x + w) {
-      Some(m) => m
-      Option::None => panic("\{stage}: the card's mark and its square")
+  let centred = fn(stage : String, title : String) {
+    let tw = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == title && w.5 > 0.5 }) {
+      Some(w) => w
+      Option::None => panic("\{stage}: its title \{title}")
     }
-    let (sx, sy) = m.0
-    let (mx, my) = m.1
-    if !((mx - sx).abs() <= 0.5 && (my - sy).abs() <= 0.5) { panic("\{stage}: the mark's middle (\{dmath::format_double_shortest(mx)}, \{dmath::format_double_shortest(my)}), its square's (\{dmath::format_double_shortest(sx)}, \{dmath::format_double_shortest(sy)})") }
+    let (m, grounds) = rail_card_mark_middle(t, x + w, (tw.1, tw.2, tw.3, tw.4))
+    if grounds != 0 { panic("\{stage}: a ground under the mark (\{grounds})") }
+    let (_, my) = match m {
+      Some(m) => m
+      Option::None => panic("\{stage}: the card's mark")
+    }
+    let ty = tw.2 + tw.4 / 2.0
+    // (the triangle's own ink sits 0.75 high in its square, as the icon set draws it optically)
+    let most = if stage == "failed" { 1.0 } else { 0.5 }
+    if !((my - ty).abs() <= most) { panic("\{stage}: the mark's middle \{dmath::format_double_shortest(my)}, its title line's \{dmath::format_double_shortest(ty)}") }
   }
-  centred("coming")
+  centred("coming", "正在下载更新")
   t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  centred("failed")
+  centred("failed", "更新下载失败")
   sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
   t.frame()
   t.run_for(ui::move_most_ms)
-  centred("ready")
+  centred("ready", "新版本已就绪")
+  // ready's tag: a 5 dot in the middle of its 11 ring, before 已下载
+  let rings = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - 11.0).abs() < 0.25 && (r.3 - 11.0).abs() < 0.25 && r.0 > x + w })
+  let dots = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - 5.0).abs() < 0.25 && (r.3 - 5.0).abs() < 0.25 && r.0 > x + w })
+  if !(rings.length() == 1 && dots.length() >= 1) { panic("ready: its dot and ring (\{rings.length()}, \{dots.length()})") }
+  let ring = rings[0]
+  if !(collections::arr_iter(dots).any(fn(d) { (d.0 + 2.5 - (ring.0 + 5.5)).abs() <= 0.25 && (d.1 + 2.5 - (ring.1 + 5.5)).abs() <= 0.25 })) { panic("ready: the dot off its ring's middle") }
 }
