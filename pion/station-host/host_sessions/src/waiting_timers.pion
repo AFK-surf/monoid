@@ -732,7 +732,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if retrying && text_column(last, "detail").starts_with("network:") && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { continue }
     if !refill {
       let now_ms = owner.wall_ms(w)
-      let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+      let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
       let home = home_workspace(w, owner.data)
       let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
     }

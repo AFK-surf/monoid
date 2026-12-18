@@ -833,7 +833,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   if turn_id == "" { return Err((500, "cannot allocate turn id")) }
   // Fail over off a withdrawn, disabled, or spent profile before waiting for a loan or planning launch
   // (parity with Node actor.ts `prepareTurn` -> `runOn`; covers `profile_retire` -> `switched_go_on` -> `resume_turn`).
-  let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
   let home = home_workspace(w, owner.data)
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
