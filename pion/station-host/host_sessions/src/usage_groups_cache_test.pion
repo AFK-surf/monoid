@@ -1,0 +1,420 @@
+// The usage groups of whole past days kept for the process (readops_local usage_groups_cache.pion): every ask gives
+// what reading it all gives (`usage_groups_uncached`, and the statement before it), a second ask of the same days reads
+// only today's quarters, calls of today (added, grown, timed) and writes of other tables keep what is kept, a call of a
+// past day (this process's or another's), one moved or taken away lets go of it at once, an ask of more days reads
+// only the days not read yet, and nothing is read or kept within a write, a transaction begun by hand, a read snapshot
+// another commit overtook, of a store with no file of its own or no totals, past the bounds or for an ask with no
+// whole past day.
+import "base_codec"
+import "builders_usage"
+import "readops_local"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+
+/// 2026-11-16T00:00:00Z: the first day of calls, and its number of days since the epoch.
+let UGC_D0_MS : Int64 = 1794787200000L
+
+let UGC_D0 : Int64 = 20773L
+
+/// The day of the newest calls ("today"), from `UGC_D0`.
+let UGC_TODAY : Int64 = 31L
+
+let UGC_DAY_MS : Int64 = 86400000L
+
+let UGC_SESSION_SQL : String = "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1000,1000,?2)"
+
+fn ugc_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r {
+    Ok(_) => ()
+    Err(e) => panic(what + ": " + e.message)
+  }
+}
+
+fn ugc_viewers() -> Array[Option[readops_local::Viewer]] {
+  [None, Some(readops_local::Viewer::{ workspace: "W", home: true }), Some(readops_local::Viewer::{ workspace: "W", home: false })]
+}
+
+fn ugc_call(db : sql_db::Db, id : String, at : Int64, session : String, model : String, n : Int) -> Unit {
+  ugc_ok(
+    db.run(
+      "INSERT INTO usage (id,at,session,runtime,thread,person,profile,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) VALUES (?1,?2,?3,'claude',?4,?5,?6,?7,?8,?9,?10,3,1,?11,1)",
+      [
+        base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session),
+        if n % 4 == 0 { base_codec::json_null() } else { base_codec::json_int(n % 3) },
+        if n % 5 == 0 { base_codec::json_null() } else { base_codec::json_str("p" + (n % 2).to_string()) },
+        base_codec::json_str(if n % 3 == 0 { "" } else { "cc" }), base_codec::json_str(model), base_codec::json_int(n % 2),
+        base_codec::json_int(10 + n), base_codec::json_int(n * 7), base_codec::json_int(n + 1),
+      ],
+    ),
+    "call " + id,
+  )
+}
+
+/// A store of 32 days of calls of three sessions (workspace W, the home one, another), some days with none, and the
+/// day before the first with none at all.
+fn ugc_store(w : World, tag : String) -> sql_db::Db {
+  readops_local::clear_usage_groups_cache()
+  readops_local::set_usage_groups_cache_off(false)
+  let dir = lw_temp_dir(w, tag)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  debug_assert(counter_schema(db, 1000L).is_ok(), "counter schema")
+  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("sw"), base_codec::json_str("W")]), "sw")
+  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("sh"), base_codec::json_null()]), "sh")
+  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("so"), base_codec::json_str("O")]), "so")
+  let sessions = ["sw", "sh", "so"]
+  let models = ["claude-opus-5-5", "claude-sonnet-5-5", ""]
+  for d in 0..<32 {
+    if d % 9 == 5 { continue }
+    let count = if d.to_int64() == UGC_TODAY { 3 } else { 7 }
+    for i in 0..<count {
+      let n = d * 7 + i
+      // Every 3 hours and 17 minutes from midnight UTC, the last ones of a day past the next midnight east of it.
+      // (today's from 10:00 UTC on: the same local day east and west of it)
+      let at = if d.to_int64() == UGC_TODAY {
+        UGC_D0_MS + d.to_int64() * UGC_DAY_MS + 36000000L + i.to_int64() * 3600000L
+      } else {
+        UGC_D0_MS + d.to_int64() * UGC_DAY_MS + i.to_int64() * 11820000L + (n % 5).to_int64() * 61L
+      }
+      ugc_call(db, "c" + n.to_string(), at, sessions[n % 3], models[(n / 3) % 3], n)
+    }
+  }
+  db
+}
+
+/// The groups as one stream of lines.
+fn ugc_text(r : Result[Array[readops_local::Group], readops_core::ReadError]) -> String {
+  match r {
+    Ok(gs) => streamed_usage_rows(gs)
+    Err(e) => "error: " + read_err(e)
+  }
+}
+
+/// The local midnight beginning day `d` (from `UGC_D0`) at `off` minutes east.
+fn ugc_midnight(d : Int64, off : Int64) -> Int64 {
+  UGC_D0_MS + d * UGC_DAY_MS - off * 60000L
+}
+
+/// What reading the span gave against what reading it all gives, and what was read for it: (scans to fill, days
+/// filled, asks answered with no past day read, scans of `usage_15m` from before quarter `past_q`).
+fn ugc_agrees(
+  db : sql_db::Db,
+  from : Int64,
+  to : Int64,
+  off : Int64,
+  v : Option[readops_local::Viewer],
+  past_q : Int64,
+  what : String,
+) -> (Int, Int, Int, Int) {
+  let want = ugc_text(readops_local::usage_groups_uncached(db, from, to, off, v))
+  let (f0, d0, h0) = readops_local::usage_groups_cache_counts()
+  let mut past = 0
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.starts_with("SELECT c.quarter") && p.length() >= 2 {
+      match p[p.length() - 2] {
+        base_codec::Json::Num(lo, _) => if lo < past_q.to_double() { past += 1 }
+        _ => ()
+      }
+    }
+  }))
+  let got = ugc_text(readops_local::usage_groups(db, from, to, off, v))
+  db.set_query_observer(None)
+  if got != want { panic(what + ": " + rop_first_diff(got, want)) }
+  let (f1, d1, h1) = readops_local::usage_groups_cache_counts()
+  (f1 - f0, d1 - d0, h1 - h0, past)
+}
+
+/// The first quarter of today at `off`.
+fn ugc_today_q(off : Int64) -> Int64 {
+  ugc_midnight(UGC_TODAY, off) / 900000L
+}
+
+fn ugc_viewer_name(v : Option[readops_local::Viewer]) -> String {
+  match v {
+    None => "all"
+    Some(x) => if x.home { "home" } else { "W" }
+  }
+}
+
+test "usage_groups_cache: 31 days read once, then only today's quarters, as reading it all gives" (w : World) {
+  let db = ugc_store(w, "ugc-hit")
+  for v in ugc_viewers() {
+    for off in [0L, 480L, -480L, 330L] {
+      readops_local::clear_usage_groups_cache()
+      let what = ugc_viewer_name(v) + " at " + off.to_string()
+      let from = ugc_midnight(0L, off)
+      let top = readops_local::i64_top()
+      let past_q = ugc_today_q(off)
+      let (fills, filled, _, _) = ugc_agrees(db, from, top, off, v, past_q, what + " cold")
+      debug_assert(fills == 1 && filled == UGC_TODAY.to_int(), what + ": one scan fills 31 days, " + fills.to_string() + " " + filled.to_string())
+      for i in 0..<5 {
+        let (f, _, hits, past) = ugc_agrees(db, from, top, off, v, past_q, what + " warm " + i.to_string())
+        debug_assert(f == 0 && hits == 1 && past == 0, what + ": no past day read again")
+      }
+      // Spans begun and ended within a day and a quarter, with the calls past their edges read from `usage`.
+      for sp in [(from + 1234567L, ugc_midnight(20L, off) + 777L), (from - 1L, ugc_midnight(UGC_TODAY, off) + 3600001L), (from + 900000L, top)] {
+        let (f, _, _, past) = ugc_agrees(db, sp.0, sp.1, off, v, past_q, what + " " + sp.0.to_string())
+        debug_assert(f <= 1 && past <= 1, what + ": the edges' days alone read")
+      }
+      // The SQL statement agrees too.
+      let want = match readops_local::usage_15m_query(from, top, off, v) {
+        Some((sql, args)) => rpl_rows(db, sql, args)
+        None => ""
+      }
+      debug_assert(ugc_text(readops_local::usage_groups(db, from, top, off, v)) == want, what + ": the statement's rows")
+    }
+  }
+  db.close()
+}
+
+fn ugc_write(id : String, at : Double, output : Double, gen_ms : Double) -> builders_usage::Write {
+  let call = builders_usage::Call::{
+    id: id, at: at, model: Some("claude-opus-5-5"), subagent: false, fast: false, input: 11.0, cache_read: 2.0,
+    cache_write: 3.0, cache_write_long: 0.0, output: output, calls: 1.0, context: None, window: None, gen_ms: gen_ms,
+  }
+  let attr = builders_usage::For::{
+    turn: base_codec::json_null(), person: base_codec::json_str("p1"), thread: base_codec::json_int(1), profile: base_codec::json_str("cc"),
+  }
+  builders_usage::Write::{
+    path: "/t/" + id + ".jsonl",
+    file: builders_usage::File::{ session: Some("sw"), offset: output, model: Some("claude-opus-5-5"), speed: None },
+    runtime: "claude",
+    calls: [(call, attr)],
+    min_new_at: None,
+    changed: builders_usage::DoubleCell::{ value: 0.0 },
+    cutoff: 0.0,
+    anchor: "",
+  }
+}
+
+fn ugc_record(db : sql_db::Db, wr : builders_usage::Write) -> Unit {
+  match builders_usage::record_all(db, builders_usage::Schema::new(), [wr]) {
+    Ok(_) => ()
+    Err(e) => panic("record_all: " + e)
+  }
+}
+
+test "usage_groups_cache: what tells the past days stands reads by index alone" (w : World) {
+  let db = ugc_store(w, "ugc-plans")
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let seen : Array[(String, Array[base_codec::Json])] = []
+    db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if s.starts_with("SELECT MAX") || s.starts_with("SELECT a.c") { seen.push((s, p)) }
+    }))
+    let _ = readops_local::usage_groups(db, ugc_midnight(0L, 0L), readops_local::i64_top(), 0L, v)
+    db.set_query_observer(None)
+    debug_assert(seen.length() == 2, "the newest quarter and the totals, once each")
+    for x in seen {
+      let plan = rpl_plan(db, x.0, x.1)
+      debug_assert(!plan.contains("SCAN usage_15m") && !plan.contains("SCAN t") && !plan.contains("TEMP B-TREE"), x.0 + ": " + plan)
+      if x.0.contains("UNION ALL") {
+        debug_assert(plan.split("SEARCH usage_15m USING PRIMARY KEY").length() == 3, "two seeks: " + plan)
+      }
+    }
+  }
+  db.close()
+}
+
+test "usage_groups_cache: today's calls added, grown and timed and other tables' writes keep the past days" (w : World) {
+  let db = ugc_store(w, "ugc-today")
+  let other = match sql_db::Db::attach(db.path()) { Ok(d) => d; Err(e) => panic(e.message) }
+  let top = readops_local::i64_top()
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let from = ugc_midnight(0L, 480L)
+    let past_q = ugc_today_q(480L)
+    let _ = ugc_agrees(db, from, top, 480L, v, past_q, what + " cold")
+    let today = (ugc_midnight(UGC_TODAY, 0L) + 5000000L).to_double()
+    let id = "t-" + what
+    let steps : Array[(String, () -> Unit)] = [
+      ("added", fn() { ugc_record(db, ugc_write(id, today, 40.0, 0.0)) }),
+      ("grown", fn() { ugc_record(db, ugc_write(id, today, 90.0, 0.0)) }),
+      ("timed", fn() {
+        match builders_usage::record_timed(db, [(id, today, 1234.0)], "v9", "/t/" + id + ".jsonl", "/t/" + id + ".jsonl", 90.0, builders_usage::TxPace::new()) {
+          Ok(_) => ()
+          Err(e) => panic("record_timed: " + e)
+        }
+      }),
+      ("sessions' last_active_at", fn() { ugc_ok(db.run("UPDATE sessions SET last_active_at = 5 WHERE key = 'sw'", []), "active") }),
+      ("turns", fn() { ugc_ok(other.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'sw','turn',1)", [base_codec::json_str(id)]), "turn") }),
+      ("jobs", fn() { ugc_ok(other.run("DELETE FROM jobs WHERE id = 'none'", []), "jobs") }),
+    ]
+    for st in steps {
+      let gen = sql_db::usage_15m_hist_gen()
+      (st.1)()
+      debug_assert(sql_db::usage_15m_hist_gen() == gen, what + " " + st.0 + ": no past day's generation moved")
+      let (f, _, hits, past) = ugc_agrees(db, from, top, 480L, v, past_q, what + " after " + st.0)
+      debug_assert(f == 0 && hits == 1 && past == 0, what + " " + st.0 + ": past days kept")
+    }
+    let gen_ms = match db.first("SELECT gen_ms FROM usage WHERE id = ?1", [base_codec::json_str(id)]) {
+      Ok(Some(r)) => base_codec::json_stringify(r.get("gen_ms").unwrap_or(base_codec::json_null()))
+      _ => "none"
+    }
+    debug_assert(gen_ms == "1234", what + ": timed " + gen_ms)
+  }
+  other.close()
+  db.close()
+}
+
+test "usage_groups_cache: a call of a past day, this process's or another's, is read at once" (w : World) {
+  let db = ugc_store(w, "ugc-past")
+  let top = readops_local::i64_top()
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let from = ugc_midnight(0L, 0L)
+    let past_q = ugc_today_q(0L)
+    let _ = ugc_agrees(db, from, top, 0L, v, past_q, what + " cold")
+    let past_at = (ugc_midnight(5L, 0L) + 7777L).to_double()
+    let late = "late-" + what
+    ugc_record(db, ugc_write(late, past_at, 30.0, 0.0))
+    let (f, _, _, _) = ugc_agrees(db, from, top, 0L, v, past_q, what + " late call")
+    debug_assert(f == 1, what + ": read again after a late call")
+    ugc_record(db, ugc_write(late, past_at, 60.0, 0.0))
+    let (f2, _, _, _) = ugc_agrees(db, from, top, 0L, v, past_q, what + " late call grown")
+    debug_assert(f2 == 1, what + ": read again after it grew")
+    let raws = [
+      "INSERT INTO usage (id,at,session,runtime,model,input,cache_read,cache_write,cache_write_long,output,calls) VALUES ('x-" + what + "'," + (ugc_midnight(3L, 0L) + 1L).to_string() + ",'sw','claude','m',1,0,0,0,1,1)",
+      "UPDATE usage SET output = output + 1 WHERE id = 'c15'", "DELETE FROM usage WHERE id = 'c16'",
+      "UPDATE usage_15m_meta SET since = 42 WHERE id = 1", "UPDATE sessions SET ws = 'O' WHERE key = 'sw'", "UPDATE sessions SET ws = 'W' WHERE key = 'sw'",
+    ]
+    for sql in raws {
+      let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+      let gen = sql_db::usage_15m_hist_gen()
+      debug_assert(raw.exec(sql).is_ok(), "raw " + sql)
+      let _ = raw.close()
+      debug_assert(sql_db::usage_15m_hist_gen() == gen, "another process's commit moves no generation")
+      let _ = ugc_agrees(db, from, top, 0L, v, past_q, what + " another process: " + sql)
+    }
+  }
+  db.close()
+}
+
+test "usage_groups_cache: a past day's call moved or taken away by this process is read at once" (w : World) {
+  let db = ugc_store(w, "ugc-moved")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, -480L)
+  let past_q = ugc_today_q(-480L)
+  let changes = [
+    "UPDATE usage SET model = 'b' WHERE id = 'c22'", "UPDATE usage SET person = 'q' WHERE id = 'c23'", "DELETE FROM usage WHERE id = 'c24'",
+    "UPDATE sessions SET ws = 'other' WHERE key = 'sw'", "UPDATE sessions SET ws = 'W' WHERE key = 'sw'",
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('sn','chat','sn','claude','cc','/w','sn',1000,1000,'W')", "UPDATE usage SET session = 'sn' WHERE id = 'c25'",
+  ]
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let _ = ugc_agrees(db, from, top, -480L, v, past_q, what + " cold")
+    for sql in changes {
+      let gen = sql_db::usage_15m_hist_gen()
+      match db.run(sql, []) {
+        Ok(_) => ()
+        Err(_) => () // (a session made already)
+      }
+      debug_assert(sql_db::usage_15m_hist_gen() > gen, what + " moves the generation: " + sql)
+      let (f, _, _, _) = ugc_agrees(db, from, top, -480L, v, past_q, what + " " + sql)
+      debug_assert(f == 1, what + " read again: " + sql)
+    }
+  }
+  db.close()
+}
+
+test "usage_groups_cache: fewer days read nothing past today, more read only the days not read yet" (w : World) {
+  let db = ugc_store(w, "ugc-fill")
+  let top = readops_local::i64_top()
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let past_q = ugc_today_q(0L)
+    let (f30, d30, _, _) = ugc_agrees(db, ugc_midnight(UGC_TODAY - 30L, 0L), top, 0L, v, past_q, what + " 30 days")
+    debug_assert(f30 == 1 && d30 == 30, what + ": 30 days read")
+    let (f7, _, h7, p7) = ugc_agrees(db, ugc_midnight(UGC_TODAY - 7L, 0L), top, 0L, v, past_q, what + " 7 days")
+    debug_assert(f7 == 0 && h7 == 1 && p7 == 0, what + ": 7 days read nothing past today")
+    let (f45, d45, _, p45) = ugc_agrees(db, ugc_midnight(UGC_TODAY - 45L, 0L), top, 0L, v, past_q, what + " 45 days")
+    debug_assert(f45 == 1 && d45 == 15 && p45 == 1, what + ": only the 15 days before read, " + d45.to_string())
+    let (f10, _, h10, _) = ugc_agrees(db, ugc_midnight(UGC_TODAY - 40L, 0L), ugc_midnight(UGC_TODAY - 12L, 0L) + 5L, 0L, v, past_q, what + " within")
+    debug_assert(f10 == 0 && h10 == 1, what + ": a span within read nothing kept")
+  }
+  db.close()
+}
+
+test "usage_groups_cache: a call of a new day keeps yesterday and reads it once" (w : World) {
+  let db = ugc_store(w, "ugc-midnight")
+  let top = readops_local::i64_top()
+  readops_local::clear_usage_groups_cache()
+  let from = ugc_midnight(0L, 0L)
+  let _ = ugc_agrees(db, from, top, 0L, None, ugc_today_q(0L), "cold")
+  ugc_record(db, ugc_write("tomorrow", (ugc_midnight(UGC_TODAY + 1L, 0L) + 60000L).to_double(), 5.0, 0.0))
+  let (f, d, _, _) = ugc_agrees(db, from, top, 0L, None, ugc_midnight(UGC_TODAY + 1L, 0L) / 900000L, "past midnight")
+  debug_assert(f == 1 && d == 1, "yesterday alone read: " + f.to_string() + " " + d.to_string())
+  let (f2, _, h2, p2) = ugc_agrees(db, from, top, 0L, None, ugc_midnight(UGC_TODAY + 1L, 0L) / 900000L, "again")
+  debug_assert(f2 == 0 && h2 == 1 && p2 == 0, "then kept")
+  db.close()
+}
+
+test "usage_groups_cache: nothing read or kept within a write, a hand-begun or overtaken snapshot, nor where it may not" (w : World) {
+  let db = ugc_store(w, "ugc-bypass")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, from, top, 0L, None, past_q, "cold")
+  let before = ugc_text(readops_local::usage_groups(db, from, top, 0L, None))
+  // A write sees its own call, and what it rolled back is never kept.
+  let rolled = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    ugc_call(t, "in-write", ugc_midnight(4L, 0L) + 5L, "sw", "m", 3)
+    let (f, d, h, _) = ugc_agrees(t, from, top, 0L, None, past_q, "within a write")
+    debug_assert(f == 0 && d == 0 && h == 0, "nothing kept within a write")
+    debug_assert(ugc_text(readops_local::usage_groups(t, from, top, 0L, None)) != before, "its own call seen")
+    Err("roll back")
+  }, fn(e : sql_db::SqlError) { e.message })
+  debug_assert(rolled is Err(_), "rolled back")
+  let (_, _, _, _) = ugc_agrees(db, from, top, 0L, None, past_q, "after the rollback")
+  debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) == before, "as before the write")
+  // A transaction begun by hand.
+  let _ = db.deferred_tx_err(readops_core::map_sql_err, fn() -> Result[Unit, readops_core::ReadError] {
+    let (f, d, h, _) = ugc_agrees(db, from, top, 0L, None, past_q, "by hand")
+    debug_assert(f == 0 && d == 0 && h == 0, "nothing kept or read from a transaction begun by hand")
+    Ok(())
+  })
+  // A read snapshot another commit overtook: what it read is its snapshot's, and never kept.
+  let other = match sql_db::Db::attach(db.path()) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[Unit, readops_core::ReadError] {
+    let (_, _, h, _) = ugc_agrees(db, from, top, 0L, None, past_q, "snapshot")
+    debug_assert(h == 1, "a clean snapshot reads what is kept")
+    ugc_call(other, "overtaking", ugc_midnight(6L, 0L) + 5L, "sw", "m", 5)
+    let (f, d, h2, _) = ugc_agrees(db, from, top, 0L, None, past_q, "overtaken snapshot")
+    debug_assert(f == 0 && d == 0 && h2 == 0, "nothing kept or read once overtaken")
+    debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) == before, "the snapshot's own")
+    Ok(())
+  })
+  other.close()
+  let (f3, d3, _, _) = ugc_agrees(db, from, top, 0L, None, past_q, "after the snapshot")
+  debug_assert(f3 == 1 && d3 == UGC_TODAY.to_int(), "read again after the snapshot")
+  debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) != before, "the overtaking call seen after")
+  // Two hours of today, an offset not of whole quarters, and spans before the epoch keep nothing.
+  for sp in [(ugc_midnight(UGC_TODAY, 0L) + 3600000L, ugc_midnight(UGC_TODAY, 0L) + 10800000L, 0L), (from, top, 7L), (from, top, 337L), (-UGC_DAY_MS, top, 0L)] {
+    let (f, d, h, _) = ugc_agrees(db, sp.0, sp.1, sp.2, None, past_q, "not kept " + sp.0.to_string() + " " + sp.2.to_string())
+    debug_assert(f == 0 && d == 0 && h == 0, "nothing kept: " + sp.2.to_string())
+  }
+  // More days than are kept: those not kept read each time, never cut, and what was kept stays.
+  for _ in 0..<2 {
+    let (f, d, h, _) = ugc_agrees(db, ugc_midnight(-60L, 0L), top, 0L, None, past_q, "past the bounds")
+    debug_assert(f == 1 && d == 60 && h == 0, "the 60 days not kept read: " + d.to_string())
+  }
+  // A store of no file of its own.
+  let mem = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(mem).is_ok(), "schema")
+  ugc_call(mem, "m1", ugc_midnight(2L, 0L), "sw", "m", 1)
+  let (fm, dm, hm, _) = ugc_agrees(mem, from, top, 0L, None, past_q, "memory")
+  debug_assert(fm == 0 && dm == 0 && hm == 0, "nothing kept of :memory:")
+  mem.close()
+  // A store with no totals of its scopes falls back to reading it all.
+  ugc_ok(db.run("DROP TABLE usage_scope_totals", []), "drop")
+  readops_local::clear_usage_groups_cache()
+  let (fo, _, ho, _) = ugc_agrees(db, from, top, 0L, None, past_q, "no totals")
+  debug_assert(fo == 0 && ho == 0, "read whole with no totals")
+  db.close()
+}
