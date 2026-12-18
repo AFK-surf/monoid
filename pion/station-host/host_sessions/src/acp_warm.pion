@@ -470,8 +470,8 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => ()
   }
   match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
-  if (self.kept.runtime == "fx" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
-  if self.kept.runtime == "fx" || self.kept.runtime == "acp" {
+  if (self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
+  if self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     let ctx = prop(snap, "context")
     match prop(ctx, "used") { Num(n, _) if n > 0.0 => self.warm.fx_context[0] = n.to_int(); _ => () }
     match prop(ctx, "size") { Num(n, _) if n > 0.0 => self.warm.fx_context[1] = n.to_int(); _ => () }

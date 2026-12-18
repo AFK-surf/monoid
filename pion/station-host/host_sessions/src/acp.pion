@@ -540,7 +540,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         o.stage = 3
       } else if o.stage == 3 {
         p.answered(o.waiting)
-        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
+        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
         for ask in run.followed(o.waiting,res,o.session) { o.asks.push(ask) }
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
       } else if o.stage == 4 {

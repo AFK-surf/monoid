@@ -274,6 +274,11 @@ fn profile_view_with(
     read_profile_said(emails, dir + "/auth.json", dir + "/auth.json", read_json_fn, fn(doc : base_codec::Json) -> String {
       station_drivers::codex_auth_email_of(doc).unwrap_or("")
     })
+  } else if subscription && runtime == "vibe" {
+    let oidc_path = station_drivers::vibe_home(dir, "/") + "/oidc_tokens.json"
+    read_profile_said(emails, oidc_path, oidc_path, read_json_fn, fn(doc : base_codec::Json) -> String {
+      station_drivers::vibe_oidc_email_of(doc).unwrap_or("")
+    })
   } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
     read_profile_email(emails, dir + "/opencode-console.json", false, read_json_fn)
   } else if ultra_h is Some(h) {

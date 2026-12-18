@@ -656,7 +656,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("pi", Some(sid)) => if pi_session_exists(w, profile.home, sid) { Some(sid) } else { None }
-    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) | ("fx", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
+    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) | ("fx", Some(sid)) | ("vibe", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
