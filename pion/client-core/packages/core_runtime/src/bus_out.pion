@@ -116,10 +116,12 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
   bus_said(ev, gen)
 }
 
-/// What went typed of a router's subscriptions (`install_bus_sinks`): each `jobLog`'s lines as last read, by their
-/// number, and the view that went last, by subscription; let go of as the router says its base goes.
+/// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last of each
+/// `vaultUses` and `drive`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
+/// the router says its base goes.
 struct RouterTyped {
   vault_uses : Map[Int64, core_bus::TypedVaultUsesView]
+  drives : Map[Int64, core_bus::TypedDriveView]
   job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
 }
 
@@ -128,30 +130,39 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
     Some(i) => {
       self.job_logs.remove(i)
       self.vault_uses.remove(i)
+      self.drives.remove(i)
     }
     None => {
       self.job_logs.clear()
       self.vault_uses.clear()
+      self.drives.clear()
     }
   }
 }
 
-/// `core`'s sinks of frames: onto the bus (`bus_sink`), `jobLog` and `vaultUses` whole and typed where the app asked for typed views
-/// (its router says no change of one: `protocol::Slice1Router::set_typed_whole`), holding `state`, never `core`.
+/// `core`'s sinks of frames: onto the bus (`bus_sink`), a router's typed topics (`router_typed_topic`) whole and typed
+/// where the app asked for typed views (its router says no change of one: `protocol::Slice1Router::set_typed_whole`),
+/// holding `state`, never `core`.
 fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   core.set_event_sink(bus_sink)
   core.router.set_typed_whole(fn(id : Int64, topic : protocol::Topic) -> Bool {
-    (topic.name == "jobLog" || topic.name == "vaultUses") && bus_id(id) && core_bus::typed_enabled()
+    router_typed_topic(topic) && bus_id(id) && core_bus::typed_enabled()
   }, fn(id : Option[Int64]) -> Unit { state.forget(id) })
   core.set_sub_event_sink(fn(topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
     bus_router_sub_said(state, topic, ev, gen)
   })
 }
 
-/// Send a whole typed view only when the page would show a change. Return
-/// false for any other frame, or with typed views off (said on the bus or as JSON).
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `drive`).
+fn router_typed_topic(topic : protocol::Topic) -> Bool {
+  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive"
+}
+
+/// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
+/// no change of what went last (true either way). False for any other frame, or with typed views off (said on the bus
+/// or as JSON).
 fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
-  guard (topic.name == "jobLog" || topic.name == "vaultUses") && ev is protocol::CoreEvent::Value(id, v, None) && bus_id(id) else { return false }
+  guard router_typed_topic(topic) && ev is protocol::CoreEvent::Value(id, v, None) && bus_id(id) else { return false }
   let bus = core_bus::active_gen()
   if !core_bus::typed_enabled() || bus <= 0 {
     state.forget(Some(id))
@@ -162,6 +173,11 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     if state.vault_uses.get(id) is Some(w) && core_bus::typed_vault_uses_same(w, snap) { return true }
     state.vault_uses.set(id, snap)
     core_bus::TypedView::VaultUses(snap)
+  } else if topic.name == "drive" {
+    let snap = core_bus::typed_drive_from_base(v)
+    if state.drives.get(id) is Some(w) && core_bus::typed_drive_same(w, snap) { return true }
+    state.drives.set(id, snap)
+    core_bus::TypedView::Drive(snap)
   } else {
     let (memo, was) = match state.job_logs.get(id) { Some(e) => e; None => (Map::new(), None) }
     let snap = core_bus::typed_job_log_from_base(v, memo)

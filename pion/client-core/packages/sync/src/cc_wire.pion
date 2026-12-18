@@ -163,11 +163,8 @@ pub fn ClientCore::set_sub_event_sink(self : ClientCore, sink : (protocol::Topic
   self.sub_event_sink = Some(sink)
 }
 
-/// Whether the host's sink by topic took frame `ev` of `topic` (`set_sub_event_sink`).
-pub fn ClientCore::try_sub_event_sink(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Bool {
-  self.try_sub_event_sink_with_gen(topic, ev, self.auth.wire_out_gen(topic))
-}
-
+/// Whether the host's sink by topic (`set_sub_event_sink`) took frame `ev` of `topic`, said under `gen` (the topic's
+/// `wire_out_gen`, taken once by the caller for this frame and any other way it is then said).
 pub fn ClientCore::try_sub_event_sink_with_gen(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
   match self.sub_event_sink {
     Some(sink) => sink(topic, ev, gen)
