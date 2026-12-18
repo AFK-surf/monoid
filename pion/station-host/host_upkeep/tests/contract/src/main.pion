@@ -220,6 +220,12 @@ pub fn main(w : World) -> Int {
   if args.length() == 3 && args[1] == "w7-handover-usage" {
     match w7_handover_usage_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && args[1] == "w7-handover-usage-sync" {
+    match w7_handover_usage_sync_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "w7-handover-usage-regressions" {
+    match w7_handover_usage_regressions_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 3 && args[1] == "w7-handover-bounded" {
     match w7_handover_bounded_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }

@@ -70,12 +70,11 @@ test("handover-wave7: 30 vs 300 bounded A->B->A", async (t) => {
 });
 
 test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding", async (t) => {
-  await runBinary(["w7-handover-usage", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+  await runBinary(["w7-handover-usage-sync", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
 });
 
-test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
-  const data = await realpath(await sandbox(t));
-  await run(data, "handover", data, "w7b-handover-flush");
+test("handover-wave7: usage sync regressions (session_usage-only, dropped show(done), mid-sync reset, counts rollback)", async (t) => {
+  await runBinary(["w7-handover-usage-regressions", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
 });
 
 test("patrol workers open their databases together and report startup errors", async (t) => {
@@ -116,6 +115,12 @@ test("a move's repositories, settings and sizes as the station taking them answe
 test("a copy's chat read for another station's handoff: one reading at a time, three at most, one asked again sharing it, the last four kept", async (t) => {
   const root = await sandbox(t);
   await runBinary(["copies-chat", root], { ...process.env, TMPDIR: root, STILLFAIL_PION_READER: join(root, "reader.sh") }, 60000);
+});
+
+// The one case calling the host-wide sync(): kept out of the opening wave, where the heaviest fsync-bound cases start together.
+test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-flush");
 });
 
 test("delivery journal, pressure gate and cancellable retry", async (t) => {
