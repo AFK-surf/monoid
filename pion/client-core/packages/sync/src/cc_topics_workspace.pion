@@ -1124,6 +1124,9 @@ fn profile_rows_part(doc : base_codec::Json, items : Array[base_codec::Json]) ->
   if present::cj_true(doc, "shareAllowAuto") {
     fs.push(("shareAllowAuto", base_codec::json_bool(true)))
   }
+  if present::cj_string(doc, "profileMode") == Some("console_only") {
+    fs.push(("profileMode", base_codec::json_str("console_only")))
+  }
   if present::cj_true(present::cj_at(doc, "autoChats"), "enabled") {
     fs.push(("autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true))])))
   }

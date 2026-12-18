@@ -1319,6 +1319,9 @@ fn WpCtx::item_rest(
         let names = wp_set(ch_strings(xs, empty=true))
         let mut n = 0
         for x in self.stations {
+          if cj_string(x.overview, "profileMode") == Some("console_only") {
+            continue
+          }
           if x.id == host || names.contains(x.id) {
             n += 1
           }
@@ -1360,6 +1363,9 @@ fn WpCtx::item_rest(
     let rows : Array[base_codec::Json] = []
     let allow_names = match allow { Some(xs) => Some(wp_set(ch_strings(xs, empty=true))); None => None }
     for x in self.stations {
+      if cj_string(x.overview, "profileMode") == Some("console_only") {
+        continue
+      }
       let allowed = if has_share {
         self.allowed_here(key.starts_with("pool:"), share, x.id, list)
       } else {

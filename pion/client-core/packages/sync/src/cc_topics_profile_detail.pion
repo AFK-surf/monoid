@@ -827,10 +827,21 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     _ => None
   }
   let safe = self.choose_guard(ws)
+  let console_only = match store::pc_console_only_stations(self.db, ws) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => Map::new()
+  }
+  let eligible : Array[PcRosterStation] = []
+  for rs in roster.list {
+    if console_only.get(rs.address).is_none() {
+      eligible.push(rs)
+    }
+  }
   let items : Array[base_codec::Json] = []
   let mut i = from
-  while i < roster.list.length() && items.length() < rows {
-    let rs = roster.list[i]
+  while i < eligible.length() && items.length() < rows {
+    let rs = eligible[i]
+    let st = self.pd_station(ws, rs, safe)
     // (whom it allows by name, of the list kept whole: the one asked of it alone)
     let named = if listed {
       match asked_allow {
@@ -845,10 +856,10 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
       []
     }
     let asked = if listed { present::cj_with(share, "allow", base_codec::json_arr(named)) } else { share }
-    items.push(present::account_place_row(asked, self.pd_station(ws, rs, safe)))
+    items.push(present::account_place_row(asked, st))
     i += 1
   }
-  let cursor = if i < roster.list.length() { base_codec::json_str(i.to_string()) } else { base_codec::Json::Null }
-  let v = pd_value(state, [("items", base_codec::json_arr(items)), ("total", base_codec::json_int(roster.list.length())), ("cursor", cursor)])
+  let cursor = if i < eligible.length() { base_codec::json_str(i.to_string()) } else { base_codec::Json::Null }
+  let v = pd_value(state, [("items", base_codec::json_arr(items)), ("total", base_codec::json_int(eligible.length())), ("cursor", cursor)])
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilePlacesView", v), None))
 }

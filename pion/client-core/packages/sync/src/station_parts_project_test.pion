@@ -137,7 +137,7 @@ test "station parts: patches, held readings, partial rows and rollback" {
     "{\"updates\":[{\"id\":\"station\"}]}", "{\"builtAt\":3}", "{\"feedback\":0}", "{\"context\":{}}",
     "{\"continueFailed\":true}", "{\"mesh\":{\"origin\":\"A\"}}", "{\"mesh\":{\"state\":\"removed\",\"origin\":\"A\"}}",
     "{\"automaticDecisions\":null}", "{\"archiving\":true}", "{\"sharing\":false}", "{\"shareAllowAuto\":true}",
-    "{\"machineLogins\":[1]}", "{\"copies\":{\"formerly\":[\"old\"]}}",
+    "{\"profileMode\":\"console_only\"}", "{\"machineLogins\":[1]}", "{\"copies\":{\"formerly\":[\"old\"]}}",
   ]
   for patch in patches {
     ce_send(core, OR_ST, "overview-patch", "{\"set\":" + patch + "}")

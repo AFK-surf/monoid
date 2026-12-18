@@ -153,6 +153,9 @@ pub fn profiles_batch_row(address : String, p : codec::Json, o : Option[codec::J
           }
         })
         let n = collections::arr_filter(stations, fn(st) {
+          if settings::station_console_only(Some(st)) {
+            return false
+          }
           let sid = settings::text(Some(st), "id")
           sid == host_id || allow_ids.contains(sid)
         })

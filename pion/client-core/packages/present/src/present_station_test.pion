@@ -553,3 +553,44 @@ test "station list words cover connecting, never seen, away, silent and busy" {
   let (busy, busy_flag) = station_state(true, false, "", None, true, 2.0, c)
   pst_must(busy == "2 个 agent 正在运行" && busy_flag, "a read station names its running agents")
 }
+
+test "station_page and station_row project profileMode console_only and omit it in standard mode" {
+  let base_ov = "{\"viewer\":{\"via\":\"m\"},\"connects\":[],\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[]}"
+  let std_page = pst_page(Some(pst_parse(base_ov)), true, base_codec::Json::Null)
+  pst_must(cj_get(std_page, "profileMode").is_none(), "standard StationView omits profileMode")
+  pst_must(cj_get(cj_at(std_page, "overview"), "profileMode").is_none(), "standard StationOverview omits profileMode")
+  let co_ov = cj_with(pst_parse(base_ov), "profileMode", base_codec::json_str("console_only"))
+  let co_page = pst_page(Some(co_ov), true, base_codec::Json::Null)
+  pst_must(cj_string(co_page, "profileMode") == Some("console_only"), "console_only StationView projects top-level profileMode")
+  pst_must(cj_string(cj_at(co_page, "overview"), "profileMode") == Some("console_only"), "console_only StationOverview keeps profileMode")
+  let page_in = StationPageIn::{
+    ws: "ws",
+    station: pst_info(true),
+    stations: [pst_info(true)],
+    overview: None,
+    link_state: "online",
+    link_last: None,
+    link_message: None,
+    legacy_lock_wait: false,
+    link_retrying: false,
+    link_old: None,
+    link_cause: None,
+    safe_mode_block: base_codec::Json::Null,
+    mine: false,
+    in_beta: false,
+    home: None,
+    host: base_codec::Json::Null,
+    host_unreadable: false,
+    way: base_codec::Json::Null,
+    silent: fn(_u : Bool) -> Bool { false },
+  }
+  let std_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_get(std_row, "profileMode").is_none(), "standard StationRow omits profileMode")
+  let co_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profileMode\":\"console_only\"}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_string(co_row, "profileMode") == Some("console_only"), "console_only StationRow projects top-level profileMode")
+  let draft = pst_parse("{\"provider\":\"anthropic\",\"method\":\"key\",\"key\":\"sk-test\"}")
+  let std_form = fm_profile_view("ws/st", draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"]}"), true, 1, "en")
+  pst_must(cj_true(std_form, "canSubmit"), "standard form allows submit")
+  let co_form = fm_profile_view("ws/st", draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"],\"profileMode\":\"console_only\"}"), true, 1, "en")
+  pst_must(!cj_true(co_form, "canSubmit"), "console_only form blocks submit")
+}

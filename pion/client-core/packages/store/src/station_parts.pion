@@ -52,7 +52,7 @@ fn part_of(column : String, j : String) -> String {
     "    ELSE json_array() END)"
     "row" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\"]') AS k\n" +
+    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(" + j + ", '$.' || k.value) <> 'null')))\n" +
     "    END"
     "chat" =>
@@ -72,7 +72,7 @@ fn part_of(column : String, j : String) -> String {
     "profiled" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
     "    THEN json((SELECT json_group_object(o.key, " + j + " -> o.fullkey) FROM json_each(" + j + ") AS o\n" +
-    "      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins')))\n" +
+    "      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins', 'profileMode')))\n" +
     "    END"
     "software" =>
     "(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',\n" +
@@ -194,7 +194,7 @@ fn part_trigger_put(cold : Bool, compare : Bool = false) -> String {
   let source = if compare {
     // JSON null and missing, or true and 1, extract to equal SQL values. Compare their types too.
     let changed = ["json_type(s.oj) IS NOT 'object'", "json_type(s.nj) IS NOT 'object'"]
-    for field in ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"] {
+    for field in ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"] {
       let path = "'$." + field + "'"
       changed.push("json_type(s.oj, " + path + ") IS NOT json_type(s.nj, " + path + ")")
       changed.push("jsonb_extract(s.oj, " + path + ") IS NOT jsonb_extract(s.nj, " + path + ")")
@@ -1371,7 +1371,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let profiles = if split { "json(coalesce(" + overview_profiles_sql(db) + ",s.json->'$.profiles'))" } else { "s.json->'$.profiles'" }
   let cols = match page {
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
-    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh','profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
