@@ -24,9 +24,11 @@ let CLOUD_BLOB_MOST : Int64 = 1073741824L
 let CLOUD_CHECK_MOST : Int = 64
 let CLOUD_SEAL_MOST : Int = 64
 let CLOUD_EVICT_MOST : Int = 64
+let CLOUD_DISK_LOW_EVICT_MOST : Int = 256
 /// How long after a round that let conversations go the next round may let any go (`evict_now` aside): each one let go
 /// makes the copies fold their whole generation again, so they go together (cloud-archive.ts `EVICT_EVERY_MS`).
 let CLOUD_EVICT_EVERY_MS : Int64 = 7200000L
+let CLOUD_DISK_LOW_EVICT_EVERY_MS : Int64 = 300000L
 /// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; a soft bound: the conversation that reaches
 /// it is in the batch): a workspace's conversations of a round go in as many batches as they need.
 let CLOUD_SEAL_BATCH_BYTES : Int64 = 8388608L
@@ -119,6 +121,7 @@ struct CloudArchiveConfig {
   backup : () -> station_replica::NormalizedBackupConfig
   now : () -> Int64
   send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]
+  abort_send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]]
   /// The backup's one shared upload rate (copies.ts `pace`, `backup.uploadMbps`), none in tests.
   pace : () -> Option[station_replica::S3Pace]
   /// `f` run under the lock every writer of `config.json` takes (`update_config`): config lock, then the store.
@@ -138,6 +141,9 @@ struct CloudArchiveConfig {
   evict_most : Int
   /// `CLOUD_EVICT_EVERY_MS`; 0 or less: every round may let conversations go.
   evict_every_ms : Int64
+  disk_low : () -> Bool
+  disk_low_evict_most : Int
+  disk_low_evict_every_ms : Int64
 }
 
 struct CloudArchive {
@@ -201,7 +207,7 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
     }
     None => ()
   }
-  let c = station_replica::S3Client::new(t,self.cfg.now,self.cfg.send,pace=(self.cfg.pace)())
+  let c = station_replica::S3Client::new(t,self.cfg.now,self.cfg.send,pace=(self.cfg.pace)(),abort_send=self.cfg.abort_send)
   self.clients.set(t.id,c)
   c
 }

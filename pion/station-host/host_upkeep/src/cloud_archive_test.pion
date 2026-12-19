@@ -340,6 +340,10 @@ fn CaRig::cloud(
   seal_most : Int = CLOUD_SEAL_MOST,
   evict_most : Int = CLOUD_EVICT_MOST,
   evict_every_ms : Int64 = CLOUD_EVICT_EVERY_MS,
+  disk_low : () -> Bool = fn() -> Bool { false },
+  disk_low_evict_most : Int = CLOUD_DISK_LOW_EVICT_MOST,
+  disk_low_evict_every_ms : Int64 = CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  abort_send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   is_stopping : () -> Bool = fn() -> Bool { false },
   yield_asks : () -> Unit = fn() -> Unit {},
   on_evicted : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
@@ -361,6 +365,7 @@ fn CaRig::cloud(
     },
     now: fn() -> Int64 { self.now_ref[0] },
     send: self.bucket.send(bucket_name),
+    abort_send: abort_send,
     pace: pace,
     config_held: config_held,
     restoring: restoring,
@@ -378,6 +383,9 @@ fn CaRig::cloud(
     seal_most: seal_most,
     evict_most: evict_most,
     evict_every_ms: evict_every_ms,
+    disk_low: disk_low,
+    disk_low_evict_most: disk_low_evict_most,
+    disk_low_evict_every_ms: disk_low_evict_every_ms,
   })
 }
 

@@ -48,9 +48,11 @@ export const CHUNK_BYTES = 4 * 1024 * 1024;
 export const CHECK_MOST = 64;
 export const SEAL_MOST = 64;
 export const EVICT_MOST = 64;
+export const DISK_LOW_EVICT_MOST = 256;
 /// How long after a round that let conversations go the next round may let any go (`evictNow` aside): each one let go
 /// makes the copies fold their whole generation again, so they go together, a round's worth at a time.
 export const EVICT_EVERY_MS = 2 * 60 * 60_000;
+export const DISK_LOW_EVICT_EVERY_MS = 5 * 60_000;
 /// Where a sealing batch is committed (a soft bound: the conversation that reaches it is in the batch, one larger alone is
 /// a batch of its own), so what is staged in memory and on the fence stays bounded: a workspace's conversations of a
 /// round go in as many batches as they need.
@@ -116,8 +118,9 @@ export type CloudArchiveDeps = {
   formerly?: () => readonly string[];
   client?: (target: NormalizedS3Target) => ArchiveClient;
   s3?: S3ClientOptions;
+  diskLow?: () => boolean;
   /// A test can set smaller limits for one round.
-  most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number };
+  most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number };
   /// Optional provider of live replica `head.files` SHA-256 hashes for a workspace, used to protect live blobs in `RootSet`.
   liveHeadFiles?: (ws: string) => Promise<Iterable<string>> | Iterable<string>;
 };
@@ -302,6 +305,10 @@ export class CloudArchive {
     this.#deleting.delete(anchor);
   }
 
+  #isCancelled(error: unknown): boolean {
+    return this.#stopping || (error as Error | null)?.name === "AbortError";
+  }
+
   /// No round starts from now; the one under way stops at its next conversation, waited for.
   async stop(): Promise<void> {
     this.#stopping = true;
@@ -328,7 +335,15 @@ export class CloudArchive {
     }
     await this.#leftovers();
     const days = this.#d.backup().evictArchivedAfterDays ?? DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
-    const checkMost = this.#d.most?.check ?? CHECK_MOST;
+    const low = this.#d.diskLow?.() ?? false;
+    const baseEvictEvery = this.#d.most?.evictEveryMs ?? EVICT_EVERY_MS;
+    const diskLowEvictEvery = this.#d.most?.diskLowEvictEveryMs ?? DISK_LOW_EVICT_EVERY_MS;
+    const evictEvery = low && baseEvictEvery > 0 && diskLowEvictEvery < baseEvictEvery ? diskLowEvictEvery : baseEvictEvery;
+    const baseEvictMost = this.#d.most?.evict ?? EVICT_MOST;
+    const diskLowEvictMost = this.#d.most?.diskLowEvict ?? DISK_LOW_EVICT_MOST;
+    const evictMost = low && diskLowEvictMost > baseEvictMost ? diskLowEvictMost : baseEvictMost;
+    const baseCheckMost = this.#d.most?.check ?? CHECK_MOST;
+    const checkMost = low && evictMost > baseCheckMost ? evictMost : baseCheckMost;
     const sealMost = this.#d.most?.seal ?? SEAL_MOST;
     const seen = new Set<string>();
     const readyEvict: string[] = [];
@@ -336,7 +351,6 @@ export class CloudArchive {
     /// Where the cursor stood before each conversation looked at: one not let go for the round's bound is gone on from.
     const before = new Map<string, { archivedAt: number; key: string } | null>();
     const through = now - SEAL_AFTER_MS;
-    const evictEvery = this.#d.most?.evictEveryMs ?? EVICT_EVERY_MS;
     // (read once it is read: a read failing ends the round, and the next reads again)
     if (evictEvery > 0 && !this.#lastEvictLoaded) {
       if (this.#lastEvictAt === null) this.#lastEvictAt = this.#d.store.cloudLastEvictAt();
@@ -380,18 +394,17 @@ export class CloudArchive {
     }
     // Finish verified evictions before a seal can wait on a writer or upload.
     if (!evictHeld && days > 0 && readyEvict.length) {
-      done.evicted = await this.#evictRound(readyEvict, before, now, days);
+      done.evicted = await this.#evictRound(readyEvict, before, now, days, evictMost);
     }
     if (this.#stopping) return done;
     if (sealAnchors.length) done.sealed = await this.#sealGroups(sealAnchors);
     if (!done.evicted && !evictHeld && !this.#stopping && days > 0 && done.sealed > 0) {
-      done.evicted = await this.#evictRound(sealAnchors, before, now, days);
+      done.evicted = await this.#evictRound(sealAnchors, before, now, days, evictMost);
     }
     return done;
   }
 
-  async #evictRound(candidates: string[], before: Map<string, { archivedAt: number; key: string } | null>, now: number, days: number): Promise<number> {
-    const evictMost = this.#d.most?.evict ?? EVICT_MOST;
+  async #evictRound(candidates: string[], before: Map<string, { archivedAt: number; key: string } | null>, now: number, days: number, evictMost = this.#d.most?.evict ?? EVICT_MOST): Promise<number> {
     // Letting go is in two steps. First what is slow, read only (each archive opened and verified, each local file
     // hashed: a second or so a conversation), the store untouched. Then every conversation still as it was checked is let
     // go in one synchronous run, no `await` between two: the copies, told of each eviction, fold their generation once
@@ -408,7 +421,8 @@ export class CloudArchive {
         const prep = await pending;
         if (prep !== null) prepared.push({ prep, mine });
       } catch (error) {
-        log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
+        if (this.#isCancelled(error)) log.info("copies", "archive eviction cancelled", { anchor });
+        else log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
       }
     }
     // (a stop while archives were checked: none let go, no round's time kept)
@@ -428,7 +442,8 @@ export class CloudArchive {
           continue;
         }
       } catch (error) {
-        log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
+        if (this.#isCancelled(error)) log.info("copies", "archive eviction cancelled", { anchor });
+        else log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
       }
       release();
     }
@@ -642,7 +657,8 @@ export class CloudArchive {
           try {
             for (const r of await this.#batch(target, ws, rest, took)) sealed.add(r.conversationKey);
           } catch (error) {
-            log.warn("copies", "archive batch deferred", { target: target.t.id, error: (error as Error).message });
+            if (this.#isCancelled(error)) log.info("copies", "archive batch cancelled", { target: target.t.id });
+            else log.warn("copies", "archive batch deferred", { target: target.t.id, error: (error as Error).message });
             break;
           }
           rest = rest.slice(took.n);
@@ -815,7 +831,8 @@ export class CloudArchive {
       await read.verify();
     } catch (error) {
       if (error instanceof S3HttpError && error.status === 404) this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
-      log.warn("copies", "the archive is incomplete or unreachable", { anchor, error: (error as Error).message });
+      if (this.#isCancelled(error)) log.info("copies", "archive verification cancelled", { anchor });
+      else log.warn("copies", "the archive is incomplete or unreachable", { anchor, error: (error as Error).message });
       return null;
     }
     // What goes is what the archive holds byte for byte, of this conversation alone (found again now).

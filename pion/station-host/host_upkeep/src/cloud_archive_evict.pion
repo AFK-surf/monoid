@@ -167,7 +167,11 @@ fn CloudArchive::prepare_evict_inner(
       if e == s3_error_text(station_replica::S3ErrorKind::NotFound) {
         let _ = station_store::cloud_receipt_stale(db,anchor,receipt.target_id)
       }
-      (self.cfg.log_warn)("Archive verification failed: "+e)
+      if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
+        (self.cfg.log_info)("Archive verification cancelled")
+      } else {
+        (self.cfg.log_warn)("Archive verification failed: "+e)
+      }
       return Ok(None)
     }
   }

@@ -50,6 +50,7 @@ fn s3_read_head(client : station_replica::S3Client, base : String, key : Bytes, 
     Ok(data) => data
     Err(NotFound) => return Ok(None)
     Err(Offline) => return Err(S3Failure::{why:"S3 request failed or timed out",reason:"offline"})
+    Err(Cancelled) => return Err(S3Failure::{why:"S3 request cancelled",reason:"cancelled"})
     Err(_) => return Err(s3_failed("Cannot read the current S3 backup head. Check the bucket permissions."))
   }
   let ctx = station_replica::Sfb1Context::{ws:own.workspace,origin:station_replica::s3_origin_tag(key,own.origin),logical_path:path}
@@ -102,6 +103,7 @@ fn s3_delete_keys(client : station_replica::S3Client, keys : Array[String]) -> R
   let res = match client.delete_objects(keys) {
     Ok(r) => r
     Err(Offline) => return Err(S3Failure::{ why: "S3 DeleteObjects failed or timed out", reason: "offline" })
+    Err(Cancelled) => return Err(S3Failure::{ why: "S3 request cancelled", reason: "cancelled" })
     Err(_) => return Err(s3_failed("S3 DeleteObjects failed"))
   }
   let removed : Array[String] = []
@@ -139,6 +141,7 @@ fn s3_verify_head_gen(level : S3Level, ws : String, origin : String, g : String,
     Ok(data) => data
     Err(NotFound) => return Ok(None)
     Err(Offline) => return Err(S3Failure::{ why: "S3 request failed or timed out", reason: "offline" })
+    Err(Cancelled) => return Err(S3Failure::{ why: "S3 request cancelled", reason: "cancelled" })
     Err(_) => return Ok(None)
   }
   let ctx = station_replica::Sfb1Context::{ ws: ws, origin: station_replica::s3_origin_tag(level.key, origin), logical_path: path }

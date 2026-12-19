@@ -568,6 +568,7 @@ pub fn S3StreamUploader::abort(self : S3StreamUploader) -> Unit {
 fn s3_error_kind_msg(e : S3ErrorKind) -> String {
   match e {
     S3ErrorKind::Offline => "offline"
+    S3ErrorKind::Cancelled => "cancelled"
     S3ErrorKind::Auth => "auth refused"
     S3ErrorKind::NotFound => "not found"
     S3ErrorKind::HttpError(s, m) => "HTTP " + s.to_string() + " " + m

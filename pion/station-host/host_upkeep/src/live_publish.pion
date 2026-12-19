@@ -10,6 +10,7 @@ fn LiveView::put(self : LiveView, key : String, path : String, bytes : Bytes, ta
   match self.client.object_request("PUT",key,Map::new(),body) {
     Ok(_) => Ok(())
     Err(Offline) => Err("S3 request failed or timed out")
+    Err(Cancelled) => Err("S3 request cancelled")
     Err(_) => Err("Cannot write the S3 copy. Check bucket permissions.")
   }
 }

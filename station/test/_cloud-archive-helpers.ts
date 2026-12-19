@@ -22,7 +22,7 @@ export function rig(o: Opts = {}, clock?: ReturnType<typeof testClock>["clock"])
   r = new Rig({ cold, ...(clock ? { clock } : {}) });
   const bucket = new Bucket();
   let now = 0;
-  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; most?: { check?: number; seal?: number; evict?: number; evictEveryMs?: number } } = {}) => {
+  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; diskLow?: () => boolean; most?: { check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number } } = {}) => {
     const backup = () => readBackupConfig(o.s3 === false
       ? { backup: { evictArchivedAfterDays: o.days } }
       : targetConfig({ includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket, prefix: o.prefix, encryptionKey: o.encryptionKey }));
@@ -32,7 +32,7 @@ export function rig(o: Opts = {}, clock?: ReturnType<typeof testClock>["clock"])
     return new CloudArchive({
       store: r.store, config: () => r.config, backup, home: () => "ws", origin: () => origin,
       now: () => now, restoring: (k) => r.hub.restoring(k), transcriptCopy: (k) => transcriptCopy(r.hub, k),
-      formerly: () => formerly, client: (target) => bucket.client(target), most: c.most,
+      formerly: () => formerly, client: (target) => bucket.client(target), diskLow: c.diskLow, most: c.most,
     });
   };
   const cloud = cloudOf();

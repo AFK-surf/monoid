@@ -476,7 +476,14 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
             rest = left
             if rest.length() > 0 { (self.cfg.yield_asks)() }
           }
-          Err(e) => { (self.cfg.log_warn)("Archive batch deferred: "+e); break }
+          Err(e) => {
+            if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) || e == "S3 upload failed: cancelled" || e == "S3 multipart upload failed: cancelled" {
+              (self.cfg.log_info)("Archive batch cancelled")
+            } else {
+              (self.cfg.log_warn)("Archive batch deferred: "+e)
+            }
+            break
+          }
         }
       }
     }
@@ -510,6 +517,21 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     }
   }
   let days = (self.cfg.backup)().evict_archived_after_days
+  let low = (self.cfg.disk_low)()
+  let base_evict_every = self.cfg.evict_every_ms
+  let evict_every = if low && base_evict_every > 0L && self.cfg.disk_low_evict_every_ms < base_evict_every {
+    self.cfg.disk_low_evict_every_ms
+  } else {
+    base_evict_every
+  }
+  let base_evict_most = self.cfg.evict_most
+  let evict_most = if low && self.cfg.disk_low_evict_most > base_evict_most {
+    self.cfg.disk_low_evict_most
+  } else {
+    base_evict_most
+  }
+  let base_check_most = self.cfg.check_most
+  let check_most = if low && evict_most > base_check_most { evict_most } else { base_check_most }
   let seen : Map[String, Bool] = Map::new()
   let ready_evict : Array[String] = []
   let seal_anchors : Array[String] = []
@@ -520,23 +542,23 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   let mut more = true
   let through = now - CLOUD_SEAL_AFTER_MS
   // (read once it is read: a read failing ends the round, and the next reads again)
-  if self.cfg.evict_every_ms > 0L && !self.last_evict_loaded {
+  if evict_every > 0L && !self.last_evict_loaded {
     if self.last_evict_at.is_none() { self.last_evict_at = catalog_sql(station_store::cloud_last_evict_at(db))? }
     self.last_evict_loaded = true
   }
-  // (none let go this round: a round let some go within `evict_every_ms`; a clock set back holds back nothing,
+  // (none let go this round: a round let some go within `evict_every`; a clock set back holds back nothing,
   // cloud-archive.ts `evictHeld`)
   let evict_held = match self.last_evict_at {
-    Some(at) => self.cfg.evict_every_ms > 0L && now >= at && now - at < self.cfg.evict_every_ms
+    Some(at) => evict_every > 0L && now >= at && now - at < evict_every
     None => false
   }
-  while more && checked < self.cfg.check_most {
+  while more && checked < check_most {
     let page = catalog_sql(station_store::cloud_archived_sessions(db,self.cursor,through,limit=64))?
     if page.length()==0 { self.cursor=None; break }
     for s in page {
       (self.cfg.yield_asks)()
       if self.is_stopping() { return Ok(done) }
-      if checked>=self.cfg.check_most { break }
+      if checked>=check_most { break }
       let anchor = s.anchor
       if seen.contains(anchor) { self.cursor=Some(s); continue }
       let status = if derived_only { CloudScan::Check } else { self.scan_status(db, anchor, targets, now, days) }
@@ -570,20 +592,20 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   }
   // Finish verified evictions before a seal can wait on a writer or upload.
   if !evict_held && days > 0 && ready_evict.length() > 0 {
-    done.evicted = self.evict_round(db, ready_evict, before, now, days)
+    done.evicted = self.evict_round(db, ready_evict, before, now, days, evict_most)
     if done.evicted > 0 { self.last_evict_at = Some(now) }
   }
   if self.is_stopping() { return Ok(done) }
   if to_seal > 0 { done.sealed = self.seal_groups(db, seal_anchors)? }
   if done.evicted == 0 && !evict_held && !self.is_stopping() && days > 0 && done.sealed > 0 {
-    done.evicted = self.evict_round(db, seal_anchors, before, now, days)
+    done.evicted = self.evict_round(db, seal_anchors, before, now, days, evict_most)
     if done.evicted > 0 { self.last_evict_at = Some(now) }
   }
   Ok(done)
 }
 
 fn CloudArchive::evict_round(self : CloudArchive, db : sql_db::Db, candidates : Array[String],
-  before : Map[String, Option[station_store::CloudCursor]], now : Int64, days : Int) -> Int {
+  before : Map[String, Option[station_store::CloudCursor]], now : Int64, days : Int, evict_most : Int) -> Int {
   // Letting go is in two steps (cloud-archive.ts `upkeep`): first what is slow, read only (each archive opened and
   // verified, each local file hashed), then all still as they were checked let go in one run (`evict_prepared`), the
   // copies told once: they fold their generation once for the round, not once as the first goes and again for the rest.
@@ -591,14 +613,20 @@ fn CloudArchive::evict_round(self : CloudArchive, db : sql_db::Db, candidates : 
   for anchor in candidates {
     if self.is_stopping() { break }
     // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
-    if prepared.length()>=self.cfg.evict_most {
+    if prepared.length()>=evict_most {
       self.cursor = match before.get(anchor) { Some(c) => c; None => None }
       break
     }
     match self.prepare_evict_if_due(db,anchor,now,days) {
       Ok(Some(p)) => prepared.push(p)
       Ok(None) => ()
-      Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
+      Err(e) => {
+        if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
+          (self.cfg.log_info)("Archive eviction cancelled")
+        } else {
+          (self.cfg.log_warn)("Archive eviction deferred: "+e)
+        }
+      }
     }
   }
   // (a stop while archives were checked: none let go, no round's time kept)

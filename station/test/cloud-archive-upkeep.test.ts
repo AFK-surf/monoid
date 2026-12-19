@@ -19,7 +19,7 @@ import { sfb1Seal } from "../src/replica/crypto.ts";
 import { S3HttpError } from "../src/replica/s3.ts";
 import { sessionReplays } from "../src/replica/cloud-deletes.ts";
 import { catalogAccess, deleteRoutes, withCatalogWriteLock } from "../src/replica/catalog-access.ts";
-import { AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS, EVICT_EVERY_MS, EVICT_MOST, keptOf, sameKept } from "../src/replica/cloud-archive.ts";
+import { AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS, DISK_LOW_EVICT_EVERY_MS, DISK_LOW_EVICT_MOST, EVICT_EVERY_MS, EVICT_MOST, keptOf, sameKept } from "../src/replica/cloud-archive.ts";
 import { Copies, GATHER_MS } from "../src/replica/copies.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { dataDir as replicaDataDir } from "./replica-fakes.ts";
@@ -1027,4 +1027,74 @@ test("a read that cancels the first eviction leaves the round free to evict a ne
   assert.equal(evict.mock.callCount(), 2);
   assert.ok(onDisk(sessions[0]!.transcript));
   assert.ok(!onDisk(next.transcript));
+});
+
+test("diskLow accelerates archive eviction cooldown and round cap while keeping seal cap", async t => {
+  assert.equal(EVICT_MOST, 64);
+  assert.equal(EVICT_EVERY_MS, 2 * 60 * 60_000);
+  assert.equal(DISK_LOW_EVICT_MOST, 256);
+  assert.equal(DISK_LOW_EVICT_EVERY_MS, 5 * 60_000);
+  const { r, cloudOf, at, due } = await sealedRound(8);
+  t.after(() => r.close());
+  let low = true;
+  const cloud = cloudOf({
+    diskLow: () => low,
+    most: { check: 2, seal: 2, evict: 2, evictEveryMs: EVICT_EVERY_MS, diskLowEvict: 4, diskLowEvictEveryMs: DISK_LOW_EVICT_EVERY_MS },
+  });
+  at(due);
+  const r1 = await cloud.upkeep(due);
+  assert.equal(r1.evicted, 4, "diskLow expands evictMost and checkMost to 4");
+
+  // At 5m - 1 under diskLow=true: eviction is still held.
+  at(due + DISK_LOW_EVICT_EVERY_MS - 1);
+  assert.equal((await cloud.upkeep(due + DISK_LOW_EVICT_EVERY_MS - 1)).evicted, 0, "held at 5m - 1 under diskLow");
+
+  // At 5m under diskLow=true: eviction runs again (4 remaining due sealed conversations).
+  const t2 = due + DISK_LOW_EVICT_EVERY_MS;
+  at(t2);
+  assert.equal((await cloud.upkeep(t2)).evicted, 4, "evicts at 5m under diskLow");
+
+  // Add 3 unsealed archived conversations: under diskLow=true, sealMost stays capped at 2 (not expanded to 4).
+  for (let i = 9; i <= 11; i++) await archivedSession(r, `17000000${String(i).padStart(2, "0")}.000100`);
+  at(t2 + 1000);
+  const rSeal1 = await cloud.upkeep(t2 + 1000);
+  assert.equal(rSeal1.sealed, 2, "diskLow keeps sealMost at 2 even with checkMost=4");
+  assert.equal(rSeal1.evicted, 0, "still within 5m cooldown");
+  assert.equal((await cloud.upkeep(t2 + 2000)).sealed, 1, "seals 3rd unsealed conversation");
+
+  // Clear diskLow=false: immediately restores 2h cooldown and normal evictMost=2.
+  low = false;
+  at(t2 + DISK_LOW_EVICT_EVERY_MS);
+  assert.equal((await cloud.upkeep(t2 + DISK_LOW_EVICT_EVERY_MS)).evicted, 0, "diskLow=false immediately restores 2h cooldown");
+
+  at(t2 + EVICT_EVERY_MS);
+  assert.equal((await cloud.upkeep(t2 + EVICT_EVERY_MS)).evicted, 2, "diskLow=false immediately restores evictMost=2");
+});
+
+test("stopping or AbortError during archive seal or verification logs info instead of warn", async t => {
+  const { r, cloudOf, bucket, due } = await sealedRound(1);
+  t.after(() => r.close());
+  await archivedSession(r, "1700000001.000100");
+  const infos: string[] = [];
+  const warns: string[] = [];
+  t.mock.method(log, "info", (_part: string, what: string) => { infos.push(what); });
+  t.mock.method(log, "warn", (_part: string, what: string) => { warns.push(what); });
+
+  const abortErr = Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+  const abortCloud = cloudOf();
+  bucket.beforePut = async () => { throw abortErr; };
+  bucket.beforeRange = () => { throw abortErr; };
+  await abortCloud.upkeep(due);
+  assert.equal(warns.filter((w) => w.includes("archive batch deferred") || w.includes("incomplete or unreachable") || w.includes("archive eviction deferred")).length, 0, `expected zero cancel warns, got: ${warns.join(" | ")}`);
+  assert.ok(infos.includes("archive verification cancelled"), `expected archive verification cancelled info log, got: ${infos.join(" | ")}`);
+  assert.ok(infos.includes("archive batch cancelled"), `expected archive batch cancelled info log, got: ${infos.join(" | ")}`);
+
+  infos.length = 0;
+  warns.length = 0;
+  const realErr = new Error("network unreachable");
+  bucket.beforePut = async () => { throw realErr; };
+  bucket.beforeRange = () => { throw realErr; };
+  await cloudOf().upkeep(due);
+  assert.ok(warns.some((w) => w.includes("incomplete or unreachable")), "real verify error still logs warn");
+  assert.ok(warns.some((w) => w.includes("archive batch deferred")), "real seal error still logs warn");
 });
