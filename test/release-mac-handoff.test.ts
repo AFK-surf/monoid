@@ -307,7 +307,8 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
 
   assert.match(desktopBuild, /runs-on: \$\{\{ github\.ref == 'refs\/heads\/main' && vars\.MINI1 != 'off' && fromJSON\('\["self-hosted","macos-ci"\]'\) \|\| 'macos-26' \}\}/);
   assert.match(desktopBuild, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+hand_sha256: \$\{\{ steps\.hand\.outputs\.sha256 \}\}/);
-  assert.match(desktopBuild, /fetch-depth: \$\{\{ runner\.environment == 'self-hosted' && '0' \|\| '1' \}\}/);
+  assert.match(desktopBuild, /if: runner\.environment == 'self-hosted'\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+fetch-depth: '0'/);
+  assert.match(desktopBuild, /if: runner\.environment != 'self-hosted'\n\s+id: checkout\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+sparse-checkout: &pipeline-desktop-build-paths \|/);
   assert.match(desktopBuild, /uses: \.\/\.github\/actions\/setup-mac/);
   assert.match(desktopBuild, /STILLFAIL_HAND_SHA256_OUT="\$RUNNER_TEMP\/hand\.sha256" sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/mac-unsigned"/);
 
