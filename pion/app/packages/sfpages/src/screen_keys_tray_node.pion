@@ -80,6 +80,14 @@ fn foot_clear(u : ScreenUi, at : Double) -> Unit {
 }
 
 ///|
+/// Height of a shortcut that shows its label and key combination on separate lines.
+fn keys_tray_key_height(v : view::View) -> Double {
+  let t = sf::theme()
+  let lines = ui::tree_theme().text_line * (t.t.meta + t.t.caption) * v.words_scale()
+  sf::dmax(ui::Space::S11.px(), lines + ui::Space::S1.px())
+}
+
+///|
 /// The tray in `st` (the stage, a layer over it) while it is asked for and the screen is driven.
 fn keys_tray_node(st : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
@@ -102,7 +110,8 @@ fn keys_tray_node(st : view::View, pg : ScreenPage) -> Unit {
         ui::Space::S2.px()
       }
     }
-    o.reacts(fn() { keys_tray_h + under() }, fn(h) { u.tray_h.set(h) })
+    let height = fn() { keys_tray_h + keys_tray_key_height(o) - ui::Space::S11.px() }
+    o.reacts(fn() { height() + under() }, fn(h) { u.tray_h.set(h) })
     o.owns(fn() { u.tray_h.set(0.0) }) |> ignore
     o.takes_back(hide) |> ignore
     o.box(fn(place) {
@@ -111,7 +120,7 @@ fn keys_tray_node(st : view::View, pg : ScreenPage) -> Unit {
         if u.full.get() { base.then(sf::sides_clear(ui::Space::S2.px())) } else { base }
       }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
       place.box(fn(tray) {
-        sf::style_node(tray, fn() { keys_tray_box() }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+        sf::style_node(tray, fn() { keys_tray_box().then(ui::style(h=.Fixed(height()))) }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
         floats_panel_node(tray)
         tray.says(.By(fn() { Some(view::said(view::Role::Toolbar, label=sf::t("web-pages.screen.keysPanel"))) }), loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
         |> sf::ground_node
@@ -191,7 +200,10 @@ fn keys_tray_row(row : view::View, s : ScreenSess, u : ScreenUi, tab : Int, os :
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let key = fn(held : view::View, label : String, look : ui::Style, press : () -> Unit, face : (view::View) -> Unit) {
     sf::action_box_node(held, fn() { label }, fn(_) { press() }, fn(k) {
-      sf::style_node(k, fn() { if k.press_shown() { look.then(tile_pressed()) } else { look } }, in_row=true, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+      sf::style_node(k, fn() {
+        let fitted = look.then(ui::style(h=.Fixed(keys_tray_key_height(k))))
+        if k.press_shown() { fitted.then(tile_pressed()) } else { fitted }
+      }, in_row=true, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
       k.grow(.Is(1.0), loc="src/sfpages/screen_keys_tray_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/screen_keys_tray_node.pion@stillfail") |> ignore
       face(k)
     }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
@@ -199,7 +211,7 @@ fn keys_tray_row(row : view::View, s : ScreenSess, u : ScreenUi, tab : Int, os :
   }
   row.by_room(fn(host, room) {
     host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(held) {
-      sf::style_node(held, fn() { keys_tray_keys() }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+      sf::style_node(held, fn() { keys_tray_keys().then(ui::style(h=.Fixed(keys_tray_key_height(held)))) }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
       // (fewer than its room: they share it, the first and the last in the tray's corners)
       held.min_width(.By(fn() { Some(room.width()) }), loc="src/sfpages/screen_keys_tray_node.pion@stillfail") |> ignore
       let combos = match tab {
