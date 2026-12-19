@@ -1,6 +1,6 @@
 // Host-level parity tests for `station/test/instructions.test.ts`:
 // - Fixed prompts (NUDGE, RESUME_AFTER_RESTART, GO_ON_AFTER_AUTH, GO_ON_AFTER_SPENT,
-//   GO_ON_AFTER_STALL, wait_over_prompt, silent_progress_words, session_context starts_afresh_for)
+//   wait_over_prompt, silent_progress_words, session_context starts_afresh_for)
 // - `session_person` email normalization & rejection of non-emails (`local`, `""`, `"not an email"`)
 // - `launch_instructions` forwarding `site_instructions`, `ownName` (`<station-memory>`), and `person` (`<person-memory>`)
 // - `InputBatch::add_delivery` emitting `sent_at` (epoch-encoded ts) vs `recorded_at` (opaque/comma ts)
@@ -39,7 +39,6 @@ test "parity(instructions): fixed prompt constants, wait_over_prompt, silent_pro
   debug_assert(station_drivers::RESUME_AFTER_RESTART.length() > 20, "RESUME_AFTER_RESTART")
   debug_assert(station_drivers::GO_ON_AFTER_AUTH.length() > 20, "GO_ON_AFTER_AUTH")
   debug_assert(station_drivers::GO_ON_AFTER_SPENT.length() > 20, "GO_ON_AFTER_SPENT")
-  debug_assert(station_drivers::GO_ON_AFTER_STALL.length() > 20, "GO_ON_AFTER_STALL")
 
   let wo = wait_over_prompt(90L)
   debug_assert(wo.contains("(90 seconds)"), "wait_over_prompt(90): " + wo)

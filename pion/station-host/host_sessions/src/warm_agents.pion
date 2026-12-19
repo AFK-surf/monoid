@@ -64,7 +64,7 @@ struct WarmAgent {
 // process before left running, its session open on it and its output read on from what was acknowledged, as its
 // snapshot `snap` (Node's, "" for none) and its environment `env` say it. `known`: whether the Claude token it holds is
 // the one `spec` names.
-fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None, retry_open~ : Bool = false, profile_id~ : String = "", vibe_share~ : Option[host_upkeep::ShareHandle] = None, vibe_ws~ : String = "") -> Result[WarmAgent,String] {
+fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, retry_open~ : Bool = false, profile_id~ : String = "", vibe_share~ : Option[host_upkeep::ShareHandle] = None, vibe_ws~ : String = "") -> Result[WarmAgent,String] {
   let io = link_io(w,link)
   match spec.runtime {
     Agy | Devin | Grok | Hermes | Kiro | Fx | Vibe | Acp => {
@@ -86,7 +86,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       }
       if taken {
         let peers = "STILLFAIL_PEER_HTTP"
-        p.take(said,input.resume,input.mcp_url,env_value(env,peers) == spec.env_var(peers).unwrap_or(""),runner_proxied=runner_proxied,borrowed=borrowed)
+        p.take(said,input.resume,input.mcp_url,env_value(env,peers) == spec.env_var(peers).unwrap_or(""),borrowed=borrowed)
         if spec.runtime is Agy { state.tracker.session_id = p.session }
         if spec.runtime is Acp {
           if p.generic_id == "" || p.session == "" { return Err("ACP runner has no matching session identity") }

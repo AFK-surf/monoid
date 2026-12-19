@@ -297,7 +297,7 @@ fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime
   let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
   let share = prop(j,"share")
   if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
 }
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
@@ -462,115 +462,6 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
 }
 
 extern "C" fn host_unix_socket_listening(path : Ptr) -> Int
-extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
-
-/// Binds a non-blocking, FD_CLOEXEC, owner-only (`0600`) AF_UNIX listener at `path` (POSIX).
-pub fn agy_listen_unix_socket_0600(path : String) -> Result[Int, String] {
-  let fd = host_unix_listen_0600(path.as_cstr())
-  let _ = path.length()
-  if fd < 0 { Err("failed to bind 0600 unix socket at " + path) } else { Ok(fd) }
-}
-
-/// Same as `probe_agy_proxy_version` with injectable clock and poll hook for deterministic tests.
-pub fn probe_agy_proxy_version_with_clock(
-  w : World,
-  agent_env : Array[(String, String)],
-  prof_env : Array[(String, String)],
-  timeout_ms~ : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
-  clock~ : AgyProxyClock = AgyProxyClock::real(),
-  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
-) -> Bool {
-  let merged : Array[(String, String)] = []
-  for pair in agent_env { merged.push(pair) }
-  for pair in prof_env { merged.push(pair) }
-  probe_agy_command_version(w, "agy", merged, clear_env=false, timeout_ms=timeout_ms, clock=clock, on_poll=on_poll)
-}
-
-fn agy_proxy_binary(w : World, assets : String) -> Option[String] {
-  for key in ["STILLFAIL_STATION_PION", "STILLFAIL_MB_STATION_BIN"] {
-    match env_get(w, key) {
-      Some(p) if p.trim() != "" => {
-        let clean = p.trim()
-        return if station_sys::is_executable(clean) { Some(clean) } else { None }
-      }
-      _ => ()
-    }
-  }
-  match host_self_executable() {
-    Some(exe) if exe != "" && station_sys::is_executable(exe) => {
-      let norm = exe.replace("\\", "/")
-      let parts = norm.split("/")
-      let base = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
-      if base.starts_with("stillfail-station-pion") {
-        return Some(exe)
-      }
-    }
-    _ => ()
-  }
-  let bundled = assets + "/stillfail-station-pion"
-  if assets != "" && station_sys::is_executable(bundled) { return Some(bundled) }
-  None
-}
-
-fn agy_proxy_eligible(
-  w : World,
-  data : String,
-  assets : String,
-  sep : String,
-  profile : station_drivers::Profile,
-  agent_env : Array[(String, String)],
-  text_only : Bool,
-  probe : Bool,
-  clock~ : AgyProxyClock = AgyProxyClock::real(),
-  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
-) -> Option[String] {
-  if !(profile.runtime is Some(station_drivers::RuntimeKind::Agy)) ||
-  !profile.agy_fast_reset ||
-  station_sys::os_name() == "win32" ||
-  !(profile.access_kind is station_drivers::AccessKind::Subscription) ||
-  text_only || probe {
-    return None
-  }
-  let proxy_bin = match agy_proxy_binary(w, assets) {
-    Some(b) => b
-    None => return None
-  }
-  let agy_mcp_sock = station_drivers::agy_mcp_socket_path(data, sep)
-  if host_unix_socket_listening(agy_mcp_sock.as_cstr()) <= 0 {
-    return None
-  }
-  let tok_path = station_drivers::agy_token_path(profile.home, sep)
-  let is_consumer = match station_sys::read_file_strict(tok_path) {
-    Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
-    Err(_) => false
-  }
-  if is_consumer &&
-  probe_agy_proxy_version_with_clock(
-    w,
-    agent_env,
-    station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep),
-    clock=clock,
-    on_poll=on_poll,
-  ) {
-    Some(proxy_bin)
-  } else {
-    None
-  }
-}
-
-pub fn agy_proxy_for_profile(
-  w : World,
-  data : String,
-  assets : String,
-  profile_id : String,
-  clock~ : AgyProxyClock = AgyProxyClock::real(),
-  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
-) -> Result[Bool, String] {
-  let profile = profile_config(w, data, profile_id, "agy")?
-  let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false, clock=clock, on_poll=on_poll).is_some())
-}
-
 fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoint : Option[String]) -> station_drivers::Profile {
   match station_drivers::served_by(base_profile) {
     Some(sid) => {
@@ -673,11 +564,6 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     _ => ()
   }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_proxy_bin = match egress_route {
-    host_upkeep::PoolEgressRoute::EgressBind(_, _, _) => None
-    _ => agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only || opts.no_local_tools, opts.probe)
-  }
-  let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
     "copilot" => find_copilot_sdk(w, data)
@@ -704,8 +590,6 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     station_drivers::OpenOptions::{
       ..opts,
       runner_bin: runner_bin_opt.unwrap_or(opts.runner_bin),
-      agy_upstream_proxy: agy_proxy,
-      agy_upstream_proxy_bin: agy_proxy_bin,
     },
     data,
     profile,
@@ -1035,4 +919,16 @@ fn home_workspace(w : World, data : String) -> Option[String] {
     Ok(cloud) if matches_null(prop(cloud,"removed_at")) => optional(field(cloud,"workspace"))
     _ => None
   }
+}
+
+extern "C" fn host_self_exe_path(out : Ptr, cap : Int) -> Int
+
+/// Returns the resolved path of the currently executing `stillfail-station-pion` binary.
+pub fn host_self_executable() -> Option[String] {
+  let cap = 4096
+  let buf = ptr_alloc(cap.to_int64())
+  let n = host_self_exe_path(buf, cap)
+  let out = if n > 0 { Some(bytes_from_ptr(buf, n).to_string()) } else { None }
+  ptr_free(buf)
+  out
 }

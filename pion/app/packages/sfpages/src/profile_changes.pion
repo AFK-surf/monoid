@@ -93,7 +93,7 @@ fn pb_preference(p : Option[codec::Json], key : String, value : codec::Json) -> 
     "backgroundOnMessage" => profile_background(p)
     "claudeArtifacts" => profile_claude_artifacts(p)
     "contextDefault" => profile_context_default_shown(p)
-    "agyFastReset" | "directQuota" => settings::has(p, key)
+    "directQuota" => settings::has(p, key)
     _ => false
   }
   if !supported || profile_copy(p) { return .Unsupported }
@@ -329,7 +329,7 @@ fn pb_toggle(edit : ProfileEdit, title : String, key : String, note : String) ->
 }
 
 fn pb_has_prefs(p : Option[codec::Json]) -> Bool {
-  profile_fast(p) || profile_context_default_shown(p) || profile_background(p) || profile_claude_artifacts(p) || settings::has(p, "directQuota") || settings::has(p, "agyFastReset")
+  profile_fast(p) || profile_context_default_shown(p) || profile_background(p) || profile_claude_artifacts(p) || settings::has(p, "directQuota")
 }
 
 fn pb_preferences(edit : ProfileEdit) -> Unit {
@@ -364,7 +364,6 @@ fn pb_preferences(edit : ProfileEdit) -> Unit {
         item("backgroundOnMessage", sf::t("web-pages.profiles.background"), sf::t("android-settings.profile.backgroundOn"))
         item("claudeArtifacts", sf::t("web-pages.profiles.claudeArtifacts"), sf::t("web-pages.profiles.claudeArtifactsNote"))
         item("directQuota", sf::t("web-pages.profiles.directQuota"), sf::t("web-pages.profiles.directQuotaOn"))
-        item("agyFastReset", sf::t("web-pages.profiles.agyFastReset"), sf::t("web-pages.profiles.agyFastResetOn"))
       })
     })
   }, description=sf::t("web-pages.profiles.bulk.sharedScope"))

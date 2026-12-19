@@ -347,16 +347,8 @@ export type Snapshot = {
   silentWaitingMs?: number | null;
   progressRemindedMs?: number | null;
   nudges: number;
-  /// Consecutive silent-stall reopens without tool progress (optional: a station from before does not say).
-  stallRetries?: number;
-  /// Total silent-stall reopens across the current prompt chain (optional: a station from before does not say).
-  stallReopens?: number;
-  /// `stallRetries` at the start of the current turn for confirmed `loadReplay` rollback (optional: a station from before does not say).
-  turnStallRetriesStart?: number;
-  /// Original prompt text of the current turn for zero-output stall resends (optional: a station from before does not say).
+  /// Original prompt text of the current turn for retry and failover (optional: a station from before does not say).
   turnText?: string;
-  /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
-  turnHadOutput?: boolean;
   stopRequested: boolean;
   /// Resume on the new settings after this turn ends.
   switchAfter?: string;

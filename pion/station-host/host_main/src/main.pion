@@ -178,9 +178,6 @@ fn run_main(w : World) -> Int {
       return host_sessions::run_sandbox_bridge(w, args[1], args[3])
     }
   }
-  if args.length() >= 2 && args[1] == "agy-upstream-proxy" {
-    return host_sessions::run_agy_upstream_proxy(w, args)
-  }
   if args.length() >= 2 && args[1] == "mcp-stdio" {
     return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
   }

@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AccountBrowsers } from "../src/browser/account-browsers.ts";
-import { agyHasCustomUpstreamEnv } from "../src/agents/agy.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
 import { closeAllPoolEgressTcpProxies, ensurePoolEgressTcpProxy, PoolEgressTcpProxy } from "../src/ops/pool-egress-tcp-proxy.ts";
 import { x11PoolChromiumArgs, x11PoolLaunchArgs } from "../src/browser/pool-x11-browser.ts";
@@ -446,14 +445,13 @@ describe("consumer role egress resolution, loopback TCP CONNECT proxy, and CLI e
       assert.ok(resolvedClaudeEnv.NO_PROXY!.includes("::1"));
       assert.equal(resolvedClaudeEnv.no_proxy, resolvedClaudeEnv.NO_PROXY);
 
-      // agyHasCustomUpstreamEnv must detect the injected HTTPS_PROXY on a borrowed agy profile.
       const borrowedAgy = await withPoolEgressProfile({
         id: "pool-sh-abc1234567890",
         runtime: "agy" as const,
         home: "/tmp/p-agy",
         share: { id: "sh-abc1234567890", borrowed: true },
       });
-      assert.equal(agyHasCustomUpstreamEnv(profileEnv(borrowedAgy, "agy")), true);
+      assert.equal(profileEnv(borrowedAgy, "agy").HTTPS_PROXY, resolvedClaudeEnv.HTTPS_PROXY);
 
       const localProfile = { id: "local-own", env: { HTTPS_PROXY: "http://old.invalid:8080" } };
       const unchanged = await withPoolEgressProfile(localProfile);

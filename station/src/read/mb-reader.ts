@@ -102,7 +102,7 @@ const foundStationPionBinary = new Map<string, string | null>();
 let stationPionBinaryMissUntil = 0;
 
 /// The Pion station binary (`stillfail-station-pion`), shipped beside `stillfail-pion` in every station bundle
-/// and reused by the Node station for `stillfail-station-pion agy-upstream-proxy` (zero JS duplicate):
+/// and used by the Node station for the generic ACP MCP bridge.
 /// 1. Explicit `STILLFAIL_STATION_PION` env override
 /// 2. Bundled beside the station's code (`stillfail-station-pion` / `stillfail-station-pion.exe`)
 /// 3. Checkout dev build (`pion/station-host/_build/stillfail-station-pion-<host>`)

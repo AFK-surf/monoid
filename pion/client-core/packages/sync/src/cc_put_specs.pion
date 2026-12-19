@@ -171,7 +171,7 @@ fn put_profile_sets(input : base_codec::Json, cur : base_codec::Json) -> Option[
       // (said only where its station offers it: `fast` null where the profile cannot run fast)
       ("fast", base_codec::Json::Bool(_)) if !copy && at_once("fast") => out.push(put_set("fast", f.1))
       ("backgroundOnMessage", base_codec::Json::Bool(_)) if at_once("backgroundOnMessage") => out.push(put_set("backgroundOnMessage", f.1))
-      (k, base_codec::Json::Bool(_)) if (k == "claudeArtifacts" || k == "directQuota" || k == "agyFastReset") && !copy && at_once(k) => out.push(put_set(k, f.1))
+      (k, base_codec::Json::Bool(_)) if (k == "claudeArtifacts" || k == "directQuota") && !copy && at_once(k) => out.push(put_set(k, f.1))
       // (a context said only where its runtimes take one; none asked said as 0, the model's whole window)
       ("contextDefault", v) if present::cj_is_obj(cur) && present::cj_get(cur, "contextDefault") is Some(base_codec::Json::Num(_, _)) =>
       match v {

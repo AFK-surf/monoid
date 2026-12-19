@@ -580,7 +580,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   let inp = RunnerInput::{ ..warm_input("sess-t2"), key: "s-acp-stale", turn: "t-2" }
   let proc = AcpProcess::new(script.io(), direct_spec, inp, AgyState::unwatched())
   let empty_snap = match base_codec::json_parse(owner.left[rid].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  proc.take(empty_snap, "sess-t2", "http://127.0.0.1:1/mcp", true, runner_proxied=Some(false))
+  proc.take(empty_snap, "sess-t2", "http://127.0.0.1:1/mcp", true)
   debug_assert(proc.owner == "", "AcpProcess::take cleared stale T1 owner")
   debug_assert(proc.session == "sess-t2", "AcpProcess::take fell back to DB resume sess-t2")
   debug_assert(!proc.warm.aborting, "AcpProcess::take restored aborting=false")

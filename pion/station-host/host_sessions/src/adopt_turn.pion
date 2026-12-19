@@ -453,6 +453,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     }
   }
   match planned {
+    Some(spec) if spec.runtime is Agy && !direct_agy_runner(json_under(runners, id + ".json"), spec) => return Err("Antigravity runner is not direct")
     Some(spec) if spec.runtime is Acp && !runs_as(runners,id,spec,"",profile_id=profile,allow_stale=true) => return Err("ACP runner no longer matches the profile command or environment")
     _ => ()
   }
@@ -523,8 +524,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
       Some(spec) => {
-        let r_proxied = if spec.runtime is Agy { agy_runner_transport(json_under(runners, id + ".json"), spec) } else { None }
-        warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, runner_proxied=r_proxied, profile_id=profile)
+        warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, profile_id=profile)
       }
       None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID")))
     }

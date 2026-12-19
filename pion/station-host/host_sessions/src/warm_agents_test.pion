@@ -268,78 +268,36 @@ test "Node-origin agy runner adoption checks program/args transport and never fe
     bridge_script: None,
     mcp_config_json: Some("[{\"name\":\"stillfail\",\"httpUrl\":\"http://127.0.0.1:9999/mcp\",\"headers\":{\"Authorization\":\"Bearer secret\"}}]"),
   }
-  let proxied_spec = station_drivers::DriverLaunchSpec::{
-    ..direct_spec,
-    program: "/opt/stillfail/stillfail-station-pion",
-    bridge_script: Some("/opt/stillfail/stillfail-station-pion"),
-    mcp_config_json: Some("[{\"name\":\"stillfail\",\"httpUrl\":\"unix:///tmp/data/run/mcp.sock\",\"headers\":{\"Authorization\":\"Bearer secret\"}}]"),
-  }
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:agy-tr")
   let write_meta = fn(extra : String) -> Unit {
     let body = "{\"runner\":" + me.to_string() + ",\"pid\":" + me.to_string() + extra + "}"
     debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", body.to_bytes(), 384, false), "write runner meta")
   }
 
-  // 1. Proxied pure-Pion runner without .who: NEVER adopted by direct plan, adopted by proxied plan.
+  // 1. Proxied pure-Pion runner without .who: NEVER adopted by direct plan.
   write_meta(",\"program\":\"/opt/stillfail/stillfail-station-pion\",\"args\":[\"agy-upstream-proxy\",\"--verified\",\"--\",\"agy\",\"acp\"]")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "proxied runner must not be adopted by direct plan")
-  debug_assert(runs_as(runners, id, proxied_spec, "sig"), "proxied runner adopted by proxied plan")
 
   // 2. Legacy JS proxy runner without .who: NEVER adopted by direct plan.
   write_meta(",\"program\":\"/usr/bin/node\",\"args\":[\"/opt/station/assets/agents/agy-upstream-proxy.mjs\",\"--verified\",\"--\",\"agy\",\"acp\"]")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "legacy JS proxied runner must not be adopted by direct plan")
 
-  // 3. Direct agy runner without .who: adopted by direct plan, NEVER adopted by proxied plan.
+  // 3. Direct agy runner without .who: adopted by direct plan.
   write_meta(",\"program\":\"agy\",\"args\":[\"acp\"]")
   debug_assert(runs_as(runners, id, direct_spec, "sig"), "direct runner adopted by direct plan")
-  debug_assert(!runs_as(runners, id, proxied_spec, "sig"), "direct runner must not be adopted by proxied plan")
 
-  // 4. Missing or unknown program/args without .who: NEVER adopted by either plan.
+  // 4. Missing or unknown program/args without .who: never adopted.
   write_meta("")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "missing program/args rejected (direct)")
-  debug_assert(!runs_as(runners, id, proxied_spec, "sig"), "missing program/args rejected (proxied)")
   write_meta(",\"program\":\"/usr/local/bin/unknown-wrapper\",\"args\":[\"foo\"]")
   debug_assert(!runs_as(runners, id, direct_spec, "sig"), "unknown wrapper rejected (direct)")
-  debug_assert(!runs_as(runners, id, proxied_spec, "sig"), "unknown wrapper rejected (proxied)")
 
-  // 5. AcpProcess::take with runner_proxied=Some(true) (no snapshot proxied bit) refuses HTTP MCP reopen.
-  let script = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let p = AcpProcess::new(script.io(), direct_spec, warm_input("conv-1"), AgyState::unwatched())
-  p.take(base_codec::json_null(), "conv-1", "http://127.0.0.1:9999/mcp", false, runner_proxied=Some(true))
-  debug_assert(p.proxied && !p.transport_unknown, "taken proxied runner keeps proxied=true despite direct spec and empty snapshot")
-  let reopen = acp_exchange(None, p, direct_spec, user_line("hi"), warm_input("conv-1"), host_runtime::CancelToken::new())
-  debug_assert(reopen.is_err() && script.given.length() == 0, "proxied process must refuse HTTP MCP reopen without writing anything")
-
-  // 5b. AcpProcess::take with confirmed direct runner_proxied=Some(false) overrides stale snapshot proxied:true.
-  let script1b = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let p_direct = AcpProcess::new(script1b.io(), direct_spec, warm_input("conv-1"), AgyState::unwatched())
-  let stale_snap = match base_codec::json_parse("{\"id\":\"conv-1\",\"proxied\":true}") { Ok(j) => j; Err(e) => panic(e) }
-  p_direct.take(stale_snap, "conv-1", "http://127.0.0.1:9999/mcp", false, runner_proxied=Some(false))
-  debug_assert(!p_direct.proxied && !p_direct.transport_unknown, "confirmed direct runner must override stale snapshot proxied:true")
-
-  // 6. AcpProcess::take with runner_proxied=None (unknown transport) refuses HTTP MCP reopen too.
-  let script2 = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
-  let q = AcpProcess::new(script2.io(), direct_spec, warm_input("conv-1"), AgyState::unwatched())
-  q.take(base_codec::json_null(), "conv-1", "http://127.0.0.1:9999/mcp", false, runner_proxied=None)
-  debug_assert(!q.proxied && q.transport_unknown, "unknown transport does not falsely enable proxy reset signals and marks transport_unknown")
-  let reopen2 = acp_exchange(None, q, direct_spec, user_line("hi"), warm_input("conv-1"), host_runtime::CancelToken::new())
-  debug_assert(reopen2.is_err() && script2.given.length() == 0, "unknown-transport process must refuse HTTP MCP reopen")
-
-  // 7. Direct AcpProcess ignores _proxy_reset.json completely (state.last_proxy_seq and proxy_rearms stay 0).
-  let sdir = runners + "/agy-state-direct"
-  let key = "chat:direct-reset"
-  let leaf = "11111111-1111-1111-1111-111111111111"
-  let full_state = sdir + "/run/agy-state/" + station_drivers::runner_id(station_drivers::RuntimeKind::Agy, key) + "/" + leaf
-  let direct_st = match agy_state_in(Some(full_state), sdir, key) { Ok(v) => v; Err(e) => panic(e) }
-  let _ = agy_proxy_write_signal(full_state, AgyProxySignal::{ seq: 5, event: "reset", level: 1, at: 1000L })
-  let script3 = ScriptedIo::new(["{\"jsonrpc\":\"2.0\",\"id\":\"prompt:done\",\"result\":{\"stopReason\":\"end_turn\"}}"], fn(_ : String) -> Option[String] { None })
-  let d = AcpProcess::new(script3.io(), direct_spec, RunnerInput::{ ..warm_input("conv-1"), key: key }, direct_st)
-  d.session = "conv-1"
-  d.tools = "http://127.0.0.1:1/mcp"
-  d.owner = "prompt:done"
-  let _ = acp_exchange(None, d, direct_spec, "", RunnerInput::{ ..warm_input("conv-1"), key: key }, host_runtime::CancelToken::new())
-  debug_assert(direct_st.last_proxy_seq == 0L && direct_st.proxy_rearms == 0, "direct session must ignore _proxy_reset.json")
-
+  // A matching session digest cannot authorize the old transport, even mid-turn.
+  debug_assert(write_who(runners, id, me, direct_spec, "sig").is_ok(), "record identity")
+  write_meta(",\"program\":\"stillfail-station-pion\",\"args\":[\"agy-upstream-proxy\",\"--\",\"agy\",\"acp\"]")
+  debug_assert(!runs_as(runners, id, direct_spec, "sig", allow_stale=true), "reject the old proxy before checking the digest")
+  write_meta(",\"program\":\"agy\",\"args\":[\"acp\"]")
+  debug_assert(runs_as(runners, id, direct_spec, "sig"), "accept the direct replacement")
   let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
 }
 
@@ -352,10 +310,7 @@ test "a session's warm process is kept for the settings it was started for" {
   debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) != warm_signature(station_drivers::RuntimeKind::Dsh, other), "dsh: another model")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != warm_signature(station_drivers::RuntimeKind::Claude, other), "claude: another model")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=true) != warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=false), "claude: claudeArtifacts flip")
-  // (Antigravity CLI's model is set in its running process; flipping agyFastReset proxy mode evicts the warm process)
   debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, other), "agy: the same process")
-  debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, row, agy_proxied=false), "agy: default off signature unchanged")
-  debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row, agy_proxied=false) != warm_signature(station_drivers::RuntimeKind::Agy, row, agy_proxied=true), "agy: agyFastReset proxy flip")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, agent_env=[("HTTPS_PROXY","http://a")]) != warm_signature(station_drivers::RuntimeKind::Claude, row, agent_env=[("HTTPS_PROXY","http://b")]), "the agents' variables changed: another process")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) == warm_signature(station_drivers::RuntimeKind::Dsh, row, agent_env=[]), "none set: as before")
 }

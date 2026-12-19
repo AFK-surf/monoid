@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { facts } from "../accounts/catalog.ts";
 import { mcpSocket } from "../tools/http.ts";
-import { isUnixSocketListening } from "./agy.ts";
+import { isUnixSocketListening } from "../tools/http.ts";
 import { accessKind, apiSource, expandRoute, keyFile, piRoute, profileModel, profileVia, type ProfileAccess } from "./profiles.ts";
 import { externalCredentialLease, hotReloadableCredentialLease, uuid, type OpenOptions, type Profile } from "./runtime.ts";
 

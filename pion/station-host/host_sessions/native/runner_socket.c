@@ -1147,7 +1147,7 @@ void host_awake_release(int pid) {
 }
 
 /* Verifies that `path` is a live, owner-only (0600), non-symlink AF_UNIX socket actively accepting connections
- * from a listener owned by the same effective UID (used to gate the Agy CONNECT proxy on `<data>/run/mcp.sock`). */
+ * from a listener owned by the same effective UID (used by mar to probe `<data>/run/mcp.sock`). */
 int host_unix_socket_listening(const char *path) {
     if (!path || !path[0]) return 0;
     struct sockaddr_un addr;

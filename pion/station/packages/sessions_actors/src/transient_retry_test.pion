@@ -523,11 +523,10 @@ test "transient: a failure that is not for a while is left for a person, as befo
   assert_run(sim.notices_with("station.notice.networkRetrying") == 0, "not told it goes on")
   assert_run(sim.timer_for(t0, 30000.0).is_none(), "no wait")
 
-  // An ACP stall reopens on its own, not by this.
+  // Older stations marked silent turns as stalled. Never retry them as network failures.
   let sim2 = TransientSim::new()
   sim2.say("s2", "go")
   let b = get_actor(sim2.s.actors, "s2")
-  b.stall_retries = STALL_RETRY_MOST
   sim2.ends("s2", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}")
   assert_run(!b.net_waiting && b.net_failures == 0, "a stall is not waited on so")
 
@@ -1490,4 +1489,23 @@ test "transient: a GO_ON_AFTER_NETWORK resume hitting openNetwork preserves net_
   let t2 = sim.s.timers.length()
   sim.lost("s1")
   assert_run(sim.timer_for(t2, 60000.0).is_some() && sim.timer_for(t2, 30000.0).is_none(), "backoff progressed to 60 s after preserving net_failures")
+}
+
+test "loadReplay removes ghost tool activity from the current turn" {
+  let sim = TransientSim::new()
+  sim.say("s1", "build it")
+  let a = get_actor(sim.s.actors, "s1")
+  let gen = sim.gens.get("s1").unwrap_or(0)
+  let event = fn(body : String) {
+    sim.s.actors.heard(
+      "{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":1000,\"event\":" + body + "}",
+      sim.s.disp,
+    )
+    sim.drive()
+  }
+  let turn = match a.turn { Some(t) => t; None => panic("missing turn") }
+  event("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"ghost\",\"tool\":\"view_file\"}}")
+  assert_run(turn.tools_count == 1 && turn.open_tools.length() == 1, "the replay first appears live")
+  event("{\"type\":\"loadReplay\",\"id\":\"prompt:ghost\"}")
+  assert_run(turn.tools_count == 0 && turn.open_tools.length() == 0, "discard the replay")
 }

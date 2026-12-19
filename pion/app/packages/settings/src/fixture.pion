@@ -618,7 +618,6 @@ fn fixture_reset() -> Unit {
   fx_pool_roles.v = false
   fx_key_order.v = ["ds", "vertex", "or"]
   fx_google_direct.v = false
-  fx_google_fast_reset.v = false
   fx_google_ultra.v = false
   fx_api_credits.v = false
   fx_claude_max.v = false
@@ -1525,10 +1524,6 @@ pub fn fixture_page(mode : String) -> String {
       fx_google_profiles.v = true
       fx_google_direct.v = true
     }
-    "settings-profile-google-fast-reset" => {
-      fx_google_profiles.v = true
-      fx_google_fast_reset.v = true
-    }
     // (the person's Google account on Ultra 20x: its page's Gemini API credits, $100 a month)
     "settings-profile-ultra" => {
       fx_google_profiles.v = true
@@ -1987,7 +1982,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
-    "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-google-fast-reset" | "settings-profile-ultra" => "profile:ws1/st1#gp"
+    "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-ultra" => "profile:ws1/st1#gp"
     "settings-profile-move" => "profile:ws1/st1#cx"
     "settings-profile-move-shared" => "profile:ws1/st1#cc"
     "settings-profile-copy" | "settings-profile-copy-workspaces" => "profile:ws1/st1#bx"
@@ -2311,7 +2306,7 @@ fn fx_profiles() -> Array[codec::Json] {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
     // their plans as the station's check says them
     for g in [("gw", "lin@company.example", "Enterprise Ultra"), ("gp", "lin@gmail.example", if fx_google_ultra.v { "Ultra 20x" } else { "Ultra 5x" })] {
-      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("agyFastReset", (if (g.0 == "gp" && fx_google_fast_reset.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))]))
+      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))]))
     }
   }
   if fx_colab_profiles.v {
@@ -5138,11 +5133,6 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     }
     "profile.put" if text(p, "id") == "cc" && has(field(p, "input"), "claudeArtifacts") => {
       fx.cc_claude_artifacts = flag(field(p, "input"), "claudeArtifacts")
-      fx_changed()
-      Some(Ok(obj([])))
-    }
-    "profile.put" if text(p, "id") == "gp" && has(field(p, "input"), "agyFastReset") => {
-      fx_google_fast_reset.v = flag(field(p, "input"), "agyFastReset")
       fx_changed()
       Some(Ok(obj([])))
     }

@@ -404,3 +404,15 @@ test "a station's overview of several accounts said beside each other, of one as
     }
   }
 }
+
+test "a legacy station overview with the retired Google setting presents the same profiles" {
+  let raw = spm_overview(4, SPM_NOW)
+  let profiles = cj_arr(raw, "profiles").copy()
+  let fields = match profiles[2] { base_codec::Json::Obj(fs) => fs.copy(); _ => panic("Google profile") }
+  fields.push(("agyFastReset", base_codec::json_bool(true)))
+  profiles[2] = base_codec::json_obj(fields)
+  let legacy = spm_with(raw, "profiles", base_codec::json_arr(profiles))
+  let current = spm_same_raw(raw, "current station")
+  let older = spm_same_raw(legacy, "older station")
+  spm_must(current.is_some() && spm_text(current) == spm_text(older), "ignore retired field")
+}

@@ -1170,7 +1170,7 @@ export class Accounts {
       checkAcpEdit(existing);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = Object.assign(Object.create(null), isObject(existing?.env) ? existing.env : {});
       const givenEnv = get("env");
@@ -1226,10 +1226,6 @@ export class Accounts {
       const givenDirect = get("directQuota");
       if (givenDirect !== undefined && typeof givenDirect !== "boolean") throw new Refusal(400, "directQuota must be a boolean");
       const directQuota = typeof givenDirect === "boolean" ? givenDirect : existing?.directQuota === true ? true : undefined;
-      // An Antigravity CLI subscription's opt-in local proxy to cut stalled Google upstream streams early.
-      const givenAgyFastReset = get("agyFastReset");
-      if (givenAgyFastReset !== undefined && typeof givenAgyFastReset !== "boolean") throw new Refusal(400, "agyFastReset must be a boolean");
-      const agyFastReset = typeof givenAgyFastReset === "boolean" ? givenAgyFastReset : existing?.agyFastReset === true ? true : undefined;
       const givenMaxSessions = get("maxConcurrentSessions");
       let maxConcurrentSessions: number | undefined;
       if (givenMaxSessions === undefined) {
@@ -1352,7 +1348,6 @@ export class Accounts {
       if (background === false) next.backgroundOnMessage = false;
       if (claudeArtifacts === false) next.claudeArtifacts = false;
       if (directQuota === true) next.directQuota = true;
-      if (agyFastReset === true) next.agyFastReset = true;
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
       if (priority !== undefined) next.priority = priority;
@@ -4076,7 +4071,7 @@ export class Accounts {
         backgroundOnMessage: p.backgroundOnMessage,
         ...(p.runtimes.includes("claude") ? { claudeArtifacts: p.claudeArtifacts !== false } : {}),
         // Whether its quota is asked of Google's API beside the CLI: an Antigravity CLI subscription's alone.
-        ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true, agyFastReset: p.agyFastReset === true } : {}),
+        ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true } : {}),
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),
         ...(p.newAccountProtection === true && p.maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
         ...(p.priority !== undefined ? { priority: p.priority } : {}),

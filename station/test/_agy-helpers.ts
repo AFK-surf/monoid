@@ -8,8 +8,8 @@ import { AgyDriver } from "../src/agents/agy.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 
 // On Linux, use tmpdir() so run-files.mjs's /dev/shm tmpfs avoids ext4 fsync stalls;
-// keep /tmp on macOS where $TMPDIR (/var/folders/...) can exceed Unix socket path limits.
-export const data = mkdtempSync(process.platform === "darwin" ? "/tmp/agy-" : join(tmpdir(), "agy-"));
+// keep a short canonical path for fs.watch on macOS where $TMPDIR (/var/folders/...) can exceed Unix socket path limits.
+export const data = mkdtempSync(process.platform === "darwin" ? "/private/tmp/a-" : join(tmpdir(), "agy-"));
 export const drivers: AgyDriver[] = [];
 after(async () => {
   await Promise.all(drivers.map((d) => d.shutdown()));
@@ -20,7 +20,7 @@ let n = 0;
 export function nextId() { return ++n; }
 // (`homes`: the profile's home in the station's own `<data>/homes`, where a conversation brought in goes from the home
 // it came from, agy.ts `agyBringIn`)
-export function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean; homes?: boolean } = {}) {
+export function setup(env: Record<string, string> = {}, extra: { homes?: boolean } = {}) {
   const id = nextId();
   const dump = join(data, `dump-${id}`);
   const options: OpenOptions = {
@@ -30,7 +30,6 @@ export function setup(env: Record<string, string> = {}, extra: { agyFastReset?: 
       runtime: "agy",
       home: extra.homes ? join(data, "homes", `home-${id}`) : join(data, `home-${id}`),
       access: { kind: "api-provider", provider: "google", key: "gemini-key" },
-      ...(extra.agyFastReset !== undefined ? { agyFastReset: extra.agyFastReset } : {}),
       env: { PATH: fake, FAKE_DUMP: dump, ...env },
     },
     cwd: data, instructions: "Use chat_post to answer.", mcpToken: "test-token", mcpUrl: "http://127.0.0.1:12345/mcp", route: "test",

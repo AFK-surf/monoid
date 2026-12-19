@@ -193,7 +193,6 @@ test "inbound: every kind of turn start is handed with one delivery line first (
     ("nudge", user_line(station_drivers::NUDGE)),
     ("resume", user_line(station_drivers::RESUME_AFTER_RESTART)),
     ("wait over", user_line(wait_over_prompt(60L))),
-    ("stall", user_line(station_drivers::GO_ON_AFTER_STALL)),
     ("auth", user_line(station_drivers::GO_ON_AFTER_AUTH)),
     ("network", user_line(station_drivers::GO_ON_AFTER_NETWORK)),
     ("overloaded", user_line(station_drivers::GO_ON_AFTER_OVERLOADED)),
