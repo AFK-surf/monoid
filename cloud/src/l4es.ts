@@ -386,21 +386,41 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
 }
 
 /**
+ * The waits between a volume's deletes while L4ES still ends the sandbox on it. L4ES answers a sandbox's delete at once
+ * and ends a placed sandbox afterwards (`deleting` until its node has destroyed it); until then it refuses the volume's
+ * delete with 409 (attached to an active sandbox). Doubling from 500 ms, at most 4 s apart, for `waitMs` in all.
+ */
+function volumeWaits(waitMs: number): number[] {
+  const waits: number[] = [];
+  for (let next = 500, total = 0; total + next <= waitMs; total += next, next = Math.min(next * 2, 4_000)) waits.push(next);
+  return waits;
+}
+
+/**
  * A managed station's sandbox and volume deleted at L4ES: null once both are gone, else why not. L4ES answers 404 both
  * for a sandbox or volume that is not there and for a workspace the token's member is no longer in; a 404 counts as
- * gone only while the workspace still lists its volumes to this token, else L4ES is not reachable for it.
+ * gone only while the workspace still lists its volumes to this token, else L4ES is not reachable for it. The volume
+ * still busy with the sandbox past the waits: `l4es_unavailable`, the person to try again (the station's data is on
+ * that volume, so it is never left behind).
  */
-async function removeAtL4es(l4es: L4esAccess, id: string): Promise<Response | null> {
+async function removeAtL4es(l4es: L4esAccess, id: string, waitMs: number): Promise<Response | null> {
   const name = encodeURIComponent(sandboxName(id));
   const at = `/api/workspaces/${l4es.org_id}`;
   try {
     for (const path of [`${at}/sandboxes/${name}?force=1`, `${at}/volumes/${name}`]) {
-      const { status } = await l4esCall(l4es, "DELETE", path);
+      const waits = path.includes("/volumes/") ? volumeWaits(waitMs) : [];
+      let { status } = await l4esCall(l4es, "DELETE", path);
+      for (const wait of waits) {
+        if (status !== 409) break;
+        await new Promise((r) => setTimeout(r, wait)); // timer: retry after a failure (an outside system that tells nothing)
+        ({ status } = await l4esCall(l4es, "DELETE", path));
+      }
       if (status === 401 || status === 403) return unreachable();
       if (status === 404) {
         if ((await l4esCall(l4es, "GET", `${at}/volumes`)).status !== 200) return unreachable();
         continue;
       }
+      if (status === 409 && waits.length) return unavailable();
       if (status < 200 || status > 299) return reply({ error: "l4es_refused" }, 502);
     }
   } catch {
@@ -409,16 +429,19 @@ async function removeAtL4es(l4es: L4esAccess, id: string): Promise<Response | nu
   return null;
 }
 
+const VOLUME_WAIT_MS = 20_000;
+
 /**
  * `DELETE /v1/workspaces/:id/serverless-stations/:managed[?force=1]`: its sandbox and volume deleted at L4ES, then the
  * station out of the workspace and the record dropped; with `force`, the record alone (`l4es_unreachable`).
  */
-export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string, force: boolean): Promise<Response | object> {
+export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string, force: boolean, env: Pick<Env, "L4ES_VOLUME_WAIT_MS">): Promise<Response | object> {
   // (`force`: L4ES cannot be reached for it, and its manager said to remove what Monoid keeps of it alone, its sandbox
   // and volume theirs to delete at L4ES)
   if (force) return dir.managedDeleted(sub, workspace, id);
   const { l4es } = await dir.managedDeleting(sub, workspace, id);
-  return (await removeAtL4es(l4es, id)) ?? dir.managedDeleted(sub, workspace, id);
+  const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
+  return (await removeAtL4es(l4es, id, Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS)) ?? dir.managedDeleted(sub, workspace, id);
 }
 
 function positiveId(value: unknown): value is number {

@@ -193,6 +193,8 @@ export async function harness(
     afkName?: string;
     afkDiscovery?: () => number | "wrong-issuer";
     appleRevokeFail?: boolean;
+    /** L4ES_VOLUME_WAIT_MS: how long a serverless station's delete waits for L4ES to end its sandbox (env.ts). */
+    l4esVolumeWaitMs?: number;
     /** LOGIN_LIMIT_TIMES: the sign-ins an address may start, times this (env.ts). */
     loginLimitTimes?: number;
     /** REVIEW_ACCOUNTS: who signs in with a password (password.ts). */
@@ -373,6 +375,7 @@ export async function harness(
         ...(options.moving ? { MOVING: "1" } : {}),
         ...(options.reviewAccounts ? { REVIEW_ACCOUNTS: options.reviewAccounts } : {}),
         ...(options.loginLimitTimes ? { LOGIN_LIMIT_TIMES: String(options.loginLimitTimes) } : {}),
+        ...(options.l4esVolumeWaitMs !== undefined ? { L4ES_VOLUME_WAIT_MS: String(options.l4esVolumeWaitMs) } : {}),
         ...(options.mail ? { TEST_MAIL: "1" } : {}),
         ...(telemetryAccount ? { GCP_TELEMETRY: telemetryAccount } : {}),
   };
