@@ -36,11 +36,9 @@ fn ClientCore::pick_session_shown(self : ClientCore, st : String, topic : protoc
 
 fn ClientCore::pick_needs_detail(self : ClientCore, st : String, key : String) -> Bool {
   if !self.station_read_open(st) { return false }
-  match self.session_value(st, key) {
-    Some(Ok(_)) => false
-    Some(Err(_)) => true
-    None => self.transcripts.sessions_listed.get(st) != Some(true) || store::session_listed_summary(self.db, st, key).is_none()
-  }
+  if store::session_detail_exists(self.db, st, key) { return false }
+  if self.transcripts.detail_refused.contains(st + "\n" + key) { return true }
+  self.transcripts.sessions_listed.get(st) != Some(true) || store::session_listed_summary(self.db, st, key).is_none()
 }
 
 /// A detail, refusal or summary changed. Use the same frame queue as a change to a saved choice.
@@ -88,8 +86,8 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
   if !self.station_read_open(station) {
     return None
   }
-  let session = match self.agent_source(station, key) {
-    Some((s, _, _)) => s
+  let session = match self.agent_session(station, key) {
+    Some(s) => s
     None => return None
   }
   let now = self.choose_now()
@@ -119,8 +117,8 @@ fn ClientCore::choose_repick_names(self : ClientCore, station : String, key : St
   if !self.station_read_open(station) {
     return (None, [])
   }
-  let session = match self.agent_source(station, key) {
-    Some((s, _, _)) => s
+  let session = match self.agent_session(station, key) {
+    Some(s) => s
     None => return (None, [])
   }
   let overview = self.choose_model_overview_or_null(station)
@@ -233,8 +231,8 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       if !self.station_read_open(station) {
         return Ok(None)
       }
-      let s = match self.agent_source(station, key) {
-        Some((x, _, _)) => x
+      let s = match self.agent_session(station, key) {
+        Some(x) => x
         None => return Ok(None)
       }
       let agent_now = self.choose_now()

@@ -69,7 +69,11 @@ pub fn session_agent_rows_many(db : sql::Sql, st : String, keys : Array[String])
   out
 }
 
-/// `session_detail(db, st, key).is_some()`: a detail kept that is a JSON object, asked of SQLite alone (no text read
+fn session_detail_gens(db : sql::Sql) -> (Int64, Int64) {
+  (db.table_generation("session"), db.table_generation("session_detail"))
+}
+
+/// `session_detail(db, st, key).is_some()`: a detail kept that is a JSON object, from a cached projection or SQLite (no text read
 /// out, nothing parsed, no summary or thread read) where the database keeps `session_detail`.
 pub fn session_detail_exists(db : sql::Sql, st : String, key : String) -> Bool {
   if !has_session_detail(db) {
@@ -78,10 +82,22 @@ pub fn session_detail_exists(db : sql::Sql, st : String, key : String) -> Bool {
       _ => false
     }
   }
+  if !db.is_closed() && row_cache_trusted(db) {
+    let (gen, dg) = session_detail_gens(db)
+    match projection_hit_pair(db, CACHE_ELSEWHERE_BASE, gen, dg, open_reads_key(st, key)) {
+      Some(hit) => return hit.starts_with("1")
+      None => ()
+    }
+  }
   // (`json_type` refuses text that is not JSON, and SQLite need not stop an `AND` at its first false: `CASE` does. An
   // object nested deeper than `base_codec` reads (`JSON_PARSE_MAX_DEPTH`) but within SQLite's limit is said kept,
   // where `session_detail` reads none.)
-  let q = "SELECT 1 FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2 AND CASE WHEN json_valid(COALESCE(sd.detail, s.detail)) THEN json_type(COALESCE(sd.detail, s.detail)) = 'object' ELSE 0 END"
+  // Keep the detail lookup inside the lazy branch so a meta hit never visits the detail tree.
+  let q = if has_session_detail_meta(db) {
+    "SELECT 1 FROM session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station = s.station AND sdm.key = s.key WHERE s.station = ?1 AND s.key = ?2 AND CASE WHEN s.detail IS NULL AND sdm.meta IS NOT NULL THEN substr(sdm.meta, 1, 1) = '1' ELSE CASE WHEN json_valid(COALESCE((SELECT sd.detail FROM session_detail AS sd WHERE sd.station = s.station AND sd.key = s.key), s.detail)) THEN json_type(COALESCE((SELECT sd.detail FROM session_detail AS sd WHERE sd.station = s.station AND sd.key = s.key), s.detail)) = 'object' ELSE 0 END END"
+  } else {
+    "SELECT 1 FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2 AND CASE WHEN json_valid(COALESCE(sd.detail, s.detail)) THEN json_type(COALESCE(sd.detail, s.detail)) = 'object' ELSE 0 END"
+  }
   match any_row(db, q, tr_params_typed(st, key)) {
     sql::SqlResult::Ok(found) => found
     sql::SqlResult::Err(_) => false
@@ -461,8 +477,7 @@ fn agent_reuse(r : sql::SqlRow, i : Int, cached : Option[String], overlay_overri
 fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
   let trusted = !db.is_closed() && row_cache_trusted(db)
-  let gen = db.table_generation("session")
-  let dg = db.table_generation("session_detail")
+  let (gen, dg) = session_detail_gens(db)
   let jg = jobs_generation(db)
   let split = has_session_detail_jobs(db)
   let kept_meta = has_session_detail_meta(db)
@@ -547,7 +562,8 @@ fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool) -
       _ => ()
     }
   }
-  if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == gen && db.table_generation("session_detail") == dg && jobs_generation(db) == jg {
+  let (after, detail_after) = session_detail_gens(db)
+  if trusted && !db.is_closed() && row_cache_trusted(db) && after == gen && detail_after == dg && jobs_generation(db) == jg {
     for key in missed {
       let entry = open_reads_key(st, key)
       match kept.get(key) {
