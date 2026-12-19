@@ -177,6 +177,18 @@ pub fn remote_space_close(ws : String, id : String) -> Unit {
 }
 
 ///|
+/// Tabs of the current shell holding `screen` on `station` closed: out of the list, what each held let go of.
+pub fn remote_space_close_screen(station : String, screen : String) -> Unit {
+  for s in remote_spaces.untracked() {
+    for t in s.tabs {
+      if t.page is Page::Screen(at) && at.station == station && at.screen == screen {
+        remote_space_close(s.ws, t.id)
+      }
+    }
+  }
+}
+
+///|
 /// Every tab of every shell closed, every workspace's, what each held let go of, each shell's strip and 一键整理's plan
 /// put away too (the new 远程 turned off: remote_workspace_off_reset).
 pub fn remote_space_close_all() -> Unit {
@@ -284,13 +296,13 @@ fn remote_space_let_go(p : Page) -> Unit {
 }
 
 ///|
-/// A sign-in's screen `screen` on `station` ended by itself, unseen (its tab of the browser closed as it ended): its
+/// A screen `screen` on `station` ended by itself, unseen (its tab of the browser closed as it ended): its
 /// tabs closed, in every shell.
 pub fn remote_space_evict_screen(station : String, screen : String) -> Unit {
   any_live_shell(fn() {
     for s in remote_spaces.untracked() {
       for t in s.tabs {
-        if t.page is Page::Screen(at) && at.until_gone && at.station == station && at.screen == screen {
+        if t.page is Page::Screen(at) && at.station == station && at.screen == screen {
           remote_space_close(s.ws, t.id)
         }
       }

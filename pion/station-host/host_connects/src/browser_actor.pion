@@ -27,6 +27,7 @@ enum BrowserCmd {
   SweepLoginPages
   LoginScreens(String,Channel[Result[ImmArray[BrowserScreenInfo],String]])
   CloseLoginScreen(String,String,Channel[Result[Unit,String]])
+  CloseAgentScreen(String,String,Channel[Result[Unit,(Int,String)]])
   LoginScreenAction(String,String,String,String,Channel[Result[Unit,(Int,String)]])
   OpenLoginSibling(String,String,String,Channel[Result[String,(Int,String)]])
   AccountClosing(String,Channel[Option[(LoginPageLife,Int)]])
@@ -115,7 +116,7 @@ fn BrowserManager::archive_session(self : BrowserManager, w : World, session : S
 
 fn changes_browser_screens(cmd : BrowserCmd) -> Bool {
   match cmd {
-    BrowserScreenRequest(_,_,_) | OpenLoginPage(_,_) | CloseLoginScreen(_,_,_) | LoginScreenAction(_,_,_,_,_) | OpenLoginSibling(_,_,_,_) | HandleBrowser(_,_) | FarviewNotice(_,_,_) => true
+    BrowserScreenRequest(_,_,_) | OpenLoginPage(_,_) | CloseLoginScreen(_,_,_) | CloseAgentScreen(_,_,_) | LoginScreenAction(_,_,_,_,_) | OpenLoginSibling(_,_,_,_) | HandleBrowser(_,_) | FarviewNotice(_,_,_) => true
     _ => false
   }
 }
@@ -181,6 +182,11 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
     SweepArchives | SweepLoginPages | SweepBrowserGrants => ()
     LoginScreens(workspace,reply) => { let _ = reply.send(browser.chrome.login_screens(w,workspace)) }
     CloseLoginScreen(target,workspace,reply) => { let _ = reply.send(browser.chrome.close_login_screen(w,target,workspace)) }
+    CloseAgentScreen(target,owner,reply) => {
+      let result = browser.chrome.close_agent_screen(w,target,owner)
+      if result.is_ok() { let _ = browser.views.change_view(target,"","end","") }
+      let _ = reply.send(result)
+    }
     LoginScreenAction(target,workspace,action,raw_url,reply) => { let _ = reply.send(browser.chrome.login_screen_action(w,target,workspace,action,raw_url)) }
     OpenLoginSibling(from_target,workspace,raw_url,reply) => { let _ = reply.send(browser.chrome.open_login_sibling(w,from_target,workspace,raw_url)) }
     AccountClosing(home,reply) => { let _ = reply.send(browser.chrome.account_closing(home)) }
@@ -229,6 +235,7 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     SweepArchives | SweepLoginPages | SweepBrowserGrants | BrowserGrantActivity(_,_,_,_) | ChromeTargets(_,_) | BrowserUserViewClosed(_) => ()
     LoginScreens(_,reply) => { let _ = reply.send(Err(error)) }
     CloseLoginScreen(_,_,reply) => { let _ = reply.send(Err(error)) }
+    CloseAgentScreen(_,_,reply) => { let _ = reply.send(Err((503,error))) }
     LoginScreenAction(_,_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
     OpenLoginSibling(_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
     AccountClosing(_,reply) => { let _ = reply.send(None) }

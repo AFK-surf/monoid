@@ -151,6 +151,8 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
         }
         let _ = self.views.change_view("browser:"+tab.id,"","end","")
+      } else {
+        let _ = self.views.change_view("browser:"+id,"","end","")
       }
     }
     ChromeTargetCreated(info) | ChromeTargetChanged(info) => {

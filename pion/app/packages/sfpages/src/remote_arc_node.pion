@@ -272,6 +272,7 @@ fn remote_arc_machines(src : sfbase::Source, ws : () -> String) -> (RemoteMachin
 /// `on_pick` (the pane brought in).
 pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, top~ : () -> Double, foot~ : () -> Double, on_pick? : () -> Unit) -> Unit {
   let on_pick = match on_pick { Some(x) => x, None => fn() { } }
+  watch_remote_screens_gone(v, src)
   let (m, runs) = remote_arc_machines(src, ws)
   let lines = signals::computed(fn(_) { arc_lines(src, ws(), runs.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   v.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
@@ -307,6 +308,7 @@ pub fn remote_arc_page_node(v : view::View, src : sfbase::Source, ws : () -> Str
     Option::None => sf::TipLayer::new(fn() { Option::None })
   }
   let (m, runs) = remote_arc_machines(src, ws)
+  watch_remote_screens_gone(v, src)
   // (its title's line holds 新建 and the filter: the list's own top and 新建 left out)
   let lines = signals::computed(fn(_) {
     collections::arr_filter(arc_lines(src, ws(), runs.get()), fn(l) { !(l is ArcLine::Top) && !(l is ArcLine::Foot) })
@@ -788,7 +790,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
       let menu = arc_tab_menu(src, signals::untracked(ws), signals::untracked(item))
       sf::menu(menu, from=sf::at_point(x, y))
     }
-    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(item().page) }, fn() { if keys_show() { "" } else { arc_tab_under(src, item().page) } }, on, fn() {
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { remote_tab_title(src, item().page) }, fn() { if keys_show() { "" } else { arc_tab_under(src, item().page) } }, on, fn() {
       item().page is sfbase::Page::Screen(a) && a.until_gone
     }, fn() {
       // (a phone's: its page on the stack, as 远程 shows a tab there; else shown in the canvas)
@@ -809,7 +811,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail")
       .padding(.By(fn() { (0.0, 0.0, rkeys_end_at(at), 0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
       |> ignore
-      remote_close_key_node(o, fn() { sf::t("web-pages.remote.arc.close") + " " + sfbase::remote_page_title(item().page) }, fn() {
+      remote_close_key_node(o, fn() { sf::t("web-pages.remote.arc.close") + " " + remote_tab_title(src, item().page) }, fn() {
         sfbase::remote_space_close(signals::untracked(ws), signals::untracked(item).id)
       }, tips, end_room=rkeys_end_at(at))
     }, loc="src/sfpages/remote_arc_node.pion@stillfail")

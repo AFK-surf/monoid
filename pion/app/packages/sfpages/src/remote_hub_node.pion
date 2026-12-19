@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "settings"
 import "sf"
@@ -311,6 +312,100 @@ pub fn remote_live_end_one(src : sfbase::Source, rows : () -> Array[RemoteRow]) 
   if rs.length() == 1 {
     remote_row_close(src, "", rs[0])
   }
+}
+
+///|
+/// Whether the single row in `rows` is a remote screen tab whose station confirms it can be closed (`screen.close`).
+pub fn remote_live_closable_screen(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Bool {
+  let rs = rows()
+  if rs.length() != 1 || rs[0].kind != "tab" {
+    return false
+  }
+  let (ws, id) = remote_tab_of_row(rs[0])
+  match sfbase::remote_space_tab(ws, id) {
+    Some(t) if t.page is sfbase::Page::Screen(at) => remote_screen_info(src, at.station, at.screen).2
+    _ => false
+  }
+}
+
+///|
+/// Closes the single browser tab in `rows` on its station (`screen.close`) and removes its local tab from `remote_space`.
+pub fn remote_live_close_tab(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Unit {
+  let rs = signals::untracked(rows)
+  guard rs.length() == 1 && rs[0].kind == "tab" else { return }
+  let (ws, id) = remote_tab_of_row(rs[0])
+  guard signals::untracked(fn() { sfbase::remote_space_tab(ws, id) }) is Some(t) else { return }
+  guard t.page is sfbase::Page::Screen(at) else { return }
+  guard signals::untracked(fn() { remote_screen_info(src, at.station, at.screen).2 }) else { return }
+  let station = at.station
+  let screen = at.screen
+  let on : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("station", codec::Json::String(station)),
+    ("screen", codec::Json::String(screen)),
+  ])
+  (src.call)("screen.close", codec::Json::Object(on), fn(res) {
+    match res {
+      Ok(_) => sfbase::remote_space_evict_screen(station, screen)
+      Err(_) => failed_said(sf::t("web-pages.screen.closeTabWhat"))(res)
+    }
+  })
+  sfbase::remote_space_close(ws, id)
+}
+
+///|
+/// Watches `remote_space_all()` screens against confirmed non-outdated `screens` topics, evicting only screens that were
+/// previously observed live (not `opening`) and have since disappeared.
+pub fn watch_remote_screens_gone(v : view::View, src : sfbase::Source) -> Unit {
+  let seen_live : Map[String, Bool] = Map::new()
+  v.reacts(fn() {
+    let gone : Array[(String, String)] = []
+    let keep : Map[String, Bool] = Map::new()
+    for x in sfbase::remote_space_all() {
+      if x.1.page is sfbase::Page::Screen(at) && at.screen != "desktop" {
+        let key = at.station + "\n" + at.screen
+        keep.set(key, true)
+        let sr = src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(at.station))])).get()
+        if !sr.is_confirmed_known() {
+          continue
+        }
+        let mut live = false
+        for sc in settings::items(sr.value, "screens") {
+          let sv = Some(sc)
+          if settings::text(sv, "id") == at.screen && !settings::flag(sv, "opening") {
+            live = true
+            break
+          }
+        }
+        if live {
+          seen_live.set(key, true)
+        } else if seen_live.contains(key) {
+          gone.push((at.station, at.screen))
+        }
+      }
+    }
+    let drop : Array[String] = []
+    for k in seen_live.keys() {
+      if !keep.contains(k) {
+        drop.push(k)
+      }
+    }
+    for k in drop {
+      seen_live.remove(k)
+    }
+    gone
+  }, fn(gone) {
+    if gone.is_empty() {
+      return
+    }
+    for pair in gone {
+      seen_live.remove(pair.0 + "\n" + pair.1)
+    }
+    ui::after_frame(fn() {
+      for pair in gone {
+        sfbase::remote_space_evict_screen(pair.0, pair.1)
+      }
+    })
+  })
 }
 
 ///|

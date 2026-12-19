@@ -1063,3 +1063,285 @@ test "小屏 实验性功能 remoteWorkspace turned off and on again as 远程 i
   if !sfbase::remote_shows_all("ws1") { panic("on again: its filter works") }
   if t.all(.Button, label="筛选远程：全部").length() != 1 || t.query(.Button, label="筛选远程：与我有关") is Some(_) { panic("on again: one filter alone, 全部 chosen") }
 }
+
+///|
+fn bc_screen_item(id : String, title : String, closable : Bool, opening? : Bool) -> codec::Json {
+  let opening = opening.unwrap_or(false)
+  settings::obj([
+    ("id", settings::str(id)),
+    ("kind", settings::str("browser")),
+    ("title", settings::str(title)),
+    ("closable", if closable { codec::Json::True } else { codec::Json::False }),
+    ("opening", if opening { codec::Json::True } else { codec::Json::False }),
+    ("openUrl", codec::Json::True),
+  ])
+}
+
+///|
+fn bc_screens_topic(items : Array[codec::Json], version : Int, confirmed? : Bool) -> sfbase::Topic {
+  let confirmed = confirmed.unwrap_or(true)
+  sfbase::Topic::{
+    value: Some(settings::obj([
+      ("known", if confirmed { codec::Json::True } else { codec::Json::False }),
+      ("confirmed", if confirmed { codec::Json::True } else { codec::Json::False }),
+      ("control", codec::Json::True),
+      ("browser", codec::Json::True),
+      ("screens", codec::Json::Array(items)),
+    ])),
+    error: Option::None,
+    version: version,
+  }
+}
+
+///|
+fn bc_screen_state(phase : String, title : String) -> codec::Json {
+  settings::obj([
+    ("state", settings::obj([
+      ("phase", settings::str(phase)),
+      ("title", settings::str(title)),
+      ("kind", settings::str("browser")),
+      ("control", codec::Json::True),
+      ("may", codec::Json::True),
+      ("others", codec::Json::Array([])),
+      ("line", settings::str("控制")),
+      ("codec", settings::str("jpeg")),
+      ("width", codec::Json::Number(800.0, Option::None)),
+      ("height", codec::Json::Number(600.0, Option::None)),
+      ("openUrl", codec::Json::True),
+    ])),
+  ])
+}
+
+///|
+fn bc_fixture(screens_sig : signals::Signal[sfbase::Topic], closed : Array[String], answers : Array[(codec::Json, Option[Bytes]) -> Unit]) -> sfbase::Source {
+  let base = fixture_app("place-remote-home")
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "screens" {
+        screens_sig.get()
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "screen.close" {
+        closed.push(settings::text(Some(params), "screen"))
+        done(Ok(settings::obj([])))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+    stream: fn(name, params, bytes, value, done) {
+      if name == "screen.view" {
+        answers.push(value)
+        9300 + answers.length()
+      } else {
+        (base.stream)(name, params, bytes, value, done)
+      }
+    },
+  }
+}
+
+///|
+test "小屏 远程: 控制中心 断开 closes remote_space and hides floating pill" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:LIVE1", "Welcome back - OpenAI", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-disconnect")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Welcome back - OpenAI", until_gone: false })
+  sfbase::open_page(page)
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("live", "Welcome back - OpenAI"), Option::None)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.panel"))
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.screen.leave"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("断开 must close remote_space tab") }
+  if sfbase::app.nav.top() == page { panic("断开 must pop screen page") }
+  if sfbase::active_strip_up() { panic("floating pill must hide after 断开") }
+}
+
+///|
+test "小屏 远程: phase gone evicts until_gone=false browser screen" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:GONE1", "Temp Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-gone")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:GONE1", title: "Temp Tab", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("tab opened") }
+  (answers[answers.length() - 1])(bc_screen_state("gone", "Temp Tab"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("phase gone must evict until_gone=false tab") }
+  if sfbase::active_strip_up() { panic("no floating pill after gone") }
+}
+
+///|
+test "小屏 远程: floating pill resolves live title or browser fallback instead of raw browser id" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:BC401234", "Welcome back - OpenAI", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-title")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:BC401234", title: "", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if t.find("Welcome back - OpenAI") is Option::None { panic("pill must show live title from screens topic") }
+  if t.find("browser:BC401234") is Some(_) { panic("pill must not show raw browser id") }
+  // Unlisted browser:* screen with empty title falls back to 浏览器标签页
+  sfbase::remote_space_close_screen("ws1/st1", "browser:BC401234")
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:DEADBEEF", title: "", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("core-views.screen.kind.browser")) is Option::None { panic("unlisted browser id must fall back to 浏览器标签页") }
+  if t.find("browser:DEADBEEF") is Some(_) { panic("fallback must not show raw browser id") }
+}
+
+///|
+test "小屏 远程: confirmed screens topic dropping live screen evicts it; unconfirmed and never-seen stay" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:LIVE1", "Live Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-watch")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Live Tab", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  // Unconfirmed topic (version -1) must NOT evict
+  screens.set(bc_screens_topic([], -1, confirmed=false))
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("unconfirmed screens must not evict live tab") }
+  // Never-seen mock id must NOT be evicted even when confirmed list drops LIVE1
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:NEVER_SEEN", title: "Mock Tab", until_gone: false })) |> ignore
+  t.run_for(ui::move_most_ms)
+  screens.set(bc_screens_topic([], 2, confirmed=true))
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("confirmed drop must evict previously-live tab") }
+  if !sfbase::remote_space_has_screen("ws1/st1", "browser:NEVER_SEEN") { panic("never-seen mock tab must stay") }
+}
+
+///|
+test "小屏 远程: ended screen shows 关闭 instead of 返回 and removes tab from remote_space" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:END1", "Ended Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-ended")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:END1", title: "Ended Tab", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("ended", "Ended Tab"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("common.back")) is Some(_) { panic("ended screen must not show 返回") }
+  if t.query(.Button, label=sf::t("android-misc.screen.close")) is Option::None { panic("ended screen must show 关闭") }
+  t.click(.Button, label=sf::t("android-misc.screen.close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("关闭 on ended screen must remove tab from remote_space") }
+  if sfbase::active_strip_up() { panic("no floating pill after closing ended screen") }
+}
+
+///|
+test "小屏 远程: floating pill long-press menu closes closable browser tab or dismisses desktop tab; quick tap reopens" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:LP1", "OpenAI", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-longpress")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LP1", title: "OpenAI", until_gone: false })
+  sfbase::open_page(page)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  // Quick tap reopens
+  let tag = collections::opt_unwrap(t.query(.Button, label="远程：OpenAI"))
+  let (cx, cy) = (tag.rect.0 + tag.rect.2 / 2.0, tag.rect.1 + tag.rect.3 / 2.0)
+  t.tap(cx, cy)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != page { panic("quick tap must reopen screen") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  // Long-press-release on closable browser tab shows 关闭此标签页 and 关闭标签
+  let tag2 = collections::opt_unwrap(t.query(.Button, label="远程：OpenAI"))
+  let (cx2, cy2) = (tag2.rect.0 + tag2.rect.2 / 2.0, tag2.rect.1 + tag2.rect.3 / 2.0)
+  t.touch_at(0, cx2, cy2, t.time())
+  t.run_for(ui::long_press_ms + 50.0)
+  t.touch_at(2, cx2, cy2, t.time())
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.screen.closeTabFull")) is Option::None { panic("long-press on closable browser tab must offer 关闭此标签页") }
+  if t.find(sf::t("web-pages.remote.arc.close")) is Option::None { panic("long-press on closable browser tab must offer 关闭标签") }
+  t.tap_text(sf::t("web-pages.screen.closeTabFull"))
+  t.run_for(ui::move_most_ms)
+  if closed != ["browser:LP1"] { panic("关闭此标签页 must send screen.close: " + closed.join(",")) }
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::active_strip_up() { panic("tab and pill gone after 关闭此标签页") }
+  // Non-closable desktop screen offers only 关闭标签
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  let dtag = collections::opt_unwrap(t.query(.Button, label="远程：Willow 的桌面"))
+  let (dx, dy) = (dtag.rect.0 + dtag.rect.2 / 2.0, dtag.rect.1 + dtag.rect.3 / 2.0)
+  t.touch_at(0, dx, dy, t.time())
+  t.run_for(ui::long_press_ms + 50.0)
+  t.touch_at(2, dx, dy, t.time())
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.screen.closeTabFull")) is Some(_) { panic("desktop screen must not offer 关闭此标签页") }
+  if t.find(sf::t("web-pages.remote.arc.close")) is Option::None { panic("desktop screen must offer 关闭标签") }
+  t.tap_text(sf::t("web-pages.remote.arc.close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::active_strip_up() { panic("desktop tab and pill gone after 关闭标签") }
+}
+
+///|
+test "小屏 远程: tabs panel 关闭此标签页 closes single tab and switches in place for two tabs" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("browser:T1", "Tab One", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-tabs-single")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "Tab One", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("live", "Tab One"), Option::None)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.tabs") + " 1")
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.screen.closeTabFull"))
+  t.run_for(ui::move_most_ms)
+  if closed != ["browser:T1"] { panic("single tab 关闭此标签页 must send screen.close") }
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::active_strip_up() { panic("single tab 关闭此标签页 must empty remote_space") }
+  // Two closable tabs: closing T1 switches in place to T2 and updates remote_space
+  closed.clear()
+  screens.set(bc_screens_topic([bc_screen_item("browser:T1", "Tab One", true), bc_screen_item("browser:T2", "Tab Two", true)], 2))
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "Tab One", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("live", "Tab One"), Option::None)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.tabs") + " 2")
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.screen.closeTabFull"))
+  t.run_for(ui::move_most_ms)
+  if closed != ["browser:T1"] { panic("two-tab 关闭此标签页 must send screen.close for T1") }
+  if !sfbase::remote_space_has_screen("ws1/st1", "browser:T2") || sfbase::remote_space_has_screen("ws1/st1", "browser:T1") { panic("remote_space must replace T1 with T2") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if t.find("Tab Two") is Option::None || t.find("Tab One") is Some(_) { panic("pill after back must show Tab Two") }
+}

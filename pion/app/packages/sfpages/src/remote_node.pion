@@ -406,7 +406,14 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
     }
     guard closable_now else { return }
     on.set("screen", codec::Json::String(r.id))
-    (src.call)("screen.close", codec::Json::Object(on), failed_said(sf::t("web-pages.screen.closeTabWhat")))
+    let station = r.station
+    let id = r.id
+    (src.call)("screen.close", codec::Json::Object(on), fn(res) {
+      match res {
+        Ok(_) => sfbase::remote_space_evict_screen(station, id)
+        Err(_) => failed_said(sf::t("web-pages.screen.closeTabWhat"))(res)
+      }
+    })
   }
 }
 
@@ -603,10 +610,13 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
     }
   }
   let row = fn(kind : String, id : String, p : sfbase::Page) {
-    let (station, agent) = match p {
-      sfbase::Page::Screen(at) => (at.station, remote_screen_agent(src, at.station, at.screen))
-      sfbase::Page::Terminal(at) => (at.station, false)
-      _ => ("", false)
+    let (station, agent, live_title, _) = match p {
+      sfbase::Page::Screen(at) => {
+        let (ag, lt, cl) = remote_screen_info(src, at.station, at.screen)
+        (at.station, ag, lt, cl)
+      }
+      sfbase::Page::Terminal(at) => (at.station, false, "", false)
+      _ => ("", false, "", false)
     }
     let signing_in = p is sfbase::Page::Screen(a) && a.until_gone
     let under = (if signing_in {
@@ -624,7 +634,7 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       kind: kind,
       id: id,
       icon: sfbase::remote_page_icon(p),
-      title: sfbase::remote_page_title(p),
+      title: remote_screen_title(p, live_title),
       under: under,
       machine: name_at(station),
       status: "",
@@ -657,10 +667,42 @@ fn remote_tab_of_row(r : RemoteRow) -> (String, String) {
 }
 
 ///|
-/// Whether an agent drives `screen` on `station` now, as its station's screens say.
-fn remote_screen_agent(src : sfbase::Source, station : String, screen : String) -> Bool {
-  let screens = settings::items(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) })).get().value, "screens")
-  collections::arr_any(screens, fn(sc) { settings::text(Some(sc), "id") == screen && settings::flag(Some(sc), "agent") })
+/// Whether an agent drives `screen` on `station`, its live title (when known), and whether its station confirms it is
+/// closable now.
+fn remote_screen_info(src : sfbase::Source, station : String, screen : String) -> (Bool, String, Bool) {
+  let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) })).get()
+  let control = sr.is_confirmed_known() && settings::flag(sr.value, "control")
+  for sc in settings::items(sr.value, "screens") {
+    let sv = Some(sc)
+    if settings::text(sv, "id") == screen {
+      let agent = settings::flag(sv, "agent")
+      let title = settings::text(sv, "title")
+      let closable = control && settings::flag(sv, "closable") && !settings::flag(sv, "opening")
+      return (agent, title, closable)
+    }
+  }
+  (false, "", false)
+}
+
+///|
+/// A remote tab's display title: explicit `at.title`, else live `screens` title, else `"浏览器标签页"` for `browser:*`
+/// ids (never raw target IDs), else `sfbase::remote_page_title`.
+fn remote_screen_title(p : sfbase::Page, live_title : String) -> String {
+  match p {
+    sfbase::Page::Screen(at) if at.title != "" => at.title
+    sfbase::Page::Screen(_) if live_title != "" => live_title
+    sfbase::Page::Screen(at) if at.screen.starts_with("browser:") => sf::t("core-views.screen.kind.browser")
+    _ => sfbase::remote_page_title(p)
+  }
+}
+
+///|
+/// Display title of remote page `p`, consulting `src`'s `screens` topic when `at.title` is empty.
+fn remote_tab_title(src : sfbase::Source, p : sfbase::Page) -> String {
+  match p {
+    sfbase::Page::Screen(at) if at.title == "" => remote_screen_title(p, remote_screen_info(src, at.station, at.screen).1)
+    _ => sfbase::remote_page_title(p)
+  }
 }
 
 ///|

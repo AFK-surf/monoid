@@ -48,6 +48,19 @@ fn project_member_screens(connects : host_connects::ConnectsHandle, db : sql_db:
   Ok(sources)
 }
 
+fn member_screen_verb_route(closable : Bool, owner : String, method : String, parts_len : Int, verb : String) -> String {
+  if !(closable && method == "POST" && parts_len == 4) {
+    return ""
+  }
+  if verb == "close" {
+    return if owner != "" { "close-agent" } else { "close-login" }
+  }
+  if owner == "" && (verb == "open-url" || verb == "reload" || verb == "back" || verb == "forward") {
+    return "login-action"
+  }
+  ""
+}
+
 fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   let ask = self.ask
   let stop = host_runtime::CancelToken::new()
@@ -76,27 +89,33 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   let id = host_connects::agent_browser_screen_id(raw).unwrap_or("")
   for source in sources {
     if source.id == id {
-      if source.closable && ask.method == "POST" && parts.length() == 4 {
-        let verb = parts[3]
-        if verb == "close" {
-          if ask.viewer.read_only() { return said(403,"read-only") }
-          return match self.connects.close_login_screen(id,ask.viewer.workspace) {
-            Ok(_) => reply(200,"{}")
-            Err(e) => said(502,e)
-          }
+      let verb = if parts.length() == 4 { parts[3] } else { "" }
+      let route = member_screen_verb_route(source.closable,source.owner,ask.method,parts.length(),verb)
+      if route == "close-agent" {
+        if ask.viewer.read_only() { return said(403,"read-only") }
+        return match self.connects.close_agent_screen(id,source.owner) {
+          Ok(_) => reply(200,"{}")
+          Err((status,e)) => said(status,e)
         }
-        if verb == "open-url" || verb == "reload" || verb == "back" || verb == "forward" {
-          if ask.viewer.read_only() { return said(403,"read-only") }
-          let raw_url = if verb == "open-url" {
-            match base_codec::json_get(ask.json(),"url") {
-              Some(Str(u)) => u
-              _ => return said(400,words.tr("station.screen.badUrl",[]))
-            }
-          } else { "" }
-          return match self.connects.login_screen_action(id,ask.viewer.workspace,verb,raw_url) {
-            Ok(_) => reply(200,"{}")
-            Err((status,e)) => said(status,if e == "station.screen.badUrl" { words.tr("station.screen.badUrl",[]) } else { e })
+      }
+      if route == "close-login" {
+        if ask.viewer.read_only() { return said(403,"read-only") }
+        return match self.connects.close_login_screen(id,ask.viewer.workspace) {
+          Ok(_) => reply(200,"{}")
+          Err(e) => said(502,e)
+        }
+      }
+      if route == "login-action" {
+        if ask.viewer.read_only() { return said(403,"read-only") }
+        let raw_url = if verb == "open-url" {
+          match base_codec::json_get(ask.json(),"url") {
+            Some(Str(u)) => u
+            _ => return said(400,words.tr("station.screen.badUrl",[]))
           }
+        } else { "" }
+        return match self.connects.login_screen_action(id,ask.viewer.workspace,verb,raw_url) {
+          Ok(_) => reply(200,"{}")
+          Err((status,e)) => said(status,if e == "station.screen.badUrl" { words.tr("station.screen.badUrl",[]) } else { e })
         }
       }
       let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
