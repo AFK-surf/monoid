@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone reader footer chapter name stays readable at large system text sizes" {
+  let t = screen_in("reader-bars", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=1.6)
+  let text = "第三章 灯塔的钥匙"
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains("「第三章 灯塔的钥匙」") && (f.contains("cut short") || f.contains("cut off"))
+  })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(text) is Option::None { panic("The full label should be present") }
+}
