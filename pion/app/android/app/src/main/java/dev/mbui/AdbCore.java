@@ -67,8 +67,8 @@ final class AdbCore {
         }
     }
 
-    /** `name` asked with `params`; `answer` told on the main thread. */
-    static void call(String name, JSONObject params, Answer answer) {
+    /** `name` asked with `params`; `answer` told on the main thread. Returns a runnable that cancels the in-flight call. */
+    static Runnable callCancelable(String name, JSONObject params, Answer answer) {
         long id = next.getAndIncrement();
         if (answer != null) calls.put(id, answer);
         try {
@@ -80,7 +80,21 @@ final class AdbCore {
         } catch (Throwable e) {
             calls.remove(id);
             if (answer != null) main.post(() -> answer.error(String.valueOf(e)));
+            return () -> {};
         }
+        return () -> {
+            if (answer != null && calls.remove(id) == null) return;
+            try {
+                sent(new JSONObject().put("id", id).put("cancel", true).toString());
+            } catch (Throwable e) {
+                Host.log("adb core: " + e);
+            }
+        };
+    }
+
+    /** `name` asked with `params`; `answer` told on the main thread. */
+    static void call(String name, JSONObject params, Answer answer) {
+        callCancelable(name, params, answer);
     }
 
     /** `topic` followed until `unfollow` with the id this gives. */

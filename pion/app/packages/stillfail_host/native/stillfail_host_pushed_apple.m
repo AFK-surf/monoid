@@ -414,11 +414,13 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
   }
   const char *beta = getenv("STILLFAIL_APP_BETA");
+  uint64_t acquire_start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   if (!pushed_bring_begin(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
     finish(NO);
     return;
   }
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+  long long core_acquire_ms = (long long)((began - acquire_start) / 1000000ULL);
   // Only the main queue advances this push. Retire just its current ask on expiry,
   // including when the app owns the core and it will never be stopped for this push.
   __block double pending = 0;
@@ -426,9 +428,22 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
   void (^end)(BOOL, BOOL) = ^(BOOL brought, BOOL expired) {
     if (ended) return;
     ended = YES;
+    double cancel_id = pending;
+    BOOL was_pending = NO;
     pthread_mutex_lock(&g_asks_lock);
-    [g_asks removeObjectForKey:@(pending)];
+    if (g_asks[@(cancel_id)] != nil) {
+      was_pending = YES;
+      [g_asks removeObjectForKey:@(cancel_id)];
+    }
     pthread_mutex_unlock(&g_asks_lock);
+    if (expired && was_pending && cancel_id >= STILLFAIL_PUSH_FIRST) {
+      NSString *cancel_json = [NSString stringWithFormat:@"{\"id\":%.0f,\"cancel\":true}", cancel_id];
+      pthread_mutex_lock(&g_alone_lock);
+      if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) {
+        mb_core_send(cancel_json.UTF8String, strlen(cancel_json.UTF8String), NULL, 0);
+      }
+      pthread_mutex_unlock(&g_alone_lock);
+    }
     const char *how = expired ? "timed out" : brought ? "done" : "failed";
     char line[80];
     snprintf(line, sizeof line, "push: bring %s %.0f ms", how, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - began) / 1e6);
@@ -439,7 +454,12 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     });
   };
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, STILLFAIL_PUSH_BRING_NS), dispatch_get_main_queue(), ^{ end(NO, YES); });
-  NSMutableDictionary *bring = [@{@"station" : [NSString stringWithFormat:@"%@/%@", workspace, station], @"session" : session} mutableCopy];
+  NSMutableDictionary *bring = [@{
+    @"station" : [NSString stringWithFormat:@"%@/%@", workspace, station],
+    @"session" : session,
+    @"provider" : @"apns",
+    @"core_acquire_ms" : @(core_acquire_ms)
+  } mutableCopy];
   NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
   if (seq.length && [seq rangeOfCharacterFromSet:notDigits].location == NSNotFound) bring[@"seq"] = @(seq.longLongValue);
   NSString *params = pushed_json_of(bring);

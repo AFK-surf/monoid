@@ -14,7 +14,7 @@ import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
 import { chatTag, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
-import { cloudLogToTelemetry, stationSender } from "./tracing";
+import { cloudLogToTelemetry, noted, recordRootSpan, stationSender } from "./tracing";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
 
 const MAX_BYTES = 256 * 1024;
@@ -173,13 +173,16 @@ export function resting(shows: Shows | null, now: number): boolean {
 }
 
 /** Each of `subs`' devices in use, asked of their accounts at once; one not answering within PRESENCE_WAIT_MS, or failing, as none (fail-open). */
-async function presenceOf(env: Env, subs: Iterable<string>): Promise<Map<string, ActivePresence[]>> {
+async function presenceOf(env: Env, subs: Iterable<string>): Promise<{ map: Map<string, ActivePresence[]>; timedOut: boolean }> {
   const out = new Map<string, ActivePresence[]>();
   const asked = [...new Set(subs)].slice(0, MAX_TO * MAX_NOTICES);
-  if (!asked.length) return out;
+  if (!asked.length) return { map: out, timedOut: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // timer: a deadline, so an account object slow to answer never holds a notification back
-  const deadline = new Promise<void>((done) => (timer = setTimeout(done, PRESENCE_WAIT_MS)));
+  let timedOut = false;
+  const deadline = new Promise<void>((done) => (timer = setTimeout(() => { // timer: a deadline, so an account object slow to answer never holds a notification back
+    timedOut = true;
+    done();
+  }, PRESENCE_WAIT_MS)));
   const each = asked.map((sub) =>
     Promise.resolve()
       .then(() => env.ACCOUNTS.getByName(sub).activePresence())
@@ -187,11 +190,12 @@ async function presenceOf(env: Env, subs: Iterable<string>): Promise<Map<string,
   );
   await Promise.race([Promise.all(each), deadline]);
   if (timer !== undefined) clearTimeout(timer);
-  return new Map(out);
+  return { map: new Map(out), timedOut };
 }
 
 /** POST /v1/stations/notify `{ notices, workspace?, dismiss? }`: a station's notices, pushed to the members they name → `{ sent }`. */
-export async function stationNotify(request: Request, env: Env): Promise<Response> {
+export async function stationNotify(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
+  const notifyStarted = clock.now();
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
   try {
@@ -220,7 +224,9 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   }
   const dir = env.DIRECTORY.getByName("primary");
   const includeManagers = notices.some((n) => n.audience === "managers");
+  const targetsStarted = clock.now();
   const targets = await dir.pushTargets(station, [...notices.flatMap((n) => n.to), ...dismiss.flatMap((d) => d.to)], workspace, includeManagers);
+  const targetsMs = Math.max(0, clock.now() - targetsStarted);
   // Enrolled (stationSender says so), but not in the workspace it named.
   if (!targets) return workspace ? reply({ error: "not_in_workspace" }, 403) : reply({ error: "invalid_signature" }, 401);
   const sends: Send[] = [];
@@ -236,7 +242,12 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   const activities = updateActivities(env, station, targets.workspace, notices, dismiss, now).catch(() => {
     console.warn("ActivityKit delivery failed");
   });
-  const presence = asking.size ? await presenceOf(env, asking) : new Map<string, ActivePresence[]>();
+  const presenceStarted = clock.now();
+  const { map: presence, timedOut: presenceTimedOut } = asking.size ? await presenceOf(env, asking) : { map: new Map<string, ActivePresence[]>(), timedOut: false };
+  const presenceMs = asking.size ? Math.max(0, clock.now() - presenceStarted) : 0;
+  let skippedMuted = 0;
+  let skippedResting = 0;
+  let skippedQuieted = 0;
   for (const n of notices) {
     const base = `${targets.workspace}/${station}`;
     const groupTag = `${base}/${n.session}`;
@@ -279,11 +290,20 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
     }
     for (const device of devices.values()) {
       // (a kind it does not show, or of a workspace it turned off, is not sent)
-      if (!shown(device.shows, n.kind, targets.workspace)) continue;
+      if (!shown(device.shows, n.kind, targets.workspace)) {
+        skippedMuted++;
+        continue;
+      }
       // (临时免打扰: nothing pushed till it ends; the station and the apps keep the notice all the same)
-      if (resting(device.shows, now)) continue;
+      if (resting(device.shows, now)) {
+        skippedResting++;
+        continue;
+      }
       // (the person is at a desktop or the web: heard there, not on this device too)
-      if (!opensProfiles && n.audience !== "managers" && quieted(device.shows, n.kind, groupTag, device.sub ? presence.get(device.sub) : undefined, device.sid)) continue;
+      if (!opensProfiles && n.audience !== "managers" && quieted(device.shows, n.kind, groupTag, device.sub ? presence.get(device.sub) : undefined, device.sid)) {
+        skippedQuieted++;
+        continue;
+      }
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
       sends.push({ device, said: () => payload(device.lang, device.shows) });
     }
@@ -305,8 +325,45 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
       });
     }
   }
-  const [sent] = await Promise.all([deliver(env, dir, sends), activities]);
-  return reply({ sent });
+  const deliverStarted = clock.now();
+  const [stats] = await Promise.all([deliver(env, dir, sends), activities]);
+  const deliverMs = Math.max(0, clock.now() - deliverStarted);
+  const notifyEnded = clock.now();
+  const stationLagMs = notices.length > 0 ? Math.max(0, now - Math.min(...notices.map((n) => n.at))) : undefined;
+  const noteAttrs: Record<string, number> = {
+    "stillfail.push.notices": notices.length,
+    "stillfail.push.dismiss": dismiss.length,
+    "stillfail.push.targets_ms": targetsMs,
+    "stillfail.push.presence_ms": presenceMs,
+    "stillfail.push.deliver_ms": deliverMs,
+    ...(stationLagMs !== undefined ? { "stillfail.push.station_lag_ms": stationLagMs } : {}),
+    "stillfail.push.skipped_muted": skippedMuted,
+    "stillfail.push.skipped_resting": skippedResting,
+    "stillfail.push.skipped_quieted": skippedQuieted,
+    "stillfail.push.sent": stats.sent,
+    "stillfail.push.failed": stats.failed,
+    "stillfail.push.gone": stats.gone,
+    "stillfail.push.apns_sent": stats.apnsSent,
+    "stillfail.push.apns_failed": stats.apnsFailed,
+    "stillfail.push.fcm_sent": stats.fcmSent,
+    "stillfail.push.fcm_failed": stats.fcmFailed,
+    "stillfail.push.web_sent": stats.webSent,
+    "stillfail.push.web_failed": stats.webFailed,
+  };
+  if (notices.length > 0 || dismiss.length > 0) {
+    const recorded = recordRootSpan(
+      env,
+      "cloud.push.notify",
+      notifyStarted,
+      notifyEnded,
+      { ...noteAttrs, "stillfail.push.presence_timed_out": presenceTimedOut },
+      stats.failed > 0 && stats.sent === 0,
+      2,
+    );
+    if (ctx) ctx.waitUntil(recorded);
+    else await recorded;
+  }
+  return noted(reply({ sent: stats.sent }), noteAttrs);
 }
 
 async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
@@ -339,12 +396,24 @@ async function updateActivities(env: Env, station: string, workspace: string, no
 /** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */
 type Send = { device: PushRegistration; said: () => Record<string, string>; silent?: boolean };
 
+interface DeliverStats {
+  sent: number;
+  failed: number;
+  gone: number;
+  apnsSent: number;
+  apnsFailed: number;
+  fcmSent: number;
+  fcmFailed: number;
+  webSent: number;
+  webFailed: number;
+}
+
 /**
  * Pushes each of `sends` (a device and what it is told, made in its language), MAX_PUSHES at most: the services'
  * failures logged once each, a device its service says is gone dropped, the credentials that took an app's token kept
- * to be tried first. How many were sent.
+ * to be tried first. Returns per-provider outcome counts.
  */
-async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>, sends: Send[]): Promise<number> {
+async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>, sends: Send[]): Promise<DeliverStats> {
   const keys = vapid(env);
   const fcm = serviceAccounts(env.FCM_SERVICE_ACCOUNT, env.FCM_SERVICE_ACCOUNT_MORE);
   const apns = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
@@ -382,7 +451,23 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
   const took = new Map<string, string>();
   for (const r of results) if (r.app && r.device.kind !== "web" && r.device.app !== r.app) took.set(r.device.token, r.app);
   if (took.size) await dir.pushApps([...took].map(([token, app]) => ({ token, app })));
-  return results.filter((r) => r.outcome === "sent").length;
+  const stats: DeliverStats = { sent: 0, failed: 0, gone: 0, apnsSent: 0, apnsFailed: 0, fcmSent: 0, fcmFailed: 0, webSent: 0, webFailed: 0 };
+  for (const r of results) {
+    if (r.outcome === "sent") {
+      stats.sent++;
+      if (r.device.kind === "apns") stats.apnsSent++;
+      else if (r.device.kind === "fcm") stats.fcmSent++;
+      else stats.webSent++;
+    } else if (r.outcome === "gone") {
+      stats.gone++;
+    } else {
+      stats.failed++;
+      if (r.device.kind === "apns") stats.apnsFailed++;
+      else if (r.device.kind === "fcm") stats.fcmFailed++;
+      else stats.webFailed++;
+    }
+  }
+  return stats;
 }
 
 /**
@@ -401,5 +486,5 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
     seen.add(key);
     sends.push({ device, said: () => ({ type: "notice", kind: "approve", title: line(title), body: noticeBodyFor(device.shows, "approve", name, undefined, device.lang, words), tag: `${workspace}/${tag}`, url: `/w/${workspace}/security`, workspace, at: String(clock.now()) }) });
   }
-  return deliver(env, dir, sends);
+  return (await deliver(env, dir, sends)).sent;
 }

@@ -165,7 +165,7 @@ final class Push {
         if (ms <= 0) return null;
         CountDownLatch done = new CountDownLatch(1);
         Object[] got = {null};
-        AdbCore.call(call, params, new AdbCore.Answer() {
+        Runnable cancel = AdbCore.callCancelable(call, params, new AdbCore.Answer() {
             @Override
             public void ok(Object value) {
                 got[0] = value == null ? JSONObject.NULL : value;
@@ -178,11 +178,13 @@ final class Push {
                 done.countDown();
             }
         });
+        boolean completed = false;
         try {
-            done.await(ms, TimeUnit.MILLISECONDS);
+            completed = done.await(ms, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        if (!completed) cancel.run();
         return got[0];
     }
 
@@ -281,11 +283,22 @@ final class Push {
             }
             String tag = data.get("tag"), url = data.get("url");
             if (!"notice".equals(data.get("type")) || tag == null || url == null) return;
+            long receivedAt = System.currentTimeMillis();
+            long monoStart = SystemClock.elapsedRealtime();
             long lease = CoreHost.acquireAlone(cloud(this), beta(this));
+            long coreAcquireMs = Math.max(0L, SystemClock.elapsedRealtime() - monoStart);
             boolean core = lease != 0;
+            long at = -1L;
+            String atRaw = data.get("at");
+            if (atRaw != null && !atRaw.isEmpty()) {
+                try {
+                    at = Long.parseLong(atRaw);
+                } catch (NumberFormatException ignored) {
+                }
+            }
             try {
                 String title = data.get("title");
-                JSONObject said = shown(core, data.get("workspace"), data.get("kind"), title);
+                JSONObject said = shown(core, data.get("workspace"), data.get("kind"), title, at, receivedAt, coreAcquireMs);
                 boolean show = said.optBoolean("show");
                 Host.log("push: " + tag + (show ? " shown" : " not shown"));
                 if (!show) return;
@@ -317,13 +330,17 @@ final class Push {
          * The core's say ({@code show}, and the {@code title} to show), or (it not answering) shown unless the app is
          * in front, which shows its own.
          */
-        private static JSONObject shown(boolean core, String workspace, String kind, String title) {
+        private static JSONObject shown(boolean core, String workspace, String kind, String title, long at, long receivedAt, long coreAcquireMs) {
             if (core) {
                 JSONObject p = new JSONObject();
                 try {
                     if (workspace != null) p.put("workspace", workspace);
                     if (kind != null) p.put("kind", kind);
                     if (title != null) p.put("title", title);
+                    if (at >= 0L) p.put("at", at);
+                    if (receivedAt > 0L) p.put("received_at", receivedAt);
+                    if (coreAcquireMs >= 0L) p.put("core_acquire_ms", coreAcquireMs);
+                    p.put("provider", "fcm");
                 } catch (Exception ignored) {
                 }
                 Object a = ask("notice.pushed", p, SHOWN_MS);
@@ -355,7 +372,7 @@ final class Push {
                     woke = start;
                     ask("client.wake", new JSONObject().put("away", Math.max(0, start - since)).put("station", target), BRING_MS);
                 }
-                JSONObject b = new JSONObject().put("station", target).put("session", session);
+                JSONObject b = new JSONObject().put("station", target).put("session", session).put("provider", "fcm");
                 if (seq != null) {
                     try {
                         b.put("seq", Long.parseLong(seq));

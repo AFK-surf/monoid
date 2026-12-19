@@ -377,7 +377,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/releases/out" && method === "POST") return receiveReleased(request, env);
 
   // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
-  if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env);
+  if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env, ctx);
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
   if (path === "/v1/stations/hub/token" && method === "POST") {
     let rawBody: string;

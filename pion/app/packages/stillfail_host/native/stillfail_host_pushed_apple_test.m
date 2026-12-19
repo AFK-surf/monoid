@@ -181,6 +181,15 @@ static int sent(NSString *call) {
   return n;
 }
 
+static int sent_raw(NSString *json) {
+  int n = 0;
+  pthread_mutex_lock(&core_lock);
+  for (NSString *s in core_got)
+    if ([s isEqualToString:json]) n++;
+  pthread_mutex_unlock(&core_lock);
+  return n;
+}
+
 int main(void) {
   @autoreleasepool {
     snprintf(data_dir, sizeof data_dir, "/tmp/stillfail_pushed_test.%d", getpid());
@@ -265,6 +274,8 @@ int main(void) {
       expiry();
       expiry = nil;
       CHECK(!g_asks[@(ask)], "timeout releases the outstanding push callback");
+      NSString *expected_cancel = [NSString stringWithFormat:@"{\"id\":%.0f,\"cancel\":true}", ask];
+      CHECK(sent_raw(expected_cancel) == (i == 0 ? 1 : 0), "timeout sends cancel iff push call %.0f was still pending", ask);
       if (!i) pushed_from_core(reply.UTF8String, reply.length);
     }
     intercept = NO;
@@ -304,9 +315,12 @@ int main(void) {
       reset();
       core_quiet = busy = intercept = 1;
       armed = finished = 0;
+      double bring_ask = g_next_ask;
       mb_core_pushed(@"ws", @"st", @"held", @"1", -1, ^(BOOL x) { finished++; brought = x; });
       expiry();
       expiry = nil;
+      NSString *bring_cancel = [NSString stringWithFormat:@"{\"id\":%.0f,\"cancel\":true}", bring_ask];
+      CHECK(sent_raw(bring_cancel) == 1, "timeout sends cancel for pending notice.bring %.0f", bring_ask);
       intercept = NO;
       run_until(^BOOL { return finished > 0; });
       CHECK(finished == 1 && !brought && core_up && !core_stops && armed, "expiry returns before join");
