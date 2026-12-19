@@ -194,7 +194,7 @@ test "real SQLite: an overview told whole as kept writes nothing, one moving its
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = owf_core(rt, sh, "owf-whole")
-  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool) -> Unit { core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects) }
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit { core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates) }
   let fields = owf_fields(owf_profiles(50, -1), "Station A", 1)
   owf_whole(core, fields)
   owf_must(owf_kept_text(core) == base_codec::json_stringify(base_codec::json_obj(fields)), "the first written as told")

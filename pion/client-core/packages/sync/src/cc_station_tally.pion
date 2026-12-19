@@ -217,6 +217,8 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
   } else if kind == "history_catching" || kind == "counts_running" {
     s.chats_head = true
+  } else if kind == "updates_reading" {
+    self.overlay_station(t, at)
   } else if kind == "move" {
     // (a move or a move back taken: what it stands at read again where shown)
     t.chat_all = true
