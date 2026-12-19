@@ -51,29 +51,47 @@ fn ClientCore::station_names(self : ClientCore, ws : String) -> Array[(String, S
   out
 }
 
-/// The session, turns and jobs that a card and a model control read after the station's read gate.
+/// The session, turns and jobs that a card reads after the station's read gate.
 /// A refusal or a missing entry in a known list takes precedence over the chat row.
 fn ClientCore::agent_source(self : ClientCore, st : String, key : String) -> Option[(base_codec::Json, Array[base_codec::Json], Array[base_codec::Json])] {
   match self.session_value(st, key) {
     Some(Ok(detail)) => Some((present::hw_at(detail, "session"), present::hw_arr(detail, "turns"), present::hw_arr(detail, "jobs")))
     Some(Err(_)) => None
     None => {
-      // (its station's sessions listed this run or kept so, `data.listed`: a read of that which fails waits, never taken
-      // as not listed)
-      let listed = self.transcripts.sessions_listed.get(st) == Some(true) || (match store::sessions_is_listed(self.db, st) {
-        sql::SqlResult::Ok(k) => k
-        sql::SqlResult::Err(_) => return None
-      })
-      let session = if listed {
-        store::session_listed_summary(self.db, st, key)
-      } else {
-        self.row_agent(st, key)
-      }
-      match session {
+      match self.agent_without_detail(st, key) {
         Some(s) => Some((s, [], []))
         None => None
       }
     }
+  }
+}
+
+/// Pick needs only the session. Like the card projection, SQLite accepts objects nested
+/// 513–1000 levels deep where the full detail codec stops at 512.
+fn ClientCore::agent_session(self : ClientCore, st : String, key : String) -> Option[base_codec::Json] {
+  match store::session_agent_cards_many(self.db, st, [key]).get(key) {
+    Some(card) if card.detail_is_obj => Some(match card.summary {
+      Some(s) => s
+      None => card.detail_session.unwrap_or(base_codec::Json::Null)
+    })
+    _ => {
+      if self.transcripts.detail_refused.contains(st + "\n" + key) { return None }
+      self.agent_without_detail(st, key)
+    }
+  }
+}
+
+fn ClientCore::agent_without_detail(self : ClientCore, st : String, key : String) -> Option[base_codec::Json] {
+  // (its station's sessions listed this run or kept so, `data.listed`: a read of that which fails waits, never taken
+  // as not listed)
+  let listed = self.transcripts.sessions_listed.get(st) == Some(true) || (match store::sessions_is_listed(self.db, st) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(_) => return None
+  })
+  if listed {
+    store::session_listed_summary(self.db, st, key)
+  } else {
+    self.row_agent(st, key)
   }
 }
 

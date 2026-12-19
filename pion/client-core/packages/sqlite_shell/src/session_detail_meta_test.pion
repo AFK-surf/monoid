@@ -461,3 +461,67 @@ test "a detail's writer makes its row of the fields it wrote where sure of it, e
 fn sdm_count_keys(text : String) -> Bool {
   text.contains("\"jobs\":[1],\"jobs\"") || text.contains("\"connect\":\"a\",\"connect\"")
 }
+
+test "session detail existence reads kept metadata cold and the shared projection warm" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "exists-meta")).db
+  let st = "ws/a"
+  let keys = sdm_seed(db, st)
+  keys.push("missing")
+  let _ = sdm_fill(db, 16)
+  let parity = fn(k : String) -> Unit {
+    sdm_must(store::session_detail_exists(db, st, k) == store::session_detail(db, st, k).is_some(), k)
+  }
+  for k in keys { parity(k) }
+  let _ = store::session_agent_cards_many(db, st, keys)
+  for k in keys {
+    let expected = store::session_detail(db, st, k).is_some()
+    let from = s.ran.length()
+    sdm_must(store::session_detail_exists(db, st, k) == expected && s.ran.length() == from, "cached " + k)
+  }
+  db.set_read_only(true)
+  for k in keys { parity(k) }
+  db.set_read_only(false)
+  // Change the underlying answers without notifying the already verified handle.
+  let _ = sar_ok(db.exec("DROP TRIGGER session_detail_meta_det_upd"))
+  sdm_run(db, "UPDATE session_detail SET detail = CASE key WHEN 'plain' THEN 'null' ELSE '{}' END WHERE key IN ('plain','bad')", [])
+  db.invalidate_caches()
+  sdm_must(store::session_detail_exists(db, st, "plain") && !store::session_detail_exists(db, st, "bad"), "both answers from meta")
+  sdm_must(store::session_detail(db, st, "plain").is_none() && store::session_detail(db, st, "bad").is_some(), "underlying answers flipped")
+  db.verified_tables.remove("session_detail_meta")
+  parity("plain")
+  parity("bad")
+  db.close()
+  s.dispose()
+}
+
+test "session detail existence follows removal and both rollback paths" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "exists-loss")).db
+  let st = "ws/a"
+  sar_session(db, st, "k", 1, Some("{}"), None, Some("{}"))
+  let _ = sdm_fill(db, 16)
+  let check = fn(expected : Bool) -> Unit {
+    let _ = store::session_agent_cards_many(db, st, ["k"])
+    sdm_must(store::session_detail_exists(db, st, "k") == expected && store::session_detail(db, st, "k").is_some() == expected, "exists " + expected.to_string())
+  }
+  check(true)
+  let del = "DELETE FROM session WHERE key='k'"
+  let b = sql::Burst::new(db)
+  let _ = sar_ok(b.run(del))
+  check(false)
+  b.rollback()
+  check(true)
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let _ = sar_ok(db.in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run(del) }))
+  check(false)
+  s.fail_commits = 1
+  sdm_must(db.flush_soon() is sql::SqlResult::Err(_), "lost commit")
+  check(true)
+  let before = db.table_generation("session")
+  sdm_run(db, del, [])
+  store::session_removed_caches_preserved(db, before, st, "k")
+  check(false)
+  db.close()
+  s.dispose()
+}
