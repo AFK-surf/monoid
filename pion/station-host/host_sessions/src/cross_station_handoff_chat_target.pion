@@ -733,7 +733,7 @@ fn handoff_chat_cleanup_prepared(
       let _ = t.run("DELETE FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
-    if cleanup.is_ok() { enqueue_usage_maintenance() }
+    if cleanup.is_ok() { host_upkeep::invalidate_archive_watermark(); enqueue_usage_maintenance() }
     let _ = station_sys::unlink(handoff_in_path(data, session_key))
     if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
     return

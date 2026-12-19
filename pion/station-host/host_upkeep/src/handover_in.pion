@@ -572,6 +572,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   },fn(e : sql_db::SqlError) -> String { e.message })
   db.close()
   r?
+  invalidate_archive_watermark()
   if jstr(meta,"step") == "shown" { (self.shown)(strs(jget(meta,"keys"))) }
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }
@@ -718,7 +719,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
       }
       return Err(e.message)
     }
-    Ok(_) => ()
+    Ok(_) => invalidate_archive_watermark()
   }
   let shown = match with_step(meta,"shown") { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"shownAt",base_codec::json_int64(clock_now_ms(w))); base_codec::json_obj(c) }; o => o }
   save_meta(self.data,id,shown)?

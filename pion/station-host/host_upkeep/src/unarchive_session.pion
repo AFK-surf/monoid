@@ -33,7 +33,7 @@ fn row_id(v : base_codec::Json) -> Option[Int64] {
 
 // The store's write (the sessions actor's, the store's one writer), in one transaction.
 pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Shown,sql_db::SqlError] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Shown,sql_db::SqlError] {
     let rows = t.all_opened_view_sessions(UNARCHIVE_SESSION_SQL,[sql_db::int64_to_json(now),base_codec::json_str(key)],true)?
     let targets : Array[String] = []
     let leaders : Array[String] = []
@@ -75,6 +75,8 @@ pub fn show_session(db : sql_db::Db, key : String, now : Int64) -> Result[Shown,
     }
     Ok(Shown::{sessions:sessions,threads:threads,leaders:leaders})
   })
+  if res.is_ok() { invalidate_archive_watermark() }
+  res
 }
 
 // The owned members of a session's conversation (store.ts `membersOf(conversationOf(key))`), itself where it has none.
