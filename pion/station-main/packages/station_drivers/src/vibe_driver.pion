@@ -126,9 +126,10 @@ pub fn vibe_turn_usage(answer : base_codec::Json) -> Option[base_codec::Json] {
   Some(base_codec::json_obj([("inputTokens", base_codec::json_num(inp)), ("cacheReadTokens", base_codec::json_num(read)), ("cacheWriteTokens", base_codec::json_num(written)), ("outputTokens", base_codec::json_num(output))]))
 }
 
-/// What the station sets on `vibe-acp` when probing version or signing in apart from a session (vibe.ts `vibeProbeEnv`).
+/// What the station sets on `vibe-acp` when probing version or signing in apart from a session (vibe.ts `vibeProbeEnv`):
+/// sign-in always the device flow, never the loopback browser one Vibe's `auto` picks on macOS or a Linux with a display.
 pub fn vibe_probe_env() -> Array[(String, String)] {
-  [("VIBE_TOKEN_STORE", "file"), ("VIBE_ENABLE_TELEMETRY", "false"), ("VIBE_ENABLE_UPDATE_CHECKS", "false"), ("VIBE_ENABLE_AUTO_APPROVE", "true")]
+  [("VIBE_TOKEN_STORE", "file"), ("VIBE_ENABLE_TELEMETRY", "false"), ("VIBE_ENABLE_UPDATE_CHECKS", "false"), ("VIBE_ENABLE_AUTO_APPROVE", "true"), ("VIBE_CLI_OIDC_FLOW", "device")]
 }
 
 /// The models Vibe's `model` option offers (current first), and each model's thinking levels (from

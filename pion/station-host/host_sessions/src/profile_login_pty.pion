@@ -126,6 +126,10 @@ fn vibe_login_parse_stdout(p : ProfileLogin, st : VibeLoginSteps, chunk : String
       if attempt_id == "" || url == "" {
         return (changed, Some(p.words.tr("station.vibe.noSignInUrl", [])), false)
       }
+      // (only the device flow is finished in the person's browser: any other ends at the station's own 127.0.0.1)
+      if field(meta, "flow") != "device" {
+        return (changed, Some(p.words.tr("station.vibe.notDeviceFlow", [])), false)
+      }
       let uc = field(meta, "userCode")
       st.step = 2
       st.attempt_id = attempt_id

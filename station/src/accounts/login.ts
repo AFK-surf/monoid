@@ -1302,6 +1302,8 @@ export class LoginManager {
         if (attemptId === null || url === null) {
           return this.finish(profile, "failed", tr(running.lang, "station.vibe.noSignInUrl"));
         }
+        // (only the device flow is finished in the person's browser: any other ends at the station's own 127.0.0.1)
+        if (meta?.flow !== "device") return this.finish(profile, "failed", tr(running.lang, "station.vibe.notDeviceFlow"));
         const userCode = typeof meta?.userCode === "string" && meta.userCode !== "" ? meta.userCode : null;
         running.vibe.step = "complete";
         running.vibe.attemptId = attemptId;
