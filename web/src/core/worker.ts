@@ -186,19 +186,21 @@ scope.onmessage = (event) => {
 };
 
 /**
- * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?}`: still.fail's app,
- * src/app/core.ts) one with raw bytes and/or host-held Blobs beside it.
+ * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?, sentAt?}`: still.fail's app,
+ * src/app/core.ts) one with a timestamp, raw bytes or host-held Blobs beside it.
  */
-function unwrap(data: unknown): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined] {
-  const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown } | null;
-  if (typeof d === "object" && d !== null && "withBytes" in d && (d.bytes instanceof Uint8Array || Array.isArray(d.pickedFiles))) {
+function unwrap(data: unknown): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined, number | undefined] {
+  const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown; sentAt?: unknown } | null;
+  if (typeof d === "object" && d !== null && "withBytes" in d &&
+      (d.bytes instanceof Uint8Array || Array.isArray(d.pickedFiles) || typeof d.sentAt === "number")) {
     return [
       d.withBytes,
       d.bytes instanceof Uint8Array ? d.bytes : undefined,
       Array.isArray(d.pickedFiles) ? (d.pickedFiles as ReadonlyArray<readonly [number, Blob]>) : undefined,
+      typeof d.sentAt === "number" && Number.isFinite(d.sentAt) ? d.sentAt : undefined,
     ];
   }
-  return [data, undefined, undefined];
+  return [data, undefined, undefined, undefined];
 }
 
 /** A message of this page to the core running here. */

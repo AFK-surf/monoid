@@ -64,7 +64,14 @@ export function workerPage(
     receive(data);
   };
   return {
-    postMessage: (message: unknown) => worker.postMessage(message),
+    postMessage(message: unknown) {
+      if (typeof message !== "object" || message === null || "join" in message || "bye" in message) {
+        return worker.postMessage(message);
+      }
+      // A busy worker cannot timestamp the wait before its message handler runs.
+      const sentAt = Date.now();
+      worker.postMessage("withBytes" in message ? { ...message, sentAt } : { withBytes: message, sentAt });
+    },
     terminate() { stop(); worker.terminate(); },
   };
 }

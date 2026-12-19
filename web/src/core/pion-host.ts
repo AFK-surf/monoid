@@ -85,14 +85,17 @@ async function instantiatePionCore(
   function publish() {
     if (word) slot(word).setBigInt64(0, waiting, true);
   }
-  function enqueueSend() {
+  function enqueueSend(sentAt?: number) {
+    // After sleep, the page and a new worker can have different clock origins. Use wall time only between them.
+    const preDispatch = typeof sentAt === "number" && Number.isFinite(sentAt) ? Math.max(0, Date.now() - sentAt) : 0;
     const at = performance.now();
     waiting++;
     publish();
     return async (send: () => Promise<void>) => {
       waiting--;
       publish();
-      takenMs = BigInt(Math.floor(performance.now() - at));
+      const wait = Math.floor(preDispatch + (performance.now() - at));
+      takenMs = BigInt(wait > 0 ? wait : 0);
       try { await send() } finally { takenMs = 0n }
     };
   }
@@ -330,9 +333,9 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
         return result;
       }, true));
     },
-    send(json: string, bytes?: Uint8Array) {
+    send(json: string, bytes?: Uint8Array, sentAt?: number) {
       const payload = bytes?.slice();
-      const take = enqueueSend();
+      const take = enqueueSend(sentAt);
       return run(() => take(() => enter(() => borrowText(mem, json, (j, jl) =>
         borrow(mem, payload, (b, bl) => send(j, jl, b, bl))))));
     },
