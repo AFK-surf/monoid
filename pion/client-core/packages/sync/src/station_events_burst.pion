@@ -934,14 +934,20 @@ fn finish_chat_change(
           _ => ()
         }
       }
-      let opened = match existing {
-        Some(r) if writes > 0 && archived == 0 && (r.opened_id_kept || r.opened_sess_kept.is_some()) && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) =>
-        match write_opened_targets(b, station, cid, r, merged, clean, session, thread, mine) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(v) => v
+      let opened = if writes > 0 && archived == 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
+        let has_opener = is_led || match base_codec::json_get(merged, "opener") { Some(base_codec::Json::Obj(_)) => true; _ => false }
+        let keep_id = has_opener || match existing { Some(r) => r.opened_id_kept; None => false }
+        let keep_sess = match session {
+          Some(s) if s.length() > 0 && s != cid => has_opener || match existing { Some(r) => r.opened_sess_kept == Some(s); None => false }
+          _ => false
         }
-        _ => None
-      }
+        if keep_id || keep_sess {
+          match write_opened_targets(b, station, cid, keep_id, keep_sess, merged, clean, session, thread, mine) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(v) => v
+          }
+        } else { None }
+      } else { None }
       match hot {
         Some(h) => {
           let written = if writes == 1 {
