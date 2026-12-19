@@ -53,6 +53,24 @@ fn workspace_peers(w : World, data : String, ws : String) -> Array[(String, Stri
   workspace_peers_opt(w, data, ws).unwrap_or([])
 }
 
+fn full_workspace_peers(w : World, data : String) -> Array[(String, Array[(String, String)])] {
+  if data == "" { return [] }
+  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
+  let me = match store.state { Some(s) => s.station; None => "" }
+  let out : Array[(String, Array[(String, String)])] = []
+  for m in store.full_memberships(clock_now_ms(w).to_double() / 1000.0) {
+    if m.workspace == "" { continue }
+    let peers : Array[(String, String)] = []
+    for p in m.peers {
+      let id = station_common::json_str_field(p, "id").unwrap_or("")
+      if id == "" || id == me { continue }
+      peers.push((id, match station_common::json_str_field(p, "name") { Some(n) if n != "" => n; _ => id }))
+    }
+    out.push((m.workspace, peers))
+  }
+  out
+}
+
 fn full_workspaces(w : World, data : String) -> Array[String] {
   if data == "" { return [] }
   let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
@@ -815,11 +833,11 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, job : PeerWork, peer_name : String, 
 
 fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
-  let workspaces = full_workspaces(w, self.data)
-  if workspaces.length() == 0 { return }
+  let ws_peers = full_workspace_peers(w, self.data)
+  if ws_peers.length() == 0 { return }
   // Prune cached peer catalogs and dynamic snapshots for workspaces this station has left.
   let live_ws : Map[String, Bool] = Map::new()
-  for ws in workspaces { live_ws.set(ws, true) }
+  for pair in ws_peers { live_ws.set(pair.0, true) }
   let mut ws_pruned = false
   self.versions.with_lock(fn(all) {
     self.forget_refreshes(all, fn(ws : String, _id : String) -> Bool { !live_ws.contains(ws) })
@@ -837,8 +855,8 @@ fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
   if ws_pruned { self.persist_catalog() }
 
   let now = clock_now_ms(w)
-  for ws in workspaces {
-    let peers = match workspace_peers_opt(w, self.data, ws) { Some(ps) => ps; None => continue }
+  for pair in ws_peers {
+    let (ws, peers) = pair
     // Prune peers that explicitly left `ws`.
     let live : Map[String, Bool] = Map::new()
     for p in peers { live.set(p.0, true) }
@@ -867,11 +885,11 @@ fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
 
 fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
-  for ws in full_workspaces(w, self.data) {
+  for pair in full_workspace_peers(w, self.data) {
+    let (ws, peers) = pair
     let digest_obj = match base_codec::json_get(self.shared_digest(ws=Some(ws)), "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let key = station_tools::canonical_json(digest_obj)
     let is_empty = key == "{}"
-    let peers = workspace_peers(w, self.data, ws)
     if peers.length() == 0 { continue }
     let raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
     for p in peers {
