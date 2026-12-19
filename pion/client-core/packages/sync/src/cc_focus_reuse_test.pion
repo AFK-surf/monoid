@@ -1,6 +1,8 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "sql"
+import "store"
 
 fn focus_visit_test_core() -> ClientCore {
   w7_core(effect::Runtime::new(), FileStation::new(), 1)
@@ -107,4 +109,93 @@ test "focus reuse: a newly made chat animates its first live agent" {
   let _ = core.attend_chat_view(DL_ST, 7, Some("k"), b6e1a_att_chat(0, false, []))
   let next = core.attend_chat_view(DL_ST, 7, Some("k"), focus_visit_agent("running", "a"))
   w7_must(b6e1a_att_started_keys(next).contains("k"), "first turn")
+}
+
+fn focus_visit_hide(core : ClientCore) -> Unit {
+  core.history_focus(w7_parse("{\"visible\":false,\"focused\":false}"))
+  let _ = core.take_focus_chats_touched()
+}
+
+test "focus reuse: repeated hide and resume preserve the live turn baseline through leave" {
+  for mode in ["leave", "idle", "running", "offline", "catching", "reconnect", "message"] {
+    let core = focus_visit_test_core()
+    let status = if mode == "running" { "running" } else { "idle" }
+    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent(status, "a", offline=mode == "offline"))
+    focus_visit_show(core)
+    w7_must(focus_visit_reuse(core, first), "open " + mode)
+    let slot = core.chat_open_slot_for(DL_ST, 7)
+    for i in 0..<2 {
+      focus_visit_hide(core)
+      w7_must(focus_visit_reuse(core, first) && !slot.visit_visible, "hide " + mode)
+      if mode == "catching" && i == 1 { core.history_catching_from(DL_ST, false) }
+      focus_visit_show(core)
+      w7_must(focus_visit_reuse(core, first) && slot.visit_visible && !slot.visit_again, "resume " + mode)
+    }
+    if mode == "leave" {
+      core.history_focus(w7_parse("{\"chat\":null}"))
+      w7_must(focus_visit_reuse(core, first), "leave")
+    } else if mode == "message" {
+      core.note_live_thread_entries(DL_ST, 7, [1])
+      let next = core.attend_chat_view(DL_ST, 7, None, b6e1a_att_chat(0, false, [(1, 1L, false)]))
+      w7_must(b6e1a_att_said_seqs(next) == [1], "live after resume")
+    } else {
+      if mode == "catching" { core.history_link(DL_ST).catching = None }
+      if mode == "reconnect" {
+        match core.station_events(DL_ST) { Some(ev) => ev.woke.stream += 1; None => panic("missing stream") }
+      }
+      let next = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("running", "b"))
+      w7_must(b6e1a_att_started_keys(next).contains("k") == (mode == "idle" || mode == "running"), mode)
+    }
+  }
+}
+
+test "focus reuse: dirty visits and extra windows cannot hide cleanly" {
+  for mode in ["said", "started", "live", "range", "divider", "future", "made", "read", "again", "windows", "closed"] {
+    let core = focus_visit_test_core()
+    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("idle", "a"))
+    focus_visit_show(core)
+    w7_must(focus_visit_reuse(core, first), "open " + mode)
+    let slot = core.chat_open_slot_for(DL_ST, 7)
+    if mode == "said" { slot.said_seqs.set(1, true) }
+    if mode == "started" { slot.started_agents.set("k", true) }
+    if mode == "live" { slot.live_seqs.set(1, true) }
+    if mode == "range" { slot.visit_live_ranges.push((1, 1)) }
+    if mode == "future" { slot.view_had_future_unread = true }
+    if mode == "made" { slot.visit_made = true }
+    if mode == "read" { slot.visit_read += 1 }
+    if mode == "again" { slot.visit_again = true }
+    if mode == "windows" { core.history_focus(w7_parse("{\"window\":9,\"visible\":false}")) }
+    if mode == "closed" {
+      core.history_focus(w7_parse("{\"closed\":true}"))
+    } else {
+      focus_visit_hide(core)
+    }
+    let held = if mode == "divider" { b6e1a_att_with(first, "unreadLine", base_codec::json_int(1)) } else { first }
+    w7_must(!focus_visit_reuse(core, held), "hide " + mode)
+    if mode == "windows" {
+      focus_visit_show(core)
+      w7_must(!focus_visit_reuse(core, first), "resume with two windows")
+    }
+  }
+}
+
+test "focus reuse: a hidden visit cannot resume after a new row, close or switch" {
+  for mode in ["row", "closed", "null", "switch"] {
+    let core = gp_core_with(effect::Runtime::new(), FileStation::new(), [gp_chat("k7", 7, "", 1790000000000L)])
+    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("idle", "a"))
+    focus_visit_show(core)
+    w7_must(focus_visit_reuse(core, first), "open " + mode)
+    focus_visit_hide(core)
+    w7_must(focus_visit_reuse(core, first), "hide " + mode)
+    if mode == "row" {
+      w7_must(store::log_put(core.db, "entry", DL_ST, 7, [(1, base_codec::json_stringify(fs_entry(7, 1)))]) is sql::SqlResult::Ok(_), "new entry")
+      focus_visit_show(core)
+    } else if mode == "closed" {
+      core.history_focus(w7_parse("{\"closed\":true}"))
+    } else {
+      let chat = if mode == "null" { "null" } else { fs_chat(8, "") }
+      core.history_focus(w7_parse("{\"visible\":true,\"chat\":" + chat + "}"))
+    }
+    w7_must(!focus_visit_reuse(core, first), mode)
+  }
 }

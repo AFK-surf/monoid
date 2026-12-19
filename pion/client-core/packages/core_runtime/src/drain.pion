@@ -10,7 +10,7 @@ extern "C" fn mb_core_queued_word() -> Ptr
 /// A different refresh can carry new rows or an authorization change. Never fold it into
 /// a focus transition, even if it is still waiting for a wake.
 fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[Int], Option[String])]) -> Array[(String, Option[Int], Option[String])] {
-  if targets.length() == 0 || targets.length() > 2 || !sess.core.attend_shown() || sess.core.has_dirty_pages() ||
+  if targets.length() == 0 || targets.length() > 2 || sess.core.has_dirty_pages() ||
   sess.core.router.active_subs_named("chat").length() > 0 { return targets }
   let q = sess.refreshes
   for i in q.head..<q.waiting.length() {

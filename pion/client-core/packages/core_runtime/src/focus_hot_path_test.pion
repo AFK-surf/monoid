@@ -12,6 +12,7 @@ import "sql"
 import "sqlite_shell"
 import "store"
 import "sync"
+import "wire"
 
 fn fhp_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -243,4 +244,132 @@ test "B5-ck runtime: client.focus under OWN_REFRESH_SLICE_US pressure defers wor
   fhp_must(sess.refreshes.left() == 0, "all deferred refreshes drained cleanly")
   fhp_must(fhp_emitted_for(91L).length() == 1, "workspaceMarks pushed exactly once after wakes")
   sqlite.dispose()
+}
+
+fn fhp_hide() -> String {
+  "{\"id\":91,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}"
+}
+
+fn fhp_visit(mode : String) -> (Harness, sqlite_shell::SqliteShell, RuntimeSession, String, base_codec::Json) {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+  let db = match open_checked_account_db(h.sh, "account-u-a") {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  sess.live_sync_enabled = true
+  let core = sess.core
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  fhp_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+  fhp_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  let st = IT_WS1 + "/" + IT_ST1
+  let mock = rlh_station()
+  core.attach_station_transport(st, mock.transport(), workspace=IT_WS1)
+  sess.station_online.set(st, true)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+  let row = rh_json(visit_row(visit_agent("idle", "a")))
+  fhp_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+  fhp_must(ev.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"title\":\"T\",\"home\":\"chat:c-42\",\"last\":1,\"read\":1,\"sessions\":[{\"session\":\"chat:c-42\"}]}")), "thread")
+  let entries = rh_json("{\"last\":1,\"entries\":[{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"one\",\"at\":1790000000000}]}")
+  fhp_must(ev.apply_thread_entries(42, entries) is sql::SqlResult::Ok(_), "entry")
+  if mode == "switch" {
+    fhp_must(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Other\",\"last\":1,\"read\":1}")), "other thread")
+    fhp_must(ev.apply_thread_entries(43, rh_json("{\"last\":1,\"entries\":[{\"n\":1,\"kind\":\"message\",\"thread\":43,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"other\",\"at\":1790000000000}]}")) is sql::SqlResult::Ok(_), "other entry")
+  }
+  rgn_settle(h, sess)
+  pf_send(visit_call(IT_WS1, st, "other", 41))
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  let selector = if mode == "session" { "\"session\":\"chat:c-42\",\"compact\":true" } else { "\"thread\":42" }
+  pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\"," + selector + "}}")
+  if mode == "switch" {
+    pf_send("{\"id\":67,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":43}}")
+  }
+  pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+  fsl_wakes(sess)
+  let first = emitted_view(66L)
+  fhp_must(base_codec::json_stringify(first).contains("one"), "initial message " + emitted_text())
+  (h, sqlite, sess, st, first)
+}
+
+fn fhp_live(h : Harness, sess : RuntimeSession, st : String) -> Unit {
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let data = "{\"id\":42,\"last\":2,\"entries\":[{\"thread\":42,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"live two\",\"at\":1790000000001}]}"
+  fhp_must(ev.apply_sse_batch([wire::Event::{ id: None, name: "thread", data }]) is sql::SqlResult::Ok(_), "live event")
+  rgn_settle(h, sess)
+  fsl_wakes(sess)
+}
+
+fn fhp_clean_focus(h : Harness, sess : RuntimeSession, call : String) -> Unit {
+  let from = h.ran.length()
+  pion_rt_test_emitted_clear()
+  // Count even sub-millisecond refreshes with the test clock.
+  pion_rt_test_set_mono_step(1L)
+  pf_send(call)
+  pion_rt_test_set_mono_step(0L)
+  let steps = sess.telemetry.steps
+  for i in 0..<steps.turn_names.length() {
+    fhp_must(step_label(steps.turn_kinds[i], steps.turn_names[i]) != "refresh:chat", "unexpected refresh " + call)
+  }
+  fsl_wakes(sess)
+  fhp_must(sess.runtime_subs.get(66L) is Some(sub) && !sub.unseen_change, "clean reader " + call)
+  fhp_must(fus_lines(66L).length() == 0 && rctt_made(h, from) == 0, "chat unchanged " + emitted_text())
+  for i in from..<h.ran.length() {
+    fhp_must(!h.ran[i].contains("n, json FROM entry") && !h.ran[i].contains("JOIN session_detail"), h.ran[i])
+  }
+}
+
+test "focus: clean thread and session readers hide and resume three times then receive a live message" {
+  for mode in ["thread", "session"] {
+    let (h, sqlite, sess, st, first) = fhp_visit(mode)
+    for _ in 0..<3 {
+      fhp_clean_focus(h, sess, fhp_hide())
+      fhp_clean_focus(h, sess, visit_call(IT_WS1, st, "chat:c-42", 42))
+    }
+    pion_rt_test_emitted_clear()
+    fhp_live(h, sess, st)
+    let live = emitted_view(66L, previous=first)
+    let text = base_codec::json_stringify(live)
+    fhp_must(text.contains("live two") && text.contains("\"said\":true"), mode + text)
+    pion_rt_test_emitted_clear()
+    pf_send(fhp_hide())
+    fhp_must(sess.runtime_subs.get(66L) is Some(sub) && sub.unseen_change, "said must be cleared")
+    pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+    fsl_wakes(sess)
+    let resumed = base_codec::json_stringify(emitted_view(66L, previous=live))
+    fhp_must(resumed.contains("live two") && !resumed.contains("\"said\":true"), resumed)
+    stop_runtime_session(sess)
+    set_current_session(None)
+    sqlite.dispose()
+  }
+}
+
+test "focus: hidden changes reach the reader and switching on resume rebuilds both pages" {
+  for mode in ["hidden", "switch"] {
+    let (h, sqlite, sess, st, first) = fhp_visit(mode)
+    fhp_clean_focus(h, sess, fhp_hide())
+    pion_rt_test_emitted_clear()
+    if mode == "hidden" {
+      fhp_live(h, sess, st)
+      fhp_must(sess.runtime_subs.get(66L) is Some(sub) && sub.unseen_change && fus_lines(66L).length() == 0, "hidden change")
+      pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+      fsl_wakes(sess)
+      fhp_must(base_codec::json_stringify(emitted_view(66L, previous=first)).contains("live two"), emitted_text())
+    } else {
+      // A reevaluation restores the sharing source even if it emits no delta.
+      let readers = sess.runtime_subs.named("chat")
+      fhp_must(readers.length() == 2, "both readers")
+      for sub in readers { sub.source = None }
+      pf_send("{\"id\":92,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + st + "\",\"thread\":43}}}")
+      fsl_wakes(sess)
+      for sub in readers { fhp_must(sub.source.is_some() && !sub.unseen_change, "refreshed " + sub.id.to_string()) }
+    }
+    stop_runtime_session(sess)
+    set_current_session(None)
+    sqlite.dispose()
+  }
 }
