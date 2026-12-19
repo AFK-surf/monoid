@@ -111,6 +111,12 @@ jobs:
     steps:
       - if: runner.environment != 'self-hosted'
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}

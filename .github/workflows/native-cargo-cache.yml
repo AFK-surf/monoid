@@ -195,6 +195,7 @@ jobs:
         shell: bash
     steps:
       - name: Disable Defender real-time scan (or exclude workspace and Cargo cache)
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           $t = Get-Date

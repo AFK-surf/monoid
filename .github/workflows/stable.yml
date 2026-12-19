@@ -240,6 +240,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup
@@ -322,6 +328,12 @@ jobs:
       HANDED: ${{ needs.desktop-build.outputs.hand }}
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
@@ -453,6 +465,7 @@ jobs:
     # engine, core.hbc and, for a core.hbc not kept, pnpm and the core's packages; a newer one none of them)
     steps:
       - shell: pwsh
+        if: runner.environment == 'github-hosted'
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
@@ -632,6 +645,7 @@ jobs:
       MBUI_WIN_ARCH: arm64
     steps:
       - shell: pwsh
+        if: runner.environment == 'github-hosted'
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
@@ -855,6 +869,12 @@ jobs:
       MBUI_FRESH: 1
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
@@ -1405,6 +1425,12 @@ jobs:
     env:
       WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with:
           ref: '${{ needs.plan.outputs.sha }}'
@@ -1465,6 +1491,12 @@ jobs:
       hand: ${{ steps.hand.outputs.key }}
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
@@ -1670,6 +1702,12 @@ jobs:
       TUI_BUILD: ${{ needs.plan.outputs.build }}
       TUI_COMMIT: ${{ needs.plan.outputs.sha }}
     steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node

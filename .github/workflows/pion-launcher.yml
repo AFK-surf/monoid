@@ -143,6 +143,12 @@ jobs:
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -207,8 +213,36 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Record job start time and disable Defender real-time scan on GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $t = Get-Date
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", $env:LOCALAPPDATA) | Where-Object { $_ }
+            if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+              param($p)
+              $rt = "exclusions-only"
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+              if ($rt -ne "unavailable") {
+                try {
+                  Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                  if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+                } catch {}
+              }
+              $rt
+            }).AddArgument($paths)
+            $ar = $ps.BeginInvoke()
+            if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+              $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+              "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            } else {
+              $ps.BeginStop($null, $null) | Out-Null
+              "Defender real-time scan timed out after 12000 ms; continuing"
+            }
+          }
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
@@ -254,7 +288,8 @@ jobs:
         shell: bash
     steps:
       - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:

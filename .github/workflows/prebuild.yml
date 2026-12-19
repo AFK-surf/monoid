@@ -64,6 +64,36 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-target
     steps:
       # the keys are git's blobs: the checkout as git has it
+      - name: Disable Defender real-time scan on GitHub-hosted Windows
+        if: runner.os == 'Windows' && runner.arch != 'ARM64' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $t = Get-Date
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", $env:LOCALAPPDATA) | Where-Object { $_ }
+            if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+              param($p)
+              $rt = "exclusions-only"
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+              if ($rt -ne "unavailable") {
+                try {
+                  Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                  if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+                } catch {}
+              }
+              $rt
+            }).AddArgument($paths)
+            $ar = $ps.BeginInvoke()
+            if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+              $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+              "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            } else {
+              $ps.BeginStop($null, $null) | Out-Null
+              "Defender real-time scan timed out after 12000 ms; continuing"
+            }
+          }
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: ./.github/actions/node

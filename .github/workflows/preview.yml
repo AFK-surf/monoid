@@ -550,6 +550,12 @@ jobs:
           v=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &preview-ios-paths |
@@ -706,15 +712,17 @@ jobs:
             }
           }
           # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $rt = "exclusions-only"
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+            if ($rt -ne "unavailable") {
+              try {
+                Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+              } catch {}
+            }
+            "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
           }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # the natives' keys are git's blobs: the checkout as git has it
       - run: |
           git config --global core.autocrlf false
@@ -1027,15 +1035,17 @@ jobs:
             }
           }
           # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $rt = "exclusions-only"
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+            if ($rt -ne "unavailable") {
+              try {
+                Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+              } catch {}
+            }
+            "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
           }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: |
           git config --global core.autocrlf false
           git config --global http.lowSpeedLimit 1024
@@ -1267,6 +1277,7 @@ jobs:
       # Without these exclusions, the holder missed its 30 s deadline on four consecutive ARM64 runs.
       # Tamper Protection keeps real-time monitoring on. The installer test only needs the path exclusions.
       - name: Set Defender path exclusions for the ARM64 installer test
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           $timer = [Diagnostics.Stopwatch]::StartNew()
