@@ -507,13 +507,14 @@ fn delete_orphan_thread_in_tx(t : sql_db::Db, tid : Int64, attachments : Option[
     ("open_proposals", "DELETE FROM open_proposals WHERE thread = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE thread = ?1"),
     ("card_choices", "DELETE FROM card_choices WHERE thread = ?1"),
-    ("threads", "DELETE FROM threads WHERE id = ?1"),
   ]
   match delete_thread_viewer_marks_in_tx(t, tid_j) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  delete_tables_for_arg(t, thread_stmts, tid_j)
+  delete_tables_for_arg(t, thread_stmts, tid_j)?
+  let _ = t.run_projects_live_thread("DELETE FROM threads WHERE id = ?1", [tid_j], tid)?
+  Ok(())
 }
 
 // A session's rows of `jobs` deleted (after its `job_notices` and `job_runs`). With `deleted_jobs` their ids are
@@ -602,7 +603,6 @@ fn delete_session_in_tx(
     push_unique_i64(threads, row_i64(trows[i], "thread", 0.to_int64()))
   }
   let sess_stmts : Array[(String, String)] = [
-    ("thread_sessions", "DELETE FROM thread_sessions WHERE session = ?1"),
     ("slack_stops", "DELETE FROM slack_stops WHERE session = ?1"),
     ("session_first", "DELETE FROM session_first WHERE session = ?1"),
     ("deliveries", "DELETE FROM deliveries WHERE session = ?1"),
@@ -628,6 +628,7 @@ fn delete_session_in_tx(
   ]
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?
+  let _ = t.run_projects_live_session("DELETE FROM thread_sessions WHERE session = ?1", [key_j], key)?
   delete_tables_for_arg(t, sess_stmts, key_j)?
   delete_session_jobs_in_tx(t, key_j, deleted_jobs, saw_nameless)?
   // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
@@ -772,7 +773,7 @@ pub fn join_thread(
     None => false
   }
   if !is_thread_scope {
-    let n = db.run(join_sql, join_args)?
+    let n = db.run_projects_live_thread(join_sql, join_args, thread_id)?
     return Ok(n > 0)
   }
   let is_birth = match db.first("SELECT channel, thread_ts FROM threads WHERE id = ?1", [sql_db::int64_to_json(thread_id)])? {
@@ -784,7 +785,7 @@ pub fn join_thread(
     None => false
   }
   if !is_birth {
-    let n = db.run(join_sql, join_args)?
+    let n = db.run_projects_live_thread(join_sql, join_args, thread_id)?
     return Ok(n > 0)
   }
   with_write_tx(db, "st_join_thread", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -798,7 +799,7 @@ pub fn join_thread(
         if is_born { Some(session_key) } else { None }
       }
     }
-    let n = t.run(join_sql, join_args)?
+    let n = t.run_projects_live_thread(join_sql, join_args, thread_id)?
     if n > 0 {
       let _ = settle_conversation_in_tx(t, thread_id, joined_at, born=eff_born)?
     }
@@ -837,7 +838,7 @@ pub fn Store::update_thread_metadata(
     "CASE WHEN ?1 IS NOT NULL AND (title IS NULL OR trim(title) = '') THEN ?1 ELSE title END"
   }
   with_write_tx(self.db, "st_update_thread_meta", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
+    match t.run_projects_live_thread(
       "UPDATE threads SET title = " + title_expr + ", project_rev = project_rev + (CASE WHEN ?2 IS NOT NULL AND ?2 IS NOT project THEN 1 ELSE 0 END), project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
       [
         opt_str_to_json(title),
@@ -846,6 +847,7 @@ pub fn Store::update_thread_metadata(
         opt_str_to_json(tags_json),
         sql_db::int64_to_json(thread_id),
       ],
+      thread_id,
     ) {
       Ok(n) => Ok(n > 0)
       Err(e) => Err(e)
@@ -1069,9 +1071,10 @@ fn bring_back_in_tx(
       }
     }
     if should_unhide {
-      match t.run(
+      match t.run_projects_live_thread(
         "UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE id = ?1",
         [tid_j],
+        thread_id,
       ) {
         Ok(_) => ()
         Err(e) => return Err(e)

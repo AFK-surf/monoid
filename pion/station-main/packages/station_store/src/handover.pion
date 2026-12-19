@@ -174,7 +174,7 @@ pub struct HandedRecord {
 
 pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_record_handed_over", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
+    match t.run_projects_live_session(
       "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)" +
       " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
       [
@@ -185,6 +185,7 @@ pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, s
         opt_i64_to_json(rec.there),
         sql_db::int64_to_json(rec.at),
       ],
+      rec.session,
     ) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
@@ -831,9 +832,10 @@ fn merge_existing_thread_classification(
   let next_locked_i64 = if next_locked { 1.to_int64() } else { 0.to_int64() }
   if !opt_str_eq(next_proj, cur_proj) || next_locked != cur_locked || !opt_str_eq(next_tags, cur_tags) {
     record_before_row(next, "threads", "id", local_id.to_string(), cur)
-    let _ = db.run(
+    let _ = db.run_projects_live_thread(
       "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
       [opt_str_to_json(next_proj), sql_db::int64_to_json(next_locked_i64), opt_str_to_json(next_tags), sql_db::int64_to_json(local_id)],
+      local_id,
     )?
   }
   next.thread_written_class.push((local_id, next_proj, next_locked_i64, next_tags))
@@ -1680,7 +1682,7 @@ fn restore_thread_if_untouched(
   if !untouched {
     return Ok(())
   }
-  match db.run(
+  match db.run_projects_live_thread(
     "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
     [
       opt_str_to_json(row_str_opt(old_row, "project")),
@@ -1688,6 +1690,7 @@ fn restore_thread_if_untouched(
       opt_str_to_json(row_str_opt(old_row, "tags")),
       sql_db::int64_to_json(tid),
     ],
+    tid,
   ) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
@@ -1716,7 +1719,7 @@ pub fn drop_import_in_tx(
   }
   for i in 0..<state.added_members.length() {
     let (tid, sess) = state.added_members[i]
-    let _ = db.run("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)])?
+    let _ = db.run_projects_live_thread("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)], tid)?
   }
   for i in 0..<state.before_rows.length() {
     let (tbl, old_row) = state.before_rows[i]
@@ -1755,7 +1758,7 @@ pub fn drop_import_in_tx(
       Err(e) => return Err(e)
     }
     if !has_mem {
-      let _ = db.run("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)])?
+      let _ = db.run_projects_live_thread("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)], tm.local_id)?
     }
   }
   Ok(())

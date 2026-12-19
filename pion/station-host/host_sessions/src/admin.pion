@@ -503,7 +503,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     match initial_project {
       Some(p) => {
-        let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked=?2 WHERE id=?3",[base_codec::json_str(p),base_codec::json_int(if lock_project { 1 } else { 0 }),sql_db::int64_to_json(tid)])?
+        let _ = t.run_projects_live_thread("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked=?2 WHERE id=?3",[base_codec::json_str(p),base_codec::json_int(if lock_project { 1 } else { 0 }),sql_db::int64_to_json(tid)],tid)?
       }
       None => ()
     }

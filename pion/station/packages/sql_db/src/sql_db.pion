@@ -279,6 +279,16 @@ pub struct Db {
   mut pending_job_ws_write : Bool
   mut pending_jobs_schedule_write : Bool
   mut pending_projects_live_write : Bool
+  /// What this connection wrote that may change the live projects and tags and has not told: everything, or the
+  /// threads and sessions its writes named; the one the statement running names; whether the statement running tells
+  /// what it wrote by its rows (1: each one's `key`, 2: each one's `id`) and touched them; a commit of them under way
+  /// (`begin_projects_live_commit`).
+  mut pending_projects_live_all : Bool
+  pending_projects_live_touches : Array[ProjectsLiveTouch]
+  mut projects_live_touch : Option[ProjectsLiveTouch]
+  mut projects_live_returning : Int
+  mut projects_live_returning_hit : Bool
+  mut committing_projects_live : Bool
   mut pending_opened_view_write : Bool
   mut pending_opened_view_all : Bool
   pending_opened_view_touches : Array[OpenedViewTouch]
@@ -814,6 +824,12 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_job_ws_write: false,
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
+    pending_projects_live_all: false,
+    pending_projects_live_touches: [],
+    projects_live_touch: None,
+    projects_live_returning: 0,
+    projects_live_returning_hit: false,
+    committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
     pending_opened_view_touches: [],
@@ -950,6 +966,12 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_job_ws_write: false,
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
+    pending_projects_live_all: false,
+    pending_projects_live_touches: [],
+    projects_live_touch: None,
+    projects_live_returning: 0,
+    projects_live_returning_hit: false,
+    committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
     pending_opened_view_touches: [],
@@ -1044,6 +1066,7 @@ pub fn Db::close(self : Db) -> Unit {
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
   self.end_opened_view_commit()
+  self.end_projects_live_commit()
   self.read_snap_opened_gen = None
   self.end_answers_commit()
   self.read_snap_answers_gen = None
@@ -1399,6 +1422,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if touches { self.begin_opened_view_commit() }
+    let plive = match sql_write_target_table(sql) {
+      Some(tbl) => projects_live_write_touches(tbl, sql)
+      None => true
+    }
+    if plive { self.begin_projects_live_commit() }
     let answers = match sql_write_target_table(sql) {
       Some(tbl) => answers_write_touches(tbl, sql)
       None => true
@@ -1449,6 +1477,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
     }
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
+    if self.pending_projects_live_write { self.begin_projects_live_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
@@ -1843,10 +1872,12 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
   self.usage_range_session = Some(session_key)
   if is_plain_insert_sessions_sql(sql) {
     self.opened_view_touch = Some(OpenedViewTouch::SessionInserted(session_key))
+    self.projects_live_touch = Some(ProjectsLiveTouch::Session(session_key))
   }
   let out = self.run(sql, params)
   self.usage_range_session = None
   self.opened_view_touch = None
+  self.projects_live_touch = None
   out
 }
 
@@ -1942,8 +1973,10 @@ pub fn Db::run_opened_view_session(
     return self.run(sql, params)
   }
   self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
+  self.projects_live_touch = if session_key.contains("\u{0}") { None } else { Some(ProjectsLiveTouch::Session(session_key)) }
   let out = self.run(sql, params)
   self.opened_view_touch = None
+  self.projects_live_touch = None
   out
 }
 
@@ -1961,8 +1994,70 @@ pub fn Db::all_opened_view_sessions(
     return self.all(sql, params)
   }
   self.opened_view_returning_sessions = Some(affects_waiting)
+  self.projects_live_returning = 1
   let out = self.all(sql, params)
   self.opened_view_returning_sessions = None
+  self.projects_live_returning = 0
+  self.projects_live_returning_hit = false
+  out
+}
+
+/// `Db::run` of one write of thread `thread_id`'s rows alone (`is_projects_live_thread_sql`): its `threads` row
+/// (`UPDATE` not moving its `id`, `DELETE`) or its members (`thread_sessions`: an `INSERT [OR IGNORE]`, its
+/// `ON CONFLICT (thread, session)` moving neither, an `UPDATE` moving neither, a `DELETE`). What it may change of the
+/// live projects and tags is `ProjectsLiveTouch::Thread(thread_id)`; any other statement runs as `Db::run` runs it,
+/// everything taken as moved.
+pub fn Db::run_projects_live_thread(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  thread_id : Int64,
+) -> Result[Int, SqlError] {
+  if !is_projects_live_thread_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.projects_live_touch = Some(ProjectsLiveTouch::Thread(thread_id))
+  let out = self.run(sql, params)
+  self.projects_live_touch = None
+  out
+}
+
+/// `Db::all` of a plain `UPDATE threads SET ... RETURNING id, ...` not moving its `id`
+/// (`is_projects_live_threads_returning_sql`): each row returned tells `ProjectsLiveTouch::Thread(id)` (none for no
+/// row; everything for a row with no integer `id`, more than `PROJECTS_LIVE_TOUCHES_MOST` or a failed step). Any other
+/// statement runs as `Db::all` runs it, everything taken as moved.
+pub fn Db::all_projects_live_threads(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_projects_live_threads_returning_sql(sql) {
+    return self.all(sql, params)
+  }
+  self.projects_live_returning = 2
+  let out = self.all(sql, params)
+  self.projects_live_returning = 0
+  self.projects_live_returning_hit = false
+  out
+}
+
+/// `Db::run` of one write of session `session_key`'s rows alone (`is_projects_live_session_sql`): its members
+/// (`thread_sessions`: an `UPDATE` moving neither `thread` nor `session`, a `DELETE`), its `handed_over` row (an
+/// `INSERT [OR IGNORE | OR REPLACE]`, its `ON CONFLICT (session)` moving no `session`, a `DELETE`) or its `sessions` row
+/// (an `UPDATE` not moving its `key`). What it may change of the live projects and tags is
+/// `ProjectsLiveTouch::Session(session_key)`; any other statement runs as `Db::run` runs it, everything taken as moved.
+pub fn Db::run_projects_live_session(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  session_key : String,
+) -> Result[Int, SqlError] {
+  if session_key.length() == 0 || session_key.contains("\u{0}") || !is_projects_live_session_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.projects_live_touch = Some(ProjectsLiveTouch::Session(session_key))
+  let out = self.run(sql, params)
+  self.projects_live_touch = None
   out
 }
 
@@ -2155,6 +2250,9 @@ fn Db::all_timed(
       if !kept.reads_only && self.opened_view_returning_sessions is Some(_) {
         self.note_opened_view_returning_failed()
       }
+      if !kept.reads_only && self.projects_live_returning != 0 {
+        self.note_projects_live_returning_failed()
+      }
       self.flush_shared_writes_with(false)
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
@@ -2166,6 +2264,9 @@ fn Db::all_timed(
   match self.opened_view_returning_sessions {
     Some(aw) if !kept.reads_only => self.note_opened_view_returning_rows(rows, aw)
     _ => ()
+  }
+  if !kept.reads_only && self.projects_live_returning != 0 {
+    self.note_projects_live_returning_rows(rows)
   }
   self.flush_shared_writes()
   match self.observer {

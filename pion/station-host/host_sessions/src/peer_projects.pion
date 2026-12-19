@@ -70,6 +70,19 @@ fn workspace_project_names_db(db : sql_db::Db, home : String, ws : String, known
 /// told apart by its id as it is read, never by a `DISTINCT` SQLite would sort in a temporary B-tree.
 let OWNED_LIVE_PROJECT_THREADS_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags FROM sessions s INDEXED BY sessions_live JOIN thread_sessions m INDEXED BY thread_sessions_session ON m.session = s.key AND m.left_at IS NULL JOIN threads t ON t.id = m.thread WHERE s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
 
+/// `OWNED_LIVE_PROJECT_THREADS_SQL` with each row's member, what the kept answer is patched by
+/// (projects_live_cache.pion): the same plan, one column more.
+let OWNED_LIVE_PROJECT_MEMBER_THREADS_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags, s.key AS session_key FROM sessions s INDEXED BY sessions_live JOIN thread_sessions m INDEXED BY thread_sessions_session ON m.session = s.key AND m.left_at IS NULL JOIN threads t ON t.id = m.thread WHERE s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
+
+/// One thread's live members in the workspace as `OWNED_LIVE_PROJECT_THREADS_SQL` reads them, with its project and tags
+/// (none while it is hidden, archived or carries neither): the thread by its key, its members by theirs.
+let OWNED_LIVE_PROJECT_ONE_THREAD_SQL : String = "SELECT s.key AS session_key, t.project AS project, t.tags AS tags FROM threads t CROSS JOIN thread_sessions tm ON tm.thread = t.id AND tm.left_at IS NULL CROSS JOIN sessions s ON s.key = tm.session WHERE t.id = ?3 AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL) AND s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key)"
+
+/// The threads one session is a live member of in the workspace as `OWNED_LIVE_PROJECT_THREADS_SQL` reads them, with
+/// their projects and tags (none while it is archived, handed over or of another workspace): the session by its key,
+/// its members by `thread_sessions_session`, the threads by theirs.
+let OWNED_LIVE_PROJECT_ONE_SESSION_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags FROM sessions s CROSS JOIN thread_sessions ts INDEXED BY thread_sessions_session ON ts.session = s.key AND ts.left_at IS NULL CROSS JOIN threads t ON t.id = ts.thread WHERE s.key = ?3 AND s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
+
 /// The workspace's projects and tags with how many of its live threads carry each, both by name in SQLite's
 /// `BINARY` order: what `GROUP BY ... ORDER BY name` over `OWNED_PROJECT_THREAD` gave, a tag counted once a thread as
 /// `COUNT(DISTINCT t.id)` over `json_each` did, text values alone, of tags `json_valid` keeps (`base_codec::json_parse`).
@@ -79,40 +92,38 @@ fn owned_live_project_and_tag_counts(db : sql_db::Db, home : String, ws : String
 }
 
 fn owned_live_project_and_tag_counts_uncached(db : sql_db::Db, home : String, ws : String) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
-  let proj_map : Map[String,Int] = Map::new()
-  let tag_map : Map[String,Int] = Map::new()
-  let seen_threads : Map[Int64,Bool] = Map::new()
-  db.each_row(OWNED_LIVE_PROJECT_THREADS_SQL,[base_codec::json_str(home),base_codec::json_str(ws)],fn(cur : sql_db::RowCursor) -> Unit {
-    let id = cur.raw_i64(0)
-    if seen_threads.contains(id) { return }
-    seen_threads.set(id,true)
-    match cur.opt_str(1) {
-      Some(p) if p != "" => proj_map.set(p,proj_map.get(p).unwrap_or(0) + 1)
+  let read = owned_live_projects_read(db,home,ws,false)?
+  Ok((read.projects,read.tags))
+}
+
+/// Counts a live thread's project (none for no project or an empty one) and each text value of its tags once (an
+/// array's items, an object's values, a string itself; none of tags `json_valid` would not keep).
+fn count_live_thread(proj_map : Map[String,Int], tag_map : Map[String,Int], project : Option[String], tags : Option[String]) -> Unit {
+  match project {
+    Some(p) if p != "" => proj_map.set(p,proj_map.get(p).unwrap_or(0) + 1)
+    _ => ()
+  }
+  let raw = match tags { Some(s) => s; None => return }
+  let values : Array[base_codec::Json] = match base_codec::json_parse(raw) {
+    Ok(Arr(items)) => items
+    Ok(Obj(fields)) => {
+      let vs : Array[base_codec::Json] = []
+      for f in fields { vs.push(f.1) }
+      vs
+    }
+    Ok(Str(v)) => [base_codec::json_str(v)]
+    _ => return
+  }
+  let seen_in_thread : Map[String,Bool] = Map::new()
+  for v in values {
+    match v {
+      Str(tag) if !seen_in_thread.contains(tag) => {
+        seen_in_thread.set(tag,true)
+        tag_map.set(tag,tag_map.get(tag).unwrap_or(0) + 1)
+      }
       _ => ()
     }
-    let raw = match cur.opt_str(2) { Some(s) => s; None => return }
-    let values : Array[base_codec::Json] = match base_codec::json_parse(raw) {
-      Ok(Arr(items)) => items
-      Ok(Obj(fields)) => {
-        let vs : Array[base_codec::Json] = []
-        for f in fields { vs.push(f.1) }
-        vs
-      }
-      Ok(Str(v)) => [base_codec::json_str(v)]
-      _ => return
-    }
-    let seen_in_thread : Map[String,Bool] = Map::new()
-    for v in values {
-      match v {
-        Str(tag) if !seen_in_thread.contains(tag) => {
-          seen_in_thread.set(tag,true)
-          tag_map.set(tag,tag_map.get(tag).unwrap_or(0) + 1)
-        }
-        _ => ()
-      }
-    }
-  })?
-  Ok((counts_by_name(proj_map),counts_by_name(tag_map)))
+  }
 }
 
 /// Names in SQLite's `BINARY` order: a Pion `String` is its UTF-8 bytes, compared as `memcmp` compares them.
@@ -270,7 +281,11 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
   let tag_array = base_codec::json_arr(tag_json)
   if changed {
     let stored = if after_tags.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(tag_array)) }
-    let _ = db.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1,tags=?2 WHERE id=?3",[project,stored,id])?
+    let classify = "UPDATE threads SET project_rev = project_rev + 1, project = ?1,tags=?2 WHERE id=?3"
+    let _ = match id {
+      Num(d,r) if r == "" && sql_db::double_is_i64_integer(d) => db.run_projects_live_thread(classify,[project,stored,id],d.to_int64())?
+      _ => db.run(classify,[project,stored,id])?
+    }
   }
   Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
 }

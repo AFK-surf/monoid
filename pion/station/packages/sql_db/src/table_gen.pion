@@ -165,10 +165,108 @@ pub fn jobs_schedule_write_gen() -> Int { SHARED_JOBS_SCHEDULE_GEN.load() }
 // The workspace's live projects and tags (host_sessions peer_projects.pion) read only `sessions`, `thread_sessions`,
 // `threads` and `handed_over`, and of `sessions` and `threads` only the columns `PROJECTS_LIVE_*_COLUMNS` name besides
 // what no `UPDATE` changes (`left_at`, `session`, `thread` ride on writes to `thread_sessions`). No trigger writes those
-// columns (`sessions_original_runtime` writes `original_runtime`, `default_hidden_asked` `threads.default_hidden`).
+// columns (`sessions_original_runtime` writes `original_runtime`, `default_hidden_asked` `threads.default_hidden`), nor
+// `project` or `tags` as a thread is made (both default to none): a thread made naming neither changes no answer
+// (`is_unclassified_thread_insert_sql`). A commit of this process that may change them moves the generation before
+// SQLite commits it and after, held as committing between (as the opened chats view's), and tells what it wrote
+// (`projects_live_touched_since`): the threads or sessions its writes named (`Db::run_projects_live_thread`,
+// `Db::all_projects_live_threads`, `Db::run_projects_live_session`, and the sessions `Db::run_usage_session`,
+// `Db::run_opened_view_session` and `Db::all_opened_view_sessions` name), or everything where any of its writes named none.
 let SHARED_PROJECTS_LIVE_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_PROJECTS_LIVE_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many threads and sessions one commit names at most: past them, everything (`All`).
+pub let PROJECTS_LIVE_TOUCHES_MOST : Int = 64
+
+/// How many touches are kept in the ring, the oldest let go first.
+let PROJECTS_LIVE_RING_MOST : Int = 256
+
+/// What a commit may have changed of the live projects and tags: everything, what one session is a live member of,
+/// or one thread (its own row or its members).
+pub enum ProjectsLiveTouch {
+  All
+  Session(String)
+  Thread(Int64)
+}
+
+struct ProjectsLiveTouchRing {
+  /// (commit seq, kind: 0 All / 1 Session / 2 Thread, session key, thread id), oldest first. Kept as plain values so
+  /// the runtime freezes them as shared.
+  told : Array[(Int, Int, String, Int64)]
+  mut seq : Int
+  /// The newest commit number let go of (what was told at or before it is no longer known).
+  mut dropped : Int
+}
+
+let SHARED_PROJECTS_LIVE_RING : Mutex[ProjectsLiveTouchRing] = Mutex::new(ProjectsLiveTouchRing::{ told: [], seq: 0, dropped: 0 })
 
 pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
+
+/// Whether a commit of this process that may change the live projects and tags is under way.
+pub fn projects_live_committing() -> Bool { SHARED_PROJECTS_LIVE_COMMITTING.load() > 0 }
+
+/// The touches told after `since_seq`, in commit order: none if `since_seq` was let go of or any commit named `All`;
+/// `Some([])` when `since_seq` is the last told.
+pub fn projects_live_touched_since(since_seq : Int) -> Option[Array[ProjectsLiveTouch]] {
+  let mut out : Option[Array[ProjectsLiveTouch]] = None
+  SHARED_PROJECTS_LIVE_RING.with_lock(fn(r : ProjectsLiveTouchRing) -> Unit {
+    if since_seq < r.dropped || since_seq > r.seq { return }
+    if since_seq == r.seq {
+      out = Some([])
+      return
+    }
+    let touches : Array[ProjectsLiveTouch] = []
+    for e in r.told {
+      let (g, kind, k, id) = e
+      if g <= since_seq { continue }
+      if kind == 1 {
+        touches.push(ProjectsLiveTouch::Session(schema_own_str(k)))
+      } else if kind == 2 {
+        touches.push(ProjectsLiveTouch::Thread(id))
+      } else {
+        return
+      }
+    }
+    out = Some(touches)
+  })
+  out
+}
+
+/// One commit's touches told (a new number); the generation moved with it under the lock unless held as committing.
+fn tell_projects_live(touches : Array[ProjectsLiveTouch], bump_gen : Bool) -> Unit {
+  SHARED_PROJECTS_LIVE_RING.with_lock(fn(r : ProjectsLiveTouchRing) -> Unit {
+    r.seq = r.seq + 1
+    for t in touches {
+      match t {
+        ProjectsLiveTouch::All => r.told.push((r.seq, 0, "", 0L))
+        ProjectsLiveTouch::Session(k) => r.told.push((r.seq, 1, schema_own_str(k), 0L))
+        ProjectsLiveTouch::Thread(id) => r.told.push((r.seq, 2, "", id))
+      }
+    }
+    while r.told.length() > PROJECTS_LIVE_RING_MOST {
+      let (old, _, _, _) = r.told.remove(0)
+      r.dropped = old
+    }
+    if bump_gen {
+      let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+    }
+  })
+}
+
+/// The live projects' generation and ring seq, taken as one; none while a commit that may change them is under way.
+pub fn capture_projects_live_gens() -> Option[(Int, Int)] {
+  if projects_live_committing() { return None }
+  let mut out : Option[(Int, Int)] = None
+  SHARED_PROJECTS_LIVE_RING.with_lock(fn(r : ProjectsLiveTouchRing) -> Unit {
+    if !projects_live_committing() {
+      out = Some((SHARED_PROJECTS_LIVE_GEN.load(), r.seq))
+    }
+  })
+  match out {
+    Some((g0, _)) => if !projects_live_committing() && projects_live_write_gen() == g0 { out } else { None }
+    None => None
+  }
+}
 
 // The chat search corpus (readops_chats search_chats_cache.pion) tracks `threads.project` separately from
 // `SHARED_PROJECTS_LIVE_GEN` (which also moves on `sessions.archived_at`, `threads.tags`, and `handed_over`)
@@ -657,6 +755,188 @@ fn is_opened_view_session_sql(sql : String, affects_waiting : Bool) -> Bool {
   if affects_waiting && is_plain_delete_sql(sql, "sessions") { return true }
   let forbidden = if affects_waiting { OPENED_VIEW_SESSION_IDENTITY_COLUMNS } else { OPENED_VIEW_SESSION_WAITING_COLUMNS }
   is_plain_update_without(sql, "sessions", forbidden)
+}
+
+let PROJECTS_LIVE_THREAD_IDENTITY_COLUMNS : ImmArray[String] = ["id", "rowid", "_rowid_", "oid"]
+let PROJECTS_LIVE_MEMBER_IDENTITY_COLUMNS : ImmArray[String] = ["thread", "session", "rowid", "_rowid_", "oid"]
+let PROJECTS_LIVE_SESSION_IDENTITY_COLUMNS : ImmArray[String] = ["key", "rowid", "_rowid_", "oid"]
+let PROJECTS_LIVE_MEMBER_KEY : ImmArray[String] = ["thread", "session"]
+let PROJECTS_LIVE_HANDED_KEY : ImmArray[String] = ["session"]
+let PROJECTS_LIVE_HANDED_IDENTITY_COLUMNS : ImmArray[String] = ["session", "rowid", "_rowid_", "oid"]
+
+/// Where the one top-level `ON CONFLICT` of `sql` ends (after `conflict`), outside string literals: `Some(None)` for
+/// none, none at all for a comment (`--`, `/*`) or a second one.
+fn sql_on_conflict_at(sql : String) -> Option[Option[Int]] {
+  let n = sql.length()
+  let mut i = 0
+  let mut prev_on = false
+  let mut at : Option[Int] = None
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if u == 39 || u == 34 || u == 96 {
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == u {
+          if i + 1 < n && sql.code_unit_at(i + 1) == u {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      prev_on = false
+      continue
+    }
+    if (u == 45 || u == 47) && i + 1 < n && sql.code_unit_at(i + 1) == (if u == 45 { 45 } else { 42 }) {
+      return None
+    }
+    if tg_is_ident(u) {
+      let start = i
+      while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
+      let w = tg_ascii_lower(sql.slice(start, i))
+      if prev_on && w == "conflict" {
+        if at is Some(_) { return None }
+        at = Some(i)
+      }
+      prev_on = w == "on"
+      continue
+    }
+    if !tg_is_space(u) {
+      prev_on = false
+    }
+    i += 1
+  }
+  Some(at)
+}
+
+/// The plain, unquoted column names of the parenthesized list at `start` (spaces before it skipped) and where it ends
+/// (after `)`); none for anything else.
+fn tg_column_list(sql : String, start : Int) -> Option[(Array[String], Int)] {
+  let n = sql.length()
+  let mut i = tg_skip_space(sql, start)
+  if i >= n || sql.code_unit_at(i) != 40 { return None }
+  i += 1
+  let cols : Array[String] = []
+  while true {
+    let (w, q) = tg_next_word(sql, i)
+    if w.length() == 0 { return None }
+    cols.push(w)
+    let j = tg_skip_space(sql, q)
+    if j >= n { return None }
+    let u = sql.code_unit_at(j)
+    if u == 41 { return Some((cols, j + 1)) }
+    if u != 44 { return None }
+    i = j + 1
+  }
+  None
+}
+
+/// Whether `sql` is one plain `INSERT [OR ...] INTO <table>` (its `OR` among `ors`) with no comment whose one
+/// `ON CONFLICT`, if any, names exactly the columns of `target` and does nothing or a `DO UPDATE SET` naming none of
+/// `forbidden`: what it writes is the row of the key it inserts.
+fn is_plain_upsert_sql(sql : String, table : String, ors : ImmArray[String], target : ImmArray[String], forbidden : ImmArray[String]) -> Bool {
+  if sql_write_target_table(sql) != Some(table) { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, p1) = tg_next_word(sql, p0)
+  if w0 != "insert" { return false }
+  if w1 == "or" {
+    let (w2, p2) = tg_next_word(sql, p1)
+    let (w3, _) = tg_next_word(sql, p2)
+    if !ors.contains(w2) || w3 != "into" { return false }
+  } else if w1 != "into" {
+    return false
+  }
+  let at = match sql_on_conflict_at(sql) {
+    Some(Some(a)) => a
+    Some(None) => return true
+    None => return false
+  }
+  let (named, after) = match tg_column_list(sql, at) {
+    Some(v) => v
+    None => return false
+  }
+  if named.length() != target.length() { return false }
+  for c in target {
+    if !named.contains(c) { return false }
+  }
+  let (w_do, q0) = tg_next_word(sql, after)
+  let (w_act, q1) = tg_next_word(sql, q0)
+  if w_do != "do" { return false }
+  if w_act == "nothing" { return true }
+  if w_act != "update" { return false }
+  match update_set_columns("update " + table + " " + sql.slice(q1, sql.length())) {
+    Some(cols) => {
+      for c in cols {
+        if forbidden.contains(c) { return false }
+      }
+      true
+    }
+    None => false
+  }
+}
+
+/// Whether `sql` makes threads naming neither `project` nor `tags`: one plain `INSERT [OR IGNORE] INTO threads (...)`
+/// with its columns listed plainly, no `ON CONFLICT` and no comment. Such a thread has neither (both default to none, no
+/// trigger writes them), so it is in no answer of the live projects and tags whatever its members.
+fn is_unclassified_thread_insert_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("threads") || sql_has_on_conflict_or_comment(sql) { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, p1) = tg_next_word(sql, p0)
+  if w0 != "insert" { return false }
+  let mut p = p1
+  if w1 == "or" {
+    let (w2, p2) = tg_next_word(sql, p1)
+    let (w3, p3) = tg_next_word(sql, p2)
+    if w2 != "ignore" || w3 != "into" { return false }
+    p = p3
+  } else if w1 != "into" {
+    return false
+  }
+  let (tbl, pt) = tg_next_word(sql, p)
+  if tbl != "threads" { return false }
+  match tg_column_list(sql, pt) {
+    Some((cols, _)) => !cols.contains("project") && !cols.contains("tags")
+    None => false
+  }
+}
+
+/// Whether `sql` is allowed for `Db::run_projects_live_thread`: a plain `UPDATE threads SET ...` not moving its `id`, a
+/// plain `DELETE FROM threads`, a plain `INSERT [OR IGNORE] INTO thread_sessions` (its `ON CONFLICT (thread, session)`
+/// moving neither), a plain `UPDATE thread_sessions SET ...` moving neither, or a plain `DELETE FROM thread_sessions`.
+fn is_projects_live_thread_sql(sql : String) -> Bool {
+  match sql_write_target_table(sql) {
+    Some("threads") =>
+    is_plain_update_without(sql, "threads", PROJECTS_LIVE_THREAD_IDENTITY_COLUMNS) || is_plain_delete_sql(sql, "threads")
+    Some("thread_sessions") =>
+    is_plain_upsert_sql(sql, "thread_sessions", ["ignore"], PROJECTS_LIVE_MEMBER_KEY, PROJECTS_LIVE_MEMBER_IDENTITY_COLUMNS) ||
+    is_plain_update_without(sql, "thread_sessions", PROJECTS_LIVE_MEMBER_IDENTITY_COLUMNS) ||
+    is_plain_delete_sql(sql, "thread_sessions")
+    _ => false
+  }
+}
+
+/// Whether `sql` is allowed for `Db::all_projects_live_threads`: a plain `UPDATE threads SET ... RETURNING ...` not
+/// moving its `id` (every row it writes is told by the `id` it returns).
+fn is_projects_live_threads_returning_sql(sql : String) -> Bool {
+  is_plain_update_without(sql, "threads", PROJECTS_LIVE_THREAD_IDENTITY_COLUMNS)
+}
+
+/// Whether `sql` is allowed for `Db::run_projects_live_session`: a plain `DELETE FROM` or `UPDATE` (moving neither
+/// `thread` nor `session`) of `thread_sessions`, a plain `INSERT [OR IGNORE | OR REPLACE] INTO handed_over` (its
+/// `ON CONFLICT (session)` moving no `session`), a plain `DELETE FROM handed_over`, or a plain `UPDATE sessions SET ...`
+/// not moving its `key`.
+fn is_projects_live_session_sql(sql : String) -> Bool {
+  match sql_write_target_table(sql) {
+    Some("thread_sessions") =>
+    is_plain_update_without(sql, "thread_sessions", PROJECTS_LIVE_MEMBER_IDENTITY_COLUMNS) || is_plain_delete_sql(sql, "thread_sessions")
+    Some("handed_over") =>
+    is_plain_upsert_sql(sql, "handed_over", ["ignore", "replace"], PROJECTS_LIVE_HANDED_KEY, PROJECTS_LIVE_HANDED_IDENTITY_COLUMNS) ||
+    is_plain_delete_sql(sql, "handed_over")
+    Some("sessions") => is_plain_update_without(sql, "sessions", PROJECTS_LIVE_SESSION_IDENTITY_COLUMNS)
+    _ => false
+  }
 }
 
 // The cards answered of some threads (readops_chats answers_cache.pion) read, of each thread, its own `entries` (and
@@ -1154,7 +1434,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
   let _ = SHARED_JOB_WS_GEN.fetch_add(1)
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
-  let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+  tell_projects_live([ProjectsLiveTouch::All], true)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
   let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1)
@@ -1297,6 +1577,7 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
+  self.end_projects_live_commit()
   self.end_answers_commit()
   self.end_thread_project_commit()
   self.end_rig_adds_commit()
@@ -1514,6 +1795,112 @@ fn Db::note_opened_view_returning_failed(self : Db) -> Unit {
   self.pending_opened_view_touches.clear()
 }
 
+/// Before SQLite commits what may change the live projects and tags: their generation moved and held as committing.
+fn Db::begin_projects_live_commit(self : Db) -> Unit {
+  if !self.committing_projects_live {
+    self.committing_projects_live = true
+    let _ = SHARED_PROJECTS_LIVE_COMMITTING.fetch_add(1)
+    let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_projects_live_commit(self : Db) -> Unit {
+  if self.committing_projects_live {
+    let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+    let _ = SHARED_PROJECTS_LIVE_COMMITTING.fetch_add(-1)
+    self.committing_projects_live = false
+  }
+}
+
+/// Record a write here that may change the live projects and tags: the thread or session the statement running names
+/// (`projects_live_touch`) while fewer than `PROJECTS_LIVE_TOUCHES_MOST` are, else everything. One returning what it
+/// wrote (`projects_live_returning`) is told by its rows once it has stepped (`note_projects_live_returning_rows`).
+fn Db::note_projects_live_write(self : Db) -> Unit {
+  if self.projects_live_returning != 0 {
+    self.projects_live_returning_hit = true
+    return
+  }
+  self.pending_projects_live_write = true
+  if self.pending_projects_live_all { return }
+  match self.projects_live_touch {
+    Some(t) => {
+      if self.pending_projects_live_touches.length() < PROJECTS_LIVE_TOUCHES_MOST {
+        self.pending_projects_live_touches.push(t)
+        return
+      }
+    }
+    None => ()
+  }
+  self.pending_projects_live_all = true
+  self.pending_projects_live_touches.clear()
+}
+
+/// What a write returning its rows (`Db::all_opened_view_sessions`: each one's `key`; `Db::all_projects_live_threads`:
+/// each one's `id`) told, once it stepped: none for no row, everything for a row with none or more than are named.
+fn Db::note_projects_live_returning_rows(self : Db, rows : Array[Map[String, base_codec::Json]]) -> Unit {
+  let hit = self.projects_live_returning_hit
+  self.projects_live_returning_hit = false
+  if !hit || rows.length() == 0 { return }
+  self.pending_projects_live_write = true
+  if self.pending_projects_live_all { return }
+  if self.pending_projects_live_touches.length() + rows.length() > PROJECTS_LIVE_TOUCHES_MOST {
+    self.pending_projects_live_all = true
+    self.pending_projects_live_touches.clear()
+    return
+  }
+  let touches : Array[ProjectsLiveTouch] = []
+  for row in rows {
+    let t = if self.projects_live_returning == 1 {
+      match row.get("key") {
+        Some(base_codec::Json::Str(k)) if k.length() > 0 && !k.contains("\u{0}") => Some(ProjectsLiveTouch::Session(k))
+        _ => None
+      }
+    } else {
+      match row.get("id") {
+        Some(base_codec::Json::Num(d, r)) if r == "" && double_is_i64_integer(d) => Some(ProjectsLiveTouch::Thread(d.to_int64()))
+        _ => None
+      }
+    }
+    match t {
+      Some(v) => touches.push(v)
+      None => {
+        self.pending_projects_live_all = true
+        self.pending_projects_live_touches.clear()
+        return
+      }
+    }
+  }
+  for t in touches { self.pending_projects_live_touches.push(t) }
+}
+
+/// A write returning its rows failed as it stepped: what it wrote before is not known, so everything.
+fn Db::note_projects_live_returning_failed(self : Db) -> Unit {
+  let hit = self.projects_live_returning_hit
+  self.projects_live_returning_hit = false
+  if !hit { return }
+  self.pending_projects_live_write = true
+  self.pending_projects_live_all = true
+  self.pending_projects_live_touches.clear()
+}
+
+/// Tell this connection's live-projects touches (`SHARED_PROJECTS_LIVE_RING`), the generation moved with them unless
+/// held as committing (which moves it in `end_projects_live_commit`).
+fn Db::publish_projects_live(self : Db) -> Unit {
+  if !self.pending_projects_live_write { return }
+  let touches : Array[ProjectsLiveTouch] = if self.pending_projects_live_all {
+    [ProjectsLiveTouch::All]
+  } else {
+    let ts : Array[ProjectsLiveTouch] = []
+    for t in self.pending_projects_live_touches { ts.push(t) }
+    ts
+  }
+  self.pending_projects_live_write = false
+  self.pending_projects_live_all = false
+  self.pending_projects_live_touches.clear()
+  tell_projects_live(touches, !self.committing_projects_live)
+}
+
 /// Publish this connection's opened-view touches to `SHARED_OPENED_VIEW_RING` (and advance `SHARED_OPENED_VIEW_GEN`
 /// unless held as committing, which advances it in `end_opened_view_commit`).
 fn Db::publish_opened_view(self : Db) -> Unit {
@@ -1686,10 +2073,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_jobs_schedule_write = false
     let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   }
-  if self.pending_projects_live_write {
-    self.pending_projects_live_write = false
-    let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
-  }
+  self.publish_projects_live()
   if self.pending_thread_project_write {
     self.pending_thread_project_write = false
     if !self.committing_thread_project { let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1) }
@@ -1727,6 +2111,8 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_job_ws_write = true
   self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
+  self.pending_projects_live_all = true
+  self.pending_projects_live_touches.clear()
   self.pending_thread_project_write = true
   self.pending_rig_adds_write = true
   self.pending_profile_status_write = true
@@ -1772,7 +2158,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if jobs_schedule_write_touches(tbl, sql) { self.pending_jobs_schedule_write = true }
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
       if outflow_chats_write_touches(tbl, sql) { self.note_outflow_touch() }
-      if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
+      if projects_live_write_touches(tbl, sql) { self.note_projects_live_write() }
       if thread_project_write_touches(tbl, sql) { self.pending_thread_project_write = true }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
       if tbl == "profile_status" { self.pending_profile_status_write = true }
@@ -1888,11 +2274,11 @@ fn sql_write_target_table(sql : String) -> Option[String] {
 
 /// Whether a write naming `tbl` alone can change the live projects and tags (`projects_live_write_gen`): any write to
 /// `handed_over` or `thread_sessions`, and to `sessions` or `threads` all but a plain `UPDATE` whose `SET` names only
-/// other columns.
+/// other columns and, of `threads`, a thread made naming neither `project` nor `tags`.
 fn projects_live_write_touches(tbl : String, sql : String) -> Bool {
   match tbl {
     "sessions" => update_touches_any(sql, PROJECTS_LIVE_SESSIONS_COLUMNS)
-    "threads" => update_touches_any(sql, PROJECTS_LIVE_THREADS_COLUMNS)
+    "threads" => !is_unclassified_thread_insert_sql(sql) && update_touches_any(sql, PROJECTS_LIVE_THREADS_COLUMNS)
     _ => tbl == "handed_over" || tbl == "thread_sessions"
   }
 }
