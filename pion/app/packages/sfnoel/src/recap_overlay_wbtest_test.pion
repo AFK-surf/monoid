@@ -6,6 +6,7 @@ import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
+import "view"
 
 // Unit tests for 2026 Christmas Recap overlay, real-data aggregation, the 3D player's states,
 // fallback summary card, and feature-flag auto-close.
@@ -945,4 +946,185 @@ test "recap: async player steady-state Pending preserves frame and advances cloc
   hostapi::set_host_ext(prev_host)
   recap_unregister_3d_player()
   recap_reset()
+}
+
+fn recap_find_button(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  for s in t.semantics() {
+    if !s.hidden && s.label == label && s.role is view::Role::Button {
+      return Some(s.rect)
+    }
+  }
+  Option::None
+}
+
+fn recap_wk_faults(t : ui::Tester, w : Double, h : Double) -> Array[String] {
+  // Invar's window_keys_audit flags any drawn node with `d.image is Some(_)`, including the full-window 3D shader stage.
+  let stage_hit = "[WINDOW_KEYS_K1] icon/shape at (0,0 \{w.to_int()}×\{h.to_int()})"
+  collections::arr_filter(t.window_keys_faults(), fn(f) {
+    !(f.contains(stage_hit) && f.contains("recap_native.pion"))
+  })
+}
+
+test "recap: Skip aligns with and clears desktop window_keys_node across Windows/Linux, looks, widths, and docked 4-key mode" {
+  let prev_host = hostapi::host_ext()
+  let cases : Array[(String, Int, Double, Bool, Double, Bool)] = [
+    ("win-default-wide", 3, 8.0, false, 1280.0, false),
+    ("win-comma-wide", 3, 8.0, true, 1280.0, false),
+    ("win-default-narrow", 3, 8.0, false, 500.0, false),
+    ("win-comma-narrow", 3, 8.0, true, 500.0, false),
+    ("win-comma-wide-docked", 3, 8.0, true, 1280.0, true),
+    ("win-default-narrow-docked", 3, 8.0, false, 500.0, true),
+    ("linux-default-wide", 5, 0.0, false, 1280.0, false),
+    ("linux-comma-narrow-docked", 5, 0.0, true, 500.0, true),
+  ]
+  for c in cases {
+    let (name, platform, corner, comma, w, docked) = c
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let log : Array[String] = []
+    recap_register_3d_player(recap_fake_player(log))
+    let src = recap_test_source([])
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) {
+        recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        sf::window_keys_node(
+          root,
+          line=fn() { .Bar },
+          dark=fn() { true },
+          dock=fn() { if docked { Some(fn() { }) } else { Option::None } },
+          loc="src/sfnoel/recap_overlay_wbtest_test.pion:992@stillfail",
+        )
+      },
+      w=w,
+      h=800.0,
+      platform=platform,
+      window_inset=true,
+      window_corner=corner,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:992@stillfail",
+    )
+    t.draw()
+    hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
+    recap_open_manual(src=Some(src))
+    t.frames(3)
+    let wk_faults = recap_wk_faults(t, w, 800.0)
+    if !wk_faults.is_empty() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: window_keys_faults: \{wk_faults.join("; ")}")
+    }
+    let cr_faults = t.corner_faults()
+    if !cr_faults.is_empty() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: corner_faults: \{cr_faults.join("; ")}")
+    }
+    let skip_rect = match recap_find_button(t, sf::t("web-main.recap.skip")) {
+      Some(r) => r
+      Option::None => {
+        sf::set_comma_look(false)
+        hostapi::set_host_ext(prev_host)
+        recap_unregister_3d_player()
+        recap_reset()
+        panic("\{name}: Skip button not found")
+      }
+    }
+    let left_key_label = if docked { sf::t("web-pages.window.backToMain") } else { sf::t("desktop.menu.minimize") }
+    let key_rect = match recap_find_button(t, left_key_label) {
+      Some(r) => r
+      Option::None => {
+        sf::set_comma_look(false)
+        hostapi::set_host_ext(prev_host)
+        recap_unregister_3d_player()
+        recap_reset()
+        panic("\{name}: window key \{left_key_label} not found")
+      }
+    }
+    if skip_rect.0 + skip_rect.2 > key_rect.0 - 10.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: Skip right=\{skip_rect.0 + skip_rect.2} too close to window key x=\{key_rect.0}")
+    }
+    let skip_mid = skip_rect.1 + skip_rect.3 / 2.0
+    let key_mid = key_rect.1 + key_rect.3 / 2.0
+    if (skip_mid - key_mid).abs() > 0.5 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: Skip mid=\{skip_mid} differs from window key mid=\{key_mid}")
+    }
+    if !t.drags_window_at(60.0, 18.0) {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: expected drag band at (60, 18)")
+    }
+    t.tap(skip_rect.0 + skip_rect.2 / 2.0, skip_mid)
+    t.draw()
+    if recap_open() || !recap_log_has(log, "dispose 7") {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: tapping Skip center must close recap and dispose scene")
+    }
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+
+  // Fallback summary card mode (no player registered) on Windows wide and narrow in both looks.
+  let fb_cases : Array[(String, Bool, Double)] = [
+    ("fallback-win-default-wide", false, 1280.0),
+    ("fallback-win-comma-wide", true, 1280.0),
+    ("fallback-win-default-narrow", false, 500.0),
+    ("fallback-win-comma-narrow", true, 500.0),
+  ]
+  for c in fb_cases {
+    let (name, comma, w) = c
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let src = recap_test_source([])
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) {
+        recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        sf::window_keys_node(
+          root,
+          line=fn() { .Bar },
+          dark=fn() { true },
+          loc="src/sfnoel/recap_overlay_wbtest_test.pion:1098@stillfail",
+        )
+      },
+      w=w,
+      h=800.0,
+      platform=3,
+      window_inset=true,
+      window_corner=8.0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:1098@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.frames(2)
+    let wk_faults = t.window_keys_faults()
+    if !wk_faults.is_empty() {
+      sf::set_comma_look(false)
+      recap_reset()
+      panic("\{name}: window_keys_faults: \{wk_faults.join("; ")}")
+    }
+    recap_reset()
+  }
+  sf::set_comma_look(false)
 }

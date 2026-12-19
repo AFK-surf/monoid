@@ -766,7 +766,8 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
     }), loc=nr_loc)
     .padding(.By(fn() {
       let (_, r) = sides()
-      (16.0, sf::dmax(56.0, ui::system_bars().top + 48.0), r + 16.0, 24.0)
+      let right_safe = sf::dmax(sf::dmax(0.0, r), sf::native_clear())
+      (16.0, sf::dmax(56.0, ui::system_bars().top + 56.0), right_safe + 16.0, 24.0)
     }), loc=nr_loc)
     .gap(.Is(12.0), loc=nr_loc)
     .alpha(.By(fn() { nat.year_shown.get() }), loc=nr_loc)
@@ -851,13 +852,27 @@ fn recap_native_enter(n : view::View, sess : RecapSession, nat : RecapNative) ->
 }
 
 ///| The top-right Skip pill (`#end`), where the page had it: `top_close` is laid over the window's top band.
+///| When the app draws its own desktop window buttons (Windows / Linux), Skip aligns to the `window_keys_node` `.Bar`
+///| line and stands clear to the left of `window_keys_room`.
 fn recap_native_skip_node(top_close : view::View, src : sfbase::Source, sides : () -> (Double, Double)) -> Unit {
+  let skip_h = fn() -> Double {
+    let _ = sf::comma_look()
+    if ui::window_keys_own_now() { sf::bar_group_h() } else { 34.0 }
+  }
   top_close
   .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc=nr_loc)
   .padding(.By(fn() {
+    let _ = sf::comma_look()
     let (_, r) = sides()
+    let right_safe = sf::dmax(sf::dmax(0.0, r), sf::native_clear())
     let top_bar = sf::dmax(0.0, ui::system_bars().top)
-    (0.0, top_bar + 16.0, r + 16.0, 0.0)
+    if ui::window_keys_own_now() {
+      let roots = ui::tree_corner_roots_now()
+      let keys_top = sf::bar_keys_top() - sf::bar_group_pad + sf::window_keys_bar_over_now()
+      (0.0, sf::dmax(top_bar, keys_top), right_safe + sf::window_keys_room(roots=roots) + sf::viewer_bar_in, 0.0)
+    } else {
+      (0.0, top_bar + 16.0, right_safe + 16.0, 0.0)
+    }
   }), loc=nr_loc)
   |> ignore
   sf::action_box_node(
@@ -866,9 +881,9 @@ fn recap_native_skip_node(top_close : view::View, src : sfbase::Source, sides : 
     fn(_) { recap_close(src=Some(src), mark_seen=true) },
     fn(b) {
       b
-      .height(.Is(Some(34.0)), loc=nr_loc)
+      .height(.By(fn() { Some(skip_h()) }), loc=nr_loc)
       .padding(.Is((14.0, 0.0, 14.0, 0.0)), loc=nr_loc)
-      .radius(.Is(17.0), loc=nr_loc)
+      .radius(.By(fn() { skip_h() / 2.0 }), loc=nr_loc)
       .ground(.Is(recap_btn_ghost_bg), loc=nr_loc)
       .border(recap_btn_ghost_border, 1.0, loc=nr_loc)
       .lines_up(.Is(Some(.Middle)), loc=nr_loc)
