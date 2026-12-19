@@ -291,7 +291,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
       token: tok_nat, key: "s-nat", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
-      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no usable subscription account on target station", turn: "t-nat", error_msg: "rate_limit",
       fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })
@@ -332,7 +332,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
       token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
-      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", turn: "t-stop", error_msg: "rate_limit",
       fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })
@@ -579,7 +579,7 @@ test "handoff subscription: a stopped native chat turn whose staging went throug
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
       token: tok_n, key: "s-nok", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
-      to: "station-b", to_name: "B", thread_a: 1L, thread_b: 7L, target_link: "l", handoff_id: "ho-nok", exported_max_n: 1L,
+      to: "station-b", to_name: "B", thread_a: 1L, thread_b: 7L, target_link: "l", handoff_id: "ho-nok", exported_max_n: 1L, exported_max_letter_n: 0L,
       error: "", turn: "t-nok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })
   })

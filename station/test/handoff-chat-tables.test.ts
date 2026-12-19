@@ -19,7 +19,7 @@ function pionList(source: string, name: string): string[] {
 /// (the target begins it afresh and counts its own), files and marks of that station's disk, shares and cards answered
 /// there, the hand-over's own bookkeeping. Each is a choice: carrying one is adding it to HANDOFF_CHAT_ROW_TABLES.
 const CHAT_LEFT = [
-  "card_choices", "chat_shares", "cut_off_let_be", "deferred_files", "letter_deliveries", "runtime_sessions",
+  "card_choices", "chat_shares", "cut_off_let_be", "deferred_files", "runtime_sessions",
   "session_read_back", "turns", "usage", "usage_files", "session_usage", "widget_states", "user_folders",
   "transcript_lengths", "session_compactions", "comma_task_participants", "cap_admitted", "session_awake_deadlines",
   "attachment_changes", "evicted_attachments", "downloaded_files", "moved_in_sessions", "handover_in", "kept_sends",
