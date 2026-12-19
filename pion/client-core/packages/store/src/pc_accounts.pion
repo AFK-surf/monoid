@@ -606,6 +606,24 @@ pub fn pc_drop_profile(b : sql::Burst, address : String, pid : String) -> sql::S
   b.run_typed("DELETE FROM pc_profile WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
 }
 
+/// Drop `pids` of station `address` and their `pc_share_allow` rows in batches of 256.
+pub fn pc_drop_profiles_batch(b : sql::Burst, address : String, pids : Array[String]) -> sql::SqlResult[Unit] {
+  if pids.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  for batch in pc_key_batches(pids, 256) {
+    match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(address), batch]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match b.run_typed("DELETE FROM pc_profile WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(address), batch]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
 /// The stations a profile's share allows (its `allow`, whole), kept as it is now.
 pub fn pc_put_allow(b : sql::Burst, address : String, pid : String, stations : Array[String]) -> sql::SqlResult[Unit] {
   match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)]) {
@@ -619,6 +637,63 @@ pub fn pc_put_allow(b : sql::Burst, address : String, pid : String, stations : A
     }
   }
   sql::SqlResult::Ok(())
+}
+
+let PC_ALLOW_BATCH_INSERT : String = "INSERT OR IGNORE INTO pc_share_allow (address, pid, station) SELECT ?1, p.key, s.value FROM json_each(?2) AS p CROSS JOIN json_each(p.value) AS s"
+
+/// Replace `pc_share_allow` rows for multiple profiles of `address` in batched DELETE (unless `skip_delete`) and
+/// a fixed statement-cached grouped INSERT (at most 256 profiles / 512 pairs per chunk).
+pub fn pc_put_allows_batch(b : sql::Burst, address : String, items : Array[(String, Array[String])], skip_delete : Bool = false) -> sql::SqlResult[Unit] {
+  if items.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  if !skip_delete {
+    let pids : Array[String] = []
+    for item in items {
+      pids.push(item.0)
+    }
+    for batch in pc_key_batches(pids, 256) {
+      match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(address), batch]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  let mut chunk : Array[(String, base_codec::Json)] = []
+  let mut chunk_pairs = 0
+  let flush_chunk = fn(entries : Array[(String, base_codec::Json)]) -> sql::SqlResult[Unit] {
+    if entries.length() == 0 {
+      return sql::SqlResult::Ok(())
+    }
+    let payload = base_codec::json_stringify(base_codec::json_obj(entries))
+    match b.run_typed(PC_ALLOW_BATCH_INSERT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(payload)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  }
+  for item in items {
+    let (pid, stations) = item
+    let mut off = 0
+    while off < stations.length() {
+      let take = if stations.length() - off > 512 { 512 } else { stations.length() - off }
+      if chunk.length() >= 256 || (chunk.length() > 0 && chunk_pairs + take > 512) {
+        match flush_chunk(chunk) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        chunk = []
+        chunk_pairs = 0
+      }
+      let sts : Array[base_codec::Json] = []
+      for i in off..<(off + take) {
+        sts.push(base_codec::json_str(stations[i]))
+      }
+      chunk.push((pid, base_codec::json_arr(sts)))
+      chunk_pairs += take
+      off += take
+    }
+  }
+  flush_chunk(chunk)
 }
 
 /// Whether a profile's share allows station `station` (its id) by name.
@@ -803,6 +878,39 @@ pub fn pc_drop_member(b : sql::Burst, address : String, pid : String) -> sql::Sq
     _ => ()
   }
   b.run_typed("DELETE FROM pc_account_member WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
+}
+
+/// Drop `(address, pid)` members from `pc_account_rank` and `pc_account_member`, grouped by `address` in batches of 256.
+pub fn pc_drop_members_batch(b : sql::Burst, pairs : Array[(String, String)]) -> sql::SqlResult[Unit] {
+  if pairs.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  let by_addr : Map[String, Array[String]] = Map::new()
+  let addrs : Array[String] = []
+  for pair in pairs {
+    let (addr, pid) = pair
+    match by_addr.get(addr) {
+      Some(xs) => xs.push(pid)
+      None => {
+        addrs.push(addr)
+        by_addr.set(addr, [pid])
+      }
+    }
+  }
+  for addr in addrs {
+    let pids = by_addr.get(addr).unwrap_or([])
+    for batch in pc_key_batches(pids, 256) {
+      match b.run_typed("DELETE FROM pc_account_rank WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(addr), batch]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match b.run_typed("DELETE FROM pc_account_member WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(addr), batch]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
 }
 
 pub fn pc_put_account(b : sql::Burst, ws : String, a : PcAccount, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {

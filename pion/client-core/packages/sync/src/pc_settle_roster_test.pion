@@ -180,10 +180,10 @@ struct PsrWritten {
 fn psr_written(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> PsrWritten {
   PsrWritten::{
     profile_put: psr_asked(s, from, to, "INSERT INTO pc_profile", false),
-    profile_drop: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ? AND pid = ?", true),
+    profile_drop: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ? AND pid ", false),
     profile_drop_station: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ?", true),
     allow_put: psr_asked(s, from, to, "INSERT OR IGNORE INTO pc_share_allow", false),
-    allow_drop: psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address = ? AND pid = ?", true),
+    allow_drop: psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address = ? AND pid ", false),
     allow_drop_station: psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address = ?", true),
     ranges: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address > ?", false) + psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address > ?", false) +
     psr_asked(s, from, to, "DELETE FROM pc_station_head WHERE address > ?", false) + psr_asked(s, from, to, "DELETE FROM pc_connect WHERE address > ?", false),
@@ -229,9 +229,9 @@ test "pc roster: a station come writes its own profiles alone, every other stati
     psr_put_roster(core, ids, [], 2)
     psr_add_station(core, st, PSR_STATIONS + 1)
   }, fn(core : ClientCore, w : PsrWritten) -> Unit {
-    // (its ten profiles one batch; its three copies' lists of whom they allow, each let go of and written once)
+    // (its ten profiles one batch; its three copies' lists of whom they allow written in one batch with 0 deletes)
     pcs_must(w.profile_put == 1 && w.profile_drop == 0 && w.profile_drop_station == 0, "come: " + psr_said(w))
-    pcs_must(w.allow_put == 3 && w.allow_drop == 3 && w.allow_drop_station == 0, "come: " + psr_said(w))
+    pcs_must(w.allow_put == 1 && w.allow_drop == 0 && w.allow_drop_station == 0, "come: " + psr_said(w))
     pcs_must(w.heads == 1 && w.connects == 2, "come: its head and connects alone: " + psr_said(w))
     pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile") == (PSR_STATIONS + 1) * 10, "come: its profiles kept")
   })

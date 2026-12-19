@@ -498,32 +498,6 @@ fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json
   base_codec::json_obj(fs)
 }
 
-/// A share's lists a profile keeps (`users`, `allow`) at most.
-let PC_SHARE_LIST_MOST : Int = 8
-
-/// Profile `p` as kept: its share's lists cut to `PC_SHARE_LIST_MOST`, each saying how many more it had
-/// (`usersMore`, `allowMore`); whom it allows whole is kept apart (`pc_share_allow`).
-fn pc_share_cut(p : base_codec::Json) -> base_codec::Json {
-  let share = present::cj_at(p, "share")
-  if !present::cj_is_obj(share) {
-    return p
-  }
-  let mut out = share
-  for k in ["users", "allow"] {
-    match present::cj_get(share, k) {
-      Some(base_codec::Json::Arr(xs)) => if xs.length() > PC_SHARE_LIST_MOST {
-        let kept : Array[base_codec::Json] = []
-        for i in 0..<PC_SHARE_LIST_MOST {
-          kept.push(xs[i])
-        }
-        out = present::cj_with(present::cj_with(out, k, base_codec::json_arr(kept)), k + "More", base_codec::json_int(xs.length() - PC_SHARE_LIST_MOST))
-      }
-      _ => ()
-    }
-  }
-  present::cj_with(p, "share", out)
-}
-
 /// What the stations' reading again moved, and so what is placed again (`pc_regroup`): the profiles written (`rows`),
 /// the shares those and the ones let go of (`gone`) named, before and now; and the stations whose head moved or that
 /// are read no more, each with every profile it has (`addresses`) and every copy of a share it hosts (`hosts`). A
@@ -714,6 +688,7 @@ fn ClientCore::pc_materialize(
   }
   let now : Map[String, Bool] = Map::new()
   let profiles = store::PcBatch::new()
+  let allow_puts : Array[(String, Array[String])] = []
   let previous = self.pc.profile_sums.get(address)
   // (the lists of whom its profiles' shares allow as kept, by profile: read at most once, as first needed)
   let kept_allows : Array[Map[String, Array[String]]] = []
@@ -727,9 +702,14 @@ fn ClientCore::pc_materialize(
     now.set(pid, true)
     let share = present::cj_at(p, "share")
     let prior = match previous { Some(m) => m.get(pid); None => None }
+    let mut slim_opt : Option[(base_codec::Json, String, Array[String])] = None
     let sum = match prior {
       Some((old, digest)) if physical_equal(old, p) => digest
-      _ => crypto::sha256_hex(base_codec::json_stringify(p).to_bytes())
+      _ => {
+        let (s, r, d, a) = pc_profile_kept_digest(p, share)
+        slim_opt = Some((s, r, a))
+        d
+      }
     }
     next_sums.set(pid, (p, sum))
     let same = match was.get(pid) {
@@ -738,8 +718,13 @@ fn ClientCore::pc_materialize(
     }
     if !same {
       // (what is kept of it made only where it is written, and held as parsed as it is: never read back and parsed)
-      let slim = pc_share_cut(pc_profile_fields(p))
-      let raw = base_codec::json_stringify(slim)
+      let (slim, raw, allow) = match slim_opt {
+        Some(x) => x
+        None => {
+          let (s, r, _, a) = pc_profile_kept_digest(p, share)
+          (s, r, a)
+        }
+      }
       let row = store::PcProfileRow::{
         address,
         pid,
@@ -765,7 +750,6 @@ fn ClientCore::pc_materialize(
         _ => ()
       }
       self.pc.parsed_put(ws, address, pid, sum, slim)
-      let allow = pc_allow_list(share)
       // Removing a profile also deletes its allow list. Only an existing profile can have old entries: its list as
       // kept is that of the profile its `sum` was made of (as held, else read once a station), written only where
       // it moved (most profiles written again moved only their quota or use).
@@ -789,10 +773,7 @@ fn ClientCore::pc_materialize(
         None => allow.length() > 0
       }
       if moved {
-        match store::pc_put_allow(b, address, pid, allow) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        allow_puts.push((pid, allow))
         if kept_allows.length() > 0 { kept_allows[0].set(pid, allow) }
       }
       if present::cj_is_obj(share) { t.allowed.set(pc_row_key(address, pid), allow) }
@@ -802,6 +783,11 @@ fn ClientCore::pc_materialize(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  match store::pc_put_allows_batch(b, address, allow_puts, skip_delete=nothing_kept) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let drop_pids : Array[String] = []
   for r in before {
     if now.get(r.pid).is_none() {
       match r.share_id {
@@ -811,11 +797,12 @@ fn ClientCore::pc_materialize(
       t.gone.push((r.address, r.pid))
       t.changed = true
       self.pc.parsed_drop(ws, r.address, r.pid)
-      match store::pc_drop_profile(b, r.address, r.pid) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      drop_pids.push(r.pid)
     }
+  }
+  match store::pc_drop_profiles_batch(b, address, drop_pids) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
   let flags = pc_head_of_overview(ov, online)
   let head = base_codec::json_stringify(flags)

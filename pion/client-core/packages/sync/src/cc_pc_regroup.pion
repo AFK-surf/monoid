@@ -86,13 +86,15 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  let drop_gone : Array[(String, String)] = []
   for x in gone {
     let (key, m) = x
     pc_push_new(left.keys, left.keys_seen, key)
-    match store::pc_drop_member(b, m.address, m.pid) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    drop_gone.push((m.address, m.pid))
+  }
+  match store::pc_drop_members_batch(b, drop_gone) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
   // A profile can return through a station or share. Read its old place only after the removals.
   match self.pc_place(b, ws, roster, plain, Map::new(), left) {
@@ -219,6 +221,7 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
   }
   let seen : Map[String, Bool] = Map::new()
   let member_batch = store::PcBatch::new()
+  let drop_members : Array[(String, String)] = []
   for r in rs {
     let was = previous.get(pc_row_key(r.address, r.pid))
     match was {
@@ -263,12 +266,13 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
         }
       }
       None => if was.is_some() {
-        match store::pc_drop_member(b, r.address, r.pid) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        drop_members.push((r.address, r.pid))
       }
     }
+  }
+  match store::pc_drop_members_batch(b, drop_members) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
   match member_batch.flush(b) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
