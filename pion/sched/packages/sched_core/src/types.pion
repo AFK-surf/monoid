@@ -650,6 +650,9 @@ pub fn billing_rank(billing : String) -> Double {
 // ── Request ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 pub struct Request {
+  event : String
+  session : form::Json
+  excluded_targets : Array[String]
   raw : form::Json
   kind : String
   key : String
@@ -687,6 +690,12 @@ pub fn request_of(v : form::Json) -> Request {
   let cpus = jnum(require, "cpus", 1.0)
   let k = jnum(v, "topK", 0.0)
   Request::{
+    event: jstr(v, "event", ""),
+    session: match jfield(v, "session") {
+      form::Json::Obj(e) => form::Json::Obj(e)
+      _ => form::Json::Null
+    },
+    excluded_targets: jstrs(v, "excludedTargets"),
     raw: v,
     kind: jstr(v, "kind", "chat_placement"),
     key: jstr(v, "key", ""),
@@ -761,6 +770,8 @@ pub struct Scorer {
 }
 
 pub struct Rule {
+  scheduler : String
+  plugins : Option[Array[String]]
   id : String
   matcher : form::Json
   tolerations : Array[Toleration]
@@ -811,6 +822,8 @@ pub struct AccountPolicy {
 }
 
 pub struct Policy {
+  default_scheduler : String
+  on_scheduler_fault : String
   mode : String
   pools : Array[Pool]
   rules : Array[Rule]
@@ -861,6 +874,11 @@ pub fn rule_of(v : form::Json) -> Rule {
     i = i + 1
   }
   Rule::{
+    scheduler: jstr(v, "scheduler", ""),
+    plugins: match jget(v, "plugins") {
+      Some(form::Json::Arr(_)) => Some(jstrs(v, "plugins"))
+      _ => None
+    },
     id: jstr(v, "id", ""),
     matcher: jfield(v, "match"),
     tolerations: tolerations_of(jfield(v, "tolerations")),
@@ -916,6 +934,8 @@ pub fn policy_of(v : form::Json) -> Policy {
     i = i + 1
   }
   Policy::{
+    default_scheduler: jstr(v, "defaultScheduler", ""),
+    on_scheduler_fault: jstr(v, "onSchedulerFault", "fallback"),
     mode: jstr(v, "mode", "enforce"),
     pools: pools,
     rules: rules,

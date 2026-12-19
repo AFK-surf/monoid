@@ -3,13 +3,13 @@
 ///| `validate_policy_json(policy)` answers `{"ok": true, "policy": <normalized>}` or
 ///| `{"ok": false, "errors": [{"path", "code", "message"}]}` with every error found (in document order). Validation
 ///| is strict: an unknown field is `E_UNKNOWN_FIELD`, a value of the wrong type is `E_TYPE` (never read as its
-///| default), so a typo can never widen a policy. The normalized policy has every field present with its default
+///| default), so a typo can never widen a policy. The normalized policy omits default scheduler bindings
 ///| (a pool's `members` only where given: absent is any target, `[]` none), tolerations as objects and match values
 ///| as string lists, so two spellings of one policy normalize to the same bytes.
 
 import "form"
 
-pub let workloads : ImmArray[String] = ["chat_placement", "turn_account_route", "compute_task"]
+pub let workloads : ImmArray[String] = ["chat_placement", "turn_account_route", "compute_task", "session_handoff"]
 
 pub let scorer_names : ImmArray[String] = [
   "account_locality", "quota_urgency_pace", "least_turns_per_core", "least_load5m_per_core", "least_mem_pressure",
@@ -25,14 +25,14 @@ let match_list_keys : ImmArray[String] = [
 ]
 
 let policy_keys : ImmArray[String] = [
-  "version", "mode", "pools", "rules", "accountResilience", "fairShare", "accountPolicies",
+  "defaultScheduler", "onSchedulerFault", "version", "mode", "pools", "rules", "accountResilience", "fairShare", "accountPolicies",
 ]
 
 let pool_keys : ImmArray[String] = ["name", "members", "labels", "expr"]
 
 let rule_keys : ImmArray[String] = [
   "id", "match", "tolerations", "tiers", "scorers", "spilloverOn", "strictMeteredPriority", "strictScorerOrder",
-  "stationOnly",
+  "scheduler", "plugins", "stationOnly",
 ]
 
 let tier_keys : ImmArray[String] = [
@@ -428,7 +428,11 @@ fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[Stri
     tiers.push(t)
     i = i + 1
   }
-  if tiers.length() == 0 {
+  let scheduler = self.str_field(v, path, "scheduler", "")
+  if scheduler != "" && scheduler != "default" && !scheduler_id(scheduler) {
+    self.err(at(path, "scheduler"), "E_PLUGIN_ID", "scheduler names a plugin or default")
+  }
+  if (scheduler == "" || scheduler == "default") && tiers.length() == 0 {
     tiers.push(self.tier(form::Json::Obj([("name", form::Json::Str("default"))]), idx(at(path, "tiers"), 0), 0, pools))
   }
   let so = match jget(v, "spilloverOn") {
@@ -453,6 +457,21 @@ fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[Stri
     ("strictMeteredPriority", form::Json::Bool(self.bool_field(v, path, "strictMeteredPriority", false))),
   ]
   // (said only where true, so every policy from before normalizes to the same bytes and hash as it did)
+  if scheduler != "" { out.push(("scheduler", form::Json::Str(scheduler))) }
+  match jget(v, "plugins") {
+    None => ()
+    Some(form::Json::Arr(xs)) if xs.length() > 64 =>
+    self.err(at(path, "plugins"), "E_LIMIT", "a rule lists at most 64 plugin ids")
+    Some(form::Json::Arr(xs)) => {
+      let p = at(path, "plugins")
+      let allowed = self.str_list(form::Json::Arr(xs), p)
+      for k, id in allowed {
+        if !scheduler_id(id) { self.err(idx(p, k), "E_PLUGIN_ID", "expected a plugin id") }
+      }
+      out.push(("plugins", str_list_json(allowed)))
+    }
+    Some(_) => self.err(at(path, "plugins"), "E_TYPE", "plugins is an array of plugin ids")
+  }
   if self.bool_field(v, path, "strictScorerOrder", false) {
     out.push(("strictScorerOrder", form::Json::Bool(true)))
   }
@@ -726,7 +745,7 @@ pub fn validate_policy_json(policy : form::Json) -> form::Json {
     rules.push(c.rule(rs[i], idx("rules", i), ids, names))
     i = i + 1
   }
-  let normalized = form::Json::Obj([
+  let fields : Array[(String, form::Json)] = [
     ("version", form::Json::Num(1.0)),
     ("mode", form::Json::Str(mode)),
     ("pools", pools),
@@ -734,7 +753,18 @@ pub fn validate_policy_json(policy : form::Json) -> form::Json {
     ("accountResilience", c.resilience(jfield(policy, "accountResilience"))),
     ("fairShare", c.fair_share(jfield(policy, "fairShare"))),
     ("accountPolicies", c.account_policies(jfield(policy, "accountPolicies"))),
-  ])
+  ]
+  let scheduler = c.str_field(policy, "", "defaultScheduler", "")
+  if scheduler != "" {
+    if !scheduler_id(scheduler) { c.err("defaultScheduler", "E_PLUGIN_ID", "expected a plugin id") }
+    fields.push(("defaultScheduler", form::Json::Str(scheduler)))
+  }
+  let fault = c.str_field(policy, "", "onSchedulerFault", "fallback")
+  if fault != "fallback" {
+    if fault != "reject" { c.err("onSchedulerFault", "E_SCHEDULER_FAULT", "expected fallback or reject") }
+    fields.push(("onSchedulerFault", form::Json::Str(fault)))
+  }
+  let normalized = form::Json::Obj(fields)
   if c.errors.length() > 0 {
     form::Json::Obj([("ok", form::Json::Bool(false)), ("errors", form::Json::Arr(c.errors))])
   } else {

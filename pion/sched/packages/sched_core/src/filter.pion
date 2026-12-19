@@ -49,6 +49,7 @@ pub struct Ctx {
   accounts : Array[Account]
   swarm : form::Json
   hooks : PluginHooks
+  allowed_plugins : Option[Array[String]]
   filtered : Array[form::Json]
   mut truncated : Bool
   mut spill_any : Bool

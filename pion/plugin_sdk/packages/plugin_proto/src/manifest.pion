@@ -87,6 +87,7 @@ pub struct WasmRef {
 pub struct SchedContrib {
   pub filter : Bool
   pub score : Bool
+  pub decide : Bool
   pub protocol : Int64
 }
 
@@ -706,20 +707,23 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
   match jget(j, "sched") {
     Some(s) =>
     if check_keys(v, s, "contributes.sched", ["hooks", "protocol"]) {
-      let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 2)
+      let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 3)
       let mut filter = false
       let mut score = false
+      let mut decide = false
       for h in hooks {
         if h == "filter" {
           filter = true
         } else if h == "score" {
           score = true
+        } else if h == "decide" {
+          decide = true
         } else {
-          v.add("contributes.sched.hooks", "invalid", "unknown hook `" + h + "` (filter, score)")
+          v.add("contributes.sched.hooks", "invalid", "unknown hook `" + h + "` (filter, score, decide)")
         }
       }
-      if !filter && !score {
-        v.add("contributes.sched.hooks", "missing", "name at least one of filter, score")
+      if !filter && !score && !decide {
+        v.add("contributes.sched.hooks", "missing", "name at least one of filter, score, decide")
       }
       let protocol = match jget(s, "protocol") {
         Some(Json::Int(n)) => {
@@ -739,7 +743,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         }
         None => sched_said.unwrap_or(1L)
       }
-      sched = Some(SchedContrib::{ filter, score, protocol })
+      sched = Some(SchedContrib::{ filter, score, decide, protocol })
     }
     None => ()
   }
@@ -1423,8 +1427,16 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       v.add(p, "unused", "host-mediated service/file embeds require a `main_page` view")
     }
   }
-  if v.issues.length() > 0 {
-    return Err(v.issues)
+  let m = Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points }
+  match contributes.sched {
+    Some(s) if s.decide => {
+      let first = SurfaceApiVersion::{ major: 2L, minor: 1L, stage: ApiStage::Ga, pre: 0L }
+      if api_versions.get("sched").is_none() || api_version_cmp(api_version_of(m, "sched"), first) < 0 {
+        v.add("apiVersions.sched", "invalid", "decide requires an explicit sched API of v2.1 or later")
+      }
+    }
+    _ => ()
   }
-  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points })
+  if v.issues.length() > 0 { return Err(v.issues) }
+  Ok(m)
 }

@@ -46,6 +46,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_ASYNC_COMPLETE, "", ["state", "results", "nowMs"], [], optional=["config"]),
     wire(OP_SCHED_FILTER, "sched", sched, ["keep"]),
     wire(OP_SCHED_SCORE, "sched", sched, ["scores"]),
+    wire(OP_SCHED_DECIDE, "sched", ["workload", "event", "nowMs", "request", "targets", "accounts", "hostApi", "capabilities"], ["action"], optional=["session"]),
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], []),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),

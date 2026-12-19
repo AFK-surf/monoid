@@ -79,6 +79,7 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
       if s.score {
         hooks.push("score")
       }
+      if s.decide { hooks.push("decide") }
       out.push(perm("sched.hooks", hooks, Tier::Tier1PureWorkspace, "参与调度决策（" + join(hooks, "、") + "），纯计算、无网络"))
     }
     None => ()

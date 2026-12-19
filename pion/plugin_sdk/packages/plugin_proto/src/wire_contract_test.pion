@@ -52,6 +52,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x00FF, "async", "", "state,results,nowMs", "config", ""),
     (0x0101, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates,hostApi,capabilities", "", "keep"),
     (0x0102, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates,hostApi,capabilities", "", "scores"),
+    (0x0103, "sched", "sched", "workload,event,nowMs,request,targets,accounts,hostApi,capabilities", "session", "action"),
     (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", "", ""),
     (0x0202, "ui", "views.sidebar_applet", "event,nowMs", "", ""),
     (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),
@@ -83,7 +84,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     ck(op_wire(op) is Some(_), "found by id")
   }
   ck(
-    OP_ASYNC_COMPLETE == 0x00FF && OP_SCHED_FILTER == 0x0101 && OP_SCHED_SCORE == 0x0102 && OP_UI_INIT == 0x0201 &&
+    OP_ASYNC_COMPLETE == 0x00FF && OP_SCHED_FILTER == 0x0101 && OP_SCHED_SCORE == 0x0102 && OP_SCHED_DECIDE == 0x0103 && OP_UI_INIT == 0x0201 &&
     OP_UI_EVENT == 0x0202 &&
     OP_UI_RPC_REPLY == 0x0203 &&
     OP_TOOL_CALL == 0x0301 &&
@@ -102,7 +103,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     OP_STT_TIMER == 0x0705,
     "ids",
   )
-  ck(op_wire(0x0103) is None && op_wire(0x0407) is None && op_wire(0x0706) is None, "no other operation")
+  ck(op_wire(0x0104) is None && op_wire(0x0407) is None && op_wire(0x0706) is None, "no other operation")
   ck(op_class(0x0706) == OpClass::Unknown && op_class(0x0700) == OpClass::Unknown, "no other speech-to-text op")
   // (all six extension points have their operations; a signal provider is started and timed as a connect is)
   let served : Array[String] = []
