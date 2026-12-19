@@ -88,7 +88,12 @@ fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws :
     let id = field(raw,"id")
     if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     let runtimes = string_items(prop(raw,"runtimes"))
-    if field(raw,"runtime") != "" && !runtimes.contains(field(raw,"runtime")) { runtimes.push(field(raw,"runtime")) }
+    if runtimes.length() == 0 {
+      for rt in resolved_profile_runtimes(raw) {
+        if !runtimes.contains(rt) { runtimes.push(rt) }
+      }
+      if runtimes.length() == 0 && field(raw,"runtime") != "" { runtimes.push(field(raw,"runtime")) }
+    }
     for rt in runtimes {
       if out.contains(rt) { continue }
       match station_drivers::runtime_kind_from_str(rt) { Some(k) if !station_drivers::is_runtime_disabled(k,disabled) => (); _ => continue }
