@@ -136,27 +136,43 @@
     "pass": 5,
     "skipped": 0
   },
-  "engines:hops": {
-    "namePattern": "Node → Pion|a mesh bind",
+  "engines:front": {
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-front.test.ts"
     ],
-    "pass": 2,
+    "pass": 1,
     "skipped": 0
   },
-  "engines:retired": {
-    "skipPattern": "Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed|when this host crashed",
+  "engines:stall-3": {
+    "namePattern": "worker join hangs",
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
     ],
-    "pass": 2
+    "pass": 1,
+    "skipped": 0
   },
-  "engines:turns": {
-    "namePattern": "a turn under way|a wait handed over|when Node crashed|when this host crashed",
+  "engines:stall-1": {
+    "namePattern": "stands still is gone",
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
     ],
-    "pass": 4,
+    "pass": 1,
+    "skipped": 0
+  },
+  "engines:stall-0": {
+    "namePattern": "keeps neither",
+    "files": [
+      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
+    ],
+    "pass": 1,
+    "skipped": 0
+  },
+  "engines:stall-2": {
+    "namePattern": "startup recovery",
+    "files": [
+      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
+    ],
+    "pass": 1,
     "skipped": 0
   },
   "engines:moves": {
@@ -167,6 +183,13 @@
     "pass": 2,
     "skipped": 0
   },
+  "engines:waiting": {
+    "files": [
+      "pion/station-host/tests/e2e/waiting-timers-handover.test.ts"
+    ],
+    "pass": 1,
+    "skipped": 0
+  },
   "engines:items": {
     "files": [
       "pion/station-host/tests/e2e/cross-engine-move-items.test.ts"
@@ -174,18 +197,12 @@
     "pass": 1,
     "skipped": 0
   },
-  "engines:workspaces": {
+  "engines:turns-crashes": {
+    "namePattern": "a wait handed over|when Node crashed|when this host crashed",
     "files": [
-      "pion/station-host/tests/e2e/whole-move-workspaces.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
-    "pass": 1,
-    "skipped": 0
-  },
-  "engines:waiting": {
-    "files": [
-      "pion/station-host/tests/e2e/waiting-timers-handover.test.ts"
-    ],
-    "pass": 1,
+    "pass": 3,
     "skipped": 0
   },
   "engines:warm": {
@@ -203,41 +220,32 @@
     "pass": 1,
     "skipped": 0
   },
-  "engines:front": {
+  "engines:turns": {
+    "namePattern": "a turn under way handed over",
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-front.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
     "pass": 1,
     "skipped": 0
   },
-  "engines:stall-0": {
-    "namePattern": "keeps neither",
+  "engines:hops": {
+    "namePattern": "Node → Pion|a mesh bind",
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
-    "pass": 1,
+    "pass": 2,
     "skipped": 0
   },
-  "engines:stall-1": {
-    "namePattern": "stands still is gone",
+  "engines:retired": {
+    "skipPattern": "Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed|when this host crashed",
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
+      "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
-    "pass": 1,
-    "skipped": 0
+    "pass": 2
   },
-  "engines:stall-2": {
-    "namePattern": "startup recovery",
+  "engines:workspaces": {
     "files": [
-      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
-    ],
-    "pass": 1,
-    "skipped": 0
-  },
-  "engines:stall-3": {
-    "namePattern": "worker join hangs",
-    "files": [
-      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
+      "pion/station-host/tests/e2e/whole-move-workspaces.test.ts"
     ],
     "pass": 1,
     "skipped": 0

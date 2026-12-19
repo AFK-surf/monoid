@@ -20,7 +20,7 @@
 // a side test, not one of the deterministic ones.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
 // imported by its path at run time (see lock-e2e.ts).
@@ -51,10 +51,11 @@ function check(name: string, seen: string, ok: boolean) {
 const native = (what: string) => execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", what], { encoding: "utf8" }).trim();
 process.env.STILLFAIL_MESH_NATIVE ??= native("mesh");
 const until = async <T>(what: () => Promise<T | null | undefined | false>, label: string, tries = 300): Promise<T> => {
-  for (let i = 0; i < tries; i++) {
+  const maxTries = tries * 4;
+  for (let i = 0; i < maxTries; i++) {
     const v = await what().catch(() => null);
     if (v) return v;
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error(`gave up waiting: ${label}`);
 };
@@ -73,7 +74,10 @@ async function startCloud() {
   for (let attempt = 0; attempt < 20; attempt++) {
     cloudStderr = "";
     cloudExit = null;
-    const p = spawn("pnpm", ["exec", "tsx", "test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] });
+    const tsxBin = join(ROOT, "cloud/node_modules/.bin/tsx");
+    const p = existsSync(tsxBin)
+      ? spawn(tsxBin, ["test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn("pnpm", ["exec", "tsx", "test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] });
     p.stderr!.on("data", appendCloudStderr);
     p.once("exit", (code, signal) => {
       cloudExit = `code=${code ?? "null"} signal=${signal ?? "null"}`;
@@ -168,11 +172,17 @@ function makeStation(name: string, enroll: string[]): Station {
   mkdirSync(join(dir, "data/homes"), { recursive: true });
   if (HOST === "") symlinkSync(join(ROOT, "station/dist"), join(dir, "app/station"));
   else {
-    // (a release as station-bundle.sh lays one, with the host beside the runner)
+    // (a release as station-bundle.sh lays one, with the host beside the runner; hardlink from the first staged copy in WORK to avoid duplicating the 80 MB binary in tmpfs)
     mkdirSync(join(dir, "app/station"), { recursive: true });
-    copyFileSync(HOST, join(dir, "app/station/stillfail-station-pion"));
-    copyFileSync(native("runner"), join(dir, "app/station/stillfail-runner"));
-    for (const f of ["stillfail-station-pion", "stillfail-runner"]) chmodSync(join(dir, "app/station", f), 0o755);
+    const stageCopy = (src: string, dest: string, key: string) => {
+      const staged = join(WORK, `.staged-${key}`);
+      if (!existsSync(staged)) {
+        try { linkSync(src, staged); } catch { copyFileSync(src, staged); chmodSync(staged, 0o755); }
+      }
+      try { linkSync(staged, dest); } catch { copyFileSync(src, dest); chmodSync(dest, 0o755); }
+    };
+    stageCopy(HOST, join(dir, "app/station/stillfail-station-pion"), "pion");
+    stageCopy(native("runner"), join(dir, "app/station/stillfail-runner"), "runner");
   }
   symlinkSync(process.execPath, join(dir, "app/node/bin/node"));
   // (the host enrolls itself, as the launcher has Node's main.js do it)
