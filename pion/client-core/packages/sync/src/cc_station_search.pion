@@ -555,14 +555,14 @@ fn ClientCore::chat_find_held_over(self : ClientCore, key : String, plans : Arra
 
 /// At most `n` of the rows planned (`run`) written in a step of their own under `b`, nothing read: a row alone too big
 /// for it whole written in parts from here on (`ChatFindChunkRun`), the rest planned kept behind it.
-fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, n : Int) -> store::MaintStepped {
+fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, n : Int, inline~ : Bool = false) -> store::MaintStepped {
   let s = self.station_searches
   let from = run.at
   let left = run.plans.length() - from
   let take = if n < 1 { 1 } else if n < left { n } else { left }
   let after = run.more_after || from + take < run.plans.length()
   if b.is_some() && take == 1 && run.plans[from].grams() > s.find_gram_chunk {
-    return self.chat_find_planned_in_parts(b, run, after, false)
+    return self.chat_find_planned_in_parts(b, run, after, false, inline=inline)
   }
   let part : Array[store::ChatFindRowPlan] = []
   for i in from..<(from + take) {
@@ -580,12 +580,12 @@ fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget]
       if run.at >= run.plans.length() {
         s.find_planned = None
       }
-      self.chat_find_stepped(made_all, gone_all, after)
+      self.chat_find_stepped(made_all, gone_all, after, inline=inline)
     }
     // (several: the next step writes fewer; one alone, in parts where it can be cut)
     sql::Within::Out(_) =>
     if take == 1 && b.is_some() && run.plans[from].grams() > 1 {
-      self.chat_find_planned_in_parts(b, run, after, true)
+      self.chat_find_planned_in_parts(b, run, after, true, inline=inline)
     } else {
       store::MaintStepped::Out
     }
@@ -602,7 +602,7 @@ fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget]
 
 /// The next row planned (`run`'s `at`) written in parts from here on: its first part now (`out`: none, the step that
 /// tried it whole out of its budget, its part cut), the rows planned after it kept for the steps after.
-fn ClientCore::chat_find_planned_in_parts(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, after : Bool, out : Bool) -> store::MaintStepped {
+fn ClientCore::chat_find_planned_in_parts(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, after : Bool, out : Bool, inline~ : Bool = false) -> store::MaintStepped {
   let s = self.station_searches
   let plan = run.plans[run.at]
   run.at = run.at + 1
@@ -615,7 +615,7 @@ fn ClientCore::chat_find_planned_in_parts(self : ClientCore, b : Option[sql::Bud
     self.chat_find_cut(plan.grams())
     return store::MaintStepped::Out
   }
-  self.chat_find_chunk_step(b, chunk)
+  self.chat_find_chunk_step(b, chunk, inline=inline)
 }
 
 /// The part a row is written in cut, `left` grams of it left: halved at least, and to half of what is left where that
@@ -633,7 +633,7 @@ fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
 
 /// One part of the row written in parts (`run`) under `b`; once its last part is written, noted as made (or dropped)
 /// and the part back to `CHAT_FIND_GRAM_CHUNK` for the next row.
-fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun) -> store::MaintStepped {
+fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun, inline~ : Bool = false) -> store::MaintStepped {
   let s = self.station_searches
   let total = run.plan.grams()
   let chunk = s.find_gram_chunk
@@ -646,8 +646,8 @@ fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], 
       s.find_chunk_run = None
       s.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
       match run.plan.made {
-        Some(m) => self.chat_find_stepped([m], [], run.more_after)
-        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], run.more_after)
+        Some(m) => self.chat_find_stepped([m], [], run.more_after, inline=inline)
+        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], run.more_after, inline=inline)
       }
     }
     sql::Within::Out(_) => {
