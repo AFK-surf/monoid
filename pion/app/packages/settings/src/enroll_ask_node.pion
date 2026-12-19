@@ -100,17 +100,17 @@ fn enroll_mode_words(mode : String) -> String {
 pub fn enroll_outcome_words(status : String, name : String, by : String) -> String {
   match status {
     "approved" =>
-      if by != "" {
-        fill("web-pages.stations.enrollAsk.approvedBy", [("name", name), ("by", by)])
-      } else {
-        fill("web-pages.stations.enrollAsk.approved", [("name", name)])
-      }
+    if by != "" {
+      fill("web-pages.stations.enrollAsk.approvedBy", [("name", name), ("by", by)])
+    } else {
+      fill("web-pages.stations.enrollAsk.approved", [("name", name)])
+    }
     "denied" =>
-      if by != "" {
-        fill("web-pages.stations.enrollAsk.deniedBy", [("name", name), ("by", by)])
-      } else {
-        fill("web-pages.stations.enrollAsk.denied", [("name", name)])
-      }
+    if by != "" {
+      fill("web-pages.stations.enrollAsk.deniedBy", [("name", name), ("by", by)])
+    } else {
+      fill("web-pages.stations.enrollAsk.denied", [("name", name)])
+    }
     "expired" => fill("web-pages.stations.enrollAsk.expired", [("name", name)])
     "withdrawn" => fill("web-pages.stations.enrollAsk.withdrawn", [("name", name)])
     _ => ""

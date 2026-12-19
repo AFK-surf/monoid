@@ -86,23 +86,23 @@ fn EnrollRunJob::run(self : EnrollRunJob, w : World, pool_stop : host_runtime::C
 }
 
 let ENROLL_SCHEMA_SQL : String =
-  "CREATE TABLE IF NOT EXISTS enroll_requests (" +
-  " id TEXT PRIMARY KEY," +
-  " ws TEXT NOT NULL," +
-  " session TEXT NOT NULL," +
-  " name TEXT NOT NULL," +
-  " mode TEXT NOT NULL," +
-  " reason TEXT NOT NULL," +
-  " person TEXT NOT NULL DEFAULT ''," +
-  " status TEXT NOT NULL," +
-  " by TEXT NOT NULL DEFAULT ''," +
-  " thread INTEGER," +
-  " card_ts TEXT," +
-  " at INTEGER NOT NULL," +
-  " decided_at INTEGER" +
-  ");" +
-  "CREATE INDEX IF NOT EXISTS enroll_requests_by_session ON enroll_requests (session, status);" +
-  "CREATE INDEX IF NOT EXISTS enroll_requests_by_status_at ON enroll_requests (status, at);"
+"CREATE TABLE IF NOT EXISTS enroll_requests (" +
+" id TEXT PRIMARY KEY," +
+" ws TEXT NOT NULL," +
+" session TEXT NOT NULL," +
+" name TEXT NOT NULL," +
+" mode TEXT NOT NULL," +
+" reason TEXT NOT NULL," +
+" person TEXT NOT NULL DEFAULT ''," +
+" status TEXT NOT NULL," +
+" by TEXT NOT NULL DEFAULT ''," +
+" thread INTEGER," +
+" card_ts TEXT," +
+" at INTEGER NOT NULL," +
+" decided_at INTEGER" +
+");" +
+"CREATE INDEX IF NOT EXISTS enroll_requests_by_session ON enroll_requests (session, status);" +
+"CREATE INDEX IF NOT EXISTS enroll_requests_by_status_at ON enroll_requests (status, at);"
 
 fn ensure_enroll_schema(db : sql_db::Db) -> Result[Unit, String] {
   match db.exec(ENROLL_SCHEMA_SQL) {
@@ -1013,7 +1013,7 @@ fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::
         Err((status, code, msg)) => if code != "" { Some(coded(status, msg, code)) } else { Some(said(status, msg)) }
       }
     }
-    _ => None
+    _ => Some(no_route(ask.method, path, "this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
 }
 

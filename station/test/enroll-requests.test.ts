@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -172,20 +173,39 @@ test("station_enroll posts system card, avoids full-mode assignee deadlock, pref
       rmSync(outsideDir, { recursive: true, force: true });
     }
 
+    const waitForSubprocess = async (onConnected: () => void, run: (cmd: string) => Promise<string>) => {
+      const sockets = new Set<import("node:net").Socket>();
+      const srv = createServer((sock) => {
+        sockets.add(sock);
+        sock.resume();
+        onConnected();
+      });
+      await new Promise<void>((res) => srv.listen(0, "127.0.0.1", res));
+      const { port } = srv.address() as AddressInfo;
+      const script = `const s=require("node:net").connect(${port},"127.0.0.1");s.resume();process.stdin.resume();`;
+      const cmd = `"${process.execPath.replace(/\\/g, "/")}" -e '${script}'`;
+      try {
+        await assert.rejects(() => run(cmd), Refused);
+      } finally {
+        for (const s of sockets) s.destroy();
+        srv.close();
+      }
+    };
+
     // Mid-run AbortSignal terminates the subprocess promptly.
     const ac = new AbortController();
-    const abortedRun = ctx.enroll.run(ctx.session, "ws1", r.id, "sleep 30", undefined, 30, ac.signal);
-    setTimeout(() => ac.abort(), 150);
-    await assert.rejects(() => abortedRun, Refused);
+    await waitForSubprocess(
+      () => ac.abort(),
+      (cmd) => ctx.enroll.run(ctx.session, "ws1", r.id, cmd, undefined, 30, ac.signal),
+    );
 
     // Mid-run cancel() revokes the active grant, kills the in-flight subprocess, and blocks subsequent runs.
     assert.equal(ctx.enroll.hasActiveGrant(r.id), true);
-    const revokedRun = ctx.enroll.run(ctx.session, "ws1", r.id, "sleep 30", undefined, 30);
     let revokeMsg = "";
-    setTimeout(() => {
-      revokeMsg = ctx.enroll.cancel(ctx.session, r.id);
-    }, 150);
-    await assert.rejects(() => revokedRun, Refused);
+    await waitForSubprocess(
+      () => { revokeMsg = ctx.enroll.cancel(ctx.session, r.id); },
+      (cmd) => ctx.enroll.run(ctx.session, "ws1", r.id, cmd, undefined, 30),
+    );
     const revokeJson = JSON.parse(revokeMsg);
     assert.equal(revokeJson.request, r.id);
     assert.equal(revokeJson.status, "revoked");

@@ -9,7 +9,7 @@
 // expiring quickly; the agent executes installation commands via `station_enroll { run, command }` where credentials
 // are injected via `STILLFAIL_ENROLL_*` environment variables and scrubbed from stdout/stderr.
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
@@ -184,10 +184,10 @@ function isWithinRoot(root: string, candidate: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
 }
 
-function resolveCwd(workspace: string, sub?: string): string {
+async function resolveCwd(workspace: string, sub?: string): Promise<string> {
   let root: string;
   try {
-    root = realpathSync(resolve(workspace));
+    root = await realpath(resolve(workspace));
   } catch {
     throw new Refused("this chat's workspace directory is unavailable");
   }
@@ -198,7 +198,7 @@ function resolveCwd(workspace: string, sub?: string): string {
   }
   let realTarget: string;
   try {
-    realTarget = realpathSync(lexical);
+    realTarget = await realpath(lexical);
   } catch {
     throw new Refused("cwd does not exist inside this chat's workspace directory");
   }
@@ -669,7 +669,7 @@ export class EnrollRequests {
     }
     const workspaceDir = this.#d.hub.store.getSession(session)?.workspace ?? null;
     if (!workspaceDir) throw new Refused("this chat has no workspace directory");
-    const resolvedCwd = resolveCwd(workspaceDir, cwd);
+    const resolvedCwd = await resolveCwd(workspaceDir, cwd);
     const secs = timeoutSecs === undefined
       ? RUN_DEFAULT_TIMEOUT_SECS
       : Math.max(1, Math.min(RUN_MAX_TIMEOUT_SECS, Math.floor(timeoutSecs)));
