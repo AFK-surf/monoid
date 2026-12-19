@@ -343,7 +343,7 @@ fn handle_command(
       handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
-      handle_rig_outbox_enqueue_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, kind, body_json, now_ms, reply)
+      handle_rig_outbox_enqueue_async_with(store, rig_reqs, ws, rig_id, kind, body_json, now_ms, reply, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::RigOutboxEnqueueRecovery(ws, rig_id, body_json, reply) => {
       handle_rig_outbox_enqueue_recovery_with(store, rig_reqs, ws, rig_id, body_json, spawn_rig_outbox_dispatch(s, actor_mailbox), reply)
@@ -351,8 +351,11 @@ fn handle_command(
     DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, grant_outcomes, had_transient) => {
       handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
+    DeviceCommand::RigDescribeDone(ws, rig_id, res) => {
+      handle_rig_describe_done_with(store, rig_reqs, ws, rig_id, res, now_ms, event_subs, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    }
     DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
-      handle_rig_workspace_snapshot(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply)
+      handle_rig_workspace_snapshot_async_with(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply, spawn_rig_describe_dispatch(s, actor_mailbox), spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
   }
 }
