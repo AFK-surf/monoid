@@ -10,13 +10,19 @@ import { createServer as httpServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { record as nodeRecord, scrubText } from "../../../../station/src/ops/log-export.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+
+const hasTestFilter = process.execArgv.some(
+  (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
+);
+let scrubAndDropRun: Promise<void> | null = null;
+after(async () => { await scrubAndDropRun?.catch(() => {}); });
 
 setupRetireHarness();
 
@@ -105,6 +111,7 @@ async function openSse(conn: any) {
 }
 
 test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry", { skip, timeout: 60000 }, async () => {
+  if (!hasTestFilter && !skip) startScrubAndDropCase();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
@@ -282,8 +289,12 @@ test("blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates 
   }
 });
 
-test("blackbox HTTP: what leaves is scrubbed of home, email, keys and quoted text, as Node's record says; a refused batch is dropped; past what waits the oldest go first, counted, in batches of 500", { skip, timeout: 60000 }, async () => {
-  const { grantKeys } = makeGrantKeysAndSigner();
+// Both OTLP export suites are independent stations waiting on OTLP flush/retry timers: start the second lazily from
+// the first test when unfiltered (or on demand when filtered by --test-name-pattern) so both timer windows overlap.
+const startScrubAndDropCase = (): Promise<void> =>
+  (scrubAndDropRun ??= (() => {
+    const run = (async () => {
+      const { grantKeys } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
     telemetry: { traces: true },
@@ -424,4 +435,11 @@ test("blackbox HTTP: what leaves is scrubbed of home, email, keys and quoted tex
     server.closeAllConnections();
     server.close();
   }
+    })();
+    run.catch(() => {});
+    return run;
+  })());
+
+test("blackbox HTTP: what leaves is scrubbed of home, email, keys and quoted text, as Node's record says; a refused batch is dropped; past what waits the oldest go first, counted, in batches of 500", { skip, timeout: 60000 }, async () => {
+  await startScrubAndDropCase();
 });

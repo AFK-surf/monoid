@@ -31,17 +31,21 @@ export const coreSkip: string | false =
           : false;
 
 /// `core_runtime_stdio`, as the live contract builds it: the core's static library and its natives, linked to the shell.
+/// When `E2E_PION_CORE_OBJS` holds the objects `build-e2e-stdio.sh --compile-only` already built in the same job,
+/// reuse them and compile only `hooks.c` and the OS secure storage shim before linking.
 export function buildCore(): string {
   const out = fresh("core");
   const mac = process.platform === "darwin";
   const target = `${mac ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
-  const shellDir = execFileSync(process.execPath, [path.join(REPO, "scripts/native.ts"), "path", mac ? "shell-apple" : "shell", target], { cwd: REPO, encoding: "utf8" }).trim();
-  const lib = path.join(shellDir, mac ? "libstillfail_shell.a" : "libstillfail_shell.so");
+  const envShellDir = process.env.E2E_PION_SHELL_LIB_DIR?.trim();
+  const libName = mac ? "libstillfail_shell.a" : "libstillfail_shell.so";
+  const shellDir = envShellDir && fs.existsSync(path.join(envShellDir, libName))
+    ? envShellDir
+    : execFileSync(process.execPath, [path.join(REPO, "scripts/native.ts"), "path", mac ? "shell-apple" : "shell", target], { cwd: REPO, encoding: "utf8" }).trim();
+  const lib = path.join(shellDir, libName);
   const libs = path.join(shellDir, "libstillfail_shell.libs");
   const extra = mac && fs.existsSync(libs) ? fs.readFileSync(libs, "utf8").trim().split(/\s+/).filter(Boolean) : [];
   const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd: REPO, stdio: "pipe" });
-  const staticLib = path.join(out, "libpion_core_runtime.a");
-  run(PIONC, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"]);
   const host = [`-I${path.join(REPO, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(REPO, "pion/app/native")}`];
   const strict = ["-Wall", "-Wextra", "-Werror"];
   const objs: string[] = [];
@@ -68,11 +72,30 @@ export function buildCore(): string {
     "void pion_core_e2e_emit_trace_line(const char *line, int64_t len) { (void)line; (void)len; }",
     "",
   ].join("\n"));
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]);
+
+  const prebuiltDir = process.env.E2E_PION_CORE_OBJS?.trim() || "";
+  const reusableObjs = ["core_runtime_stdio.o", "core_runtime_bridge.o", "core_pion.o", "shell_pion.o", "pion_rt.o"];
+  const prebuiltStaticLib = prebuiltDir ? path.join(prebuiltDir, "libpion_core_runtime.a") : "";
+  const canReusePrebuilt = Boolean(
+    prebuiltDir &&
+    fs.existsSync(prebuiltStaticLib) &&
+    reusableObjs.every((f) => fs.existsSync(path.join(prebuiltDir, f))),
+  );
+
+  let staticLib: string;
+  if (canReusePrebuilt) {
+    staticLib = prebuiltStaticLib;
+    for (const f of reusableObjs) objs.push(path.join(prebuiltDir, f));
+  } else {
+    staticLib = path.join(out, "libpion_core_runtime.a");
+    run(PIONC, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"]);
+    cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]);
+    cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]);
+    cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${RT}`]);
+    cc("pion/base/packages/shell/native/shell_pion.c", strict);
+    cc(path.join(RT, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${RT}`]);
+  }
   cc(hooks, strict);
-  cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${RT}`]);
-  cc("pion/base/packages/shell/native/shell_pion.c", strict);
   let secure: string[] = [];
   if (mac) {
     cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
@@ -80,7 +103,6 @@ export function buildCore(): string {
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
   }
-  cc(path.join(RT, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${RT}`]);
   const bin = path.join(out, "core_runtime_stdio");
   // (a Linux shell is a shared library: found by the path the binary carries, as the live contract finds it)
   const rpath = mac ? [] : [`-Wl,-rpath,${shellDir}`];

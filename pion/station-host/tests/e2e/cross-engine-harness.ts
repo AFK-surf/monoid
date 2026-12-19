@@ -7,7 +7,7 @@
 // this module's `after`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo } from "node:net";
 import { createServer as httpServer, request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
@@ -50,6 +50,33 @@ export const skip = binary === null ? "the station's reader (stillfail-pion) is 
 
 export const mainTs = fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
 let nodeCache: string | undefined;
+let localStageDir: string | undefined;
+
+/// Link `src` to `dest` without duplicating 80 MB binaries across parallel engine suites in tmpfs.
+/// When `src` and `dest` are on different filesystems (EXDEV), stages one shared copy in
+/// `STILLFAIL_STAGED_BIN_DIR` (or a per-process temp dir cleaned in `after`) and hardlinks from it.
+function linkOrStage(src: string, dest: string, tag: string) {
+  try {
+    linkSync(src, dest);
+    return;
+  } catch {}
+  try {
+    const stageDir = process.env.STILLFAIL_STAGED_BIN_DIR || (localStageDir ??= fresh("stage"));
+    mkdirSync(stageDir, { recursive: true });
+    const st = statSync(src);
+    const staged = join(stageDir, `${tag}-${st.size}-${Math.trunc(st.mtimeMs)}`);
+    if (!existsSync(staged)) {
+      const tmp = `${staged}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+      copyFileSync(src, tmp);
+      chmodSync(tmp, 0o755);
+      renameSync(tmp, staged);
+    }
+    linkSync(staged, dest);
+    return;
+  } catch {}
+  copyFileSync(src, dest);
+  chmodSync(dest, 0o755);
+}
 
 // ── what a run leaves: its directories and processes, ended as the file ends ──
 export const dirs: string[] = [];
@@ -398,13 +425,13 @@ export class Twins {
     mkdirSync(join(app, "station"), { recursive: true });
     if (kind === "pion") {
       // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
-      copyFileSync(stationBinary!, join(app, "station", "stillfail-station-pion.next"));
-      chmodSync(join(app, "station", "stillfail-station-pion.next"), 0o755);
-      renameSync(join(app, "station", "stillfail-station-pion.next"), join(app, "station", "stillfail-station-pion"));
+      const next = join(app, "station", "stillfail-station-pion.next");
+      rmSync(next, { force: true });
+      linkOrStage(stationBinary!, next, "pion");
+      renameSync(next, join(app, "station", "stillfail-station-pion"));
     } else rmSync(join(app, "station", "stillfail-station-pion"), { force: true });
     if (!existsSync(join(app, "station", "stillfail-runner"))) {
-      copyFileSync(runner, join(app, "station", "stillfail-runner"));
-      chmodSync(join(app, "station", "stillfail-runner"), 0o755);
+      linkOrStage(runner, join(app, "station", "stillfail-runner"), "runner");
     }
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
