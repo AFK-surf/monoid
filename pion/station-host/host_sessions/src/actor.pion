@@ -94,6 +94,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
   let mut startup_err : Option[String] = None
+  let mut engine_closed = false
+  let mut engine_failed = false
   scope(w, fn(outer : Scope) -> Unit {
     dedup.start(outer)
     match plane {
@@ -126,6 +128,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         host_runtime::cancel(side)
         dedup.stop()
         watch.stop()
+        engine_failed = engine.app.host.flags.failed
+        set_active_read_cancel(None)
+        engine.close()
+        engine_closed = true
         return
       }
     }
@@ -1648,13 +1654,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     host_runtime::cancel(side)
     dedup.stop()
     watch.stop()
+    // Release the shell before joining outer scope so `run_shell_side` wakes from
+    // `host_shim::wait_side` immediately via `sth_stop` instead of waiting out `SIDE_LOOK_MS`.
+    engine_failed = engine.app.host.flags.failed
+    set_active_read_cancel(None)
+    engine.close()
+    engine_closed = true
   })
-  let failed = engine.app.host.flags.failed
-  set_active_read_cancel(None)
-  engine.close()
+  if !engine_closed {
+    engine_failed = engine.app.host.flags.failed
+    set_active_read_cancel(None)
+    engine.close()
+  }
   match startup_err {
     Some(e) => Err(e)
-    None => if failed { Err("sessions actor failed") } else { Ok(()) }
+    None => if engine_failed { Err("sessions actor failed") } else { Ok(()) }
   }
 }
 

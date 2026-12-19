@@ -198,7 +198,9 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
     let mut host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
     plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
+    if host_runtime::cancelled(stop) { break }
     gpus = host_upkeep::probe_host_gpus(w,stop)
+    if host_runtime::cancelled(stop) { break }
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
     // (before the CPUs were followed a while: the host page's own look, two readings a moment apart, said with no span,
     // as load.ts `measure` says `{ share: info.cpuBusy, seconds: null }`; taken only after the station said itself, so
@@ -212,6 +214,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
         fn() -> Option[station_jobs::CpuSample] { cpu_sample_from_stats_json(station_sys::machine_stats_json(), clock_now_ms(w)) },
         fn(ms : Int) -> Bool { host_sleep_cancellable(w, stop, ms) },
       )
+      if host_runtime::cancelled(stop) { break }
       match (own, info) {
         (Some(v), Obj(fields)) => {
           base_codec::json_obj_set(fields,"cpuBusy",base_codec::json_obj([("share",base_codec::json_num(v)),("seconds",base_codec::json_null())]))
@@ -220,6 +223,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
         _ => ()
       }
     }
+    if host_runtime::cancelled(stop) { break }
     // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
     // `read_at`)
     let read_at = plane.scheduling_read_at()

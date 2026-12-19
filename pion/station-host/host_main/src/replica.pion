@@ -219,12 +219,9 @@ fn step_exporter_cmd[T](
 // message needed), then its program closed and its end told on `ended`.
 fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, cmds : Channel[ExporterCmd], ended : Channel[Result[Unit, String]]) -> Unit {
   let mut places = ""
-  // (one that does not start is started again at the next ask, as one that ended is; the station serves meanwhile,
-  // the copies told why at each ask)
-  let mut alive : Option[proc::Child] = match spawn_exporter_child(w, argv, pid, places, stopping) {
-    Ok(ch) => Some(ch)
-    Err(e) => { io_eprintln(w, "replica exporter not started: " + e); None }
-  }
+  // Spawn the exporter child lazily on first Ask or Ensure so stations without
+  // active backup/copies work avoid cold-starting a second station binary.
+  let mut alive : Option[proc::Child] = None
   let mut next = 2L
   let mut closed : Result[Unit, String] = Ok(())
   while true {
@@ -247,7 +244,15 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
       // (one that ended, or was let go idle, started again first, told where the station is)
       Some(Ask(line, reply)) => {
         let message = match json::parse(line) { Ok(m) => m; Err(e) => { let _ = reply.send(Err(e)); continue } }
-        if string_field(message, "type") == "places" { places = line }
+        if string_field(message, "type") == "places" {
+          places = line
+          // If no exporter child is running yet, record `places` without spawning it;
+          // `spawn_exporter_child` sends the latest `places` as message #1 on first real ask.
+          if alive.is_none() {
+            let _ = reply.send(Ok("{}"))
+            continue
+          }
+        }
         match alive { Some(ch) => match proc::child_try_wait(w, ch) { Ok(None) => (); _ => { let _ = close_exporter_child(w, ch, pid); alive = None } }; None => () }
         let worker = match alive {
           Some(ch) => ch
@@ -400,6 +405,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     copies.stop(handover=handover)
     host_runtime::cancel(token)
     exporter.stopping.store(1)
+    exporter.cmds.close()
     stop_res = stop_exporter_shutdown(
       ended,
       exporter.pid,

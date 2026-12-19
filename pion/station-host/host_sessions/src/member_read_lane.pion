@@ -7,6 +7,7 @@ import "readops_core"
 import "readops_local"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 // Members' reads, off the sessions actor (read/pool.ts `Readers`, as the reader's `--serve` answers them for Node): the
 // store's one writer only decides that an ask is a read and does on its own thread what must be done there first
@@ -350,9 +351,13 @@ fn lane_sizes(cores : Int) -> (Int, Int) {
 /// in memory: refused, never read on the actor instead).
 pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) -> Result[MemberReadLane, String] {
   let path = data + "/stillfail.db"
+  if path == "" || path == ":memory:" || path.starts_with("file::memory:") {
+    return Err("the members' read lane reads a store on disk, not one in memory")
+  }
+  if station_sys::stat_raw(path).is_none() {
+    return Err("the members' read lane could not open the store: " + path)
+  }
   let (fast, slow) = lane_sizes(cores)
-  let first = ReadConn::attach(path)?
-  first.close()
   let lane = MemberReadLane::{
     path: canonical_db_path(path),
     fast: LaneQueue::new(fast, LANE_FAST_MOST),
@@ -473,13 +478,10 @@ fn lane_stopping() -> host_http::Reply {
 }
 
 fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJob], held : AtomicInt) -> Unit {
-  let conn = match ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word))) {
-    Ok(c) => Some(c)
-    Err(e) => {
-      io_eprintln(w, "the members' read lane could not open the store: " + e)
-      None
-    }
-  }
+  // Attach the SQLite read connection lazily on the first job so cold startup
+  // avoids opening and parsing the schema on idle lane threads.
+  let mut conn : Option[ReadConn] = None
+  let mut attach_failed = false
   let mut trimmed_idle = true
   while true {
     let (next, idle) = host_runtime::recv_trim_idle(
@@ -496,8 +498,18 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
         // `SharedOf` and `SessionsOf` carry their own per-job cancel token and are drained by
         // `drain_shared_for_handover` before `stop_member_read_lane` sets `self.stopped`)
         let handover_drain_job = match job { SharedOf(_) | SessionsOf(_) => true; _ => false }
+        let may_run = self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel()))
+        if may_run && conn.is_none() && !attach_failed {
+          match ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word))) {
+            Ok(c) => conn = Some(c)
+            Err(e) => {
+              io_eprintln(w, "the members' read lane could not open the store: " + e)
+              attach_failed = true
+            }
+          }
+        }
         match conn {
-          Some(c) if self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel())) => {
+          Some(c) if may_run => {
             self.before_next(c)
             let tok = job.asker()
             self.run(w, c, job)

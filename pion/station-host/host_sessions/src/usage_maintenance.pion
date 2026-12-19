@@ -268,8 +268,9 @@ pub fn run_usage_maintenance(
   db_path : String,
   token : host_runtime::CancelToken,
   on_ready : () -> Unit,
+  fresh_schema~ : Bool = false,
 ) -> Unit {
-  run_usage_maintenance_with_idle(w, db_path, token, on_ready)
+  run_usage_maintenance_with_idle(w, db_path, token, on_ready, fresh_schema=fresh_schema)
 }
 
 fn run_usage_maintenance_with_idle(
@@ -279,19 +280,46 @@ fn run_usage_maintenance_with_idle(
   on_ready : () -> Unit,
   idle_ms~ : Int64 = USAGE_MAINT_IDLE_MS,
   observe~ : Option[(sql_db::Db) -> Unit] = None,
+  fresh_schema~ : Bool = false,
 ) -> Unit {
   if host_runtime::cancelled(token) { return }
-  let db = match sql_db::Db::attach(db_path, wait_ms=250) {
-    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
-    Err(_) => return
-  }
   let slot = UsageMaintSlot::new()
   set_usage_maint_slot(Some(slot))
-  let on_busy = fn() -> Unit { sleep_ms(w, 100) }
-  usage_maintenance_loop(db, token, on_busy, on_ready, now_ms=clock_now_ms(w))
-  if observe is Some(f) { f(db) }
+  let mut db_opt : Option[sql_db::Db] = None
+  let ensure_db = fn() -> Option[sql_db::Db] {
+    match db_opt {
+      Some(d) => Some(d)
+      None => match sql_db::Db::attach(db_path, wait_ms=250) {
+        Ok(d) => {
+          let _ = d.set_writer_wal_pragmas()
+          db_opt = Some(d)
+          Some(d)
+        }
+        Err(_) => None
+      }
+    }
+  }
+  let on_busy = fn() -> Unit { sleep_watch_ms(w, token, 100) }
+  if !fresh_schema || observe.is_some() {
+    match ensure_db() {
+      Some(db) => {
+        usage_maintenance_loop(db, token, on_busy, on_ready, now_ms=clock_now_ms(w))
+        if observe is Some(f) { f(db) }
+      }
+      None => {
+        slot.ch.close()
+        set_usage_maint_slot(None)
+        return
+      }
+    }
+  }
   while !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
-    if has_usage_chat_dirty(db) {
+    let check_dirty = match db_opt {
+      Some(db) => has_usage_chat_dirty(db)
+      None => false
+    }
+    if check_dirty {
+      let db = match ensure_db() { Some(d) => d; None => break }
       let mut drained = false
       while !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
         match station_store::drain_usage_chat_dirty(db, limit=32) {
@@ -313,13 +341,22 @@ fn run_usage_maintenance_with_idle(
       // again so a concurrent commit cannot be missed.
       // timer: external SQLite writers cannot send a wake.
       match slot.ch.recv_timeout(idle_ms) {
-        Ok(Some(_)) => slot.woken.store(0)
+        Ok(Some(_)) => {
+          slot.woken.store(0)
+          if db_opt.is_none() && !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
+            let _ = ensure_db()
+          }
+        }
         Ok(None) => break
-        Err(_) => ()
+        Err(_) => {
+          if db_opt.is_none() && !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
+            let _ = ensure_db()
+          }
+        }
       }
     }
   }
   slot.ch.close()
   set_usage_maint_slot(None)
-  db.close()
+  match db_opt { Some(d) => d.close(); None => () }
 }
