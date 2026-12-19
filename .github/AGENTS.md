@@ -63,9 +63,8 @@
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
   scripts takes them from `$GITHUB_SHA` (`git show`, a sparse checkout). Its station is built into a directory and
   staged; only `station-put` puts it, packages then `station.json` seconds apart, so a run cut before leaves the channel
-  as it was. Its native parts come from `station-natives-*`, which build only what neither the release
-  `native-artifacts` (10 of a part, hours of main's) nor the store (`natives/`: main's `natives-store`, after its natives
-  jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
+  as it was. `station-natives-*` restore R2-staged pipeline natives (`plan.outputs.pipeline_run`) and build only what
+  `native-artifacts`, the store (`natives/`), and that handoff lack.
 - In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` caches upstream Lean
   only on main (passing misses by run artifact; `proved` fails on eviction) and proves fresh code; Tamarin stays independent.
 - Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Android, macOS and Windows read the beta's CAS

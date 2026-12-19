@@ -1670,3 +1670,209 @@ test("networked pionc fetch calls in workflows go through scripts/pion-fetch-ret
   }
   assert.ok(wrapped >= 15, `expected at least 15 workflow pionc fetches to use pion-fetch-retry.sh, saw ${wrapped}`);
 });
+
+test("stable.yml: station-natives-* restore R2-staged pipeline natives before toolchain setup", () => {
+  const stableDoc = docs[".github/workflows/stable.yml"]!;
+  const planJob = stableDoc.jobs!["plan"] as { outputs?: Record<string, string> };
+  assert.equal(planJob.outputs?.pipeline_run, "${{ steps.plan.outputs.pipeline_run }}");
+
+  const handoffSrc = readFileSync(new URL("../scripts/native-handoff.mjs", import.meta.url), "utf8");
+  const handoffMatch = handoffSrc.match(/\/\^(natives[^\n]+)\\\.r2\\\.json\$\//);
+  assert.ok(handoffMatch, "native-handoff.mjs manifest regex present");
+
+  const jobs = [
+    "station-natives-linux",
+    "station-natives-linux-arm64",
+    "station-natives-win",
+    "station-natives-win-arm64",
+    "station-natives-mac",
+  ];
+  for (const name of jobs) {
+    const job = stableDoc.jobs![name] as {
+      permissions?: Record<string, string>;
+      steps?: Array<{ id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> }>;
+    };
+    assert.equal(job.permissions?.contents, "write", `${name}: contents: write`);
+    assert.equal(job.permissions?.actions, "read", `${name}: actions: read`);
+
+    const steps = job.steps ?? [];
+    const missingIdx = steps.findIndex((s) => s.id === "missing");
+    const stagedIdx = steps.findIndex((s) => s.id === "staged");
+    const ensureIdx = steps.findIndex((s) => s.name === "Build and publish what neither has");
+    assert.ok(missingIdx >= 0, `${name}: missing step present`);
+    assert.equal(stagedIdx, missingIdx + 1, `${name}: staged step runs right after missing`);
+    assert.ok(ensureIdx > stagedIdx + 1, `${name}: toolchain steps sit between staged and ensure`);
+
+    const staged = steps[stagedIdx]!;
+    assert.equal(staged.if, "steps.missing.outputs.list != ''", `${name}: staged runs when missing list is non-empty`);
+    assert.equal(staged.env?.PIPELINE_RUN, "${{ needs.plan.outputs.pipeline_run }}", `${name}: staged receives PIPELINE_RUN`);
+    assert.equal(staged.env?.RELEASE_SHA, "${{ needs.plan.outputs.sha }}", `${name}: staged receives RELEASE_SHA`);
+    assert.equal(staged.env?.MISSING, "${{ steps.missing.outputs.list }}", `${name}: staged receives MISSING`);
+
+    const workflowRegexMatch = (staged.run ?? "").match(/manifest_re="\^(natives[^\n"]+)-\$\{RELEASE_SHA\}\$"/);
+    assert.ok(workflowRegexMatch, `${name}: manifest_re present in staged step`);
+    assert.equal(workflowRegexMatch![1], handoffMatch![1], `${name}: manifest_re stays in sync with scripts/native-handoff.mjs`);
+
+    const toolchainSteps = steps.slice(stagedIdx + 1, ensureIdx);
+    assert.ok(toolchainSteps.length > 0, `${name}: has toolchain setup steps`);
+    for (const step of toolchainSteps) {
+      assert.match(step.if ?? "", /steps\.staged\.outputs\.need_build != ''/, `${name}: toolchain step gated on staged need_build`);
+      assert.doesNotMatch(step.if ?? "", /steps\.missing\.outputs\.list/, `${name}: toolchain step must not bypass staged need_build`);
+      if (step.uses?.includes("setup-native-linux")) {
+        assert.equal(step.with?.parts, "${{ steps.staged.outputs.need_build }}", `${name}: setup-native-linux receives need_build`);
+      }
+    }
+    assert.equal(steps[ensureIdx]!.if, "steps.missing.outputs.list != ''", `${name}: ensure step still publishes restored inbox archives`);
+  }
+});
+
+test("stable.yml: station-natives-* staged step sets STILLFAIL_NATIVE_INBOX and need_build fail-open", { skip: process.platform === "win32" }, () => {
+  const stableDoc = docs[".github/workflows/stable.yml"]!;
+  const linuxSteps = stableDoc.jobs!["station-natives-linux"]!.steps as Array<{ id?: string; run?: string }>;
+  const stagedScript = linuxSteps.find((s) => s.id === "staged")?.run;
+  assert.ok(stagedScript, "staged step script present");
+
+  const sha = "a".repeat(40);
+  const keyA = "1".repeat(24);
+  const keyB = "2".repeat(24);
+  const runCase = (opts: {
+    pipelineRun: string;
+    ghApiExit?: number;
+    handoffExit?: number;
+    restoredFiles?: string[];
+  }) => {
+    const dir = mkdtempSync(join(tmpdir(), "stable-staged-"));
+    try {
+      const binDir = join(dir, "bin");
+      const runnerTemp = join(dir, "temp");
+      const ghEnv = join(dir, "github_env");
+      const ghOut = join(dir, "github_output");
+      const targetLog = join(dir, "targets.txt");
+      const downloadLog = join(dir, "downloads.txt");
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      mkdirSync(join(dir, "scripts"), { recursive: true });
+      writeFileSync(ghEnv, "");
+      writeFileSync(ghOut, "");
+
+      writeFileSync(join(dir, "scripts", "native.ts"), `
+const [, , cmd, part, target] = process.argv;
+if (cmd !== "key") process.exit(2);
+if (part === "pion-reader" && target === "linux-x64") console.log(${JSON.stringify(keyA)});
+else if (part === "launcher" && target === "win32-x64") console.log(${JSON.stringify(keyB)});
+else process.exit(1);
+`);
+
+      const handoffStub = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [op, inbox, , flag, targets] = process.argv.slice(2);
+if (op !== "get" || flag !== "--targets") process.exit(2);
+writeFileSync(${JSON.stringify(targetLog)}, targets ?? "");
+for (const name of ${JSON.stringify(opts.restoredFiles ?? [])}) writeFileSync(join(inbox, name), "tar");
+process.exit(${opts.handoffExit ?? 0});
+`;
+
+      writeFileSync(join(binDir, "git"), `#!/usr/bin/env bash
+if [ "$1" = "cat-file" ]; then exit 0; fi
+if [ "$1" = "show" ]; then cat <<'EOF'
+${handoffStub}
+EOF
+exit 0; fi
+exit 0
+`, { mode: 0o755 });
+
+      writeFileSync(join(binDir, "gh"), `#!/usr/bin/env bash
+if [ "$1" = "api" ]; then
+  if [ "${opts.ghApiExit ?? 0}" != "0" ]; then echo "HTTP 403" >&2; exit ${opts.ghApiExit ?? 0}; fi
+  printf '%s\\n' "natives-linux-x64-readers-${sha}" "natives-win32-x64-other-${sha}" "cloud-web-pion-${sha}"
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  art=""
+  out=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -n) art="$2"; shift 2 ;;
+      -D) out="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  printf '%s\\n' "$art" >> ${JSON.stringify(downloadLog)}
+  printf '[]' > "$out/\${art%-${sha}}.r2.json"
+  exit 0
+fi
+exit 1
+`, { mode: 0o755 });
+
+      const res = spawnSync("bash", ["-eo", "pipefail", "-c", stagedScript], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH ?? ""}`,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_ENV: ghEnv,
+          GITHUB_OUTPUT: ghOut,
+          GITHUB_SHA: sha,
+          GITHUB_REPOSITORY: "AFK-surf/monoid",
+          RELEASE_SHA: sha,
+          PIPELINE_RUN: opts.pipelineRun,
+          MISSING: " pion-reader:linux-x64 launcher:win32-x64",
+        },
+      });
+      return {
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        githubEnv: readFileSync(ghEnv, "utf8").trim(),
+        githubOut: readFileSync(ghOut, "utf8").trim(),
+        targets: existsSync(targetLog) ? readFileSync(targetLog, "utf8").trim() : "",
+        downloads: existsSync(downloadLog) ? readFileSync(downloadLog, "utf8").trim().split("\n").filter(Boolean) : [],
+        inbox: join(runnerTemp, "native-inbox"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // All missing parts restored: inbox exported, need_build empty, targets deduplicated, unrelated artifact ignored.
+  const full = runCase({
+    pipelineRun: "999",
+    restoredFiles: [`pion-reader-linux-x64-${keyA}.tar.gz`, `launcher-win32-x64-${keyB}.tar.gz`],
+  });
+  assert.equal(full.status, 0, full.stderr);
+  assert.equal(full.githubEnv, `STILLFAIL_NATIVE_INBOX=${full.inbox}`);
+  assert.equal(full.githubOut, "need_build=");
+  assert.equal(full.targets, "linux-x64,win32-x64");
+  assert.deepEqual(full.downloads, [`natives-linux-x64-readers-${sha}`, `natives-win32-x64-other-${sha}`]);
+
+  // Partial restore: inbox exported, only un-restored part remains in need_build.
+  const partial = runCase({
+    pipelineRun: "999",
+    restoredFiles: [`pion-reader-linux-x64-${keyA}.tar.gz`],
+  });
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.equal(partial.githubEnv, `STILLFAIL_NATIVE_INBOX=${partial.inbox}`);
+  assert.equal(partial.githubOut, "need_build=launcher:win32-x64");
+
+  // Empty PIPELINE_RUN: skips API/download and falls back to building full missing list.
+  const noRun = runCase({ pipelineRun: "" });
+  assert.equal(noRun.status, 0, noRun.stderr);
+  assert.equal(noRun.githubEnv, "");
+  assert.equal(noRun.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
+  assert.deepEqual(noRun.downloads, []);
+
+  // Fail-open when gh api or native-handoff.mjs fails: warns and falls back to cold build.
+  const apiFail = runCase({ pipelineRun: "999", ghApiExit: 1 });
+  assert.equal(apiFail.status, 0, apiFail.stderr);
+  assert.match(apiFail.stdout, /::warning::staged natives: failed to list artifacts/);
+  assert.equal(apiFail.githubEnv, "");
+  assert.equal(apiFail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
+
+  const r2Fail = runCase({ pipelineRun: "999", handoffExit: 1 });
+  assert.equal(r2Fail.status, 0, r2Fail.stderr);
+  assert.match(r2Fail.stdout, /::warning::staged natives: native-handoff\.mjs get failed/);
+  assert.equal(r2Fail.githubEnv, "");
+  assert.equal(r2Fail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
+});
