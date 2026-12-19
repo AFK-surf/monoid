@@ -177,11 +177,15 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
 fn MeshDir::publish(self : MeshDir, sid : String, descriptor : base_codec::Json) -> Unit {
   if !self.scopes.contains(sid) { return }
   let bounded = bounded_descriptor(descriptor)
+  let prev_rev = match self.cache.entries.get(cache_key(sid, self.id)) { Some(e) => e.0; None => 0L }
   let published = announcement_publish_cached(self.cache, self.db, sid, self.id, bounded, self.seed)
-  self.records_gen += 1L
+  // (the kept records are read again only where a revision moved: a descriptor unchanged and already kept is none)
   match published {
-    Ok((_, true)) => self.changed(sid)
-    Ok(_) => ()
+    Ok((_, true)) => {
+      self.records_gen += 1L
+      self.changed(sid)
+    }
+    Ok((rec, false)) => if rec.number("revision") > prev_rev { self.records_gen += 1L }
     Err(e) => self.said.push("this station's announcement was not kept: " + e)
   }
 }
@@ -239,9 +243,21 @@ fn MeshDir::push_leaf_scope(self : MeshDir, sid : String) -> Unit {
 /// stations as issuers, then kept where newer, the directory applied again.
 fn MeshDir::take_registrations(self : MeshDir, sid : String, records : Array[SignedRecord]) -> Result[Unit, String] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("relay workspace removed") }
-  for r in records { let _ = relay_record_of(r, sid, s.members)? }
-  for r in records { let _ = relay_take(self.db, r, sid, s.members)? }
-  if records.length() > 0 { self.apply_rosters()?; self.changed(sid) }
+  let checked : Array[RelayRegistration] = []
+  for r in records { checked.push(relay_record_of(r, sid, s.members)?) }
+  let held : Map[String, Int64] = Map::new()
+  for r in s.records {
+    match relay_record_of(r, sid, s.members) { Ok(v) => held.set(v.node, v.generation); Err(_) => () }
+  }
+  // (a record already kept and applied changes nothing: the roster is applied again only for a newer generation, kept
+  // here or by another process before it)
+  let mut newer = false
+  for i in 0..<records.length() {
+    let took = relay_take(self.db, records[i], sid, s.members)?
+    let applied = match held.get(checked[i].node) { Some(g) => g >= checked[i].generation; None => false }
+    if took || !applied { newer = true }
+  }
+  if newer { self.apply_rosters()?; self.changed(sid) }
   Ok(())
 }
 
@@ -250,8 +266,9 @@ fn MeshDir::take_announcements(self : MeshDir, sid : String, records : Array[Sig
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("invalid mesh directory exchange") }
   if records.length() > 256 { return Err("invalid mesh directory exchange") }
   let taken = announcement_take_many_cached(self.cache, self.db, records, sid, s.nodes, 0L, min_generations=Some(s.generations))
-  self.records_gen += 1L
+  // (a refused batch is rolled back whole, and one bringing nothing newer leaves the kept records as they were)
   let (changed, cache_updated) = taken?
+  if changed || cache_updated { self.records_gen += 1L }
   if changed { self.changed(sid) }
   if changed || cache_updated { self.reconcile() }
   Ok(())

@@ -298,7 +298,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st.dir.take_announcements(sid, [new_rec]).is_ok(), "MeshDir::take_announcements rev=2")
   let live : Map[String, Array[String]] = Map::new()
   live.set(sid, [st.dir.id])
-  st.dir.cache.hydrate(sid, [old_rec], live)
+  debug_assert(!st.dir.cache.hydrate(sid, [old_rec], live), "older hydration takes nothing")
   match st.dir.cache.entries.get(cache_key(sid, st.dir.id)) {
     Some((rev, _, _)) => debug_assert(rev == 2L, "hydration must not overwrite newer live rev=2 with rev=1")
     None => panic("expected cached rev=2")
@@ -308,7 +308,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st.dir.apply_rosters().is_ok(), "remove scope via apply_rosters")
   debug_assert(st.dir.cache.entries.length() == 0, "apply_rosters retain_scopes must evict removed scope from MeshDir.cache")
   let empty_live : Map[String, Array[String]] = Map::new()
-  st.dir.cache.hydrate(sid, [new_rec], empty_live)
+  debug_assert(!st.dir.cache.hydrate(sid, [new_rec], empty_live), "removed scope hydration takes nothing")
   debug_assert(st.dir.cache.entries.length() == 0, "late hydration cannot repopulate removed scope")
 
   st.dir.db.close()
@@ -538,7 +538,7 @@ test "parity(mesh-announcements): late persisted hydration cannot overwrite newe
   // 1) Newer live announcement (rev2) taken before stale persisted read (rev1) finishes hydrating.
   let cache1 = AnnouncementCache::new()
   debug_assert(announcement_take_cached(cache1, st.dir.db, rev2, sid, allowed, 0L) == Ok(true), "take live rev2")
-  cache1.hydrate(sid, [rev1], live)
+  debug_assert(!cache1.hydrate(sid, [rev1], live), "rev1 hydration under live rev2 takes nothing")
   match cache1.entries.get(cache_key(sid, node)) {
     Some((rev, rec, _)) => debug_assert(rev == 2L && rec.body == rev2.body, "rev1 hydration must not overwrite live rev2")
     None => panic("expected rev2 in cache")
@@ -550,7 +550,7 @@ test "parity(mesh-announcements): late persisted hydration cannot overwrite newe
   // 2) Scope removed before late persisted read finishes hydrating -> cannot repopulate.
   let cache2 = AnnouncementCache::new()
   cache2.retain_scopes(Map::new())
-  cache2.hydrate(sid, [rev1], Map::new())
+  debug_assert(!cache2.hydrate(sid, [rev1], Map::new()), "late hydration of removed scope takes nothing")
   debug_assert(cache2.entries.length() == 0, "late hydration must not repopulate removed scope")
 
   st.dir.db.close()
