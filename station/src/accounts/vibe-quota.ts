@@ -138,7 +138,12 @@ export async function vibeQuota(profile: Profile, urls: Urls, lang: Lang = stati
     let tokens = await read();
     if (!tokens) return signedOut(lang);
     const until = vibeLeaseUntil(tokens);
-    if (until - now() < VIBE_QUOTA_RENEW_LEAD_MS) {
+    // A copy borrowed from another station holds no refresh token: it never renews (its host does, and lends again).
+    // Its allowance comes with its host's check (Accounts.askQuota); asked here, it reads with the lent id_token while
+    // that is good, and otherwise answers nothing, leaving the reading before.
+    if (isObject(profile.share) && (profile.share as Json).borrowed === true) {
+      if (until <= now()) return noAnswer(lang);
+    } else if (until - now() < VIBE_QUOTA_RENEW_LEAD_MS) {
       try {
         await renew(profile.home);
         tokens = (await read()) ?? tokens;

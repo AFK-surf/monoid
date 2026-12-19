@@ -2224,6 +2224,20 @@ describe("what each window is and whose, beside its label for cores from before"
     assert.match(p.asked[2]!.headers.authorization!, /^Bearer eyJ/);
     assert.equal(JSON.parse(JSON.parse(readFileSync(join(vhome, "oidc_tokens.json"), "utf8")).entries["cli-oidc:v1:tokens"]).refresh_token, "rt-2");
 
+    // A copy borrowed from another station (lent with no refresh token) never renews: about to run out it reads with
+    // the lent id_token; run out, it answers nothing (the reading before stands) rather than reading as signed out.
+    const lent = { ...sub, share: { id: "sh1", role: "user", host: "st2", borrowed: true } };
+    signIn("id-lent", nowSec + 20);
+    p.asked.length = 0;
+    assert.equal((await check(lent)).state, "ok");
+    assert.deepEqual(p.asked.map((a) => a.url), ["/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.equal(p.asked[0]!.headers.authorization, "Bearer id-lent");
+    signIn("id-lent", nowSec - 60);
+    p.asked.length = 0;
+    const runOut = await check(lent);
+    assert.deepEqual([runOut.state, runOut.unanswered, runOut.signedOut], ["unavailable", true, undefined]);
+    assert.deepEqual(p.asked, []);
+
     // The provider refusing the sign-in (401): signed out; no budget kept for it: nothing to show.
     budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
     const refused = await check(sub);
