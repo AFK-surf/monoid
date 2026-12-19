@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,7 +119,7 @@ done
 // both made at once inside one keychain (no nested mac_signing.py), monoid's in its own STILLFAIL_MAC_OUT/STILLFAIL_CACHE,
 // monoid's failure never changing still.fail's exit, still.fail's failure still waiting for
 // monoid's (the keychain goes as the pair returns). Ordered by a FIFO, not by time.
-test("release-desktop-both.sh signs both in one keychain, isolates monoid's files and never lets monoid fail or outlast still.fail", { timeout: 90_000 }, (t) => {
+test("release-desktop-both.sh signs both in one keychain, isolates monoid's files and never lets monoid fail or outlast still.fail", { timeout: 90_000 }, async (t) => {
   const source = fileURLToPath(new URL("..", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "release-desktop-both-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -162,7 +162,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
 [ "$product" != stillfail ] || printf legacy > "$RELEASE_DIR/desktop/stillfail-beta-mac.yml"
 `);
   let n = 0;
-  const run = (extra: Record<string, string>, monoidCi = "on") => {
+  const run = async (extra: Record<string, string>, monoidCi = "on") => {
     const at = join(dir, `run-${++n}`);
     const temp = join(at, "temp");
     mkdirSync(temp, { recursive: true });
@@ -175,14 +175,31 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
       MONOID_CI: monoidCi, CLOUDFLARE_API_TOKEN: "", ...extra,
     };
     for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED"]) delete env[name];
-    const result = spawnSync("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
-      { cwd: dir, encoding: "utf8", env, timeout: 30_000 });
+    const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      execFile("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
+        { cwd: dir, encoding: "utf8", env, timeout: 30_000 },
+        (err, stdout, stderr) => {
+          const code = err && typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : err ? 1 : 0;
+          resolve({ status: code, stdout, stderr });
+        });
+    });
     const seen = (product: string, what: string) => readFileSync(join(at, "seen", product, what), "utf8");
     return { at, temp, result, seen, out: (path: string) => join(temp, path) };
   };
 
+  const fifo = join(dir, "order");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const t0 = Date.now();
+  const [both, monoidFailed, stillfailFailed, hung, alone] = await Promise.all([
+    run({}),
+    run({ FAIL_MONOID: "1" }),
+    run({ FAIL_STILLFAIL: "1", ORDER: fifo }),
+    run({ HANG_MONOID: "1", MONOID_BUDGET_S: "1", MONOID_GRACE_S: "1" }),
+    run({}, "off"),
+  ]);
+  const hungMs = Date.now() - t0;
+
   // Both made, each its own files.
-  const both = run({});
   assert.equal(both.result.status, 0, both.result.stdout + both.result.stderr);
   assert.equal(existsSync(join(both.at, "calls")), false, "mac_signing.py is not run again inside the open keychain");
   assert.equal(readFileSync(both.out("release/desktop/stillfail-beta-0.1.7232-arm64-mac.zip"), "utf8"), "stillfail-signed");
@@ -201,7 +218,6 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.deepEqual(readdirSync(both.temp).filter((f) => f.startsWith("stillfail-release.")), [], "each release-desktop.sh cleans its own");
 
   // monoid's failure: still.fail's made and exits 0, monoid's out removed, its log printed, a warning.
-  const monoidFailed = run({ FAIL_MONOID: "1" });
   assert.equal(monoidFailed.result.status, 0, monoidFailed.result.stdout + monoidFailed.result.stderr);
   assert.equal(readFileSync(monoidFailed.out("release/mac/beta/latest.json"), "utf8"), "stillfail-feed");
   assert.equal(existsSync(monoidFailed.out("monoid")), false, "a failed monoid hands nothing on");
@@ -210,9 +226,6 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(readFileSync(monoidFailed.out("monoid-desktop.log"), "utf8").includes("notarytool said Invalid"), true);
 
   // still.fail's failure fails the pair, after monoid's (which waits on still.fail's start through the FIFO) is done.
-  const fifo = join(dir, "order");
-  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
-  const stillfailFailed = run({ FAIL_STILLFAIL: "1", ORDER: fifo });
   assert.notEqual(stillfailFailed.result.status, 0, "still.fail's failure fails the job");
   assert.match(stillfailFailed.result.stdout, /::error::still\.fail's beta Mac app was not signed and notarized/);
   assert.equal(existsSync(stillfailFailed.out("release")), false, "a failed still.fail hands nothing on");
@@ -220,10 +233,8 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
     "monoid's run finished inside the keychain before the pair returned");
 
   // monoid's never ending: stopped within its budget, every process of it gone, still.fail's exit 0 and files whole.
-  const t0 = Date.now();
-  const hung = run({ HANG_MONOID: "1", MONOID_BUDGET_S: "1", MONOID_GRACE_S: "1" });
   assert.equal(hung.result.status, 0, hung.result.stdout + hung.result.stderr);
-  assert.ok(Date.now() - t0 < 20_000, `stopped within its budget, not waited for (${Date.now() - t0} ms)`);
+  assert.ok(hungMs < 20_000, `stopped within its budget, not waited for (${hungMs} ms)`);
   assert.equal(readFileSync(hung.out("release/mac/beta/latest.json"), "utf8"), "stillfail-feed");
   assert.equal(existsSync(hung.out("monoid")), false, "a stopped monoid hands nothing on");
   assert.match(hung.result.stdout, /monoid: waiting on notarytool/);
@@ -233,7 +244,6 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(existsSync(hung.out("monoid-desktop.status")), false);
 
   // MONOID_CI off: still.fail's alone, nothing of monoid's.
-  const alone = run({}, "off");
   assert.equal(alone.result.status, 0, alone.result.stderr);
   assert.equal(existsSync(join(alone.at, "seen", "monoid")), false);
   assert.equal(existsSync(alone.out("monoid")), false);

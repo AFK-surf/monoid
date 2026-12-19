@@ -4,7 +4,7 @@
 // changes that each add a key merge, as git merges them, into what the merged keys write.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -18,14 +18,27 @@ const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pi
 const SOURCE = "pion/app/packages/sfpages/src/connect.pion";
 const SETTINGS_SOURCE = "pion/app/packages/settings/src/adb_node.pion";
 const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
-const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", "pion/app/ios/share", SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
+const READONLY = ["web/src/viz", "design/icons", "pion/app/assets/preview/page.js"];
+const MUTABLE_DIRS = ["pion/app/ios/share"];
+const MUTABLE_FILES = [SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
 const KEY = "android-misc.invite.otherLink";
 
-function copy(): string {
+function copy(opts: { catalog?: boolean } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "gen-carried-"));
-  for (const rel of READ) {
+  for (const rel of READONLY) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    symlinkSync(join(root, rel), join(dir, rel));
+  }
+  mkdirSync(dirname(join(dir, "client/i18n/catalog")), { recursive: true });
+  if (opts.catalog) cpSync(join(root, "client/i18n/catalog"), join(dir, "client/i18n/catalog"), { recursive: true });
+  else symlinkSync(join(root, "client/i18n/catalog"), join(dir, "client/i18n/catalog"));
+  for (const rel of MUTABLE_DIRS) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     cpSync(join(root, rel), join(dir, rel), { recursive: true });
+  }
+  for (const rel of MUTABLE_FILES) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    cpSync(join(root, rel), join(dir, rel));
   }
   return dir;
 }
@@ -74,7 +87,7 @@ test("current as checked in", () => {
 });
 
 test("a word changed in the catalog: --check fails, writing puts it in", () => {
-  const dir = copy();
+  const dir = copy({ catalog: true });
   try {
     const f = join(dir, "client/i18n/catalog/ja/android-misc.json");
     const words = JSON.parse(readFileSync(f, "utf8"));
@@ -85,7 +98,7 @@ test("a word changed in the catalog: --check fails, writing puts it in", () => {
     assert.equal(stale.status, 1);
     assert.match(stale.stderr, /ja_packed is not what client\/i18n\/catalog\/ja says/);
     assert.equal(cli(dir).status, 0);
-    assert.equal(cli(dir, "--check").status, 0);
+    assert.equal(run(dir, "--check").status, 0);
     assert.ok(readFileSync(join(dir, TABLES[0]!), "utf8").includes("（改）"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -93,7 +106,7 @@ test("a word changed in the catalog: --check fails, writing puts it in", () => {
 });
 
 test("a key one language lacks: fails, nothing written", () => {
-  const dir = copy();
+  const dir = copy({ catalog: true });
   try {
     const before = tables(dir);
     assert.ok(keysOf(dir).includes(KEY), `sfbase's tables say ${KEY}`);
@@ -205,16 +218,21 @@ test("keys a source names that the tables lack: fails, nothing written", () => {
     [app, "after a string with // and quotes in it", `let made_up : Array[String] = ["https://a \\" // \\\\", "${A}"]`, [`${A}@1`]],
     [ui, "in a string's own expression", `fn made_up() -> String { "a \\{sf::t("${A}")} b" }`, [`${A}@1`]],
   ];
-  for (const [source, what, text, said] of cases) {
-    const dir = copy();
-    try {
-      without(dir, [A, B]);
-      assert.equal(run(dir).status, 0, "no source names them yet");
-      writeFileSync(join(dir, source), text + "\n");
-      refused(dir, what, ...said.map((s) => `${source}:${s.split("@")[1]} says ${s.split("@")[0]}, which no words_keys has`));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+  const dir = copy();
+  try {
+    without(dir, [A, B]);
+    assert.equal(run(dir).status, 0, "no source names them yet");
+    for (const [source, what, text, said] of cases) {
+      const target = join(dir, source);
+      writeFileSync(target, text + "\n");
+      try {
+        refused(dir, what, ...said.map((s) => `${source}:${s.split("@")[1]} says ${s.split("@")[0]}, which no words_keys has`));
+      } finally {
+        rmSync(target, { force: true });
+      }
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -324,7 +342,7 @@ test("a key under a catalog's part that no catalog has fails (the app would show
 });
 
 test("the iOS share extension's words: the catalog's, --check fails where they differ or are gone, writing puts them back", () => {
-  const dir = copy();
+  const dir = copy({ catalog: true });
   try {
     const strings = join(dir, "pion/app/ios/share/ja.lproj/Share.strings");
     assert.match(readFileSync(strings, "utf8"), /^"extTaken" = ".+";$/m);
