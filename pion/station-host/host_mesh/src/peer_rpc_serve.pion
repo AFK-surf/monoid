@@ -519,7 +519,7 @@ fn rig_delegate_method(method : String) -> Bool {
 fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : Int64,secs : Int64) -> Unit {
   let env=match station_mesh::decode_peer_request(head) { Ok(v) => v; Err(_) => { self.reply(q,station_mesh::encode_peer_answer_err("invalid request",true),None); return } }
   let method=station_common::json_str_field(env.request,"method").unwrap_or("")
-  if q.outsider { self.outside_request(q,env,method,secs); return }
+  if q.outsider || outside_declared_as(env, method) { self.outside_request(q, env, method, secs); return }
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get" || method.starts_with("lock.person.") || method.starts_with("lock.bodies.")
   let mut req_is_rig = false
   let mut req_bootstrap = false

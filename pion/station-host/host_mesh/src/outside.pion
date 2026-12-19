@@ -232,6 +232,12 @@ pub fn PlaneInbox::serve_outside(self : PlaneInbox, queue : PeerQueue, wake : In
   self.input.send(move message)
 }
 
+fn outside_declared_as(env : station_mesh::PeerRequestEnvelope, method : String) -> Bool {
+  if !base_codec::string_in(OUTSIDE_METHODS, method) || method == "xshare.changed" { return false }
+  let caller = station_common::json_str_field(env.request, "as").unwrap_or("")
+  caller != "" && caller != env.workspace
+}
+
 // Whether a request of station `peer`, not one of workspace `ws` here, is heard as one of another workspace's
 // (peer.ts `peerChecks` `outsider`, `answerPeerRequest`): a part hears them, the roster is current, this station is in a
 // workspace and a full station of `ws` (a rig serves no outside workspace), `peer` is not this station, and the method
