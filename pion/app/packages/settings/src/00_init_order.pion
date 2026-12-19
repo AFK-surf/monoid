@@ -5363,7 +5363,7 @@ let en_packed : String =
 "Only workspace owners and admins can approve adding a full station\u{1e}" +
 "Full station · runs agents and chats\u{1e}" +
 "Tasks only · runs tasks and devices\u{1e}" +
-"Approving issues a one-time enrollment token on your device and sends the install command to this agent.\u{1e}" +
+"Approving issues a one-time enrollment token held in station memory only and injected into the install command (never shown in chat or to the model).\u{1e}" +
 "Add station “{name}”?\u{1e}" +
 "Viewers cannot approve adding a station\u{1e}" +
 "Request to add station “{name}” was withdrawn\u{1e}" +
@@ -7400,7 +7400,7 @@ let ja_packed : String =
 "フル Station の追加を承認できるのはワークスペースのオーナーと管理者のみです\u{1e}" +
 "フル Station · チャットとタスクを実行\u{1e}" +
 "タスク専用 · タスクとデバイスのみ実行\u{1e}" +
-"承認するとお使いの端末で使い捨ての登録トークンを発行し、インストールコマンドをこのエージェントに送信します。\u{1e}" +
+"承認するとお使いの端末で使い捨ての登録トークンを発行し、station のメモリ内のみに保持してインストールコマンドへ注入します（チャットやモデルには露出しません）。\u{1e}" +
 "Station「{name}」を追加しますか？\u{1e}" +
 "閲覧者は Station の追加を承認できません\u{1e}" +
 "Station「{name}」の追加リクエストは取り下げられました\u{1e}" +
@@ -9437,7 +9437,7 @@ let ko_packed : String =
 "워크스페이스 소유자와 관리자만 전체 Station 추가를 승인할 수 있습니다\u{1e}" +
 "전체 Station · 대화와 작업 실행\u{1e}" +
 "작업 전용 · 작업과 기기만 실행\u{1e}" +
-"승인하면 내 기기에서 일회용 등록 토큰을 발급해 설치 명령을 이 에이전트에게 전달합니다.\u{1e}" +
+"승인하면 내 기기에서 일회용 등록 토큰을 발급해 station 메모리에만 보관하고 설치 명령에 주입합니다(채팅이나 모델에 노출되지 않습니다).\u{1e}" +
 "Station 「{name}」을(를) 추가할까요?\u{1e}" +
 "뷰어는 Station 추가를 승인할 수 없습니다\u{1e}" +
 "Station 「{name}」 추가 요청이 철회되었습니다\u{1e}" +
@@ -11474,7 +11474,7 @@ let zh_packed : String =
 "只有工作区所有者或管理员可以批准添加整机 Station\u{1e}" +
 "整机 Station · 运行对话与任务\u{1e}" +
 "仅运行任务 · 仅跑任务与设备\u{1e}" +
-"批准后将由你的设备签发一次性注册口令，并把安装命令私下发给当前 agent。\u{1e}" +
+"批准后会由你的设备签发一次性注册口令，仅保存在 station 内存中并注入安装命令（不写入对话，也不暴露给模型）。\u{1e}" +
 "添加 Station「{name}」？\u{1e}" +
 "只读成员无法批准添加 Station\u{1e}" +
 "添加 Station「{name}」的请求已撤回\u{1e}" +
@@ -13511,7 +13511,7 @@ let zh_tw_packed : String =
 "只有工作區擁有者或管理員可以核准新增整機 Station\u{1e}" +
 "整機 Station · 執行對話與任務\u{1e}" +
 "僅執行任務 · 僅跑任務與裝置\u{1e}" +
-"核准後將由你的裝置簽發一次性註冊權杖，並將安裝指令私下傳給目前 agent。\u{1e}" +
+"核准後會由你的裝置簽發一次性註冊權杖，僅保存在 station 記憶體中並注入安裝指令（不寫入對話，也不暴露給模型）。\u{1e}" +
 "新增 Station「{name}」？\u{1e}" +
 "唯讀成員無法核准新增 Station\u{1e}" +
 "新增 Station「{name}」的請求已撤回\u{1e}" +

@@ -926,14 +926,18 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_enroll",
-      "Ask a workspace member via an in-chat approval card to mint a one-time enrollment token for adding a new station (full station: owner/admin; tasks-only rig: any non-viewer). Non-blocking: approval sends you the one-time install commands in a notice (never persisted on the station). Pass cancel with a pending request id to withdraw it.",
+      "Enroll a new station into this workspace via an approval card, or run an install command with an approved grant (skill stillfail-jobs). mode: full (owner/admin) or tasks. Tokens stay in station memory only and are injected as STILLFAIL_ENROLL_* env vars (redacted from output); pass cancel to withdraw/revoke.",
       s_obj(
         [
-          ("name", s_str("Proposed name for the new station (up to 64 characters).")),
-          ("mode", s_str_enum(["full", "tasks"], "Station mode: 'full' for a workspace station (default), 'tasks' for a personal tasks-only station.")),
-          ("reason", s_str("Why you are adding this station, shown on the approval card (up to 400 characters).")),
-          ("person", s_str("Optional email of the member who should decide (defaults to the chat starter for tasks-only; any owner/admin for full).")),
-          ("cancel", s_str("Pending request id (en_…) to withdraw instead of opening a new request.")),
+          ("name", s_str("Proposed station name (max 64 chars).")),
+          ("mode", s_str_enum(["full", "tasks"], "full (default) or tasks.")),
+          ("reason", s_str("Why it is added (shown on card).")),
+          ("person", s_str("Approver email (tasks: starter; full: omit for any owner/admin).")),
+          ("cancel", s_str("Request/grant id (en_...) to withdraw or revoke.")),
+          ("run", s_str("Approved grant id (en_...) to run command with.")),
+          ("command", s_str("Shell command (sh -c) to run with grant.")),
+          ("cwd", s_str("Working directory in workspace (with run).")),
+          ("timeout", s_int_range(Some(1), Some(3600), "Timeout seconds (default 600).")),
         ],
         [],
       ),

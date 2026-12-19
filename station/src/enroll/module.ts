@@ -44,51 +44,75 @@ export const EnrollLive = Layer.effectDiscard(
         return pendingSaid(r);
       },
       cancel: (session, id) => requests.cancel(session, id),
+      run: (session, id, command, cwd, timeout, signal) =>
+        requests.run(session, id, command, cwd, timeout, signal),
     }));
 
-    const parseBody = (r: Request): Json => {
+    const parseBody = (r: Request): Json | null => {
       try {
         const parsed = JSON.parse(r.body.toString("utf8") || "{}");
-        return parsed !== null && typeof parsed === "object" ? parsed : {};
+        return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
       } catch {
-        return {};
+        return null;
       }
     };
 
     const strOpt = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v : undefined);
 
-    const routes: Route[] = [{
-      method: "POST",
-      pattern: /^\/enroll\/requests\/([^/]+)\/decide$/,
-      handle: async (r, [id]): Promise<Answer> => {
-        if (r.body.length > BODY_MAX) return error(413, "too large");
-        const op = parseBody(r);
-        const allow = op.allow === true;
-        const grant: EnrollGrant | undefined = allow
-          ? {
-              name: strOpt(op.name),
-              token: strOpt(op.token),
-              expiresAt: strOpt(op.expiresAt),
-              command: strOpt(op.command),
-              install: strOpt(op.install),
-              installWindows: strOpt(op.installWindows),
-              installDocker: strOpt(op.installDocker),
-              lock: op.lock === true,
-            }
-          : undefined;
-        const res = requests.decide(id!, r.viewer.workspace, r.viewer, allow, grant);
-        if (!res.ok) return error(res.status, res.message, code(res.code));
-        return json(200, JSON.stringify({
-          request: {
-            id: res.request.id,
-            status: res.request.status,
-            by: res.request.by,
-            mode: res.request.mode,
-            name: res.request.name,
-          },
-        }));
+    const routes: Route[] = [
+      {
+        method: "GET",
+        pattern: /^\/enroll\/requests\/([^/]+)\/check$/,
+        handle: async (r, [id]): Promise<Answer> => {
+          const res = requests.check(id!, r.viewer.workspace, r.viewer);
+          if (!res.ok) return error(res.status, res.message, code(res.code));
+          return json(200, JSON.stringify({
+            ok: true,
+            request: {
+              id: res.request.id,
+              status: res.request.status,
+              mode: res.request.mode,
+              name: res.request.name,
+            },
+          }));
+        },
       },
-    }];
+      {
+        method: "POST",
+        pattern: /^\/enroll\/requests\/([^/]+)\/decide$/,
+        handle: async (r, [id]): Promise<Answer> => {
+          if (r.body.length > BODY_MAX) return error(413, "too large");
+          const op = parseBody(r);
+          if (op === null || typeof op.allow !== "boolean") {
+            return error(400, "allow (boolean) is required", code("station.refused.badRequest"));
+          }
+          const allow = op.allow;
+          const grant: EnrollGrant | undefined = allow
+            ? {
+                name: strOpt(op.name),
+                token: strOpt(op.token),
+                expiresAt: strOpt(op.expiresAt),
+                command: strOpt(op.command),
+                install: strOpt(op.install),
+                installWindows: strOpt(op.installWindows),
+                installDocker: strOpt(op.installDocker),
+                lock: op.lock === true,
+              }
+            : undefined;
+          const res = requests.decide(id!, r.viewer.workspace, r.viewer, allow, grant);
+          if (!res.ok) return error(res.status, res.message, code(res.code));
+          return json(200, JSON.stringify({
+            request: {
+              id: res.request.id,
+              status: res.request.status,
+              by: res.request.by,
+              mode: res.request.mode,
+              name: res.request.name,
+            },
+          }));
+        },
+      },
+    ];
 
     parts.routes(routes);
   }),

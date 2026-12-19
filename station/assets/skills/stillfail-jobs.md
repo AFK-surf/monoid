@@ -256,11 +256,14 @@ so do not give it back between steps nor ask for it again for each use.
 
 To install still.fail on another computer without sending people to Settings → Station → Add, call
 `station_enroll {name, reason}` (with `mode: "full"` for a workspace station, or `mode: "tasks"` for a personal
-tasks-only rig; `person` optionally names the approving member). It posts an approval card in this chat — end your turn
-with `need_human`. When approved in the still.fail app (workspace owner/admin for `full`; the rig's owner for `tasks`),
-the app mints a one-time enrollment token and wakes you with the ready-to-run install commands (macOS/Linux, Windows,
-Docker). Run the matching command on the target machine (e.g. over SSH), never store or commit the token, and withdraw an
-unneeded pending card with `station_enroll {cancel: "<id>"}`.
+tasks-only rig; `person` optionally names the approving member — leave it unset for `full` so any owner/admin can
+approve). It posts an approval card in this chat — end your turn with `need_human`. When approved in the still.fail
+app (workspace owner/admin for `full`; the rig's owner for `tasks`), the app mints a one-time enrollment token and
+delivers it to station memory only (never written to SQLite, chat, or model context). Execute the installation via
+`station_enroll {run: "en_...", command: "..."}` using `$STILLFAIL_ENROLL_INSTALL`, `$STILLFAIL_ENROLL_WINDOWS`,
+`$STILLFAIL_ENROLL_DOCKER`, `$STILLFAIL_ENROLL_COMMAND`, or `$STILLFAIL_ENROLL_TOKEN` (all redacted from stdout/stderr),
+verify the new station appears in `station_list`, and withdraw a pending card or revoke an active grant with
+`station_enroll {cancel: "en_..."}`.
 
 ## Station rescue (out-of-band recovery)
 

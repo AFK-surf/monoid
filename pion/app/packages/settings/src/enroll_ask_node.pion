@@ -8,7 +8,8 @@ import "view"
 
 // An agent's ask to enroll a new station in the workspace as its card in the chat (rig_ask_node's two zones of glass):
 // proposed name, mode (full station vs tasks-only station), the agent's reason, and a note that approving mints a
-// one-time enrollment token on the approver's device and hands the install command back to the agent (`station.decideEnroll`).
+// one-time enrollment token on the approver's device and delivers it to the station in RAM only (injected into the
+// install command with output scrubbing, never exposed to chat or the model) via `station.decideEnroll`.
 // Full stations require workspace owner/admin; tasks-only stations require any non-viewer member and an app device
 // enrolled in their personal lock (same check as rig_lacks).
 
@@ -221,7 +222,7 @@ pub fn enroll_card_node(v : view::View, core : Option[Core], station : String, c
     |> ignore
     match core {
       Some(c) =>
-      k.show(fn() { viewer() != EnrollStanding::Unknown }, fn(s) {
+      k.show(fn() { !waits() || viewer() != EnrollStanding::Unknown }, fn(s) {
         s.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
         answered_in_place_node(s, fn() {
           let a = card()
@@ -230,7 +231,18 @@ pub fn enroll_card_node(v : view::View, core : Option[Core], station : String, c
           ask_tray_node(a, words_in=comma, fn(tray) { enroll_foot_node(tray, c, station, card, viewer, under, pending, lock, comma=comma) })
         })
       }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
-      Option::None => ()
+      Option::None =>
+      k.show(fn() { !waits() }, fn(s) {
+        s.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+        answered_in_place_node(s, fn() {
+          let a = card()
+          if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(enroll_outcome_words(a.status, a.name, a.by))])) }
+        }, fn(a) {
+          ask_tray_node(a, words_in=comma, fn(tray) {
+            ask_tray_note_node(tray, fn() { enroll_outcome_words(card().status, card().name, card().by) }, standalone=fn() { true }, words_in=comma)
+          })
+        })
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
     }
   })
 }
@@ -241,6 +253,10 @@ fn enroll_foot_node(v : view::View, core : Core, station : String, card : () -> 
   let comma = match comma { Some(c) => c, None => false }
   let note = fn() {
     match viewer() {
+      EnrollStanding::Unknown => {
+        let a = card()
+        if a.status != "" { enroll_outcome_words(a.status, a.name, a.by) } else { "" }
+      }
       EnrollStanding::NotAssignee => card().who.unwrap_or("")
       EnrollStanding::Viewer => tr("web-pages.stations.enrollAsk.viewersCannot")
       EnrollStanding::ManagersOnly => tr("web-pages.stations.enrollAsk.managersOnly")

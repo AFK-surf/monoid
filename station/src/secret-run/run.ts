@@ -155,6 +155,10 @@ function nulBoundaryError(command: string, env: Record<string, string>): string 
   return null;
 }
 
+export async function spawnScrubbed(ask: RunAsk, env: Record<string, string>, hidden: string[]): Promise<Ran> {
+  return spawned(ask, env, hidden);
+}
+
 async function spawned(ask: RunAsk, env: Record<string, string>, hidden: string[]): Promise<Ran> {
   const nulErr = nulBoundaryError(ask.command, env);
   if (nulErr !== null) return { code: null, signal: null, output: nulErr, cut: false, timedOut: false };

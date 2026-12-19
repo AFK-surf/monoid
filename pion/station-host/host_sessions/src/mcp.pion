@@ -925,7 +925,10 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         Some(result) => result
         None => return None
       }
-      "station_enroll" => enroll_mcp_tool(w, db, owner, session, workspace, coerced)
+      "station_enroll" => match enroll_mcp_tool(w, db, owner, grants, session, workspace, coerced, id, done, req_stop) {
+        Some(result) => result
+        None => return None
+      }
       "station_version" => match station_version_mcp(w, owner.data, app, updates, waits, req_stop, id, coerced, done) { Some(result) => result; None => return None }
       // (hidden from tools/list on purpose, as on Node: tools/retire.ts)
       "station_retire" => match moves {

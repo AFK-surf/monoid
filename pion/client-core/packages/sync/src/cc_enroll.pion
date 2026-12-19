@@ -1,48 +1,57 @@
 // In-chat station enrollment decision (`station.decideEnroll`):
 // - deny (`allow: false`): posts `{ allow: false }` to the station's `POST /enroll/requests/:id/decide`.
-// - allow (`allow: true`, `mode: "full"`): checks manager role when known, mints a one-time workspace station
+// - allow (`allow: true`): first preflights `GET /enroll/requests/:id/check` on the station so expired, withdrawn,
+//   already-decided, or unauthorized requests never mint an orphan one-time cloud enrollment token.
+// - allow (`mode: "full"`): checks manager role when known, preflights the station, mints a one-time workspace station
 //   enrollment via the cloud (`POST /v1/workspaces/:ws/enrollments`), attaches the workspace lock head if locked
-//   (`enroll_lock_read_k` + `enrolled_with_head`), and posts the one-time install command(s) + token to the station's
-//   `POST /enroll/requests/:id/decide` (never persisted on the station; handed directly to the agent's memory queue).
-// - allow (`allow: true`, `mode: "tasks"`): reuses `rig_add_k` (personal lock root + `/v1/workspaces/:ws/rigs/enrollments`
-//   + workspace lock head + `rig:<root>` / `--rig <root>`) and posts the result to `POST /enroll/requests/:id/decide`.
+//   (`enroll_lock_read_k` + `enrolled_with_head`), and posts the canonical payload
+//   `{ allow: true, install?, installWindows?, installDocker?, command?, token?, expiresAt?, name?, lock? }` to
+//   `POST /enroll/requests/:id/decide` (held only in RAM on the station for zero-exposure `station_enroll { run }`).
+// - allow (`mode: "tasks"`): preflights the station, reuses `rig_add_k` (personal lock root +
+//   `/v1/workspaces/:ws/rigs/enrollments` + workspace lock head + `rig:<root>` / `--rig <root>`), and posts the
+//   canonical payload to `POST /enroll/requests/:id/decide`.
 
 import "base_codec"
 import "i18n"
 import "present"
 import "protocol"
 
-/// Build the `{ allow: true, command, windows?, docker?, token? }` payload for `POST /enroll/requests/:id/decide`
-/// from an enrollment answer (`enrolled_with_head` or `rig_add_k`).
+/// Build the canonical `{ allow: true, install?, installWindows?, installDocker?, command?, token?, expiresAt?, name?, lock? }`
+/// payload for `POST /enroll/requests/:id/decide` from an enrollment answer (`enrolled_with_head` or `rig_add_k`).
 fn enroll_decide_body(made : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
-  let command = match present::cj_text(made, "install") {
-    Some(s) if present::js_trim(s) != "" => s
-    _ => match present::cj_text(made, "command") {
-      Some(s) if present::js_trim(s) != "" => s
-      _ => return Err(protocol::CoreError::{ code: "bad_response", message: "enrollment response missing install command" })
+  let out : Array[(String, base_codec::Json)] = [("allow", base_codec::json_bool(true))]
+  let mut has_cred = false
+  for key in ["install", "installWindows", "installDocker", "command", "token"] {
+    match present::cj_text(made, key) {
+      Some(s) if present::js_trim(s) != "" => {
+        out.push((key, base_codec::json_str(s)))
+        has_cred = true
+      }
+      _ => ()
     }
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("allow", base_codec::json_bool(true)),
-    ("command", base_codec::json_str(command)),
-  ]
-  match present::cj_text(made, "installWindows") {
-    Some(s) if present::js_trim(s) != "" => out.push(("windows", base_codec::json_str(s)))
-    _ => ()
+  if !has_cred {
+    return Err(protocol::CoreError::{ code: "bad_response", message: "enrollment response missing install command" })
   }
-  match present::cj_text(made, "installDocker") {
-    Some(s) if present::js_trim(s) != "" => out.push(("docker", base_codec::json_str(s)))
-    _ => ()
+  for key in ["expiresAt", "name"] {
+    match present::cj_text(made, key) {
+      Some(s) if present::js_trim(s) != "" => out.push((key, base_codec::json_str(s)))
+      _ => ()
+    }
   }
-  match present::cj_text(made, "token") {
-    Some(s) if present::js_trim(s) != "" => out.push(("token", base_codec::json_str(s)))
-    _ => ()
+  let locked = match base_codec::json_get(made, "lock") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Str(s)) => present::js_trim(s) != ""
+    _ => false
+  }
+  if locked {
+    out.push(("lock", base_codec::json_bool(true)))
   }
   Ok(base_codec::json_obj(out))
 }
 
 /// Handle `station.decideEnroll`.
-/// Params: `{ station: "ws/sid", request: "e_...", allow: Bool, mode?: "full"|"tasks", name?: String, session?: String }`.
+/// Params: `{ station: "ws/sid", request: "en_...", allow: Bool, mode?: "full"|"tasks", name?: String, session?: String }`.
 fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
   let st = match self.rig_need(params, "station", false) { Ok(v) => v; Err(e) => return refused(e) }
@@ -61,7 +70,9 @@ fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params 
     _ => return refused(protocol::CoreError::{ code: "bad_params", message: "mode must be full or tasks" })
   }
   let session = rig_text(params, "session", false)
-  let path = "/enroll/requests/" + present::encode_uri_component(request) + "/decide"
+  let base_path = "/enroll/requests/" + present::encode_uri_component(request)
+  let path = base_path + "/decide"
+  let check_path = base_path + "/check"
   let decided = fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
     match r {
       Ok(_) => self.ask_answered(st, "enroll:" + request, session=session)
@@ -88,35 +99,45 @@ fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params 
       Some(e) => return refused(e)
       None => ()
     }
-    let cloud_path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/enrollments"
-    let req_body = base_codec::json_obj([("name", base_codec::json_str(name)), ("lang", base_codec::json_str(self.lang))])
-    self.rig_cloud_k(f, "POST", cloud_path, req_body, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      let got = match r {
-        Ok(m) => m
+    // Preflight on the station before minting a one-time cloud enrollment token (prevents orphan tokens).
+    self.rig_call_k(st, "GET", check_path, base_codec::json_null(), "enroll-check", fn(chk : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+      match chk {
         Err(e) => {
-          self.rig_reply(id, Err((e, 0)))
+          self.rig_reply(id, Err(e))
           return
         }
+        Ok(_) => ()
       }
-      self.enroll_lock_read_k(ws, fn() -> Unit {
-        match self.rig_fence_err(f) {
-          Some(e) => {
-            self.rig_reply(id, Err((e, 0)))
-            return
-          }
-          None => ()
-        }
-        let made = self.enrolled_with_head(ws, got, rig=false)
-        let body = match enroll_decide_body(made) {
-          Ok(b) => b
+      let cloud_path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/enrollments"
+      let req_body = base_codec::json_obj([("name", base_codec::json_str(name)), ("lang", base_codec::json_str(self.lang))])
+      self.rig_cloud_k(f, "POST", cloud_path, req_body, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        let got = match r {
+          Ok(m) => m
           Err(e) => {
             self.rig_reply(id, Err((e, 0)))
             return
           }
         }
-        self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+        self.enroll_lock_read_k(ws, fn() -> Unit {
+          match self.rig_fence_err(f) {
+            Some(e) => {
+              self.rig_reply(id, Err((e, 0)))
+              return
+            }
+            None => ()
+          }
+          let made = self.enrolled_with_head(ws, got, rig=false)
+          let body = match enroll_decide_body(made) {
+            Ok(b) => b
+            Err(e) => {
+              self.rig_reply(id, Err((e, 0)))
+              return
+            }
+          }
+          self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+        })
       })
-    })
+    }, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
     return None
   }
 
@@ -133,22 +154,31 @@ fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params 
     Some(e) => return refused(e)
     None => ()
   }
-  self.rig_add_k(f, name, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
-    let made = match r {
-      Ok(m) => m
+  self.rig_call_k(st, "GET", check_path, base_codec::json_null(), "enroll-check", fn(chk : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+    match chk {
       Err(e) => {
         self.rig_reply(id, Err(e))
         return
       }
+      Ok(_) => ()
     }
-    let body = match enroll_decide_body(made) {
-      Ok(b) => b
-      Err(e) => {
-        self.rig_reply(id, Err((e, 0)))
-        return
+    self.rig_add_k(f, name, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+      let made = match r {
+        Ok(m) => m
+        Err(e) => {
+          self.rig_reply(id, Err(e))
+          return
+        }
       }
-    }
-    self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
-  })
+      let body = match enroll_decide_body(made) {
+        Ok(b) => b
+        Err(e) => {
+          self.rig_reply(id, Err((e, 0)))
+          return
+        }
+      }
+      self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+    })
+  }, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
   None
 }

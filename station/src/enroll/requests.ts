@@ -1,15 +1,22 @@
 // In-chat approval requests for enrolling a new station in the workspace (`station_enroll`).
 // An agent asks with `station_enroll { name, mode?, reason, person? }`, a system card asks a member in the app,
-// and on approval the person's device mints a one-time enrollment token via still.fail cloud (pinning the workspace
-// lock head in safe mode, or the personal rig lock for tasks-only stations) and posts the resulting commands to
-// `POST /enroll/requests/:id/decide`. This station persists NO token or install command in SQLite or in the card:
-// it only settles the card's outcome and hands the one-time install commands to the requesting agent via `notify`.
+// and on approval the person's device first preflights `GET /enroll/requests/:id/check`, mints a one-time enrollment
+// token via still.fail cloud (pinning the workspace lock head in safe mode, or the personal rig lock for tasks-only
+// stations), and posts the resulting commands to `POST /enroll/requests/:id/decide`.
+//
+// Zero-exposure invariant: this station persists NO token or install command in SQLite, in the card, or in agent
+// notices/transcripts. Approved credentials live strictly in memory (`#held`), bound to the requesting session and
+// expiring quickly; the agent executes installation commands via `station_enroll { run, command }` where credentials
+// are injected via `STILLFAIL_ENROLL_*` environment variables and scrubbed from stdout/stderr.
+import { randomBytes } from "node:crypto";
+import { resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
 import { UNDECIDED } from "../agents/instructions.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { CodedRefusal } from "../ops/notice-code.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { spawnScrubbed } from "../secret-run/run.ts";
 import { postCard, type CardHub } from "../sessions/card-place.ts";
 import type { Hub } from "../sessions/hub.ts";
 import { INTERNAL_CONNECT } from "../sessions/internal.ts";
@@ -49,6 +56,20 @@ export type EnrollGrant = {
   lock?: boolean;
 };
 
+type HeldEnrollGrant = {
+  id: string;
+  ws: string;
+  session: string;
+  name: string;
+  mode: EnrollMode;
+  expiresAtMs: number;
+  grant: EnrollGrant;
+};
+
+export type EnrollCheckResult =
+  | { ok: true; request: EnrollRequest }
+  | { ok: false; status: number; message: string; code: string };
+
 const SCHEMA = `CREATE TABLE IF NOT EXISTS enroll_requests (
   id TEXT PRIMARY KEY,
   ws TEXT NOT NULL,
@@ -68,10 +89,23 @@ CREATE INDEX IF NOT EXISTS enroll_requests_by_session ON enroll_requests (sessio
 CREATE INDEX IF NOT EXISTS enroll_requests_by_status_at ON enroll_requests (status, at);`;
 
 const PENDING_SECS = 86400;
+const GRANT_DEFAULT_MS = 15 * 60_000;
+const GRANT_MIN_MS = 60_000;
+const GRANT_MAX_MS = 30 * 60_000;
+const RUN_DEFAULT_TIMEOUT_SECS = 600;
+const RUN_MAX_TIMEOUT_SECS = 3600;
 const DUE_PAGE = 64;
 const DUE_RETRY_MS = 60_000;
 const NAME_MAX = 64;
 const REASON_MAX = 400;
+
+export const ENROLL_ENV_VARS = {
+  install: "STILLFAIL_ENROLL_INSTALL",
+  installWindows: "STILLFAIL_ENROLL_WINDOWS",
+  installDocker: "STILLFAIL_ENROLL_DOCKER",
+  command: "STILLFAIL_ENROLL_COMMAND",
+  token: "STILLFAIL_ENROLL_TOKEN",
+} as const;
 
 export class Refused extends CodedRefusal {}
 
@@ -114,7 +148,7 @@ export type EnrollDeps = {
     internal?: unknown;
     nextTs?: () => string;
     store: CardHub["store"] & {
-      getSession(key: string): { archivedAt?: number | null; createdBy?: string | null; ws: string | null } | null;
+      getSession(key: string): { archivedAt?: number | null; createdBy?: string | null; ws: string | null; workspace?: string | null } | null;
       starter(session: string): string | null;
       latestThread(session: string): SessionThread | null;
       latestThreadIfReady?(session: string): SessionThread | null | undefined;
@@ -138,6 +172,23 @@ export type EnrollDeps = {
   id?(): string;
 };
 
+const baseEnv = (): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      (e): e is [string, string] => e[1] !== undefined && !/^(STILLFAIL_|ANTHROPIC_|CLAUDE_|OPENAI_|CODEX_)/.test(e[0]),
+    ),
+  );
+
+function resolveCwd(workspace: string, sub?: string): string {
+  const root = resolve(workspace);
+  if (!sub || sub.trim() === "") return root;
+  const target = resolve(root, sub);
+  if (target !== root && !target.startsWith(root + sep)) {
+    throw new Refused("cwd must stay inside this chat's workspace directory");
+  }
+  return target;
+}
+
 const cleanName = (raw: string): string => {
   const s = raw.trim();
   if (s === "") throw new Refused("name is required (proposed station name)");
@@ -159,21 +210,65 @@ const cleanMode = (raw: unknown): EnrollMode => {
   throw new Refused('mode must be "full" or "tasks"');
 };
 
+function populatedEnrollEnv(grant: EnrollGrant): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (grant.install?.trim()) env[ENROLL_ENV_VARS.install] = grant.install;
+  if (grant.installWindows?.trim()) env[ENROLL_ENV_VARS.installWindows] = grant.installWindows;
+  if (grant.installDocker?.trim()) env[ENROLL_ENV_VARS.installDocker] = grant.installDocker;
+  if (grant.command?.trim()) env[ENROLL_ENV_VARS.command] = grant.command;
+  if (grant.token?.trim()) env[ENROLL_ENV_VARS.token] = grant.token;
+  return env;
+}
+
+function hiddenFromGrant(grant: EnrollGrant): string[] {
+  const seen = new Set<string>();
+  const add = (v: string | undefined) => {
+    const s = v?.trim();
+    if (s && s.length >= 4) seen.add(s);
+  };
+  add(grant.token);
+  add(grant.install);
+  add(grant.installWindows);
+  add(grant.installDocker);
+  add(grant.command);
+  // Also redact any embedded token substrings from install commands when token wasn't sent separately.
+  for (const cmd of [grant.install, grant.installWindows, grant.installDocker, grant.command]) {
+    if (!cmd) continue;
+    for (const m of cmd.matchAll(/(?:--token\s+|enroll\s+|ENROLL_TOKEN=)['"]?([A-Za-z0-9._~:/+=-]{8,})['"]?/g)) {
+      add(m[1]);
+    }
+  }
+  return [...seen];
+}
+
+function grantExpiryMs(nowMs: number, expiresAt?: string): number {
+  if (expiresAt) {
+    const parsed = Date.parse(expiresAt);
+    if (Number.isFinite(parsed) && parsed > nowMs) {
+      const delta = parsed - nowMs;
+      return nowMs + Math.min(GRANT_MAX_MS, Math.max(GRANT_MIN_MS, delta));
+    }
+  }
+  return nowMs + GRANT_DEFAULT_MS;
+}
+
 export function approvedNotice(r: EnrollRequest, grant: EnrollGrant): string {
   const stationName = (grant.name ?? "").trim() || r.name;
   const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
   const by = r.by ? ` by ${r.by}` : "";
+  const vars = Object.keys(populatedEnrollEnv(grant));
   const lines: string[] = [
     `Station enrollment request ${r.id} for ${kind} "${stationName}" was approved${by}.`,
   ];
   if (grant.expiresAt) lines.push(`One-time token expires at: ${grant.expiresAt}`);
-  if (grant.install) lines.push(`Linux / macOS one-liner:\n${grant.install}`);
-  if (grant.installWindows) lines.push(`Windows (PowerShell) one-liner:\n${grant.installWindows}`);
-  if (grant.installDocker) lines.push(`Docker command:\n${grant.installDocker}`);
-  if (grant.command) lines.push(`Existing CLI enroll command:\n${grant.command}`);
-  lines.push("Run the appropriate command on the target machine (e.g. via SSH or a remote shell). Never paste the enrollment token or full command into chat messages.");
+  lines.push(
+    `The one-time enrollment credentials are held in station memory only (never placed in chat or model context) under grant ${r.id}. Available environment variables inside station_enroll { run: "${r.id}", command: "..." }: ${vars.join(", ")}.`,
+  );
+  lines.push(
+    `Execute the installation by calling station_enroll { run: "${r.id}", command: "..." } (for example, passing $STILLFAIL_ENROLL_INSTALL or $STILLFAIL_ENROLL_TOKEN to your remote shell/SSH command). All enrollment credentials are automatically redacted from stdout/stderr. Call station_enroll { cancel: "${r.id}" } to revoke the grant early once done.`,
+  );
   if (grant.lock) {
-    lines.push("Note: this workspace is in safe mode; the command includes the workspace lock head pin. After installation, verify with station_list that the new station appears online and protected (or ask an owner/admin to admit it in Settings -> Security if needed).");
+    lines.push("Note: this workspace is in safe mode; the install command includes the workspace lock head pin. After installation, verify with station_list that the new station appears online and protected (or ask an owner/admin to admit it in Settings -> Security if needed).");
   } else {
     lines.push("After installation completes, verify with station_list that the new station is online in this workspace.");
   }
@@ -193,13 +288,14 @@ export function expiredNotice(r: EnrollRequest): string {
 
 export function pendingSaid(r: EnrollRequest): string {
   const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
-  const who = r.mode === "full" ? "a workspace owner or admin" : (r.person || "the member");
+  const who = r.person ? r.person : (r.mode === "full" ? "a workspace owner or admin" : "the member");
   return `Station enrollment request ${r.id} for ${kind} "${r.name}" waits for ${who} to approve it on the card in your chat. ${UNDECIDED} To withdraw it, call station_enroll with cancel: "${r.id}".`;
 }
 
 export class EnrollRequests {
   readonly #d: EnrollDeps;
   readonly #fibers: Fibers | null;
+  readonly #held = new Map<string, HeldEnrollGrant>();
   #due: { at: number; cancel: () => void } | null = null;
   #sweeping = false;
 
@@ -208,6 +304,7 @@ export class EnrollRequests {
     d.db.exec(SCHEMA);
     d.hub.store.subscribe((c) => {
       if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#gone(c.key)) {
+        this.#evictSessionGrants(c.key);
         for (const r of this.#pendingOf(c.key)) {
           this.#settle(r, "withdrawn", "", false);
         }
@@ -224,7 +321,26 @@ export class EnrollRequests {
 
   async close(): Promise<void> {
     this.#due = null;
+    this.#held.clear();
     await this.#fibers?.close();
+  }
+
+  #evictSessionGrants(session: string): void {
+    for (const [id, g] of this.#held) {
+      if (g.session === session) this.#held.delete(id);
+    }
+  }
+
+  #sweepHeld(): void {
+    const now = this.#d.now();
+    for (const [id, g] of this.#held) {
+      if (now >= g.expiresAtMs || this.#gone(g.session)) this.#held.delete(id);
+    }
+  }
+
+  hasActiveGrant(id: string): boolean {
+    this.#sweepHeld();
+    return this.#held.has(id);
   }
 
   #secs(): number {
@@ -275,6 +391,7 @@ export class EnrollRequests {
     let failed = false;
     this.#sweeping = true;
     try {
+      this.#sweepHeld();
       for (;;) {
         const rows = this.#d.db
           .prepare("SELECT * FROM enroll_requests WHERE status = 'pending' AND at <= ? ORDER BY at LIMIT ?")
@@ -327,7 +444,13 @@ export class EnrollRequests {
       }
     }
 
-    const person = (rawPerson?.trim() || starterOf(this.#d.hub, session) || "").toLowerCase();
+    // For mode="full", leave person empty unless explicitly specified so any workspace owner/admin can approve
+    // even when the chat was started by a regular member (avoids ManagersOnly / NotAssignee deadlock).
+    // For mode="tasks", bind to the specified person or default to the chat starter.
+    const explicitPerson = (rawPerson ?? "").trim().toLowerCase();
+    const person = mode === "full"
+      ? explicitPerson
+      : (explicitPerson || (starterOf(this.#d.hub, session) ?? "").trim().toLowerCase());
 
     let thread: SessionThread | null;
     const prepare = this.#d.hub.prepareLatestThreads;
@@ -346,7 +469,7 @@ export class EnrollRequests {
     if (thread === null) throw new Refused("this session has no chat to ask in");
 
     const r: EnrollRequest = {
-      id: this.#d.id?.() ?? `se_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      id: this.#d.id?.() ?? `en_${randomBytes(12).toString("hex")}`,
       ws,
       session,
       name,
@@ -380,9 +503,53 @@ export class EnrollRequests {
   cancel(session: string, id: string): string {
     const r = this.get(id);
     if (r === null || r.session !== session) throw new Refused(`no such station enrollment request ${id}`);
-    if (r.status !== "pending") return `Station enrollment request ${r.id} is already ${r.status}.`;
-    this.#settle(r, "withdrawn", "", false);
-    return `Withdrew station enrollment request ${r.id} for "${r.name}".`;
+    if (r.status === "pending") {
+      this.#settle(r, "withdrawn", "", false);
+      return `Withdrew station enrollment request ${r.id} for "${r.name}".`;
+    }
+    if (this.#held.delete(r.id)) {
+      return `Revoked active station enrollment grant ${r.id} for "${r.name}".`;
+    }
+    return `Station enrollment request ${r.id} is already ${r.status}.`;
+  }
+
+  #checkDecision(
+    id: string,
+    workspace: string,
+    viewer: { sub: string; email?: string; role: string },
+  ): EnrollCheckResult {
+    const r = this.get(id);
+    if (r === null || r.ws !== workspace) {
+      return { ok: false, status: 404, message: "no such station enrollment request", code: "station.refused.enroll.gone" };
+    }
+    if (!this.#live(r)) {
+      return { ok: false, status: 422, message: "station enrollment request is no longer pending", code: "station.refused.enroll.gone" };
+    }
+    if (this.#gone(r.session)) {
+      this.#settle(r, "withdrawn", "", false);
+      return { ok: false, status: 422, message: "this chat is archived", code: "station.refused.enroll.gone" };
+    }
+    if (viewer.role === "viewer") {
+      return { ok: false, status: 403, message: "viewers cannot approve adding a station", code: "station.refused.enroll.viewersCannot" };
+    }
+    if (r.mode === "full" && viewer.role !== "owner" && viewer.role !== "admin") {
+      return { ok: false, status: 403, message: "only workspace owners and admins can approve adding a full station", code: "station.refused.enroll.managersOnly" };
+    }
+    if (r.person !== "") {
+      const viewerEmail = (viewer.email ?? "").trim().toLowerCase();
+      if (viewerEmail === "" || viewerEmail !== r.person.trim().toLowerCase()) {
+        return { ok: false, status: 403, message: "only the named member can decide this enrollment request", code: "station.refused.enroll.notAssignee" };
+      }
+    }
+    return { ok: true, request: r };
+  }
+
+  check(
+    id: string,
+    workspace: string,
+    viewer: { sub: string; email?: string; role: string },
+  ): EnrollCheckResult {
+    return this.#checkDecision(id, workspace, viewer);
   }
 
   decide(
@@ -391,32 +558,73 @@ export class EnrollRequests {
     viewer: { sub: string; email?: string; role: string },
     allow: boolean,
     grant?: EnrollGrant,
-  ): { ok: true; request: EnrollRequest } | { ok: false; status: number; message: string; code: string } {
-    const r = this.get(id);
-    if (r === null || r.ws !== workspace || !this.#live(r)) {
-      return { ok: false, status: 422, message: "no such station enrollment request", code: "station.refused.enroll.gone" };
-    }
-    if (viewer.role === "viewer") {
-      return { ok: false, status: 403, message: "viewers cannot approve adding a station", code: "station.refused.enroll.viewersCannot" };
-    }
-    if (r.mode === "full" && viewer.role !== "owner" && viewer.role !== "admin") {
-      return { ok: false, status: 403, message: "only workspace owners and admins can approve adding a full station", code: "station.refused.enroll.managersOnly" };
-    }
-    if (this.#gone(r.session)) {
-      this.#settle(r, "withdrawn", "", false);
-      return { ok: false, status: 422, message: "this chat is archived", code: "station.refused.enroll.gone" };
-    }
+  ): EnrollCheckResult {
+    const checked = this.#checkDecision(id, workspace, viewer);
+    if (!checked.ok) return checked;
+    const r = checked.request;
     const by = (viewer.email || viewer.sub || "").trim();
     if (!allow) {
       this.#settle(r, "denied", by, true);
       return { ok: true, request: this.get(r.id) ?? r };
     }
-    const hasCred = Boolean((grant?.token ?? "").trim() || (grant?.install ?? "").trim() || (grant?.command ?? "").trim());
-    if (!hasCred) {
-      return { ok: false, status: 422, message: "approved enrollment requires token or install command", code: "station.refused.enroll.gone" };
+    const envVars = grant ? populatedEnrollEnv(grant) : {};
+    if (Object.keys(envVars).length === 0 || grant === undefined) {
+      return { ok: false, status: 400, message: "approved enrollment requires token or install command", code: "station.refused.badRequest" };
     }
+    this.#held.set(r.id, {
+      id: r.id,
+      ws: r.ws,
+      session: r.session,
+      name: (grant.name ?? "").trim() || r.name,
+      mode: r.mode,
+      expiresAtMs: grantExpiryMs(this.#d.now(), grant.expiresAt),
+      grant: { ...grant },
+    });
     this.#settle(r, "approved", by, true, grant);
     return { ok: true, request: this.get(r.id) ?? r };
+  }
+
+  async run(
+    session: string,
+    id: string,
+    command: string,
+    cwd: string | undefined,
+    timeoutSecs: number | undefined,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    signal?.throwIfAborted();
+    if (this.#gone(session)) throw new Refused("this chat is archived or gone");
+    const cmd = command.trim();
+    if (cmd === "") throw new Refused("command is required when run is given");
+    this.#sweepHeld();
+    const held = this.#held.get(id);
+    if (held === undefined || held.session !== session) {
+      const r = this.get(id);
+      if (r !== null && r.session === session && r.status === "approved") {
+        throw new Refused(`station enrollment grant ${id} has expired or was cleared (station restarts clear in-memory grants); ask again with station_enroll`);
+      }
+      throw new Refused(`no active station enrollment grant ${id} for this chat`);
+    }
+    if (this.#d.now() >= held.expiresAtMs) {
+      this.#held.delete(id);
+      throw new Refused(`station enrollment grant ${id} has expired; ask again with station_enroll`);
+    }
+    const workspaceDir = this.#d.hub.store.getSession(session)?.workspace ?? null;
+    if (!workspaceDir) throw new Refused("this chat has no workspace directory");
+    const resolvedCwd = resolveCwd(workspaceDir, cwd);
+    const secs = timeoutSecs === undefined
+      ? RUN_DEFAULT_TIMEOUT_SECS
+      : Math.max(1, Math.min(RUN_MAX_TIMEOUT_SECS, Math.floor(timeoutSecs)));
+    const env = { ...baseEnv(), ...populatedEnrollEnv(held.grant) };
+    const hidden = hiddenFromGrant(held.grant);
+    const ran = await spawnScrubbed(
+      { command: cmd, cwd: resolvedCwd, timeoutMs: secs * 1000 },
+      env,
+      hidden,
+    );
+    const status = ran.timedOut ? "timed out" : ran.signal ? `signal ${ran.signal}` : `exit ${ran.code ?? "error"}`;
+    const body = ran.output.trimEnd();
+    return body ? `[${status}]\n${body}` : `[${status}]`;
   }
 
   #appCardThread(session: string, decider: string | undefined): SessionThread | null {

@@ -9,12 +9,12 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/enroll_requests_test.pion",
-          "test": "enroll_requests: ask, approve (zero token in DB), RBAC, cancel, expire, and withdraw"
+          "test": "enroll_requests: ask, zero-exposure approve & run, preflight check, RBAC, dedup, cancel, expire, withdraw, and platform routing"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "Covers station_enroll ask, approve with zero token persisted to SQLite, full-mode owner/admin RBAC, tasks-mode person binding and viewer refusal, deny, cancel, 24h expiry, and session-archive withdrawal."
+      "notes": "Covers station_enroll ask, control-char validation, pending dedup, full-mode no-assignee deadlock fix, preflight GET /check, zero-exposure in-memory grant + subprocess STILLFAIL_ENROLL_* env injection and stdout/stderr/base64 scrubbing, person RBAC (notAssignee/managersOnly/viewersCannot), 422 settled/expired/archived parity, cancel/revoke, 24h expiry, session-archive withdrawal, and non-still.fail platform routing."
     }
   ]
 }

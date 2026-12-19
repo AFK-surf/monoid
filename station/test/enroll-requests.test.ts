@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { EnrollRequests, Refused } from "../src/enroll/requests.ts";
 import { SystemCards } from "../src/sessions/system-cards.ts";
@@ -7,11 +10,12 @@ import { Store } from "../src/store/store.ts";
 
 function setup() {
   let now = 1_700_000_000_000;
+  const workspaceDir = mkdtempSync(join(tmpdir(), "sf-enroll-test-"));
   const store = Store.open(":memory:");
   const notices: { session: string; text: string }[] = [];
   const systemCards = new SystemCards(store, (session, text) => notices.push({ session, text }));
   const session = "s1";
-  store.insertSession({ key: session, connect: "ember", runtime: "codex", profile: "p", workspace: "/w/s", token: "s1", createdAt: 1, lastActiveAt: 1, ws: "ws1", createdBy: "alice@example.com" });
+  store.insertSession({ key: session, connect: "ember", runtime: "codex", profile: "p", workspace: workspaceDir, token: "s1", createdAt: 1, lastActiveAt: 1, ws: "ws1", createdBy: "alice@example.com" });
   const thread = store.openThread("ember", "CHAT", "t1", null, null);
   store.joinThread(thread.id, session, "ember");
   const hub = {
@@ -25,94 +29,176 @@ function setup() {
   const enroll = new EnrollRequests({ db: store.db, hub: hub as any, now: () => now });
   systemCards.start();
   return {
-    store, enroll, notices, session, thread,
+    store, enroll, notices, session, thread, workspaceDir,
     advance: (ms: number) => { now += ms; },
-    cleanup: async () => { await enroll.close(); store.close(); },
+    cleanup: async () => {
+      await enroll.close();
+      store.close();
+      rmSync(workspaceDir, { recursive: true, force: true });
+    },
   };
 }
 
-test("station_enroll posts system card, enforces RBAC, delivers one-time commands without persisting tokens", async () => {
+test("station_enroll posts system card, avoids full-mode assignee deadlock, preflights, and enforces zero-exposure run + scrubbing", async () => {
   const ctx = setup();
   try {
+    // Full mode with no explicit person leaves person="" and omits card.assignee so any owner/admin can approve
+    // even when a regular member (alice@example.com) started the chat.
     const r = await ctx.enroll.ask(ctx.session, "ws1", "gpu-box", "full", "Install station on GPU box", undefined);
+    assert.match(r.id, /^en_[0-9a-f]{24}$/);
     assert.equal(r.status, "pending");
     assert.equal(r.mode, "full");
-    assert.equal(r.person, "alice@example.com");
+    assert.equal(r.person, "");
     assert.ok(r.cardTs);
 
-    // Card is tracked as a pending system card.
+    // Card is tracked as a pending system card with no assignee for unassigned full-mode ask.
     const row = ctx.store.db.prepare("SELECT card FROM entries WHERE thread = ? AND ts = ?").get(r.thread, r.cardTs) as { card: string };
     const card = JSON.parse(row.card);
     assert.equal(isSystemCard(card), true);
+    assert.equal(card.assignee, undefined);
     assert.equal(card.enroll.request, r.id);
     assert.equal(card.enroll.name, "gpu-box");
+    assert.equal(card.enroll.person, undefined);
 
     // Idempotent reuse of same pending (name, mode).
     const r2 = await ctx.enroll.ask(ctx.session, "ws1", "GPU-BOX", "full", "Again", undefined);
     assert.equal(r2.id, r.id);
 
-    // Member cannot approve full station; viewer cannot approve at all.
-    const memDenied = ctx.enroll.decide(r.id, "ws1", { sub: "u_mem", email: "bob@example.com", role: "member" }, true, { token: "tok_secret_123" });
-    assert.equal(memDenied.ok, false);
-    if (!memDenied.ok) assert.equal(memDenied.status, 403);
+    // Preflight check enforces workspace (404), viewer (403), and member-on-full (403), and allows a different admin (200).
+    const wrongWs = ctx.enroll.check(r.id, "ws_other", { sub: "u_own", email: "admin@example.com", role: "owner" });
+    assert.equal(wrongWs.ok, false);
+    if (!wrongWs.ok) assert.equal(wrongWs.status, 404);
 
-    const viewDenied = ctx.enroll.decide(r.id, "ws1", { sub: "u_view", email: "v@example.com", role: "viewer" }, false);
-    assert.equal(viewDenied.ok, false);
-    if (!viewDenied.ok) assert.equal(viewDenied.status, 403);
+    const memCheck = ctx.enroll.check(r.id, "ws1", { sub: "u_mem", email: "alice@example.com", role: "member" });
+    assert.equal(memCheck.ok, false);
+    if (!memCheck.ok) {
+      assert.equal(memCheck.status, 403);
+      assert.equal(memCheck.code, "station.refused.enroll.managersOnly");
+    }
 
-    // Owner approves full station with one-time install commands.
-    const ok = ctx.enroll.decide(r.id, "ws1", { sub: "u_own", email: "alice@example.com", role: "owner" }, true, {
+    const viewCheck = ctx.enroll.check(r.id, "ws1", { sub: "u_view", email: "v@example.com", role: "viewer" });
+    assert.equal(viewCheck.ok, false);
+    if (!viewCheck.ok) {
+      assert.equal(viewCheck.status, 403);
+      assert.equal(viewCheck.code, "station.refused.enroll.viewersCannot");
+    }
+
+    const adminCheck = ctx.enroll.check(r.id, "ws1", { sub: "u_adm", email: "admin@example.com", role: "admin" });
+    assert.equal(adminCheck.ok, true);
+
+    // Approving with no credential fields is rejected (400).
+    const noCred = ctx.enroll.decide(r.id, "ws1", { sub: "u_adm", email: "admin@example.com", role: "admin" }, true, {});
+    assert.equal(noCred.ok, false);
+    if (!noCred.ok) assert.equal(noCred.status, 400);
+
+    // Admin (not chat starter) approves full station with one-time install commands.
+    const secretToken = "tok_secret_987654321";
+    const installCmd = `curl -fsSL https://still.fail/install.sh | sh -s -- --token ${secretToken}`;
+    const ok = ctx.enroll.decide(r.id, "ws1", { sub: "u_adm", email: "admin@example.com", role: "admin" }, true, {
       name: "gpu-box",
-      token: "tok_secret_123",
-      expiresAt: "2026-12-20T00:00:00Z",
-      install: "curl -fsSL https://still.fail/install.sh | sh -s -- --token tok_secret_123",
-      installWindows: "irm https://still.fail/install.ps1 | iex",
-      installDocker: "docker run stillfail --token tok_secret_123",
-      command: "stillfail enroll --token tok_secret_123",
+      token: secretToken,
+      expiresAt: new Date(1_700_000_000_000 + 600_000).toISOString(),
+      install: installCmd,
+      installWindows: `irm https://still.fail/install.ps1 | iex; # ${secretToken}`,
+      installDocker: `docker run stillfail --token ${secretToken}`,
+      command: `stillfail enroll --token ${secretToken}`,
       lock: true,
     });
     assert.equal(ok.ok, true);
     if (ok.ok) {
       assert.equal(ok.request.status, "approved");
-      assert.equal(ok.request.by, "alice@example.com");
+      assert.equal(ok.request.by, "admin@example.com");
     }
 
-    // Notice contains commands and security reminder, and token is NOT persisted in DB or card!
+    // Zero-exposure invariant: notice, card, and SQLite NEVER contain the raw token or install command!
     assert.equal(ctx.notices.length, 1);
-    assert.match(ctx.notices[0]!.text, /tok_secret_123/);
-    assert.match(ctx.notices[0]!.text, /safe mode/i);
-    assert.match(ctx.notices[0]!.text, /Never paste/i);
+    const notice = ctx.notices[0]!.text;
+    assert.equal(notice.includes(secretToken), false, "notice must NEVER contain raw enrollment token");
+    assert.equal(notice.includes("https://still.fail/install.sh"), false, "notice must NEVER contain raw install command");
+    assert.match(notice, /STILLFAIL_ENROLL_INSTALL/);
+    assert.match(notice, /STILLFAIL_ENROLL_TOKEN/);
+    assert.match(notice, /safe mode/i);
 
-    const allCards = (ctx.store.db.prepare("SELECT card FROM entries WHERE thread = ? AND card IS NOT NULL ORDER BY n DESC").all(r.thread) as { card: string }[]);
-    assert.equal(allCards.some((c) => c.card.includes("tok_secret_123")), false, "token must never be saved in card");
+    const allCards = ctx.store.db.prepare("SELECT card FROM entries WHERE thread = ? AND card IS NOT NULL ORDER BY n DESC").all(r.thread) as { card: string }[];
+    assert.equal(allCards.some((c) => c.card.includes(secretToken)), false, "token must never be saved in card");
     const parsedAfter = JSON.parse(allCards[0]!.card);
     assert.equal(parsedAfter.enroll.outcome.status, "approved");
-    assert.equal(parsedAfter.enroll.outcome.by, "alice@example.com");
+    assert.equal(parsedAfter.enroll.outcome.by, "admin@example.com");
 
     const dbRow = JSON.stringify(ctx.store.db.prepare("SELECT * FROM enroll_requests WHERE id = ?").get(r.id));
-    assert.equal(dbRow.includes("tok_secret_123"), false, "token must never be saved in DB");
+    assert.equal(dbRow.includes(secretToken), false, "token must never be saved in DB");
 
-    // Re-deciding is refused as gone.
-    const again = ctx.enroll.decide(r.id, "ws1", { sub: "u_own", email: "alice@example.com", role: "owner" }, false);
+    // Re-checking or re-deciding settled request returns 422.
+    const again = ctx.enroll.decide(r.id, "ws1", { sub: "u_adm", email: "admin@example.com", role: "admin" }, false);
     assert.equal(again.ok, false);
+    if (!again.ok) assert.equal(again.status, 422);
+
+    // Zero-exposure execution: env vars are injected inside subprocess and scrubbed from stdout & stderr!
+    const runOut = await ctx.enroll.run(
+      ctx.session,
+      r.id,
+      'printf "len=%s raw=%s b64=%s\\n" "${#STILLFAIL_ENROLL_TOKEN}" "$STILLFAIL_ENROLL_TOKEN" "$(printf %s "$STILLFAIL_ENROLL_TOKEN" | base64 | tr -d "\\n")"; printf "err=%s\\n" "$STILLFAIL_ENROLL_INSTALL" >&2',
+      undefined,
+      30,
+    );
+    assert.match(runOut, /^\[exit 0\]/);
+    assert.match(runOut, /len=20/);
+    assert.equal(runOut.includes(secretToken), false, "stdout must scrub raw token");
+    assert.equal(runOut.includes(Buffer.from(secretToken).toString("base64")), false, "stdout must scrub base64 token");
+    assert.equal(runOut.includes("https://still.fail/install.sh"), false, "stderr must scrub install command");
+    assert.match(runOut, /\[已隐藏\]/);
+
+    // cwd escape outside session workspace is refused.
+    await assert.rejects(() => ctx.enroll.run(ctx.session, r.id, "echo hi", "..", 10), Refused);
+
+    // Revoking active grant via cancel clears memory and blocks subsequent runs.
+    assert.equal(ctx.enroll.hasActiveGrant(r.id), true);
+    const revokeMsg = ctx.enroll.cancel(ctx.session, r.id);
+    assert.match(revokeMsg, /Revoked/);
+    assert.equal(ctx.enroll.hasActiveGrant(r.id), false);
+    await assert.rejects(() => ctx.enroll.run(ctx.session, r.id, "echo hi", undefined, 10), Refused);
   } finally {
     await ctx.cleanup();
   }
 });
 
-test("station_enroll allows member approval for tasks mode, supports cancel, validation, and 24h expiry", async () => {
+test("station_enroll enforces person assignee on tasks mode, supports cancel, expiry, and archive eviction", async () => {
   const ctx = setup();
   try {
     await assert.rejects(() => ctx.enroll.ask(ctx.session, "ws1", "bad\nname", "full", "why", undefined), Refused);
     await assert.rejects(() => ctx.enroll.ask(ctx.session, "ws1", "ok", "invalid", "why", undefined), Refused);
 
+    // Tasks mode defaults person to starter if omitted, or binds to explicit person.
+    const rDefault = await ctx.enroll.ask(ctx.session, "ws1", "rig-0", "tasks", "My rig", undefined);
+    assert.equal(rDefault.person, "alice@example.com");
+
     const r = await ctx.enroll.ask(ctx.session, "ws1", "rig-1", "tasks", "Run GPU jobs", "bob@example.com");
     assert.equal(r.mode, "tasks");
-    const ok = ctx.enroll.decide(r.id, "ws1", { sub: "u_mem", email: "bob@example.com", role: "member" }, true, {
+    assert.equal(r.person, "bob@example.com");
+
+    // Wrong person (even an owner!) cannot approve a request assigned to bob@example.com.
+    const wrongPerson = ctx.enroll.decide(r.id, "ws1", { sub: "u_own", email: "alice@example.com", role: "owner" }, true, {
+      token: "tok_rig_1",
+      install: "curl ... --token tok_rig_1",
+    });
+    assert.equal(wrongPerson.ok, false);
+    if (!wrongPerson.ok) {
+      assert.equal(wrongPerson.status, 403);
+      assert.equal(wrongPerson.code, "station.refused.enroll.notAssignee");
+    }
+
+    // Named member can approve tasks mode.
+    const ok = ctx.enroll.decide(r.id, "ws1", { sub: "u_mem", email: "BOB@example.com", role: "member" }, true, {
       token: "tok_rig_1",
       install: "curl ... --token tok_rig_1",
     });
     assert.equal(ok.ok, true);
+    assert.equal(ctx.enroll.hasActiveGrant(r.id), true);
+
+    // Grant expires after its TTL (15m default when expiresAt omitted).
+    ctx.advance(16 * 60_000);
+    assert.equal(ctx.enroll.hasActiveGrant(r.id), false);
+    await assert.rejects(() => ctx.enroll.run(ctx.session, r.id, "echo hi", undefined, 10), Refused);
 
     const rCancel = await ctx.enroll.ask(ctx.session, "ws1", "temp-box", "full", "Testing cancel", undefined);
     const msg = ctx.enroll.cancel(ctx.session, rCancel.id);
@@ -123,6 +209,7 @@ test("station_enroll allows member approval for tasks mode, supports cancel, val
     ctx.advance(86_400_000 + 1000);
     const late = ctx.enroll.decide(rExp.id, "ws1", { sub: "u_own", email: "alice@example.com", role: "owner" }, false);
     assert.equal(late.ok, false);
+    if (!late.ok) assert.equal(late.status, 422);
     assert.equal(ctx.enroll.get(rExp.id)?.status, "expired");
   } finally {
     await ctx.cleanup();
