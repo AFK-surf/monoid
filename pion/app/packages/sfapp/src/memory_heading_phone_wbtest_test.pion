@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone memory conflict heading stays readable at large system text sizes" {
+  let t = screen_in("settings-memory-doc-copies", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let text = "Conflicting copy"
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains("「Conflicting copy") && (f.contains("cut short") || f.contains("cut off"))
+  })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(text) is Option::None { panic("The full label should be present") }
+}
