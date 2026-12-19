@@ -341,6 +341,29 @@ fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, 
   true
 }
 
+/// Seed `profiles_split_proven` and `kept_json` from a cold split-overview load only when SQLite proved the
+/// companion rows and the stored bytes match canonical serialization byte for byte.
+fn StationEvents::seed_cold_overview_split(
+  self : StationEvents,
+  db : sql::Sql,
+  gen : Int64,
+  loaded : store::StationOverviewLoaded,
+  fs : Array[(String, base_codec::Json)],
+) -> Unit {
+  if !store::row_cache_trusted(db) || !loaded.split_proven { return }
+  let ps_str = match loaded.profiles_json {
+    Some(s) => s
+    None => return
+  }
+  match ots_seed_split_kept(loaded.raw, ps_str, fs) {
+    Some((fields, index, profile_texts)) => {
+      self.rd.profiles_split_proven = true
+      self.rd.kept_json = Some(OverviewJsonKept::{ db_id: db.id, gen, fields, index, profiles: Some(profile_texts) })
+    }
+    None => ()
+  }
+}
+
 /// The overview's text kept here, where this station's `overview` row is as it was written then.
 fn StationEvents::overview_json_kept(self : StationEvents, db : sql::Sql) -> Option[OverviewJsonKept] {
   match self.rd.kept_json {
@@ -374,9 +397,17 @@ fn StationEvents::overview_whole_shortcut(
     base_codec::Json::Obj(fs) => fs
     _ => return (None, None, false, value)
   }
+  if !store::row_cache_trusted(b.db) {
+    return (None, None, false, value)
+  }
   let prev_fs = match self.rd.kept {
-    Some((id, at, fs)) if id == b.db.id && store::row_cache_trusted(b.db) && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
-    _ => return (None, None, false, value)
+    Some((id, at, fs)) if id == b.db.id && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
+    _ =>
+    match self.overview_kept_fields(b) {
+      sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, false, value)
+      sql::SqlResult::Ok(Some(fs)) => fs
+      sql::SqlResult::Ok(None) => return (None, None, false, value)
+    }
   }
   // (each field and profile told in the text kept of it taken as the one kept, no tree walked: `overview_text_slices.pion`)
   match (raw, self.overview_json_kept(b.db)) {
@@ -421,6 +452,13 @@ fn StationEvents::overview_whole_shortcut(
     return (None, Some(diff), true, taken)
   }
   if overview_tag.is_some() {
+    if diff.length() == 1 && diff.contains("profiles") {
+      self.page_baselines_of(prev_fs, held)
+      match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true, overview_tag=overview_tag) {
+        Some(r) => return (Some(r), None, true, value)
+        None => ()
+      }
+    }
     return (None, Some(diff), true, taken)
   }
   // (the pages' baselines let go of, `reset_state`: counts or connects moved are written whole, told as it fails open)
@@ -741,6 +779,7 @@ fn StationEvents::profiles_patch_held(
   edits : Map[String, Option[base_codec::Json]],
   events : Array[CoreEvent],
   whole : Bool = false,
+  overview_tag : Option[(String, String)] = None,
 ) -> Option[sql::SqlResult[Int]] {
   let ps = match edits.get("profiles") {
     Some(Some(base_codec::Json::Arr(ps))) => ps
@@ -762,6 +801,9 @@ fn StationEvents::profiles_patch_held(
     Some(m) => m
     None => return None
   }
+  if overview_tag.is_some() && (!whole || moved.length() > 0) {
+    return None
+  }
   let disk = overview_with_edits(kept, only)
   let value = base_codec::Json::Obj(disk)
   if !self.station_row_holds(b.db, overview_split_count(b.db, value)) { return None }
@@ -773,7 +815,7 @@ fn StationEvents::profiles_patch_held(
     }
   }
   for m in moved { next.push(m) }
-  let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), hold_readings=true)
+  let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), overview_tag=overview_tag, hold_readings=true)
   match wrote {
     sql::SqlResult::Ok(_) => {
       self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), disk))
