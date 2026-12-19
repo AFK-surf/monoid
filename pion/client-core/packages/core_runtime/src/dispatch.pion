@@ -291,7 +291,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let yield_first = req is protocol::CoreRequest::Call(_, "inbox.keep", _, _)
   let defer_marks_push = yield_first || req is protocol::CoreRequest::Call(_, "client.focus", _, _) || req is protocol::CoreRequest::Call(_, "chat.read", _, _)
   let defer_prefs_push = req is protocol::CoreRequest::Call(_, "prefs.set", _, _) || req is protocol::CoreRequest::Call(_, "keys.set", _, _)
-  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=defer_marks_push, defer_prefs_push=defer_prefs_push)
+  let defer_overlay_push = sess.live_sync_enabled && refresh_info is Some(("chats", _))
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=defer_marks_push, defer_prefs_push=defer_prefs_push, defer_overlay_push=defer_overlay_push)
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
@@ -414,7 +415,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       }
       let unchanged = current && call is Some(c) && c.unchanged_read(sess)
       let covered = unchanged || (current && tname == "chats" && call is Some(c) &&
-        (c.finish_overlay_lists(sess) || (reply.is_none() && c.read_lists_done(sess, ck))))
+        (c.finish_overlay_lists(sess) || c.finish_sliced_chats(sess) || (reply.is_none() && c.read_lists_done(sess, ck))))
       if !covered && !(made is Some(names) && names.contains(tname)) {
         if tname == "chat" && target is Some((station, thread)) {
           let threads : Map[String, Bool] = Map::new()
@@ -422,6 +423,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           emit_topic_refresh(sess, tname, touched_threads=Some(threads))
         } else {
           emit_topic_refresh(sess, tname, changed_keys=ck)
+          if ck.is_none() { drop_queued_whole_refresh(sess, tname) }
         }
       }
       let prefs_moved = tname == "prefs" && prefs_moves_view_after_drain(req)

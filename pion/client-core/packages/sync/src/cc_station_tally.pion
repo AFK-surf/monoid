@@ -273,7 +273,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     self.overlay_chat(t, hint, at, target, kind)
     // (one archived from here leaves the 待处理 at once, taken back comes again: `marks.ts` `beingArchived`)
     if kind == "session.delete" { self.tally_delete_views(s, at) }
-    if kind == "session.delete" || kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" {
+    if kind == "session.delete" || kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" || kind == "decision.dismiss" || kind == "decision.close" {
       t.marks = true
     }
   }

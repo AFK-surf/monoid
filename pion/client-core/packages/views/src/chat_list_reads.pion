@@ -48,6 +48,7 @@ struct MemoEntry {
 }
 
 struct ListReads {
+  mut overlay_shrink : Bool
   mut body : Option[base_codec::Json]
   mut moves : base_codec::Json
   mut unknown_runtimes : Array[String]
@@ -120,7 +121,7 @@ fn ListReads::new() -> ListReads {
     tags_ready: false,
     tags_checked: false,
     db_id: -1,
-    refill: None,
+    refill: None, overlay_shrink: false,
     group_window: None,
     window_gen: -1L,
     count_gen: -1L,
@@ -284,6 +285,7 @@ fn ListReads::drop_changed_counts(self : ListReads, old : Array[String], next : 
 }
 
 fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen : Int64 = -1L, tag_gen : Int64 = -1L, held : Bool = false) -> Unit {
+  self.overlay_shrink = false
   let was = self.filter
   let same = match self.query {
     Some(old) => old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
@@ -388,6 +390,7 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
         }
         match list.query {
           Some(q) if q.stations.contains(station) => {
+            list.overlay_shrink = false
             list.body = None
             list.window = None
             list.counts.remove(station)
@@ -395,6 +398,7 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
             list.clear_told()
           }
           None => {
+            list.overlay_shrink = false
             list.body = None
             list.window = None
             list.clear_told()
@@ -403,6 +407,25 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
         }
       }
       None => ()
+    }
+  }
+}
+
+/// Overlays change rendered rows and exclusions. The next query compares those
+/// exclusions and the database generations before reusing the window or counts.
+pub fn RowsMemo::invalidate_overlay(self : RowsMemo, station : String) -> Unit {
+  self.break_row_span()
+  self.fleet.drop(station)
+  match self.projects { Some(c) => c.drop(station); None => () }
+  self.archive_filters.remove(station)
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) {
+      if list.opener_keys.length() > 0 { list.body = None }
+      match list.query {
+        Some(q) if q.stations.contains(station) => { list.body = None; list.clear_told(); list.overlay_shrink = true }
+        None => { list.overlay_shrink = false; list.body = None; list.window = None; list.clear_told() }
+        _ => ()
+      }
     }
   }
 }
@@ -427,6 +450,7 @@ pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
 }
 
 fn ListReads::drop_window(self : ListReads) -> Unit {
+  self.overlay_shrink = false
   self.body = None
   self.window = None
   self.group_window = None
@@ -1196,4 +1220,60 @@ fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter
 fn ListReads::note_project_info(self : ListReads, db : sql::Sql, workspace : String) -> Unit {
   let info = match store::get_workspace_pref(db, workspace, "choice:projectsInfo") { sql::SqlResult::Ok(r) => r; _ => None }
   if info != self.project_info { self.project_info = info; self.body = None }
+}
+
+// A cached prefix can only shrink when every old exclusion is still present.
+fn added_apart(old : Array[String], next : Array[String]) -> Option[Array[String]] {
+  if !valid_apart_keys(next) { return None }
+  let remaining : Map[String, Bool] = Map::new()
+  for key in next { remaining.set(key, true) }
+  for key in old { if !remaining.contains(key) { return None } }
+  for key in old { remaining.remove(key) }
+  Some(remaining.keys())
+}
+
+fn ListReads::shrink_window(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, gen : Int64) -> Option[(Array[store::ChatWindowRow], Bool)] {
+  if gen < 0L || self.window_gen != gen || self.count_gen != gen || self.told_seen.length() > 0 || self.told_overflow || self.refill.is_some() ||
+  q.limit <= 0 || q.watching || q.hidden != 0 || f.unread || f.tag.is_some() || f.project_mode != 0 { return None }
+  let win = match self.window { Some(v) => v; None => return None }
+  let old = match self.query { Some(v) => v; None => return None }
+  let was = self.filter
+  if was.unread != f.unread || was.tag != f.tag || was.project_mode != f.project_mode || was.project != f.project ||
+  old.limit != q.limit || old.mine != q.mine || old.watching != q.watching || old.hidden != q.hidden || !same_list_args(old.stations, q.stations) { return None }
+  if same_list_args(old.apart_threads, q.apart_threads) && same_list_args(old.apart_sessions, q.apart_sessions) { return None }
+  let ts = match added_apart(old.apart_threads, q.apart_threads) { Some(v) => v; None => return None }
+  let ss = match added_apart(old.apart_sessions, q.apart_sessions) { Some(v) => v; None => return None }
+  if ts.length() + ss.length() == 0 || ts.length() + ss.length() > 8 { return None }
+  // SQLite resolves both INDEXED BY clauses when it prepares the union, even for an empty input.
+  if db.indexes_later.contains("chat_thread") || db.indexes_later.contains("chat_session") { return None }
+  let threads : Array[(String, Int)] = []
+  let sessions : Array[(String, String)] = []
+  for key in ts {
+    let parts = key.split("\u{1}")
+    let n = match base_codec::parse_int64_str(parts[1]) { Some(v) => v.to_int(); None => return None }
+    if n.to_string() != parts[1] { return None }
+    threads.push((parts[0], n))
+  }
+  for key in ss {
+    let parts = key.split("\u{1}")
+    sessions.push((parts[0], parts[1]))
+  }
+  let ids = match store::chat_ids_for_apart(db, threads, sessions) { sql::SqlResult::Ok(v) => v; _ => return None }
+  let removed : Map[String, Bool] = Map::new()
+  for id in ids { removed.set(memo_key(id.0, id.1), true) }
+  let kept : Array[store::ChatWindowRow] = []
+  for row in win { if !removed.contains(memo_key(row.station, row.id)) { kept.push(row) } }
+  Some((kept, kept.length() == win.length() || win.length() < q.limit))
+}
+
+fn ListReads::begin_with_apart_shrink(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen~ : Int64, tag_gen~ : Int64, held~ : Bool, flat~ : Bool) -> Option[Array[store::ChatWindowRow]] {
+  let allow = self.overlay_shrink
+  self.overlay_shrink = false
+  let shrink = if allow && held && flat { self.shrink_window(db, q, f, gen) } else { None }
+  self.begin(q, f, keys, gen~, tag_gen~, held~)
+  match shrink {
+    Some((rows, true)) => { self.window = Some(rows); self.window_gen = gen; None }
+    Some((rows, false)) if rows.length() > 0 => Some(rows)
+    _ => None
+  }
 }
