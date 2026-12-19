@@ -5,6 +5,7 @@ import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
+import "utf16"
 
 ///|
 fn probe_insts(lines : Int) -> Int {
@@ -45,5 +46,27 @@ test "a long output opened in a history draws no more than its clip shows" {
   let many = probe_insts(400)
   if many > few + few / 10 {
     panic("a 400-line output draws \{many} instances, a 40-line one \{few}: the clip's hidden text is drawn")
+  }
+}
+
+///|
+test "clip preview cuts Chinese output before the 24th newline" {
+  // The newline is at byte 876 in a string of 731 UTF-16 code units.
+  let row = utf16::str_repeat("a", 27) + "中文行\n"
+  let preview = utf16::str_repeat(row, 23) + utf16::str_repeat("b", 13) + "最后一行"
+  if clip_preview(preview + "\n") != preview {
+    panic("expected exactly 24 lines")
+  }
+}
+
+///|
+test "clip preview stops at the first line or UTF-16 limit without splitting emoji" {
+  let prefix = utf16::str_repeat("中", 2399)
+  if clip_preview(prefix + "😀尾") != prefix {
+    panic("emoji crosses the limit")
+  }
+  let lines = utf16::str_repeat("中文😀\n", 23) + utf16::str_repeat("文", 900)
+  if clip_preview(lines + "\n" + prefix) != lines {
+    panic("line limit comes first")
   }
 }
