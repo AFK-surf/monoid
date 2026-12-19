@@ -23,7 +23,7 @@ struct ChatGpusMachine {
   machine : base_codec::Json
 }
 
-/// What a station's `profiles` part was read as: by the generations of its overview and part rows on one handle
+/// What a station's `profiles` part was read as: by the generations of its trigger and profiles column on one handle
 /// (`stamp`, "" where none holds it: never taken as known), its text where it names a machine serving a chat and
 /// the texts kept stay within `CHAT_GPUS_RAW_BUDGET` (`raw`, compared whole as the generations move; "" where not
 /// kept, so it is parsed again), and its machines serving a chat in the order it says them.
@@ -108,14 +108,14 @@ pub fn ChatGpusKept::raw_bytes(self : ChatGpusKept) -> Int {
   self.raw_bytes
 }
 
-/// Where the part of `station` stands on `db`: its overview and part rows' generations, as `store::station_part_source`
+/// Where the part of `station` stands on `db`: its trigger and profiles column generations, as `store::station_part_source`
 /// keeps its own text by them (any write that may move it, by this core, an older core's triggers, a raw statement or a
 /// rollback, moves one of them), on this handle alone; "" where they are not to be trusted.
 fn chat_gpus_stamp(db : sql::Sql, station : String) -> String {
   if db.is_read_only() || !store::row_cache_trusted(db) { return "" }
-  let ov_gen = store::station_overview_row_gen_sync(db, station)
-  let part_gen = store::station_part_row_gen_sync(db, station, true)
-  db.id.to_string() + "\u{1}" + ov_gen.to_string() + "\u{1}" + part_gen.to_string()
+  let trig_gen = store::station_part_trig_gen_sync(db, station)
+  let part_gen = store::station_part_col_gen_sync(db, station, "profiles")
+  db.id.to_string() + "\u{1}" + trig_gen.to_string() + "\u{1}" + part_gen.to_string()
 }
 
 /// A station's `profiles` part's pool machines serving a chat, in the order it says them.
@@ -209,7 +209,7 @@ fn ClientCore::warm_overview_profiles_fields(self : ClientCore, station : String
 /// read (no statement), else made of the row its stream holds parsed (`warm_overview_profiles_fields`), else read again cut to
 /// what is read of it (`store::station_chat_gpus_source`) and parsed only where that text moved; `None` where it
 /// cannot be read or holds none.
-fn ClientCore::chat_gpus_station(self : ClientCore, station : String) -> Option[Array[ChatGpusMachine]] {
+fn ClientCore::chat_gpus_station(self : ClientCore, station : String, preloaded : Option[sql::SqlResult[Map[String, (Option[String], Bool)]]] = None) -> Option[Array[ChatGpusMachine]] {
   let kept = self.chat_gpus_kept
   let stamp = chat_gpus_stamp(self.db, station)
   let held = kept.stations.get(station)
@@ -230,7 +230,12 @@ fn ClientCore::chat_gpus_station(self : ClientCore, station : String) -> Option[
     }
   }
   kept.read += 1
-  let (raw, from_part) = match store::station_chat_gpus_source(self.db, station) {
+  let source = match preloaded {
+    None => store::station_chat_gpus_source(self.db, station)
+    Some(sql::SqlResult::Err(_)) => return None
+    Some(sql::SqlResult::Ok(parts)) => match parts.get(station) { Some(v) => sql::SqlResult::Ok(v); None => store::station_chat_gpus_source(self.db, station) }
+  }
+  let (raw, from_part) = match source {
     sql::SqlResult::Ok((Some(text), from_part)) => (text, from_part)
     sql::SqlResult::Ok((None, _)) => {
       kept.remove(station)
@@ -351,10 +356,19 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
       }
     }
   }
+  let missing : Map[String, Bool] = Map::new()
+  for info in stations {
+    let addr = info.0
+    if !self.can_read_station(addr) { continue }
+    let stamp = chat_gpus_stamp(self.db, addr)
+    let hit = match self.chat_gpus_kept.stations.get(addr) { Some(e) => stamp.length() > 0 && e.stamp == stamp; None => false }
+    if !hit && (stamp.length() == 0 || self.warm_overview_profiles_fields(addr).is_none()) { missing.set(addr, true) }
+  }
+  let preloaded = if missing.length() >= 2 { Some(store::station_chat_gpus_batch(self.db, missing.keys())) } else { None }
   for st_info in stations {
     let (s_addr, s_name) = st_info
     if !self.can_read_station(s_addr) { continue }
-    let machines = match self.chat_gpus_station(s_addr) {
+    let machines = match self.chat_gpus_station(s_addr, preloaded~) {
       Some(ms) => ms
       None => continue
     }
