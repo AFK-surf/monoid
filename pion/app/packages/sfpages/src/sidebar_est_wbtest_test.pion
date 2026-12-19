@@ -299,3 +299,61 @@ test "the unclassified under the folders on a phone, its list filtered: the rule
   sfbase::reset()
   reset()
 }
+
+///|
+test "bare unclassified heading puts the hairline inline with its actions and hides when alone" {
+  sf::set_words(sfbase::fill)
+  let src = proj_test_source(fn(_, _) { Option::None })
+  let folder = sfbase::ChatDay::{ ..hover_group("folder:alpha", 1), label: "alpha" }
+  let unfiled = sfbase::ChatDay::{ ..hover_group("unclassified", 2), label: "", group_kind: "unclassified", group_folder: None }
+  let run_case = fn(days : Array[sfbase::ChatDay], platform : Int, w : Double, at : sf::ListAt, organizes : Bool, want_h : Double) {
+    let held : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Option::None })
+      root.box(fn(line) {
+        held.v = Some(line)
+        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { days }, fn() { true }, at, tips, fn(_) { () }, organizes=organizes, new_chat=true)
+      }) |> ignore
+    }, w=w, h=200.0, platform=platform, loc="src/sfpages/sidebar_est_wbtest_test.pion:305@stillfail")
+    t.run_for(ui::move_most_ms)
+    let tall = match held.v { Some(l) => l.rect().3; None => 0.0 }
+    if (tall - want_h).abs() > 0.5 {
+      panic("platform=\{platform} organizes=\{organizes} days=\{days.length()}: height \{tall}, want \{want_h}")
+    }
+    if want_h > 0.0 {
+      let ink = sf::alpha(sf::theme().p.text, 0.08)
+      let rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ink && r.3 <= 1.01 && r.2 > 40.0 })
+      if rules.length() != 1 { panic("platform=\{platform} organizes=\{organizes}: expected 1 inline rule, got \{rules.length()}") }
+      let rule = rules[0]
+      let rule_cy = rule.1 + rule.3 / 2.0
+      let primary = if platform == 2 { t.get(.Button, label="一键整理").rect } else { t.get(.Button, label="新建对话").rect }
+      let btn_cy = primary.1 + primary.3 / 2.0
+      if (rule_cy - btn_cy).abs() > 1.0 {
+        panic("platform=\{platform} organizes=\{organizes}: rule cy \{rule_cy} vs btn cy \{btn_cy}")
+      }
+      let left_btn_x = if organizes && platform == 0 {
+        let org = t.get(.Button, label="一键整理").rect
+        if (rule_cy - (org.1 + org.3 / 2.0)).abs() > 1.0 { panic("org cy mismatch") }
+        sf::dmin(primary.0, org.0)
+      } else {
+        primary.0
+      }
+      if left_btn_x - (rule.0 + rule.2) < 6.0 {
+        panic("platform=\{platform} organizes=\{organizes}: gap \{left_btn_x - (rule.0 + rule.2)} < 6.0")
+      }
+    }
+    t.dispose()
+  }
+  run_case([folder, unfiled], 0, 280.0, .Side, false, 28.0)
+  run_case([folder, unfiled], 0, 280.0, .Side, true, 28.0)
+  run_case([folder, unfiled], 2, 390.0, .Whole, true, 44.0)
+  run_case([unfiled], 0, 280.0, .Side, true, 0.0)
+  run_case([unfiled], 2, 390.0, .Whole, true, 0.0)
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
