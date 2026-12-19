@@ -627,6 +627,47 @@ test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing ba
   expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
 }
 
+test "profile_status_write_gen tracks profile_status writes, DDL and rollbacks alone with committing barrier" {
+  let db = Db::mock_for_test(43L)
+  for sql in [
+    "INSERT INTO profile_status (profile, check_json) VALUES ('p', '{}')",
+    "INSERT OR REPLACE INTO profile_status (profile, quota_json) VALUES ('p', '{}')",
+    "UPDATE profile_status SET check_json = '{}' WHERE profile = 'p'",
+    "DELETE FROM profile_status WHERE profile = 'p'",
+    "CREATE TABLE IF NOT EXISTS profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)",
+    "DROP TABLE IF EXISTS profile_status",
+    "INSERT INTO sessions (key) VALUES ('a'); DELETE FROM profile_status",
+  ] {
+    let before = profile_status_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(profile_status_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "INSERT INTO turns (id, session_key) VALUES ('t', 'a')",
+    "INSERT INTO usage (id, at, session) VALUES ('u', 1, 'a')",
+    "INSERT INTO jobs (id, session_key) VALUES ('j', 'a')",
+    "INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('w', 'r', '{}', NULL)",
+  ] {
+    let before = profile_status_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(profile_status_write_gen() == before, "stays: " + sql)
+  }
+  // (a transaction's write to it rolled back moves it too: what a reader kept meanwhile may be what was rolled back)
+  let br = profile_status_write_gen()
+  db.note_table_write("ROLLBACK", true)
+  db.publish_shared_writes()
+  expect(profile_status_write_gen() == br + 1, "a rollback advances it")
+  let bc = profile_status_write_gen()
+  db.begin_profile_status_commit()
+  expect(profile_status_committing() && profile_status_write_gen() == bc + 1, "held while committing")
+  db.end_profile_status_commit()
+  expect(!profile_status_committing() && profile_status_write_gen() == bc + 2, "released after commit")
+}
+
 // A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
 // busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
 test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
