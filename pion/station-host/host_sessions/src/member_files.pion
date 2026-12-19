@@ -227,7 +227,7 @@ fn path_basename_clean(raw : String) -> Option[String] {
     let c = raw.code_unit_at(i)
     if c == 47 || c == 92 { last = i }
   }
-  let name = if last >= 0 { raw.slice(last + 1, raw.length()) } else { raw }
+  let name = if last >= 0 { raw.slice(last + 1, raw.length()) } else { raw } // cap: basename after last path separator
   sanitize_session_upload_name(name)
 }
 
