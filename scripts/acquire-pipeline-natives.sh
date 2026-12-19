@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Acquire a branch's own builds of native parts other than shell-station (mesh, launcher, …) for
 # pion-station-main.yml jobs: when the release lacks a part at this commit's source key (a branch that changed
-# station/native/<part>), wait for the same-SHA pipeline.yml run's natives-build slot artifacts (`natives-<target>-mesh-`,
-# `-other-`, `-rescue-`, the default slot) and restore that part's archive from them, as acquire-shell-station.sh does
+# station/native/<part>), wait for the same-SHA pipeline.yml run's natives-build slot artifacts (`natives-<target>-shell-`,
+# `-mesh-`, `-other-`, `-rescue-`, the default slot) and restore that part's archive from them, as acquire-shell-station.sh does
 # for the shell. Main publishes by key, so it never waits here.
 #
 # Usage: bash scripts/acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...
@@ -296,7 +296,7 @@ while lacking && [ "$(date +%s)" -lt "$deadline" ]; do
   [ -n "$run" ] || run="$(pipeline_run '.id // empty' || true)"
   if [ -n "$run" ]; then
     arts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name' || true)"
-    for slot in mesh other default rescue; do
+    for slot in shell mesh other default rescue; do
       lacking || break
       prefix="natives-$target"
       if [ "$slot" != default ]; then prefix="$prefix-$slot"; fi
