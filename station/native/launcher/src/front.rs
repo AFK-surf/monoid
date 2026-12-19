@@ -104,7 +104,8 @@ pub const STREAMS: u64 = 8;
 /// 15s/45s slow Backup path timing to cut idle PING+ACK packet and byte overhead.
 /// 26: mesh scope and bootstrap endpoints home on every relay with a minimal net report and no portmapper, so they no
 /// longer dial every relay three times (HTTPS `/ping`) and ask the gateway over UPnP on each bind and network change.
-pub const GENERATION: u64 = 26;
+/// 27: screen_dgram bypasses RS parity on clean LAN, avoids zero-loss shard clones, and releases stream locks during pacing.
+pub const GENERATION: u64 = 27;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

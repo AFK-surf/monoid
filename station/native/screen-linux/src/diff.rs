@@ -43,6 +43,35 @@ pub fn fitted_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32)
     (w, h)
 }
 
+/// Returns true when crop+scale is an exact 1:1 full-frame identity AND `src_len` matches
+/// `src_w * src_h * 4`, allowing callers to read `src` directly without copying or risking OOB
+/// reads if the capture backend shrank the display mid-stream.
+pub fn is_identity_crop_scale(
+    src_len: usize,
+    src_w: u32,
+    src_h: u32,
+    crop: (u32, u32, u32, u32),
+    dst_w: u32,
+    dst_h: u32,
+) -> bool {
+    let (cx, cy, cw, ch) = crop;
+    let Some(expected) = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return false;
+    };
+    cx == 0
+        && cy == 0
+        && cw == src_w
+        && ch == src_h
+        && dst_w == src_w
+        && dst_h == src_h
+        && src_w > 0
+        && src_h > 0
+        && src_len == expected
+}
+
 /// Crop `crop = (cx, cy, cw, ch)` from `src` (`src_w x src_h` BGRA) and bilinearly scale into `dst_w x dst_h` BGRA.
 pub fn crop_scale_bgra(
     src: &[u8],
@@ -60,6 +89,12 @@ pub fn crop_scale_bgra(
     dst.resize(dw * dh * 4, 0);
 
     if cw == 0 || ch == 0 || dw == 0 || dh == 0 || src_w == 0 || src_h == 0 {
+        return;
+    }
+    let Some(expected_src) = sw.checked_mul(src_h as usize).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    if src.len() < expected_src {
         return;
     }
 
@@ -137,7 +172,8 @@ pub fn crop_scale_bgra(
     }
 }
 
-/// Convert BGRA8 (`width x height`, even dimensions) into planar I420 (BT.601 studio range).
+/// Convert BGRA8 (`width x height`, even dimensions) into planar I420 (BT.709 studio range,
+/// matching Windows/macOS encoders).
 pub fn bgra_to_i420(
     bgra: &[u8],
     width: usize,
@@ -161,7 +197,7 @@ pub fn bgra_to_i420(
             let b = bgra[p] as i32;
             let g = bgra[p + 1] as i32;
             let r = bgra[p + 2] as i32;
-            let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            let y = ((47 * r + 157 * g + 16 * b + 128) >> 8) + 16;
             y_plane[y_row + col] = y.clamp(0, 255) as u8;
         }
     }
@@ -191,8 +227,8 @@ pub fn bgra_to_i420(
                 + bgra[r1 + c1 + 2] as i32
                 + 2)
                 >> 2;
-            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            let u = ((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128;
+            let v = ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128;
             u_plane[uv_row + col] = u.clamp(0, 255) as u8;
             v_plane[uv_row + col] = v.clamp(0, 255) as u8;
         }
@@ -311,5 +347,64 @@ mod tests {
         // Scratch buffer has the cursor composited, while cursor-free diff remains clean.
         assert!(has_dirty_tile(&prev, &jpeg_scratch, 32, 32));
         assert!(!has_dirty_tile(&prev, &curr, 32, 32));
+    }
+
+    #[test]
+    fn bt709_studio_range_coefficients_and_identity_passthrough() {
+        let full_1080p = 1920 * 1080 * 4;
+        assert!(is_identity_crop_scale(full_1080p, 1920, 1080, (0, 0, 1920, 1080), 1920, 1080));
+        assert!(!is_identity_crop_scale(full_1080p, 1920, 1080, (0, 0, 1920, 1080), 1280, 720));
+        assert!(!is_identity_crop_scale(full_1080p, 1920, 1080, (10, 0, 1910, 1080), 1910, 1080));
+        // Wayland shrink regression: buffer smaller than cached dimensions must reject 1:1 passthrough.
+        let shrunk_720p = 1280 * 720 * 4;
+        assert!(!is_identity_crop_scale(shrunk_720p, 1920, 1080, (0, 0, 1920, 1080), 1920, 1080));
+        // Fallback crop_scale_bgra must also never panic on a short source buffer.
+        let mut dst = Vec::new();
+        crop_scale_bgra(&vec![0u8; 64], 1920, 1080, (0, 0, 1920, 1080), 640, 360, &mut dst);
+        assert_eq!(dst.len(), 640 * 360 * 4);
+
+        let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+        // Pure green (B=0, G=255, R=0): BT.709 Y = ((157*255+128)>>8)+16 = 172 (vs BT.601's 145).
+        let green = [0u8, 255, 0, 255].repeat(4);
+        bgra_to_i420(&green, 2, 2, &mut y, &mut u, &mut v);
+        assert_eq!(y[0], 172);
+        assert_eq!(u[0], 42);
+        assert_eq!(v[0], 26);
+
+        // Pure black, white, and neutral gray map to exact studio range with neutral chroma (128, 128).
+        for (rgb, want_y) in [(0u8, 16u8), (128, 126), (255, 235)] {
+            let gray = [rgb, rgb, rgb, 255].repeat(4);
+            bgra_to_i420(&gray, 2, 2, &mut y, &mut u, &mut v);
+            assert_eq!(y[0], want_y);
+            assert_eq!((u[0], v[0]), (128, 128));
+        }
+    }
+
+    #[test]
+    fn screen_linux_1080p_identity_and_bt709_microbench() {
+        let (w, h) = (1920usize, 1080usize);
+        let src = vec![120u8; w * h * 4];
+        let mut dst = Vec::new();
+        let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+
+        let t_copy = std::time::Instant::now();
+        for _ in 0..20 {
+            crop_scale_bgra(&src, w as u32, h as u32, (0, 0, w as u32, h as u32), w as u32, h as u32, &mut dst);
+            bgra_to_i420(&dst, w, h, &mut y, &mut u, &mut v);
+        }
+        let with_copy_us = t_copy.elapsed().as_micros();
+
+        let t_direct = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(is_identity_crop_scale(src.len(), w as u32, h as u32, (0, 0, w as u32, h as u32), w as u32, h as u32));
+            bgra_to_i420(&src, w, h, &mut y, &mut u, &mut v);
+        }
+        let direct_us = t_direct.elapsed().as_micros();
+        eprintln!(
+            "SCREEN_LINUX_1080P_BENCH (20 frames): copy+i420={with_copy_us}us ({:.2}ms/f) | direct_1to1+i420={direct_us}us ({:.2}ms/f)",
+            with_copy_us as f64 / 20_000.0,
+            direct_us as f64 / 20_000.0,
+        );
+        assert_eq!(y.len(), w * h);
     }
 }

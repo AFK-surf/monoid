@@ -14,12 +14,21 @@
 // key frame, the same parameter sets), which the view does when the rate asked has gone far enough from it (pace.rs
 // `restarts`).
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR, Result};
+
+/// Wrapper allowing an MTA-safe Media Foundation `IMFMediaEventGenerator` to be pumped on a
+/// dedicated blocking `GetEvent(0)` waiter thread without 1 ms busy-polling.
+struct AsyncEventGen(IMFMediaEventGenerator);
+unsafe impl Send for AsyncEventGen {}
 
 use super::capture::Gpu;
 
@@ -34,13 +43,21 @@ pub struct Encoded {
 
 pub struct H264 {
     transform: IMFTransform,
-    /// The asynchronous (hardware) encoder's events; none for the synchronous one.
+    /// The asynchronous (hardware) encoder's events; none for the synchronous one (or once moved to `event_queue`).
     events: Option<IMFMediaEventGenerator>,
+    /// Event queue populated by a blocking `GetEvent(0)` thread when `start_event_pump` is attached.
+    event_queue: Option<Arc<Mutex<VecDeque<Result<u32>>>>>,
+    event_stop: Arc<AtomicBool>,
+    event_thread: Option<std::thread::JoinHandle<()>>,
     codec: Option<ICodecAPI>,
     /// Takes D3D11 textures (else the picture's bytes, read back).
     gpu: bool,
     provides: bool,
     output_size: u32,
+    /// Reusable output `IMFMediaBuffer(output_size)` for MFTs that do not provide samples, avoiding
+    /// a ~4–16 MB allocation per frame while wrapping it in a fresh `MFCreateSample()` each call so
+    /// sample attributes (`MFSampleExtension_CleanPoint`, timestamps) never leak across frames.
+    output_buffer: Option<IMFMediaBuffer>,
     /// Inputs the asynchronous encoder asked for and was not given yet.
     credits: u32,
     /// What was given and not come out yet: its time and whether a key frame was asked of it.
@@ -297,10 +314,14 @@ impl H264 {
             Ok(H264 {
                 transform,
                 events,
+                event_queue: None,
+                event_stop: Arc::new(AtomicBool::new(false)),
+                event_thread: None,
                 codec,
                 gpu: gpu_input,
                 provides,
                 output_size: info.cbSize.max(width * height * 2),
+                output_buffer: None,
                 credits: 0,
                 pending: VecDeque::new(),
                 staging: None,
@@ -378,10 +399,75 @@ impl H264 {
         !self.pending.is_empty()
     }
 
+    /// True when an asynchronous MFT event-waiter thread is actively driving wakeups via `GetEvent(0)`.
+    pub fn is_async_event_driven(&self) -> bool {
+        self.event_queue.is_some()
+    }
+
+    /// True when the encoder is synchronous (no `IMFMediaEventGenerator`).
+    pub fn is_synchronous(&self) -> bool {
+        self.events.is_none() && self.event_queue.is_none()
+    }
+
+    /// Attaches a blocking `IMFMediaEventGenerator::GetEvent(0)` waiter thread for asynchronous MFTs
+    /// that implement `IMFShutdown` (guaranteeing `Drop` can unblock `GetEvent(0)` with `MF_E_SHUTDOWN`
+    /// and join the thread cleanly without leaking threads or hardware NVENC sessions).
+    pub fn start_event_pump(&mut self, wake: impl Fn() + Send + 'static) {
+        if self.transform.cast::<IMFShutdown>().is_err() {
+            return;
+        }
+        let Some(events) = self.events.clone() else { return };
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let q = Arc::clone(&queue);
+        let stop = Arc::clone(&self.event_stop);
+        let ev_gen = AsyncEventGen(events);
+        match std::thread::Builder::new().name("mf-mft-events".into()).spawn(move || {
+            let com_res = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if com_res.is_err() {
+                q.lock().unwrap().push_back(Err(com_res.into()));
+                wake();
+                return;
+            }
+            let ev_gen = ev_gen;
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ev = unsafe { ev_gen.0.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) };
+                match ev {
+                    Ok(event) => {
+                        let kind = unsafe { event.GetType() };
+                        q.lock().unwrap().push_back(kind);
+                        wake();
+                    }
+                    Err(_) if stop.load(Ordering::Relaxed) => break,
+                    Err(e) => {
+                        q.lock().unwrap().push_back(Err(e));
+                        wake();
+                        break;
+                    }
+                }
+            }
+            drop(ev_gen);
+            unsafe {
+                CoUninitialize();
+            }
+        }) {
+            Ok(handle) => {
+                self.events = None;
+                self.event_thread = Some(handle);
+                self.event_queue = Some(queue);
+            }
+            Err(_) => {
+                // Thread spawn failed: keep `self.events` intact so caller falls back safely.
+            }
+        }
+    }
+
     /// Whether it takes a picture now (the asynchronous encoder: once it asked for one).
     pub fn ready(&mut self, out: &mut Vec<Encoded>) -> Result<bool> {
         self.drain(out)?;
-        Ok(self.pending.is_empty() && (self.events.is_none() || self.credits > 0))
+        Ok(self.pending.is_empty() && ((self.events.is_none() && self.event_queue.is_none()) || self.credits > 0))
     }
 
     /// `texture` (NV12, its size) in, at `ts` (µs), a key frame when `key`.
@@ -427,7 +513,7 @@ impl H264 {
     pub fn poll(&mut self) -> Result<Vec<Encoded>> {
         let mut out = Vec::new();
         self.drain(&mut out)?;
-        if self.events.is_none() {
+        if self.events.is_none() && self.event_queue.is_none() {
             while let Some(e) = self.output()? {
                 out.push(e);
             }
@@ -436,6 +522,20 @@ impl H264 {
     }
 
     fn drain(&mut self, out: &mut Vec<Encoded>) -> Result<()> {
+        if let Some(queue) = self.event_queue.clone() {
+            let drained: Vec<Result<u32>> = queue.lock().unwrap().drain(..).collect();
+            for item in drained {
+                let kind = item?;
+                if kind == METransformNeedInput.0 as u32 {
+                    self.credits += 1;
+                } else if kind == METransformHaveOutput.0 as u32 {
+                    if let Some(e) = self.output()? {
+                        out.push(e);
+                    }
+                }
+            }
+            return Ok(());
+        }
         let Some(events) = self.events.clone() else { return Ok(()) };
         loop {
             let event = match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
@@ -456,12 +556,20 @@ impl H264 {
 
     fn output(&mut self) -> Result<Option<Encoded>> {
         unsafe {
-            let given = if self.provides {
-                None
+            let (given, mut reused_buf) = if self.provides {
+                (None, None)
             } else {
+                let buf = match self.output_buffer.take() {
+                    Some(buf) => {
+                        buf.SetCurrentLength(0)?;
+                        buf
+                    }
+                    None => MFCreateMemoryBuffer(self.output_size)?,
+                };
+                // Fresh lightweight IMFSample each call so CleanPoint / timestamps never bleed into P-frames.
                 let sample = MFCreateSample()?;
-                sample.AddBuffer(&MFCreateMemoryBuffer(self.output_size)?)?;
-                Some(sample)
+                sample.AddBuffer(&buf)?;
+                (Some(sample), Some(buf))
             };
             let mut buffers = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: std::mem::ManuallyDrop::new(given), dwStatus: 0, pEvents: std::mem::ManuallyDrop::new(None) }];
             let mut status = 0u32;
@@ -471,11 +579,24 @@ impl H264 {
             drop(std::mem::ManuallyDrop::into_inner(buffer.pEvents));
             match done {
                 Ok(()) => {}
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                    drop(sample);
+                    if !self.provides {
+                        self.output_buffer = reused_buf.take();
+                    }
+                    return Ok(None);
+                }
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    // The encoder chose its output anew: taken as it offers it.
+                    // The encoder chose its output anew: refresh both `provides` and required buffer size.
+                    drop(sample);
+                    drop(reused_buf);
                     let offered = self.transform.GetOutputAvailableType(0, 0)?;
                     self.transform.SetOutputType(0, &offered, 0)?;
+                    if let Ok(info) = self.transform.GetOutputStreamInfo(0) {
+                        self.provides = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32) != 0;
+                        self.output_size = info.cbSize.max(self.width * self.height * 2);
+                    }
+                    self.output_buffer = None;
                     return Ok(None);
                 }
                 Err(e) => return Err(e),
@@ -489,6 +610,11 @@ impl H264 {
             contiguous.Unlock()?;
             let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
             let time = sample.GetSampleTime().map(|t| t / 10).ok();
+            drop(contiguous);
+            drop(sample);
+            if !self.provides {
+                self.output_buffer = reused_buf.take();
+            }
             // Matched to what went in: the oldest given (its time, as the encoder may round it).
             let (ts, asked) = self.pending.pop_front().unwrap_or((time.unwrap_or(0), false));
             Ok(Some(Encoded { stream, ts, clean, asked }))
@@ -498,11 +624,18 @@ impl H264 {
 
 impl Drop for H264 {
     fn drop(&mut self) {
-        unsafe {
+        self.event_stop.store(true, Ordering::Relaxed);
+        let shutdown_ok = unsafe {
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
-                let _ = shutdown.Shutdown();
+            match self.transform.cast::<IMFShutdown>() {
+                Ok(shutdown) => shutdown.Shutdown().is_ok(),
+                Err(_) => false,
+            }
+        };
+        if shutdown_ok {
+            if let Some(handle) = self.event_thread.take() {
+                let _ = handle.join();
             }
         }
     }
