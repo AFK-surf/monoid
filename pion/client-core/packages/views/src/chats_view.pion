@@ -832,7 +832,7 @@ pub fn project_chats(
   outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 &&
   apart_threads.length() == 0 && apart_sessions.length() == 0 && list.refill.is_none()
   let mut next_groups = if cacheable { previous } else { None }
-  list.begin(wq, store_filter, changed_keys, gen~, tag_gen~, held=trusted && match list.made { Some(m) => physical_equal(m.db, db); None => false })
+  let shrink = list.begin_with_apart_shrink(db, wq, store_filter, changed_keys, flat=paging.is_none() && !filter.group_by_project, gen~, tag_gen~, held=trusted && match list.made { Some(m) => physical_equal(m.db, db); None => false })
   let mut extra_shown = 0
   let cands : Array[(store::ChatWindowRow, Bool)] = []
   if !outbox_empty || pending_shown > 0 || changing_by_station.length() > 0 { list.refill = None }
@@ -892,7 +892,7 @@ pub fn project_chats(
       }
     }
     None => match list.window_rows(db, wq, store_filter, total,
-      if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 { prefix } else { None }) {
+      if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 { prefix } else { None }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => {
         for i in 0..<rs.length() {

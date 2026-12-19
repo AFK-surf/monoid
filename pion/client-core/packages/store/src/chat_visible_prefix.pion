@@ -3,6 +3,7 @@
 // already shown, read on by key off the same covering index.
 
 import "sql"
+import "base_codec"
 
 // A full raw prefix can cut through only its oldest time group. Keep all earlier rows and seek
 // just that group in station order, merging the two mine values by ord and id inside SQLite.
@@ -161,4 +162,16 @@ fn visible_after_prefix(
   let out = prefix.copy()
   for j in 0..<(if after.length() < need { after.length() } else { need }) { out.push(after[j]) }
   sql::SqlResult::Ok(Some(out))
+}
+
+pub fn chat_ids_for_apart(db : sql::Sql, added_threads : Array[(String, Int)], added_sessions : Array[(String, String)]) -> sql::SqlResult[Array[(String, String)]] {
+  if added_threads.length() + added_sessions.length() == 0 { return sql::SqlResult::Ok([]) }
+  let threads : Array[base_codec::Json] = []
+  let sessions : Array[base_codec::Json] = []
+  for pair in added_threads { threads.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_int(pair.1)])) }
+  for pair in added_sessions { sessions.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
+  let stmt = "SELECT station,chat.id FROM json_each(?1) k CROSS JOIN chat INDEXED BY chat_thread WHERE archived=0 AND station=json_extract(k.value,'$[0]') AND thread=json_extract(k.value,'$[1]') " +
+  "UNION SELECT station,chat.id FROM json_each(?2) k CROSS JOIN chat INDEXED BY chat_session WHERE archived=0 AND station=json_extract(k.value,'$[0]') AND session=json_extract(k.value,'$[1]')"
+  rows_typed(db, stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(threads))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(sessions)))],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) })
 }

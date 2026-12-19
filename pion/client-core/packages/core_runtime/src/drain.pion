@@ -57,6 +57,7 @@ fn app_waits() -> Bool {
 struct FrameRefresh {
   place_only : Bool
   lists : Option[OverlayLists]
+  sliced : Option[SlicedChats]
   name : String
   only : Option[(protocol::Topic) -> Bool]
   changed_keys : Option[Array[(String, String)]]
@@ -107,7 +108,7 @@ fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
 fn is_unfiltered_whole_refresh(r : FrameRefresh, name : String) -> Bool {
   r.name == name && r.lists.is_none() && r.only.is_none() && r.changed_keys.is_none() && !r.header_only &&
   r.touched_threads.is_none() && r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() &&
-  !r.deferred_only && !r.dirty_pages && r.only_sub_ids.is_none() && !r.skip_core_deltas && !r.place_only
+  !r.deferred_only && !r.dirty_pages && (name == "chats" || (r.only_sub_ids.is_none() && !r.skip_core_deltas)) && !r.place_only
 }
 
 /// Drop queued unfiltered whole-topic refreshes for `name` after a synchronous full `emit_topic_refresh(sess, name)`
@@ -129,7 +130,7 @@ fn drop_queued_whole_refresh(sess : RuntimeSession, name : String) -> Unit {
   let mut new_own_from = q.own_from
   for i in q.head..<q.waiting.length() {
     if is_unfiltered_whole_refresh(q.waiting[i], name) {
-      if new_own_from >= 0 && i < new_own_from {
+      if i < q.own_from {
         new_own_from -= 1
       }
     } else {
@@ -168,6 +169,7 @@ fn refresh_later(
   deferred_only : Bool = false,
   dirty_pages : Bool = false,
   lists : Option[OverlayLists] = None,
+  sliced : Option[SlicedChats] = None,
   place_only : Bool = false,
 ) -> Unit {
   let q = sess.refreshes
@@ -184,7 +186,7 @@ fn refresh_later(
     }
   }
   q.waiting.push(FrameRefresh::{
-    lists,
+    lists, sliced,
     place_only,
     name,
     only,
@@ -241,6 +243,7 @@ fn run_frame_refresh(
     RefreshLeft::DirtyPages => Some(r)
     RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids) })
   }
+  if r.sliced is Some(s) && rest.is_none() { s.complete = true }
   if r.lists is Some(l) && rest.is_none() && (l.read_key.is_none() || r.only_sub_ids.is_none()) { l.complete = true }
   if r.lists.is_none() && whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
@@ -805,7 +808,8 @@ fn drain_slot_frame(
           evs[0] is sync::CoreEvent::ThreadReadChanged(_, _, _, _) {
             c.read_lists(sess, ks[0])
           } else { None }
-          refresh_later(sess, "chats", changed_keys=keys, lists=lists)
+          let sliced = if keys.is_none() && lists.is_none() && call is Some(c) { c.sliced_chats(sess) } else { None }
+          refresh_later(sess, "chats", changed_keys=keys, lists=lists, sliced=sliced)
         }
         sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
         sync::ChatRefresh::Made(sent) => {

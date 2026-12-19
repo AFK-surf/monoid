@@ -12,6 +12,7 @@ struct CallRefresh {
   read : Option[ReadRefresh]
   name : String
   auth : Int
+  mut sliced : Option[SlicedChats]
   mut lists : Option[OverlayLists]
   no_prior : Bool
   epoch : Int64
@@ -39,7 +40,7 @@ fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Opti
         read: if name == "chat.read" {
           Some(ReadRefresh::{ lists: sess.runtime_subs.named("chats"), unchanged: false })
         } else { None },
-        name, auth: sess.core.auth.aggregate_auth_gen(), lists: None, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
+        name, auth: sess.core.auth.aggregate_auth_gen(), sliced: None, lists: None, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
         writes: sess.db.write_generation(), takes: box.takes(), watch: sess.core.watch_chat_call(name, p),
         empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
         no_prior: sess.refreshes.left() == 0,
@@ -84,7 +85,7 @@ struct OverlayLists {
 fn OverlayLists::current(self : OverlayLists, sess : RuntimeSession) -> Bool {
   if self.epoch != sess.core.account_epoch || !sess.live_sync_enabled || sess.db.is_read_only() || !sess.core.attend_shown() || sess.stopped || slots_multi(sess) || !is_primary_slot(sess) ||
   self.auth != sess.core.auth.aggregate_auth_gen() || self.moved != sess.db.table_generation("moved") ||
-  self.chat != sess.db.table_generation("chat") || self.agent != sess.db.table_generation("chat_agent") { return false }
+  !chat_tables_current(sess, self.chat, self.agent) { return false }
   let now = sess.runtime_subs.named("chats")
   if now.length() != self.readers.length() { return false }
   for i in 0..<now.length() {
@@ -138,6 +139,54 @@ fn CallRefresh::finish_overlay_lists(self : CallRefresh, sess : RuntimeSession) 
       let _ = q.waiting.pop()
       let _ = run_frame_refresh(sess, r, None)
       return true
+    }
+  }
+  false
+}
+
+fn chat_tables_current(sess : RuntimeSession, chat : Int64, agent : Int64) -> Bool {
+  chat == sess.db.table_generation("chat") && agent == sess.db.table_generation("chat_agent")
+}
+
+struct SlicedChats {
+  readers : Array[RuntimeSub]
+  mut complete : Bool
+}
+
+fn CallRefresh::can_slice_chats(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  self.current(sess) && sess.live_sync_enabled && !sess.db.is_read_only() && sess.core.attend_shown() &&
+  self.auth == sess.core.auth.aggregate_auth_gen() && chat_tables_current(sess, self.chat, self.agent) &&
+  sess.core.router.active_subs_named("chats").length() == 0
+}
+
+fn CallRefresh::sliced_chats(self : CallRefresh, sess : RuntimeSession) -> Option[SlicedChats] {
+  if affected_topic_for_call(self.name) != Some("chats") || !self.can_slice_chats(sess) { return None }
+  let sliced = SlicedChats::{ readers: sess.runtime_subs.named("chats"), complete: false }
+  self.sliced = Some(sliced)
+  Some(sliced)
+}
+
+fn SlicedChats::same_readers(self : SlicedChats, sess : RuntimeSession) -> Bool {
+  let readers = sess.runtime_subs.named("chats")
+  if self.readers.length() != readers.length() { return false }
+  for i in 0..<readers.length() {
+    if !physical_equal(self.readers[i], readers[i]) { return false }
+  }
+  true
+}
+
+fn CallRefresh::finish_sliced_chats(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  let sliced = match self.sliced { Some(s) => s; None => return false }
+  if !self.can_slice_chats(sess) || !sliced.same_readers(sess) { return false }
+  if sliced.complete { return true }
+  let q = sess.refreshes
+  for i in q.head..<q.waiting.length() {
+    let r = q.waiting[i]
+    if r.sliced is Some(s) && physical_equal(s, sliced) {
+      for j in i..<(q.waiting.length() - 1) { q.waiting[j] = q.waiting[j + 1] }
+      let _ = q.waiting.pop()
+      if i < q.own_from { q.own_from -= 1 }
+      return run_frame_refresh(sess, r, None).is_none()
     }
   }
   false
