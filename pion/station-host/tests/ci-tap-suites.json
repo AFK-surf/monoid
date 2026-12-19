@@ -1,11 +1,11 @@
 {
   "station-host:host": {
     "files": [
-      "station/test/mb-admin-cli.test.ts",
       "station/test/mb-station-e2e.test.ts",
+      "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts",
       "pion/station-host/tests/e2e/live-hooks-parity.test.ts",
       "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts",
-      "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts"
+      "station/test/mb-admin-cli.test.ts"
     ],
     "pass": 25,
     "skipped": 0,
@@ -14,9 +14,9 @@
   "station-host:live-peers": {
     "skipPattern": "Comma.s socket refused",
     "files": [
-      "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
       "pion/station-host/tests/e2e/live-p5-3.test.ts",
-      "pion/station-host/tests/r2-regressions.test.ts"
+      "pion/station-host/tests/r2-regressions.test.ts",
+      "pion/station-host/tests/e2e/live-accounts-handover.test.ts"
     ],
     "pass": 26,
     "skipped": 1,

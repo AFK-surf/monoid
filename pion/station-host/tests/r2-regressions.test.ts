@@ -60,7 +60,7 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", ...env, PATH: env.PATH ?? toolsPath() },
+    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", ...env, PATH: env.PATH ?? toolsPath() },
   });
   children.push(child);
   mcp.close();
@@ -730,7 +730,7 @@ while IFS= read -r line; do
 done
 `,
   });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ maxNudges: 0, profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
   inWorkspace(data);
   const s = await launch(data, app, { HOME: home, PATH: path });
@@ -780,10 +780,11 @@ while IFS= read -r line; do
   while [ ! -e "${gate}" ]; do sleep 0.05; done
   printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
   printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
+  exit 0
 done
 `,
   });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ maxNudges: 0, profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
   inWorkspace(data);
   const s = await launch(data, app, { HOME: home, PATH: path });
