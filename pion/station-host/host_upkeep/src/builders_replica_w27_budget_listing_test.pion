@@ -37,16 +37,20 @@ fn rw27_passes(exp : builders_replica::Exporter, told : js_json::JValue) -> Int 
   n
 }
 
-// The row of `path`: size, mtime and mode, as the export kept them.
-fn rw27_row(rep : String, path : String) -> Option[(Double, Double, Int)] {
-  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-  let row = match db.first("SELECT size, mtime, mode FROM transcript_files WHERE path = ?1", [base_codec::json_str(path)]) {
+fn rw27_row_on(db : sql_db::Db, path : String) -> Option[(Double, Double, Int)] {
+  match db.first("SELECT size, mtime, mode FROM transcript_files WHERE path = ?1", [base_codec::json_str(path)]) {
     Ok(Some(r)) => match (r.get("size"), r.get("mtime"), r.get("mode")) {
       (Some(Num(s, _)), Some(Num(m, _)), Some(Num(o, _))) => Some((s, m, o.to_int()))
       _ => None
     }
     _ => None
   }
+}
+
+// The row of `path`: size, mtime and mode, as the export kept them.
+fn rw27_row(rep : String, path : String) -> Option[(Double, Double, Int)] {
+  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let row = rw27_row_on(db, path)
   db.close()
   row
 }
@@ -123,8 +127,9 @@ test "W27 builders-replica: a brain's files are exported with their listing's st
   let looks = exp.looks() - before
   debug_assert(looks < n / 4, "no look a file: " + looks.to_string())
   let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let exp_db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
   let check = fn(path : String) -> Unit {
-    match (rw27_row(rep, path), files.lstat(path)) {
+    match (rw27_row_on(exp_db, path), files.lstat(path)) {
       (Some((size, mtime, mode)), Some((_, s, m, t))) => {
         debug_assert(size == s && mtime == t.floor() && mode == (m & 511), "the row as lstat says it: " + path)
       }
@@ -136,10 +141,18 @@ test "W27 builders-replica: a brain's files are exported with their listing's st
   check(wal)
   check(ann)
   check(note)
+  exp_db.close()
   // Unchanged, the next sweep writes nothing; one changed is packed anew.
   rw20_write(messages + "/m7.json", "changed", 1700009999.5)
   let _ = rw3_drain(exp, rw20_whole())
-  check(messages + "/m7.json")
+  let exp_db2 = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  match (rw27_row_on(exp_db2, messages + "/m7.json"), files.lstat(messages + "/m7.json")) {
+    (Some((size, mtime, mode)), Some((_, s, m, t))) => {
+      debug_assert(size == s && mtime == t.floor() && mode == (m & 511), "the row as lstat says it: " + messages + "/m7.json")
+    }
+    _ => panic("a row of " + messages + "/m7.json")
+  }
+  exp_db2.close()
   exp.close()
   db.close()
   host_native::release_shell()

@@ -131,7 +131,7 @@ test "cold 4K PNG serves WebP parts without reading the payload again" (w : Worl
   let png = hr_preview_png()
   let rig = CaRig::new()
   let (_, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
-  debug_assert(station_sys::write_file_atomic(upload, png), "write the PNG")
+  debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
   let cfg = rig.cloud().cfg
   let mut payload_gets = 0
   let archive = CloudArchive::new(CloudArchiveConfig::{
@@ -186,7 +186,7 @@ fn hr_preview_workspace(explicit : Bool) -> Unit {
   // Bundled images need an extra GET. Keep the same direct object path as the 4K test.
   let png = hr_preview_png(small=true)
   debug_assert(!station_replica::bundle_eligible(png.length()), "the PNG must use a separate object")
-  debug_assert(station_sys::write_file_atomic(upload, png), "write the PNG")
+  debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
   let cfg = rig.cloud().cfg
   let initial = (cfg.backup)()
   let target = initial.s3[0]

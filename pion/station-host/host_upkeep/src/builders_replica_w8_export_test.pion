@@ -85,7 +85,7 @@ fn rw8_restart_pass(root : String, chats : Int, tag : String) -> (Map[String, In
     db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for i in 0..<chats {
         let key = "chat:" + i.to_string()
-        let tid = rw3_insert_chat(d, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 2)
+        let tid = rw3_insert_chat_in(d, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 2)
         let _ = d.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'cc',1,'claude')", [base_codec::json_str(key), base_codec::json_str("rt-" + i.to_string())])
         let _ = d.run("INSERT INTO reads(viewer,thread,n,at) VALUES('lin@example.com',?1,1,10)", [sql_db::int64_to_json(tid)])
         let _ = d.run("INSERT INTO pins(viewer,session,at) VALUES('lin@example.com',?1,11)", [base_codec::json_str(key)])

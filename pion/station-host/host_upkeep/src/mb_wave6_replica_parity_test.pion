@@ -73,7 +73,7 @@ fn w6_rep_copy_dir(client : builders_core::ShellClient, src : String, dst : Stri
           Some(fs) if fs.length() > 0 && fs[0] == "dir" => w6_rep_copy_dir(client, sp, dp)
           Some(fs) if fs.length() > 0 && fs[0] == "file" => {
             match w6_rep_read_bytes(client, sp) {
-              Some(b) => debug_assert(station_sys::write_file_atomic(dp, b), "copy " + dp)
+              Some(b) => debug_assert(station_sys::write_file_mode(dp, b), "copy " + dp)
               None => panic("read " + sp)
             }
           }
@@ -197,7 +197,7 @@ test "w6-replica-export-and-restore: multi-round Exporter (batchBytes/fold=false
     match w6_rep_read_bytes(client, fp) {
       Some(b) => {
         let h = base_codec::hex_encode(crypto::sha256(b))
-        debug_assert(station_sys::write_file_atomic(copy_dir + "/files/" + h, b), "stage blob " + h)
+        debug_assert(station_sys::write_file_mode(copy_dir + "/files/" + h, b), "stage blob " + h)
       }
       None => panic("read " + fp)
     }
@@ -259,7 +259,7 @@ test "w6-replica-export-and-restore: multi-round Exporter (batchBytes/fold=false
     match w6_rep_read_bytes(client, fp) {
       Some(b) => {
         let h = base_codec::hex_encode(crypto::sha256(b))
-        debug_assert(station_sys::write_file_atomic(pend_copy + "/files/" + h, b), "stage pend blob " + h)
+        debug_assert(station_sys::write_file_mode(pend_copy + "/files/" + h, b), "stage pend blob " + h)
       }
       None => panic("read " + fp)
     }
@@ -571,7 +571,7 @@ test "w6-replica-carry: gather filters/UTF-16/cached-hash/noHistory, sizes bound
             let p = w6_rep_jstr(lj, "path")
             if h != "" && lstat_fields(from_dir + "/" + h).is_none() {
               match w6_rep_read_bytes(client, p) {
-                Some(b) => debug_assert(station_sys::write_file_atomic(from_dir + "/" + h, b), "copy blob")
+                Some(b) => debug_assert(station_sys::write_file_mode(from_dir + "/" + h, b), "copy blob")
                 None => ()
               }
             }
