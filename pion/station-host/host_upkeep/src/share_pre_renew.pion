@@ -79,7 +79,7 @@ fn Sharing::pre_renew_pool_leased(self : Sharing, id : String) -> Bool {
 // Profile `p`'s login here: (whether it has one, when it ends).
 fn Sharing::pre_renew_login(self : Sharing, w : Option[World], p : base_codec::Json) -> (Bool,Int64) {
   match jstr(p,"runtime") {
-    "claude" => { let (token,expires) = claude_auth(w,home_of(self.data,p)); (token != "",expires) }
+    "claude" => { let (token,expires) = claude_login(w,self.data,p); (token != "",expires) }
     "codex" => { let (auth,expires) = codex_auth(w,codex_file(w,self.data,p)); (jstr(jget(auth,"tokens"),"access_token") != "",expires) }
     "agy" => { let (auth,expires) = agy_auth(w,home_of(self.data,p)); (jstr(jget(auth,"token"),"access_token") != "",expires) }
     _ => (false,0L)
