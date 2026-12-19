@@ -212,6 +212,61 @@ test("another product's command the installer writes runs its release on its own
   }
 });
 
+test("InstallCli installs native <product>.exe, replaces in place, manages custom -Data sidecar, and removes legacy .cmd", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-cli-"));
+  try {
+    const home = join(dir, "张😀");
+    const bin = join(dir, "bin");
+    const defaultData = join(home, ".stillfail");
+    const defaultApp = join(defaultData, "app");
+    const customData = join(dir, "custom-data");
+    const customApp = join(customData, "app");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(defaultApp, { recursive: true });
+    mkdirSync(customApp, { recursive: true });
+    const src1 = join(dir, "src1.exe");
+    const src2 = join(dir, "src2.exe");
+    writeFileSync(src1, "cli-v1");
+    writeFileSync(src2, "cli-v2");
+    writeFileSync(join(bin, "stillfail.cmd"), "@legacy\r\n");
+    writeFileSync(join(bin, "stillfail.app"), "D:\\stale\\app");
+    const script = windowsInstallScript("https://ember.test");
+    const fn = script.match(/^function InstallCli\(.*?^}$/ms)![0];
+    assert.doesNotMatch(fn, /\bFail\b/, "InstallCli must throw rather than calling Fail so RollbackRestart catches errors");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\uFEFF" + [
+        "$ErrorActionPreference = 'Stop'",
+        "$product = 'stillfail'",
+        "$data = $env:TEST_DATA",
+        "$app = $env:TEST_APP",
+        fn,
+        "InstallCli (Join-Path $env:TEST_BIN 'stillfail.exe') $env:TEST_SRC",
+      ].join("\n"),
+    );
+    // 1. Default home install: copies binary, removes stale sidecar and legacy .cmd.
+    let res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: defaultData, TEST_APP: defaultApp, TEST_SRC: src1 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v1");
+    assert.equal(existsSync(join(bin, "stillfail.cmd")), false, "legacy .cmd removed");
+    assert.equal(existsSync(join(bin, "stillfail.app")), false, "stale sidecar removed for default home");
+    // 2. Custom -Data upgrade: replaces binary in place and writes UTF-8 sidecar without BOM.
+    res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: customData, TEST_APP: customApp, TEST_SRC: src2 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v2");
+    const sidecarBytes = readFileSync(join(bin, "stillfail.app"));
+    assert.notEqual(sidecarBytes[0], 0xef, "sidecar written without UTF-8 BOM");
+    assert.equal(sidecarBytes.toString("utf8"), customApp);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-ps1-"));
   try {

@@ -991,12 +991,54 @@ function WriteCmd([string]$file, [string]$target) {
   if ($oem.GetString($oem.GetBytes($said)) -cne $said) { throw (__SAY(cloud.install.win.cmdPath, path=$target)) }
   [IO.File]::WriteAllText($file, $said + [char]13 + [char]10, $oem)
 }
+# Native CLI binary (~\\.local\\bin\\stillfail.exe, or monoid.exe): copied from <app>\\station\\stillfail-cli.exe so
+# running the command never goes through cmd.exe (avoiding enterprise Windows Defender ASR rule C1DB55AB blocks on
+# cmd.exe launching unsigned binaries, and never holding a handle inside <app>). Replaced by rename-aside so an active
+# stillfail update can replace its own binary. A UTF-8 sidecar <product>.app is written only for custom -Data paths.
+function InstallCli([string]$dest, [string]$src) {
+  $dir = Split-Path -Parent $dest
+  $base = Split-Path -Leaf $dest
+  $stem = [IO.Path]::GetFileNameWithoutExtension($base)
+  Get-ChildItem -LiteralPath $dir -Filter ($base + '.old*') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  $tmpExe = $dest + '.tmp-' + $PID
+  $aside = $dest + '.old-' + $PID
+  Copy-Item -LiteralPath $src -Destination $tmpExe -Force
+  $moved = $false
+  try {
+    if (Test-Path -LiteralPath $dest) {
+      Move-Item -LiteralPath $dest -Destination $aside -Force
+      $moved = $true
+    }
+    Move-Item -LiteralPath $tmpExe -Destination $dest -Force
+  } catch {
+    Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+    if ($moved -and -not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $aside)) {
+      Move-Item -LiteralPath $aside -Destination $dest -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+  if ($moved) { Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue }
+  $sidecar = Join-Path $dir ($stem + '.app')
+  $defaultData = try { [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE ('.' + $product))).TrimEnd('\\', '/') } catch { '' }
+  $curData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }
+  if ($defaultData -and $curData -and $curData.Equals($defaultData, [StringComparison]::OrdinalIgnoreCase)) {
+    Remove-Item -LiteralPath $sidecar -Force -ErrorAction SilentlyContinue
+  } else {
+    [IO.File]::WriteAllText($sidecar, $app, (New-Object Text.UTF8Encoding($false)))
+  }
+  Remove-Item -LiteralPath (Join-Path $dir ($stem + '.cmd')) -Force -ErrorAction SilentlyContinue
+}
 
-# The command: ~\\.local\\bin\\stillfail.cmd, that directory on the user's PATH.
+# The command: ~\\.local\\bin\\stillfail.exe (or legacy .cmd if a release has no stillfail-cli.exe), on the user's PATH.
 $bin = if ($binApart) { $binApart } else { Join-Path $env:USERPROFILE '.local\\bin' }
 try {
   New-Item -ItemType Directory -Force $bin | Out-Null
-  WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
+  $cliSrc = Join-Path $app 'station\\stillfail-cli.exe'
+  if (Test-Path -LiteralPath $cliSrc -PathType Leaf) {
+    InstallCli (Join-Path $bin "$product.exe") $cliSrc
+  } else {
+    WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
+  }
   $kept = @{}
   if ($task -ne "$productName station") { $kept.task = $task }
   if ($binApart) { $kept.bin = $binApart }
