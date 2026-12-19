@@ -1659,8 +1659,8 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     const rest = mainPion.slice(start + job.length + 5);
     const body = rest.slice(0, /\n  [a-z0-9_-]+:\n/.exec(rest)?.index ?? rest.length);
     if (job === "station-host-sessions") {
-      assert.match(body, /sparse-checkout: \*station-host-paths\n/);
-      assert.match(mainPion, /sparse-checkout: &station-host-paths \|\n(?: {12}.+\n)* {12}pion\/runner\n/);
+      assert.match(body, /sparse-checkout: \*host-sessions-paths\n        if: steps\.checkout\.outcome != 'success'\n/);
+      assert.match(body, /sparse-checkout: &host-sessions-paths \|\n(?: {12}.+\n)* {12}pion\/runner\n/);
     }
     const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
