@@ -181,7 +181,8 @@ fn row_menu(n : view::View,a : App,layer : comma_ui::Layer,x : codec::Json,name 
   let open=signals::signal(false)
   let kind=section(a)
   let title=tr(a,"actions")+" "+name
-  let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){title},fn(){open.set(!open.get())},disabled=fn(){a.busy})
+  // (28 across in a 40pt row: 6pt clear above and below, its 4pt focus ring still 2pt off the row's lines)
+  let button=compact_icon_button(n,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){title},fn(){open.set(!open.get())},side=28.0,icon_side=16.0,corner=comma_tokens::radius_xs,disabled=fn(){a.busy})
   comma_ui::menu_node(layer,button,open,fn(){
     let items : Array[comma_ui::MenuRow]=[]
     if kind!="workspaces" && kind!="pools" { items.push(comma_ui::menu_item(tr(a,"details"),fn(){inspect(a,x)})) }
@@ -398,12 +399,14 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json
       compact(list,fn(r){
         // (the row's own ground, 8pt past the columns on each side and 2pt clear of the lines between rows, is its
         // chosen and pointed look whole: its trailing chevron or menu within it, the column words where the header's are)
-        r.height(if a.narrow {60.0}else{40.0}).gap(0.0).margin((-8.0,2.0,-8.0,2.0)).pad_xy(8.0,0.0).radius(comma_tokens::radius_sm).points(true)
+        // (its corners concentric with the 28pt menu 6pt in from its top, foot and end: 10 = 4 + 6)
+        r.height(if a.narrow {60.0}else{40.0}).gap(0.0).margin((-8.0,2.0,-8.0,2.0)).radius(comma_tokens::radius_lg).points(true)
+        if a.narrow { r.pad_xy(8.0,0.0) } else { r.padding((8.0,0.0,6.0,0.0)) }
         let chosen=a.detail==kind && a.record.stringify()==x.stringify()
         let chevron=kind=="events" || (kind=="workspaces" || kind=="pools") && !writer(a)
         let press=comma_ui::plain_button_node(r,fn(){name},fn(){press_row(a,kind,x)},fn(b){
           // (the focus ring's corners, its ground the row's)
-          b.radius(comma_tokens::radius_sm)
+          b.radius(comma_tokens::radius_lg)
           if a.narrow {
             b.row(true).fill().lines_up(view::Along::Middle).height(60.0).gap(12.0)
             if kind=="members" { comma_ui::avatar_node(b,fn(){ let n=str(x,"name"); if n=="" {str(x,"email")} else {n} },size=comma_ui::AvatarSize::AvatarSm) |> ignore }
@@ -426,14 +429,16 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json
           }else if chevron {
             b.row(true).fill().lines_up(view::Along::Middle).height(40.0).gap(0.0)
             b.box(fn(cols){cells(cols,a,x,false)})
-            b.box(fn(end){end.width(tail).center().rigid();comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary}) |> ignore})
+            // (the chevron on the menu's own axis, 20pt in from the row's end; the columns where the header's are)
+            b.box(fn(end){end.width(tail+2.0).row(true).lies_along(view::Lies::End).lines_up(view::Along::Middle).padding((0.0,0.0,6.0,0.0)).rigid();comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary}) |> ignore})
           }else{b.height(40.0);cells(b,a,x,false)}
         },disabled=fn(){a.writing},hover_ground=false)
         // (a finger's press lights the row as the pointer does; a press on its menu does not)
-        r.ground(fn(){if chosen {c.bg_active}else if !a.writing && (hovering(r) || press.pressed()) {c.bg_secondary_hover}else{0L}})
+        r.ground(fn(){if chosen {surface_selected_ground(a)}else if !a.writing && (hovering(r) || press.pressed()) {surface_hover_ground(a)}else{0L}})
         if !a.narrow && !chevron {
           r.box(fn(end){
-            end.width(tail).center().rigid()
+            // (the header's 40pt tail and the row's 8pt beyond it, less its 6pt end: the menu 6pt in from the end)
+            end.width(tail+2.0).row(true).lies_along(view::Lies::End).lines_up(view::Along::Middle).rigid()
             if actions_for(a,kind,x).length()>0 || kind=="members" || kind=="keys" || kind=="agents" || kind=="bindings" {row_menu(end,a,layer,x,name)}
           })
         }
@@ -550,7 +555,7 @@ fn record_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
     if id!="" {
       compact(p,fn(r){
         r.box(fn(v){v.fill();mono(v,a,id)})
-        comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")},fn(){copy_value(a,id)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs}) |> ignore
+        compact_icon_button(r,a,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")},fn(){copy_value(a,id)},side=if a.narrow {44.0}else{28.0}) |> ignore
       })
     }
     let fields=match kind {"keys"=>["prefix","target","status","expires"],"agents"=>["workspace","ver","activity"],"bindings"=>["role","scope","expires","time"],_=>[]}

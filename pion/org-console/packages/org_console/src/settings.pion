@@ -23,7 +23,7 @@ fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         comma_ui::divider_node(box)
         setting_row(box,a,tr(a,"orgId"),"",fn(k){
           mono_cell(k,a.org)
-          comma_ui::icon_button_node(k,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copyOrg")},fn(){copy_value(a,a.org)},size=if a.narrow {comma_ui::Size::Lg} else {comma_ui::Size::Xs}) |> ignore
+          compact_icon_button(k,a,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copyOrg")},fn(){copy_value(a,a.org)},side=if a.narrow {44.0} else {28.0}) |> ignore
         })
       }) |> ignore
     })

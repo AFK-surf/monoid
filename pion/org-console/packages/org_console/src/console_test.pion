@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -1269,12 +1269,12 @@ test "adding members to a department: the active not of it yet, searched without
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   a.demo_mode = true
   t.frame(ms=250.0)
-  t.click(view::Role::Checkbox, label="Lin Qiao · lin@example.com")
+  t.click(view::Role::Checkbox, label="Lin Qiao")
   t.frame(ms=16.0)
   a.fields[0].set("IVY")
   t.frame(ms=16.0)
-  if t.query(view::Role::Checkbox, label="Lin Qiao · lin@example.com").is_some() { panic("the search kept everyone") }
-  t.click(view::Role::Checkbox, label="Ivy Zhou · ivy@example.com")
+  if t.query(view::Role::Checkbox, label="Lin Qiao").is_some() { panic("the search kept everyone") }
+  t.click(view::Role::Checkbox, label="Ivy Zhou")
   t.frame(ms=16.0)
   a.fields[0].set("")
   t.frame(ms=16.0)
@@ -3152,5 +3152,333 @@ test "language names come from the catalog in the menu's order, and an unknown l
   }
   for code in ["zh-CN", "", "fr"] {
     if lang_name(a, code) != "English" { panic(code) }
+  }
+}
+
+// ---- the console's own polish: the landing's words, its grounds' ladder, its glyph buttons, its dialogs held to where
+// they were opened ----
+
+fn runs_of(t : ui::Tester, words : String) -> Array[ui::TextRun] {
+  let out : Array[ui::TextRun] = []
+  for r in t.text_runs() { if r.text != "" && words.contains(r.text) { out.push(r) } }
+  out
+}
+
+test "the landing's words stand in the middle under the brand, the brand's two sizes on one baseline" {
+  for page in ["loading", "none"] {
+    let a = sample(page, false)
+    a.lang = "zh"
+    let t = ui::Tester::tree(fn(root) { demo(root, page, false, lang="zh") }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let product = runs_of(t, "still.fail")
+    let title = runs_of(t, tr(a, "title"))
+    if product.length() == 0 || title.length() == 0 { panic(page + ": no brand") }
+    if (product[0].base - title[0].base).abs() > 0.5 { panic(page + ": the brand's baselines " + product[0].base.to_string() + " " + title[0].base.to_string()) }
+    let brand_mid = (product[0].x0 + title[title.length() - 1].x1) / 2.0
+    let mut said = 0
+    for key in [page, "noOrgHint"] {
+      if key == "noOrgHint" && page != "none" { continue }
+      for r in runs_of(t, tr(a, key)) {
+        said += 1
+        let mid = (r.x0 + r.x1) / 2.0
+        if (mid - 720.0).abs() > 1.0 { panic(page + ": \"" + r.text + "\" off the middle at " + mid.to_string()) }
+      }
+    }
+    if said == 0 { panic(page + ": nothing said") }
+    // (the brand's words lean right of the middle by half the mark and its gap beside them; the line under it is the
+    // column's middle)
+    if brand_mid <= 720.0 || brand_mid >= 760.0 { panic(page + ": the brand off the middle " + brand_mid.to_string()) }
+    t.dispose()
+  }
+}
+
+// (a ground's lift off what it lies on: its luma, laid over that ground by its own alpha, less the ground's)
+fn luma(c : Int64) -> Double {
+  let r = ((c >> 24) & 255L).to_double()
+  let g = ((c >> 16) & 255L).to_double()
+  let b = ((c >> 8) & 255L).to_double()
+  0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn lift(top : Int64, under : Int64) -> Double {
+  let a = (top & 255L).to_double() / 255.0
+  (luma(top) * a + luma(under) * (1.0 - a) - luma(under)).abs()
+}
+
+// (the row ground under a point: the last one drawn there no bigger than a row)
+fn row_ground(t : ui::Tester, x : Double, y : Double) -> Int64 {
+  let mut out = 0L
+  for d in t.drawn() {
+    if d.ground != 0L && (d.ground & 255L) != 0L && d.w < 1200.0 && d.h < 70.0 && x >= d.x && x <= d.x + d.w && y >= d.y && y <= d.y + d.h { out = d.ground }
+  }
+  out
+}
+
+fn centre(r : (Double, Double, Double, Double)) -> (Double, Double) { (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
+
+test "what is chosen is always heavier than what is under the pointer: the sidebar, the org tree and a list's rows, both themes" {
+  for dark in [false, true] {
+    let a = sample("members_drawer", dark)
+    a.lang = "zh"
+    stage(a, "members_drawer")
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, dark=dark)
+    t.frame(ms=250.0)
+    let c = comma_ui::colors()
+    let side = if dark { c.bg_primary } else { c.bg_secondary }
+    let surface = surface_ground(a)
+    // (the sidebar: 组织架构 chosen, 工作区 under the pointer)
+    let (cx, cy) = centre(t.get(view::Role::Button, label=tr(a, "teams")).rect)
+    let (hx, hy) = centre(t.get(view::Role::Button, label=tr(a, "workspaces")).rect)
+    // (the tree: 研发部 chosen, 产品研究 under it; the roster: Chen Wei's drawer open, Alex Rivera under it)
+    let (tcx, tcy) = centre(t.get(view::Role::Button, label="研发部").rect)
+    let (thx, thy) = centre(t.get(view::Role::Button, label="产品研究").rect)
+    let (rcx, rcy) = centre(t.get(view::Role::Button, label="Chen Wei").rect)
+    let (rhx, rhy) = centre(t.get(view::Role::Button, label="Alex Rivera").rect)
+    for trio in [("sidebar", (cx, cy), (hx, hy), side), ("tree", (tcx, tcy), (thx, thy), surface), ("rows", (rcx, rcy), (rhx, rhy), surface)] {
+      let (name, on, over, under) = trio
+      t.move_to(over.0, over.1)
+      t.frame(ms=250.0)
+      let chosen = row_ground(t, on.0, on.1)
+      let hovered = row_ground(t, over.0, over.1)
+      if hovered == 0L { panic(name + ": no hover ground" + (if dark { " dark" } else { "" })) }
+      if lift(chosen, under) <= lift(hovered, under) + 2.0 {
+        panic(name + (if dark { " dark" } else { "" }) + ": chosen lifts " + lift(chosen, under).to_string() + ", hover " + lift(hovered, under).to_string())
+      }
+    }
+    t.dispose()
+  }
+}
+
+test "a row's menu button is 28 across, its focus ring clear of the lines, and a mouse that opened and closed it leaves no ring" {
+  let a = sample("workspaces", false)
+  a.lang = "zh"
+  stage(a, "workspaces")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let label = tr(a, "actions") + " 基础设施运维"
+  let (bx, by, bw, bh) = t.get(view::Role::Button, label=label).rect
+  if (bw - 28.0).abs() > 0.01 || (bh - 28.0).abs() > 0.01 { panic("the menu button " + bw.to_string() + "×" + bh.to_string()) }
+  // (the lines above and below its row, and its 4pt ring's room from them)
+  let mut above = -1.0
+  let mut below = 10000.0
+  for d in t.drawn() {
+    // (the row's lines end with the columns: the menu sits 2pt past them, in the row's own end)
+    if d.h <= 1.0 && d.w > 600.0 && d.ground != 0L && d.x < bx && d.x + d.w > bx {
+      if d.y + d.h <= by && d.y + d.h > above { above = d.y + d.h }
+      if d.y >= by + bh && d.y < below { below = d.y }
+    }
+  }
+  if above < 0.0 || below > 9999.0 { panic("no lines round the row") }
+  if by - focus_ring_room - above < 2.0 || below - (by + bh + focus_ring_room) < 2.0 {
+    panic("the ring's room: above " + (by - focus_ring_room - above).to_string() + " below " + (below - (by + bh + focus_ring_room)).to_string())
+  }
+  // (under the pointer, the row's ground and the button's: 6pt in from the row's top, foot and end, and concentric)
+  t.move_to(bx + bw / 2.0, by + bh / 2.0)
+  t.frame(ms=300.0)
+  let (row, btn) = grounds_round(t, (bx, by, bw, bh))
+  for inset in [btn.y - row.y, row.y + row.h - (btn.y + btn.h), row.x + row.w - (btn.x + btn.w)] {
+    if (inset - 6.0).abs() >= 0.01 { panic("the menu's inset " + inset.to_string()) }
+  }
+  if (row.radius - btn.radius - 6.0).abs() >= 0.01 { panic("not concentric: row " + row.radius.to_string() + " button " + btn.radius.to_string()) }
+  t.move_to(700.0, 820.0)
+  t.frame(ms=300.0)
+  t.click(view::Role::Button, label=label)
+  t.frame(ms=300.0)
+  if t.query(view::Role::Menu).is_none() { panic("the menu did not open") }
+  t.tap(700.0, 820.0)
+  t.frame(ms=400.0)
+  if t.query(view::Role::Menu).is_some() { panic("the menu stayed open") }
+  for d in t.drawn() {
+    if d.ring.0 > 0.0 && d.x >= bx - 8.0 && d.x + d.w <= bx + bw + 8.0 && d.y >= by - 8.0 && d.y + d.h <= by + bh + 8.0 { panic("a mouse left a focus ring on the menu button") }
+  }
+  t.dispose()
+}
+
+let focus_ring_room : Double = 4.0
+
+// (the drawn grounds of a button's own box and of the row holding it, the pointer over both)
+fn grounds_round(t : ui::Tester, r : (Double, Double, Double, Double)) -> (view::Drawn, view::Drawn) {
+  let mut row : Option[view::Drawn] = None
+  let mut btn : Option[view::Drawn] = None
+  for d in t.drawn() {
+    if d.ground == 0L || (d.ground & 255L) == 0L { continue }
+    if (d.x - r.0).abs() < 0.01 && (d.y - r.1).abs() < 0.01 && (d.w - r.2).abs() < 0.01 && (d.h - r.3).abs() < 0.01 { btn = Some(d) }
+    else if d.h < 70.0 && d.w > r.2 + 20.0 && d.x <= r.0 && d.x + d.w >= r.0 + r.2 && d.y <= r.1 && d.y + d.h >= r.1 + r.3 { row = Some(d) }
+  }
+  match (row, btn) {
+    (Some(a), Some(b)) => (a, b)
+    _ => panic("no row or button ground under the pointer")
+  }
+}
+
+test "the org tree's chosen row holds its menu 4pt in from its top, foot and end, concentric with it" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let r = t.get(view::Role::Button, label=tr(a, "actions") + " 研发部").rect
+  t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.frame(ms=300.0)
+  let (row, btn) = grounds_round(t, r)
+  if (btn.w - 24.0).abs() >= 0.01 { panic("the tree's menu " + btn.w.to_string()) }
+  for inset in [btn.y - row.y, row.y + row.h - (btn.y + btn.h), row.x + row.w - (btn.x + btn.w)] {
+    if (inset - 4.0).abs() >= 0.01 { panic("the tree menu's inset " + inset.to_string()) }
+  }
+  if (row.radius - btn.radius - 4.0).abs() >= 0.01 { panic("not concentric: row " + row.radius.to_string() + " button " + btn.radius.to_string()) }
+  t.dispose()
+}
+
+// (the words of the dialog open on a page staged for it: from its title on, inside its panel, so none of the page's
+// beneath it)
+fn dialog_words(page : String, title : String) -> Array[String] {
+  let t = ui::Tester::tree(fn(root) { demo(root, page, false, lang="zh") }, w=1440.0, h=900.0)
+  t.frame(ms=300.0)
+  // (the dialog's own panel: the smallest of what says it is one)
+  let mut box = (0.0, 0.0, 0.0, 0.0)
+  for s in t.semantics() { if s.role == view::Role::Dialog && (box.2 == 0.0 || s.rect.2 * s.rect.3 < box.2 * box.3) { box = s.rect } }
+  if box.2 == 0.0 { panic(page + ": no dialog") }
+  let out : Array[String] = []
+  let mut on = false
+  for r in t.text_runs() {
+    if r.x0 >= box.0 - 0.5 && r.x1 <= box.0 + box.2 + 0.5 && r.top >= box.1 - 0.5 && r.bottom <= box.1 + box.3 + 0.5 {
+      if r.text == title { on = true }
+      if on { out.push(r.text) }
+    }
+  }
+  if !on { panic(page + ": no title " + title) }
+  t.dispose()
+  out
+}
+
+fn says(words : Array[String], s : String) -> Bool {
+  for w in words { if w == s || w.contains(s) { return true } }
+  false
+}
+
+test "a dialog opened from a page is held to what that page is about: its title, a card of it, no choice of it again" {
+  let a = sample("overview", false)
+  a.lang = "zh"
+  let agent = tr(a, "mode.agent")
+  let compute = tr(a, "mode.compute")
+  let expect = fn(page : String, title : String, has : Array[String], lacks : Array[String]) {
+    let words = dialog_words(page, tr(a, title))
+    for s in has { if !says(words, s) { panic(page + " lacks \"" + s + "\": " + words.join("|")) } }
+    for s in lacks { if says(words, s) { panic(page + " says \"" + s + "\": " + words.join("|")) } }
+  }
+  // (enrolling into a workspace from its page, into a pool from its, from the agents' tab, and from anywhere)
+  expect("enroll_ws", "enrollAgent", ["值班响应", "值班组", tr(a, "modeAgentHint")], [compute, "法务归档", tr(a, "unassigned")])
+  expect("enroll", "enrollNode", ["构建沙箱池", tr(a, "modeComputeHint")], [agent, "共享 GPU 机"])
+  expect("enroll_agents", "enrollAgent", ["值班响应"], [compute])
+  expect("enroll_any", "enroll", [agent, compute], [])
+  expect("newKey", "newKey", [agent, compute], [])
+  // (binding from either side)
+  expect("bind_pool", "bindSpace", ["构建沙箱池"], [tr(a, "bindPool")])
+  expect("bind_ws", "bindPool", ["值班响应"], [tr(a, "bindSpace")])
+  // (a sub-department under its parent)
+  expect("team_sub", "teamSub", ["研发部", "正式员工 › 研发部"], [tr(a, "teamParent")])
+  // (a role given from a member's drawer, a department's menu, a role's drawer, the owner's)
+  // (each with the hint of what is left to choose, never the general one)
+  expect("binding_member", "bindingAdd", ["Maya Patel", "maya@example.com", tr(a, "pick.role"), tr(a, "bindingAddHintFor")], [tr(a, "principal.team"), tr(a, "bindingAddHint")])
+  expect("binding_team", "bindingAdd", ["研发部", tr(a, "pick.role"), tr(a, "bindingAddHintFor")], [tr(a, "principal.user"), tr(a, "principal.team"), tr(a, "bindingAddHint")])
+  expect("binding_role", "bindingAdd", [role_name(a, "people_admin"), tr(a, "principal.user"), tr(a, "principal.team"), tr(a, "bindingAddHintRole")], [tr(a, "pick.role"), tr(a, "bindingAddHint")])
+  // (an owner's: a member alone, over the whole organization for always, so no scope to choose)
+  expect("binding_owner", "bindingAdd", [role_name(a, "owner"), tr(a, "principal.user"), tr(a, "bindingAddHintOwner")], [tr(a, "principal.team"), tr(a, "pick.role"), tr(a, "bindingAddHint"), tr(a, "col.scope")])
+  // (a workspace brought in from a department's roster goes under it)
+  let ad = sample("adopt_team", false)
+  stage(ad, "adopt_team")
+  if ad.dialog != "adopt" || ad.reach != "t_client" { panic("adopt from a department: " + ad.reach) }
+  let none = sample("workspaces", false)
+  stage(none, "workspaces")
+  open_dialog(none, "adopt", none.info)
+  if none.reach != "" { panic("adopt from the whole list: " + none.reach) }
+  // (a department's new members: a name and its address apart, never joined by a dot)
+  for w in dialog_words("teamAddMembers", tr(a, "teamAddMembers")) { if w.contains("·") { panic("joined by a dot: " + w) } }
+}
+
+test "a dialog's radio is on in the view's neutral ink, its ring round the circle, its circle on the first line" {
+  for dark in [false, true] {
+    let a = sample("newKey", dark)
+    a.lang = "zh"
+    stage(a, "newKey")
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, dark=dark)
+    t.frame(ms=400.0)
+    // (the overview's 客户端研发 has its agent: 值班响应 is free, under 值班组)
+    t.click(view::Role::Radio, label="值班响应")
+    t.frame(ms=400.0)
+    let (rx, ry, rw, rh) = t.get(view::Role::Radio, label="值班响应").rect
+    let mut neutral = false
+    let mut circle_y = -1.0
+    for d in t.drawn() {
+      if d.x >= rx - 0.5 && d.y >= ry - 0.5 && d.x + d.w <= rx + rw + 0.5 && d.y + d.h <= ry + rh + 0.5 {
+        if d.ground == comma_ui::colors().bg_brand_solid { panic("a brand-blue radio" + (if dark { " dark" } else { "" })) }
+        if d.ground == ink_of(dark, false) && (d.w - 16.0).abs() < 0.01 { neutral = true; circle_y = d.y }
+      }
+    }
+    if !neutral { panic("no neutral circle") }
+    // (the circle's middle on the middle of the name's first 20pt line)
+    let name = runs_of(t, "值班响应")
+    let mut line_mid = -1.0
+    for r in name { if r.x0 > rx && r.x0 < rx + rw && r.top >= ry - 0.5 && r.bottom <= ry + rh + 0.5 { line_mid = (r.top + r.bottom) / 2.0 } }
+    if line_mid < 0.0 { panic("no name") }
+    if (circle_y + 8.0 - line_mid).abs() > 1.5 { panic("the circle " + (circle_y + 8.0).to_string() + " the line " + line_mid.to_string()) }
+    // (the keyboard brought to a radio: a ring drawn round its 16pt circle, none round any radio's whole row)
+    let radios : Array[(Double, Double, Double, Double)] = []
+    // (the list's radios: the mode's segmented track says its choices as radios too, its ring its own)
+    for s in t.semantics() { if s.role == view::Role::Radio && s.label != tr(a, "mode.agent") && s.label != tr(a, "mode.compute") { radios.push(s.rect) } }
+    if radios.length() == 0 { panic("no radios") }
+    let inside = fn(d : view::Drawn) -> Bool {
+      for r in radios { if d.x >= r.0 - 4.5 && d.x + d.w <= r.0 + r.2 + 4.5 && d.y >= r.1 - 4.5 && d.y + d.h <= r.1 + r.3 + 4.5 { return true } }
+      false
+    }
+    let mut circle = false
+    let mut presses = 0
+    while !circle && presses < 12 {
+      t.key(ui::key_tab)
+      t.frame(ms=100.0)
+      presses += 1
+      for d in t.drawn() {
+        if d.ring.0 > 0.0 && inside(d) {
+          if d.w > 40.0 { panic("a ring round the whole row: " + t.focus_said()) }
+          if (d.w - 16.0).abs() < 1.0 && (d.h - 16.0).abs() < 1.0 { circle = true }
+        }
+      }
+    }
+    if !circle { panic("no ring round a radio's circle after " + presses.to_string() + " tabs") }
+    for d in t.drawn() { if d.ring.0 > 0.0 && inside(d) && d.w > 40.0 { panic("a ring round the whole row") } }
+    t.dispose()
+  }
+}
+
+test "a dialog held to its page says a refusal at its foot, and keeps its title and action's words as it closes" {
+  for page in ["team_sub", "enroll_ws", "enroll", "bind_pool"] {
+    let a = sample(page, false)
+    a.lang = "zh"
+    stage(a, page)
+    let refusal = tr(a, "tooLong").replace("{n}", "80")
+    a.error = refusal
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=300.0)
+    let mut told = false
+    for r in t.text_runs() { if r.text == refusal { told = true } }
+    if !told { panic(page + ": the refusal is not said") }
+    a.error = ""
+    let title = tr(a, match page { "team_sub" => "teamSub", "enroll_ws" => "enrollAgent", "enroll" => "enrollNode", _ => "bindSpace" })
+    let said = fn() { let mut n = 0; for r in t.text_runs() { if r.text == title { n += 1 } }; n }
+    // (the title, and bind's action named as it is: twice for a pool's binding)
+    let before = said()
+    if before == 0 || page == "bind_pool" && before < 2 { panic(page + ": " + before.to_string()) }
+    t.click(view::Role::Button, label=tr(a, "cancel"))
+    t.frame(ms=16.0)
+    if a.dialog != "" { panic(page + ": not closed") }
+    // (anything that has the leaving form read itself again)
+    a.form_tick.set(a.form_tick.get() + 1)
+    t.frame(ms=16.0)
+    // (as it leaves, nothing falls back to the general words)
+    for general in ["enroll", "bindPool", "teamNew"] {
+      if tr(a, general) != title && runs_of(t, tr(a, general)).length() > 0 && said() < before { panic(page + ": fell back to " + general) }
+    }
+    if said() < before { panic(page + ": the title or action changed as it closed: " + said().to_string()) }
+    t.dispose()
   }
 }

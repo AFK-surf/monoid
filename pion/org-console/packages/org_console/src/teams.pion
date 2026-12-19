@@ -127,12 +127,10 @@ fn team_tree(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     compact(h,fn(k){
       k.gap(4.0)
       // (the tree's fold, beside the add, which keeps the column the rows' counts and menus end in)
-      let fold=comma_ui::icon_button_node(k,comma_icons::outlined_chevron_left_small,fn(){tr(a,"collapse")+" "+tr(a,"teamTree")},fn(){ if !a.writing {a.tree_collapsed=true;draw(a)} },size=comma_ui::Size::Xs,disabled=fn(){a.writing})
-      fold.width(24.0).height(24.0).radius(4.0)
+      compact_icon_button(k,a,comma_icons::outlined_chevron_left_small,fn(){tr(a,"collapse")+" "+tr(a,"teamTree")},fn(){ if !a.writing {a.tree_collapsed=true;draw(a)} },side=24.0,corner=4.0,disabled=fn(){a.writing}) |> ignore
       // (a top-level team is who manages the organization's people's: one of a team's makes its under that team)
       if writer(a) && has_org_perm(a,"people.manage") {
-        let add=comma_ui::icon_button_node(k,comma_icons::outlined_plus_small,fn(){tr(a,"teamNew")},fn(){ if !a.busy {open_dialog(a,"teamNew",json("{}"))} },size=comma_ui::Size::Xs,disabled=fn(){let _=a.redraw.get();a.busy})
-        add.width(24.0).height(24.0).radius(4.0)
+        compact_icon_button(k,a,comma_icons::outlined_plus_small,fn(){tr(a,"teamNew")},fn(){ if !a.busy {open_dialog(a,"teamNew",json("{}"))} },side=24.0,corner=4.0,disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
       }
     })
   })
@@ -198,8 +196,8 @@ fn tree_row(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,name 
     },disabled=fn(){a.writing},hover_ground=false)
     b.fill().min_width(0.0)
     slot.ground(fn(){
-      if chosen {if a.dark {c.bg_tertiary} else {c.sidebar_bg_selection}}
-      else if !a.writing && (hovering(slot) || b.pressed()) {c.bg_secondary_hover}
+      if chosen {surface_selected_ground(a)}
+      else if !a.writing && (hovering(slot) || b.pressed()) {surface_hover_ground(a)}
       else {0L}
     })
     // (a team's own actions replace the count in-place on the chosen row: zero layout shift and never a hidden button)
@@ -237,11 +235,15 @@ fn binds_team(a : App,id : String) -> Bool {
 fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,side~ : Double=24.0) -> Unit {
   let open=signals::signal(false)
   let alone=side>24.0
-  let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},
-    hierarchy=if alone {comma_ui::Hierarchy::SecondaryGray} else {comma_ui::Hierarchy::TertiaryGray},size=if a.narrow && alone {comma_ui::Size::Lg} else {comma_ui::Size::Xs},disabled=fn(){a.busy})
   // (in a row: concentric with it, 8pt round, 4pt in on every side; alone: the picker's own height and corners)
-  button.width(side).height(side).rigid()
-  if !alone {button.radius(4.0)}
+  let button=if alone {
+    let b=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},
+      hierarchy=comma_ui::Hierarchy::SecondaryGray,size=if a.narrow {comma_ui::Size::Lg} else {comma_ui::Size::Xs},disabled=fn(){a.busy})
+    b.width(side).height(side).rigid()
+    b
+  } else {
+    compact_icon_button(n,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},side=side,corner=4.0,disabled=fn(){a.busy})
+  }
   comma_ui::menu_node(layer,button,open,fn(){
     let id=str(t,"id")
     let manage=can_team(a,"people.manage",id)

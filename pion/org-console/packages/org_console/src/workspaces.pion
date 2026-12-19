@@ -81,7 +81,7 @@ fn meta_line(n : view::View,a : App,body : (view::View) -> Unit) -> Unit {
 
 fn copyable(n : view::View,a : App,id : String) -> Unit {
   mono_cell(n,short_id(id))
-  comma_ui::icon_button_node(n,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)}).margin((-4.0,-6.0,0.0,-6.0)) |> ignore
+  compact_icon_button(n,a,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},side=24.0,icon_side=14.0,corner=4.0,disabled=fn(){locked(a)}).margin((0.0,-2.0,0.0,-2.0)) |> ignore
 }
 
 fn on_off(n : view::View,a : App,on : Bool) -> Unit {
@@ -401,8 +401,8 @@ fn members_in_space(n : view::View,a : App,ws : codec::Json) -> Unit {
           // (a rule of their own is taken away here; what a department gives, the tree on the left takes)
           if can {
             match own_rule(a,m) {
-              Some(x) => comma_ui::icon_button_node(tail,comma_icons::outlined_trash_can,fn(){tr(a,"accessRemove")+" "+principal_words(a,x)},fn(){ if !a.busy {open_dialog(a,"accessRemove",x)} },size=if a.narrow {comma_ui::Size::Lg} else {comma_ui::Size::Xs},disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
-              None => if !a.narrow {tail.box(fn(k){k.width(32.0).height(32.0).rigid()})}
+              Some(x) => compact_icon_button(tail,a,comma_icons::outlined_trash_can,fn(){tr(a,"accessRemove")+" "+principal_words(a,x)},fn(){ if !a.busy {open_dialog(a,"accessRemove",x)} },side=if a.narrow {44.0} else {28.0},disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
+              None => if !a.narrow {tail.box(fn(k){k.width(28.0).height(28.0).rigid()})}
             }
           }
         })
@@ -478,7 +478,8 @@ fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) 
     })
     if agent=="" {
       sec.box(fn(e){
-        e.rigid().pad_xy(16.0,14.0).radius(comma_tokens::radius_lg).edge((0.5,c.border_primary)).row(true).lines_up(view::Along::Middle).gap(8.0)
+        // (its glyph on the middle of the words' first line, however many they wrap on)
+        e.rigid().pad_xy(16.0,14.0).radius(comma_tokens::radius_lg).edge((0.5,c.border_primary)).row(true).lines_up_first_line(true).gap(8.0)
         comma_ui::icon_node(e,comma_icons::outlined_devices,16.0,fn(){c.text_tertiary}) |> ignore
         e.box(fn(t){t.fill();text(t,tr(a,"noAgent"),c.text_tertiary)})
       })
@@ -491,7 +492,7 @@ fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) 
           // (a station let go returns to the inventory: who keeps it, as handing over another from it)
           if manages_space(a,ws) && inventory(a) {
             let open=signals::signal(false)
-            let b=comma_ui::icon_button_node(r,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(s,"name")},fn(){open.set(!open.get())},disabled=fn(){a.busy})
+            let b=compact_icon_button(r,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(s,"name")},fn(){open.set(!open.get())},side=if a.narrow {44.0} else {28.0},disabled=fn(){a.busy})
             comma_ui::menu_node(layer,b,open,fn(){
               [comma_ui::menu_item(tr(a,"agentSwap"),fn(){open_dialog(a,"agentPick",ws)},disabled=!inventory(a) || free_agents(a).length()==0),
                 comma_ui::menu_item(tr(a,"agentRelease"),fn(){open_dialog(a,"agentRelease",s)},danger=true,divided=true)]

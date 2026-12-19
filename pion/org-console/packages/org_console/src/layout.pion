@@ -15,10 +15,12 @@ let heading_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:16.0,l
 let small_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:12.0,line:16.0,tracking:0.0}
 let figure_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:22.0,line:28.0,tracking:0.0}
 
-fn text(n : view::View, s : String, color : Int64, role~ : comma_tokens::TypeRole = body_type, weight~ : Int = comma_tokens::weight_regular) -> Unit {
+// (`centered`: each line it wraps on in the middle of its width, as a centred block's words are)
+fn text(n : view::View, s : String, color : Int64, role~ : comma_tokens::TypeRole = body_type, weight~ : Int = comma_tokens::weight_regular, centered~ : Bool = false) -> Unit {
   n.box(fn(t) {
     let look = comma_ui::words_in(role, weight=weight, wrap=true)
     t.words(s, ink=color, look=look).words_tabular(Some(true)).min_width(0.0)
+    if centered { t.words_centered(true) }
   })
 }
 
@@ -51,6 +53,44 @@ fn locked(a : App) -> Bool {
 // (the neutral ink a primary action is drawn in: #18191B under white words in light, #F4F4F5 under ink in dark)
 fn ink_of(dark : Bool, hover : Bool) -> Int64 {
   if dark { if hover { 0xE4E4E7FFL } else { 0xF4F4F5FFL } } else { if hover { 0x2A2C30FFL } else { 0x18191BFFL } }
+}
+
+// The grounds a row lights with, one neutral ladder in both themes: what is chosen always heavier than what is under
+// the pointer, so the eye never reads a hover as the selection. (the sidebar and the org tree on the page's own ground,
+// rows and tiles on a surface, a glyph's button on either)
+fn sidebar_hover_ground(a : App) -> Int64 {
+  let c = page_colors()
+  if a.dark { c.bg_secondary } else { comma_ui::alpha(c.text_primary, 0.045) }
+}
+
+fn sidebar_selected_ground(a : App) -> Int64 {
+  let c = page_colors()
+  if a.dark { c.bg_tertiary } else { comma_ui::alpha(c.text_primary, 0.085) }
+}
+
+fn surface_hover_ground(a : App) -> Int64 {
+  let c = page_colors()
+  if a.dark { c.bg_tertiary } else { c.bg_secondary_hover }
+}
+
+fn surface_selected_ground(a : App) -> Int64 {
+  let c = page_colors()
+  if a.dark { c.bg_quaternary } else { comma_ui::alpha(c.text_primary, 0.075) }
+}
+
+fn icon_hover_ground(a : App) -> Int64 {
+  let c = page_colors()
+  comma_ui::alpha(c.text_primary, if a.dark { 0.12 } else { 0.08 })
+}
+
+// A glyph's own button sized to the row it sits in (`side` across, its glyph `icon_side`): Comma's tertiary look,
+// lit by the console's ladder rather than the sidebar's heavy hover, its focus ring clear of the lines around it; its
+// 4pt corners concentric inside a 10pt row or panel's.
+fn compact_icon_button(n : view::View, a : App, icon : comma_icons::Icon, label : () -> String, press : () -> Unit, side~ : Double = 28.0, icon_side~ : Double = 16.0, corner~ : Double = comma_tokens::radius_xs, disabled~ : () -> Bool = fn() { false }) -> view::View {
+  let b = comma_ui::button_node(n, label, press, hierarchy=comma_ui::Hierarchy::TertiaryGray, size=comma_ui::Size::Xs, leading=icon, icon_only=true,
+    compact=(0.0, 0.0), height=side, icon_side=icon_side, corner=corner, hover_ground=fn() { icon_hover_ground(a) }, disabled=disabled)
+  b.width(side).height(side).rigid()
+  b
 }
 
 // (what sits on that ink: a switch's knob, a checkbox's tick)
@@ -190,8 +230,9 @@ fn empty_state(n : view::View, a : App, icon : comma_icons::Icon, title : String
   n.box(fn(e){
     e.rigid().center().gap(8.0).pad_xy(16.0, if a.narrow {40.0} else {64.0})
     comma_ui::icon_node(e,icon,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,4.0))
-    e.box(fn(t){ t.lines_up(view::Along::Middle); text(t,title,c.text_primary,weight=500) })
-    if hint!="" { e.box(fn(t){ t.max_width(360.0).lines_up(view::Along::Middle); text(t,hint,c.text_tertiary) }) }
+    e.box(fn(t){ t.lines_up(view::Along::Middle); text(t,title,c.text_primary,weight=500,centered=true) })
+    // (a hint wrapped on two lines keeps each in the middle, under the title's)
+    if hint!="" { e.box(fn(t){ t.max_width(360.0).lines_up(view::Along::Middle); text(t,hint,c.text_tertiary,centered=true) }) }
     e.box(fn(r){ r.row(true).gap(8.0).margin((0.0,8.0,0.0,0.0)); actions(r) })
   })
 }

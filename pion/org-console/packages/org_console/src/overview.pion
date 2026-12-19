@@ -157,7 +157,7 @@ fn quotas(n : view::View,a : App) -> Unit {
             if note!="" && !a.narrow {text(cell,note,c.text_tertiary,role=small_type)}
           }
           let b=comma_ui::plain_button_node(strip,fn(){tr(a,"quota."+k)+" "+str(get(a.info,"used"),k)},fn(){go(a,quota_page(k))},body,disabled=fn(){a.writing},hover_ground=false)
-          b.fill().min_width(0.0).ground(fn(){if !a.writing && (hovering(b) || b.pressed()) {c.bg_secondary_hover} else {0L}})
+          b.fill().min_width(0.0).ground(fn(){if !a.writing && (hovering(b) || b.pressed()) {surface_hover_ground(a)} else {0L}})
         }
       })
     }
