@@ -347,7 +347,8 @@ impl collections::MapKey for PageItem {
 /// station's), told the frame's bar that names it as well (PageSaid's `back`). `keep_alive`: the keys of blocks to keep
 /// made as they are scrolled out of sight (View::scrolls_window's `keep_alive`): a block so kept stays in the tree, its
 /// drawing skipped while it is out of sight, and shows again as it is scrolled back with nothing of it made again; one
-/// gone from `keep_alive()` or from `blocks()` goes as any other.
+/// gone from `keep_alive()` or from `blocks()` goes as any other. A key `keep_alive()` gives is made at once, even out of
+/// sight (as the page opens too): a page that makes a block only as it is scrolled to gives its key only once made.
 pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back~ : () -> Unit, frame? : () -> PageFrame, lead? : () -> String, about? : () -> String, actions? : (view::View) -> Unit, said? : (PageSaid) -> Unit, width? : () -> Double, scroll? : view::Scroll, tips? : TipLayer, head? : (view::View) -> Unit, near_foot? : (Double, () -> Bool, () -> Unit), small? : () -> String, back_as? : () -> String, reused? : (String) -> Option[Int], make_reused? : (view::View, Int, () -> String) -> Unit, keep_alive? : () -> Array[String]) -> Unit {
   let frame = match frame { Some(x) => x, None => fn() { no_frame } }
   let lead = match lead { Some(x) => x, None => fn() { "" } }

@@ -70,18 +70,28 @@ fn usage_scrolled_back(w : Double, h : Double) -> (Int, Int, Double, Array[Strin
     out
   }
   let top_was = words_at_top()
+  let top_texts = collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.5 > 0.01 && x.2 >= 0.0 && x.2 < h }), fn(x) { x.0 })
   // (down to its foot: as far as the wheel takes it, its tail opened on the way)
   let mut went = 0.0
+  let mut at_foot = false
   for _ in 0..<60 {
     let before = t.words()
     t.wheel(w / 2.0, h / 2.0, 240.0)
     t.run_for(ui::move_most_ms)
     went = went + 240.0
     if t.words() == before {
+      at_foot = true
       break
     }
   }
   t.run_for(ui::move_most_ms + 1000.0)
+  // (at its foot indeed: the wheel moves it no more, its body's cost out of the window, and what its tail holds (its
+  // workload, its rates) in it, words its top never drew)
+  let in_window = collections::arr_filter(t.words(), fn(x) { x.5 > 0.01 && x.2 >= 0.0 && x.2 < h })
+  if !top_texts.contains("$118") { panic("\{w}x\{h}: usage's body's cost not at its top: " + top_texts.join("|")) }
+  if !at_foot { panic("\{w}x\{h}: usage still moving after \{went}") }
+  if collections::arr_iter(in_window).any(fn(x) { x.0 == "$118" }) { panic("\{w}x\{h}: usage's body still in the window at its foot") }
+  if !collections::arr_iter(in_window).any(fn(x) { x.0 != "" && !top_texts.contains(x.0) }) { panic("\{w}x\{h}: usage's foot shows nothing its top did not") }
   t.tree_frames_from_now()
   for _ in 0..<60 {
     let before = t.words()
@@ -155,7 +165,11 @@ test "小屏: 账号's sortable keys' rows taken again scrolling away and back, 
     t.run_for(ui::move_most_ms)
   }
   if order().length() > 0 { panic("keys never scrolled out of sight: " + order().join("|")) }
+  // (down to them again: their rows taken from those put by, not made anew (129 nodes made where they are not))
+  t.tree_frames_from_now()
   bring(120.0)
+  let made_back = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
+  if !(made_back < 80) { panic("\{made_back} nodes made scrolling back down to the keys") }
   t.run_for(ui::move_most_ms + 1000.0)
   if order() != keys { panic("keys back in view as " + order().join("|")) }
   t.click(.Button, label="排序")

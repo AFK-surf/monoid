@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "utf16"
 
@@ -693,4 +694,62 @@ test "station profiles list: single compact status line, core profileStates, bor
       if count(banned) != 0 { panic("station row must not render redundant text: " + banned) }
     }
   }
+}
+
+///|
+/// A row's menu acts on the account it was opened on: its row's node taken by another account's (the list moved, the
+/// keys reordered) while the menu shows, 打开 still opens the first, and a move of its key is reckoned from where that
+/// key is when the move is pressed, none where it can no longer go or is gone.
+test "profiles row menu: 打开 opens the account it was opened on after its row is taken by another, moves reckoned anew" {
+  let pushed : Array[String] = []
+  let push = fn(r : settings::Route) {
+    match r {
+      .Profile(st, id) => pushed.push(st + "/" + id)
+      _ => pushed.push("other")
+    }
+  }
+  let row_of = fn(id : String, name : String) -> Option[codec::Json] {
+    Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("group", codec::Json::String("key"))])))
+  }
+  // (a station's row showing A as its menu opens, then taken by B)
+  let pv : signals::Signal[Option[codec::Json]] = signals::signal(row_of("a", "A"))
+  let (named, open, target) = pl_station_menu_of(push, "ws/st", signals::untracked(fn() { pv.get() }))
+  pv.set(row_of("b", "B"))
+  open()
+  if !(named == "A" && target == "a") { panic("menu opened on \{named}/\{target}") }
+  if !(pushed == ["ws/st/a"]) { panic("打开 opened " + pushed.join(",")) }
+  // (a workspace row's menu: what it opens is the account of its row as it opened)
+  let open_ws = pl_menu_open_of(push, "ws/st2", "acc-1")
+  open_ws()
+  if !(pushed == ["ws/st/a", "ws/st2/acc-1"]) { panic("打开 opened " + pushed.join(",")) }
+
+  // (moves of key k2, opened at the middle of three)
+  let keys : signals::Signal[Array[String]] = signals::signal(["k1", "k2", "k3"])
+  let can : signals::Signal[Bool] = signals::signal(true)
+  let moved : Array[String] = []
+  let st = PlMenuSort::{ target: "k2", key_keys: fn() { keys.get() }, can_sort_keys: fn() { can.get() }, move_key: fn(a, b) { moved.push("\{a}->\{b}") } }
+  let up = fn(cur : Int) { cur - 1 }
+  let down = fn(cur : Int) { cur + 1 }
+  // (reordered to the top while the menu shows: up and top do nothing, down moves from where it is now)
+  keys.set(["k2", "k1", "k3"])
+  pl_menu_move(st, up)
+  pl_menu_move(st, fn(_) { 0 })
+  pl_menu_move(st, down)
+  if !(moved == ["0->1"]) { panic("moved " + moved.join(",")) }
+  // (reordered to the foot: down nothing, top from where it is)
+  keys.set(["k1", "k3", "k2"])
+  pl_menu_move(st, down)
+  pl_menu_move(st, fn(_) { 0 })
+  if !(moved == ["0->1", "2->0"]) { panic("moved " + moved.join(",")) }
+  // (gone, or no longer sortable: nothing moved)
+  keys.set(["k1", "k3"])
+  pl_menu_move(st, up)
+  keys.set(["k1", "k2", "k3"])
+  can.set(false)
+  pl_menu_move(st, up)
+  if !(moved == ["0->1", "2->0"]) { panic("moved " + moved.join(",")) }
+  // (no key: nothing)
+  can.set(true)
+  pl_menu_move(PlMenuSort::{ ..st, target: "" }, up)
+  if !(moved == ["0->1", "2->0"]) { panic("moved " + moved.join(",")) }
 }
