@@ -378,8 +378,10 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     let fp = ways_fingerprint(self.ways, ws)
     // (its rigs too, kept on the relays the workspace keeps on as a station is, which answer `ways.*` as one does)
     let ids : Array[String] = []
-    for p in m.peers {
-      match station_common::json_str_field(p, "id") { Some(s) if s.length() > 0 && eligible(store, ws, s, secs).is_some() => ids.push(s); _ => () }
+    if workspace_admitted(store, m, secs) {
+      for p in m.peers {
+        match station_common::json_str_field(p, "id") { Some(s) if s.length() > 0 => ids.push(s); _ => () }
+      }
     }
     for r in rigs_of(store, ws, secs) { if !ids.contains(r) { ids.push(r) } }
     for pid in ids {

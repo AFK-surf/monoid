@@ -6,12 +6,45 @@ import "station_common"
 // (`eligible`, as the control plane lists it, while its lock allows), and for `ways.*` alone a rig of it
 // (ways_relays.pion `rig_peer`).
 
+fn workspace_admitted(store : station_cloud::CloudStore, m : station_cloud::Membership, secs : Int64) -> Bool {
+  !waiting_for_lock(store, m.workspace, secs) && (!m.locked || store.chain(ws=Some(m.workspace)).is_some())
+}
+
+fn eligible_in_membership(m : station_cloud::Membership, id : String) -> Option[base_codec::Json] {
+  for peer in m.peers {
+    if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
+  }
+  None
+}
+
+fn membership_peer_ids(m : station_cloud::Membership) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for peer in m.peers {
+    match station_common::json_str_field(peer, "id") {
+      Some(id) if id != "" => out.set(id, true)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn admitted_full_membership(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Option[station_cloud::Membership] {
+  if !store.peers_current || store.removed() { return None }
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace != ws { continue }
+    if workspace_admitted(store, m, secs) { return Some(m) }
+    return None
+  }
+  None
+}
+
 fn eligible(store : station_cloud::CloudStore,ws : String,id : String,secs : Int64) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
   for m in store.full_memberships(secs.to_double()) {
-    if m.workspace!=ws || waiting_for_lock(store,ws,secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
-    for peer in m.peers {
-      if station_common::json_str_field(peer,"id")==Some(id) { return Some(peer) }
+    if m.workspace != ws { continue }
+    match eligible_in_membership(m, id) {
+      Some(peer) if workspace_admitted(store, m, secs) => return Some(peer)
+      _ => return None
     }
   }
   None

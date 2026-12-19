@@ -37,13 +37,45 @@ pub enum StationFile {
 
 let CONFIG_GEN : AtomicInt = AtomicInt::new(0)
 let CLOUD_GEN : AtomicInt = AtomicInt::new(0)
+let MESH_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn config_generation() -> Int { CONFIG_GEN.load() }
+pub fn mesh_generation() -> Int { MESH_GEN.load() }
 pub fn invalidate_config() -> Unit { let _ = CONFIG_GEN.fetch_add(1) }
 
-fn cloud_changed(path : String) -> Unit {
+fn normalize_slashes(path : String) -> String {
+  if !path.contains("\\") { return path }
+  let out = StringBuilder::new()
+  let mut i = 0
+  while i < path.length() {
+    let ch = path.code_unit_at(i)
+    if ch == 92 { out.write_string("/") } else { out.write_string(path.slice(i, i + 1)) }
+    i = i + 1
+  }
+  out.to_string()
+}
+
+pub fn is_mesh_state_file(path : String) -> Bool {
+  let p = normalize_slashes(path)
+  if p.ends_with("/mesh/cloud.json") ||
+  p.ends_with("/mesh/lock.json") ||
+  p.ends_with("/mesh/lock.json.off") ||
+  p.ends_with("/mesh/lock-pending.json") ||
+  p.ends_with("/mesh/person-chains.json") {
+    return true
+  }
+  if p.contains("/mesh/locks/") && (p.ends_with(".json") || p.ends_with(".json.off")) {
+    return true
+  }
+  false
+}
+
+pub fn cloud_changed(path : String) -> Unit {
   if path.ends_with("/cloud.json") || path.ends_with("\\cloud.json") || path == "cloud.json" {
     let _ = CLOUD_GEN.fetch_add(1)
+  }
+  if is_mesh_state_file(path) || path.contains("/mesh/") || path.contains("\\mesh\\") {
+    let _ = MESH_GEN.fetch_add(1)
   }
 }
 
@@ -55,6 +87,9 @@ pub struct StationSnapshot {
   pub home_gen : Int64
   pub stamp : String
   pub telemetry_logs_enabled : Bool
+  pub station : String
+  pub workspace : String
+  pub removed : Bool
 }
 
 fn snapshot_string(doc : base_codec::Json, key : String) -> String {
@@ -77,6 +112,9 @@ fn project_snapshot(raw : String, stamp : String = "") -> StationSnapshot {
       home_gen: station_cloud::disk_home_gen(doc),
       stamp: stamp,
       telemetry_logs_enabled: snapshot_telemetry_logs_enabled(doc),
+      station: snapshot_string(doc, "station"),
+      workspace: snapshot_string(doc, "workspace"),
+      removed: station_cloud::disk_removed(doc),
     }
     Err(_) => StationSnapshot::{
       raw: raw,
@@ -85,6 +123,9 @@ fn project_snapshot(raw : String, stamp : String = "") -> StationSnapshot {
       home_gen: 0L,
       stamp: stamp,
       telemetry_logs_enabled: true,
+      station: "",
+      workspace: "",
+      removed: false,
     }
   }
 }
@@ -163,6 +204,92 @@ pub fn config_snapshot(data : String) -> Result[StationSnapshot, station_sys::St
 
 pub fn cloud_snapshot(data : String) -> Result[StationSnapshot, station_sys::StrictReadErr] {
   station_snapshot(StationFile::Cloud, data + "/mesh/cloud.json")
+}
+
+pub fn cloud_station_id(data : String) -> String {
+  match cloud_snapshot(data) {
+    Ok(s) => s.station
+    Err(_) => ""
+  }
+}
+
+pub fn cloud_home_workspace(data : String) -> Option[String] {
+  match cloud_snapshot(data) {
+    Ok(s) if s.workspace != "" && !s.removed => Some(s.workspace)
+    _ => None
+  }
+}
+
+struct MeshTextSlot {
+  stamp : String
+  text : String
+}
+
+let MESH_TEXT_CACHE : Mutex[Map[String, MeshTextSlot]] = Mutex::new(Map::new())
+let MESH_TEXT_CACHE_MAX_ENTRIES : Int = 64
+let MESH_TEXT_CACHE_MAX_BYTES : Int = 4194304
+
+fn optional_mesh_text_with(
+  path : String,
+  read : (String) -> Result[Option[String], String],
+  probe : (String) -> Result[Option[String], String] = stable_fingerprint,
+) -> Result[Option[String], String] {
+  for _ in 0..<2 {
+    let gen_before = MESH_GEN.load()
+    match probe(path) {
+      Ok(None) => {
+        if MESH_GEN.load() != gen_before { continue }
+        return Ok(None)
+      }
+      Ok(Some(fp)) => {
+        if MESH_GEN.load() != gen_before { continue }
+        let stamp = gen_before.to_string() + ":" + fp
+        let cached = MESH_TEXT_CACHE.with_lock(fn(slots) { slots.get(path) })
+        match cached {
+          Some(slot) if slot.stamp == stamp => return Ok(Some(slot.text))
+          _ => ()
+        }
+        match read(path) {
+          Err(e) => return Err(e)
+          Ok(None) => return Ok(None)
+          Ok(Some(text)) => {
+            match probe(path) {
+              Ok(Some(fp_after)) if fp_after == fp && MESH_GEN.load() == gen_before => {
+                if text.length() <= MESH_TEXT_CACHE_MAX_BYTES {
+                  MESH_TEXT_CACHE.with_lock(fn(slots) {
+                    if slots.length() >= MESH_TEXT_CACHE_MAX_ENTRIES && slots.get(path).is_none() {
+                      slots.clear()
+                    }
+                    slots.set(path, MeshTextSlot::{ stamp: stamp, text: text })
+                  })
+                }
+                return Ok(Some(text))
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      Err(_) => break
+    }
+  }
+  read(path)
+}
+
+pub fn optional_mesh_text(path : String) -> Result[Option[String], String] {
+  optional_mesh_text_with(path, read_text_strict)
+}
+
+pub fn mesh_file_exists(w : World, path : String) -> Bool {
+  if is_mesh_state_file(path) {
+    match file_fingerprint(path) {
+      Ok(None) => false
+      Ok(Some(_)) => true
+      Err(_) => fs_exists(w, path)
+    }
+  } else {
+    fs_exists(w, path)
+  }
 }
 
 // Shared JSON readers also load files unrelated to the station. Only select

@@ -55,9 +55,8 @@ fn config_lang(w : World, data : String) -> station_ops::Lang {
   }
 }
 
-fn home_workspace_of(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
+fn home_workspace_of(_w : World, data : String) -> Option[String] {
+  host_native::cloud_home_workspace(data)
 }
 
 fn trim_end_ws(s : String) -> String {

@@ -6,9 +6,14 @@ import "station_mesh"
 import "url"
 
 fn Plane::hub_workspace_marks(self : Plane, ws : String, secs : Int64) -> base_codec::Json {
+  let admitted_peers = match admitted_full_membership(self.client.store, ws, secs) {
+    Some(m) => Some(membership_peer_ids(m))
+    None => None
+  }
   let marks : Array[(String, base_codec::Json)] = []
   for id in self.hub.marks.keys() {
-    if id == self.client.key.id || eligible(self.client.store, ws, id, secs).is_some() {
+    let ok = id == self.client.key.id || match admitted_peers { Some(ps) => ps.contains(id); None => false }
+    if ok {
       marks.push((id, self.hub.marks[id]))
     }
   }
@@ -133,8 +138,13 @@ fn Plane::hub_marks_peer(self : Plane, ws : String, request : base_codec::Json, 
       let taken : Array[String] = []
       match base_codec::json_get(request, "marks") {
         Some(Obj(marks)) => {
+          let admitted_peers = match admitted_full_membership(self.client.store, ws, secs) {
+            Some(m) => Some(membership_peer_ids(m))
+            None => None
+          }
           for p in marks {
-            if (p.0 == self.client.key.id || eligible(self.client.store, ws, p.0, secs).is_some()) && self.hub_take_mark(p.0, p.1, ws) {
+            let ok = p.0 == self.client.key.id || match admitted_peers { Some(ps) => ps.contains(p.0); None => false }
+            if ok && self.hub_take_mark(p.0, p.1, ws) {
               taken.push(p.0)
             }
           }

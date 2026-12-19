@@ -46,6 +46,10 @@ pub fn disk_home_gen(j : base_codec::Json) -> Int64 {
   }
 }
 
+pub fn disk_removed(j : base_codec::Json) -> Bool {
+  json_int64_opt(base_codec::json_get(j, "removed_at")).is_some()
+}
+
 fn read_cloud_home_gen_disk(data : String, fs : Option[CloudFs]) -> Int64 {
   let path = state_path(data)
   let raw = match fs {
@@ -1769,22 +1773,28 @@ pub fn CloudStore::open(
   sep : String = "/",
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> CloudStore {
-  // Best-effort former host migration
+  // Best-effort former host migration (read cloud.json once for migration, parsing, and raw snapshot)
   let sp = state_path(data, sep=sep)
-  match (fs.read_text)(sp) {
+  let initial_cloud_raw : Option[String] = match (fs.read_text)(sp) {
     Ok(Some(text)) => {
       match move_former_host_text(text) {
         Some(migrated) => {
-          let _ = (fs.write_private_text)(sp, migrated)
+          match (fs.write_private_text)(sp, migrated) {
+            Ok(_) => Some(migrated)
+            Err(_) => Some(text)
+          }
         }
-        None => ()
+        None => Some(text)
       }
     }
-    _ => ()
+    _ => None
   }
-  let state = match read_state(data, fs, sep=sep) {
-    Ok(s) => s
-    Err(_) => None
+  let state = match initial_cloud_raw {
+    Some(text) => match parse_cloud_state(text) {
+      Ok(s) => Some(s)
+      Err(_) => None
+    }
+    None => None
   }
   let removed = match state {
     Some(s) => match s.removed_at {
@@ -1796,10 +1806,6 @@ pub fn CloudStore::open(
   let peers_current = match state {
     Some(_) => !removed
     None => false
-  }
-  let initial_cloud_raw = match (fs.read_text)(sp) {
-    Ok(v) => v
-    Err(_) => None
   }
   let lp = lock_path(data, sep=sep)
   let initial_lock_raw = read_lock_file_state(lp, fs)
