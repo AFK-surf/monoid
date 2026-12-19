@@ -493,7 +493,19 @@ process.stderr.write(err);
 process.stdout.end(() => process.stderr.end(() => process.exit(0)));
 `,
         );
-        const { child: drainChild } = launch(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, drainScript], {
+        const fakeVerifiedAgy = join(proxyDir, "fake-agy.sh");
+        await writeFile(
+          fakeVerifiedAgy,
+          `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '1.6.0\\n'
+  exit 0
+fi
+exec ${JSON.stringify(process.execPath)} "$@"
+`,
+          { mode: 0o755 },
+        );
+        const { child: drainChild } = launch(binary, ["agy-upstream-proxy", "--", fakeVerifiedAgy, drainScript], {
           stdio: ["pipe", "pipe", "pipe"],
           env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
         });
@@ -551,7 +563,7 @@ sock.on("data", (chunk) => {
         );
         const relayRes = await run(
           binary,
-          ["agy-upstream-proxy", "--verified", "--", process.execPath, relayScript],
+          ["agy-upstream-proxy", "--", fakeVerifiedAgy, relayScript],
           {
             timeout: 5000,
             env: {
@@ -609,7 +621,7 @@ process.stdin.on("end", () => process.exit(0));
 setTimeout(() => process.exit(99), 30000);
 `,
           );
-          killWrap = launch(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, eofChildScript], {
+          killWrap = launch(binary, ["agy-upstream-proxy", "--", fakeVerifiedAgy, eofChildScript], {
             stdio: ["pipe", "pipe", "pipe"],
             env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
           }).child;
@@ -645,6 +657,10 @@ setTimeout(() => process.exit(99), 30000);
         await writeFile(
           gcScript,
           `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '1.6.0\\n'
+  exit 0
+fi
 sleep 30 &
 printf '%s\\n' "$!" > ${JSON.stringify(gcPidFile)}
 printf 'CHILD_DONE\\n'
@@ -654,7 +670,7 @@ exit 7
         );
         let gcPid = 0;
         try {
-          const { child: gcProc } = launch(binary, ["agy-upstream-proxy", "--verified", "--", gcScript], {
+          const { child: gcProc } = launch(binary, ["agy-upstream-proxy", "--", gcScript], {
             stdio: ["pipe", "pipe", "pipe"],
             env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
           });

@@ -157,6 +157,8 @@ fn normalize_lease_runtime(raw : String) -> Option[String] {
   None
 }
 
+/// Cooperative misrouting tripwire for honest local callers (such as `monoid-garden`) to prevent accidental red-team
+/// use of borrowed `claude`/`agy` subscriptions. Not an adversarial security boundary: `purpose` is caller-declared.
 fn is_red_team_purpose(raw : String) -> Bool {
   http::ascii_lower(raw).contains("red_team")
 }
@@ -194,7 +196,8 @@ fn valid_lease_id_segment(id : String) -> Bool {
   true
 }
 
-/// Non-proxy environment variables for borrowed execution tokens. Explicitly contains ZERO proxy variables.
+/// Default runtime environment variables for borrowed execution tokens (omits proxy variables because the station does
+/// not proxy `claude`/`agy` traffic; not a network/proxy containment boundary).
 fn lease_env_json(runtime : String) -> base_codec::Json {
   if runtime == "claude" {
     base_codec::json_obj([

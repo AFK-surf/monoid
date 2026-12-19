@@ -71,10 +71,10 @@ test "account_lease: resolve_lease_workspace matches explicit, garden binding, a
   }
 }
 
-test "account_lease: lease_env_json has ZERO proxy env vars and cvp blocks red_team" (_w : World) {
+test "account_lease: lease_env_json omits proxy env vars and cooperative red_team tripwire" (_w : World) {
   for rt in ["claude", "agy"] {
     let text = base_codec::json_stringify(lease_env_json(rt))
-    debug_assert(!text.contains("PROXY") && !text.contains("proxy"), "must contain zero proxy env vars: " + rt)
+    debug_assert(!text.contains("PROXY") && !text.contains("proxy"), "must omit proxy env vars: " + rt)
   }
   debug_assert(field(lease_env_json("claude"), "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH") == "1", "claude oauth refresh flag")
   debug_assert(field(lease_env_json("agy"), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1", "agy file token storage flag")
@@ -208,7 +208,7 @@ test "account_lease: availability, acquire, cap, renew, release rate_limited fai
   }
 
   scope(w, fn(s : Scope) -> Unit {
-    // red_team rejected with 403
+    // Cooperative red_team tripwire rejected with 403
     let r_rt = run_req(s, "acquire", "", "{\"runtime\":\"claude_code\",\"purpose\":\"garden_security_red_team\"}")
     debug_assert(r_rt.status == 403 && r_rt.body.contains("cvp_red_team_disallowed"), "403 cvp_red_team_disallowed")
 

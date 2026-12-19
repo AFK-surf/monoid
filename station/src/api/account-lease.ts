@@ -49,6 +49,8 @@ export function normalizeLeaseRuntime(raw: unknown): LeaseRuntime | null {
   return null;
 }
 
+/// Cooperative misrouting tripwire for honest local callers (such as `monoid-garden`) to prevent accidental red-team
+/// use of borrowed `claude`/`agy` subscriptions. Not an adversarial security boundary: `purpose` is caller-declared.
 export function isRedTeamPurpose(raw: unknown): boolean {
   return typeof raw === "string" && raw.toLowerCase().includes("red_team");
 }
@@ -148,7 +150,8 @@ export type LeaseHttpResult = {
   headers?: Record<string, string>;
 };
 
-/// Non-proxy environment variables for borrowed execution tokens. Explicitly contains ZERO proxy variables.
+/// Default runtime environment variables for borrowed execution tokens (omits proxy variables because the station does
+/// not proxy `claude`/`agy` traffic; not a network/proxy containment boundary).
 export function leaseEnvFor(runtime: LeaseRuntime): Record<string, string> {
   if (runtime === "claude") {
     return {
