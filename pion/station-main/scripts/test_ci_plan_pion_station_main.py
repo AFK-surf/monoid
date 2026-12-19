@@ -1542,6 +1542,159 @@ def _station_api_jobs(*skipped: str, linux_bin_ran: bool | None = None) -> list[
     return jobs
 
 
+class TestPlanHttp(unittest.TestCase):
+    def test_stale_get_reconnects_once_without_sleep(self):
+        import http.client
+        import urllib.request
+        from unittest.mock import patch
+
+        req = urllib.request.Request("https://api.github.com/jobs")
+        for error in (http.client.RemoteDisconnected(), BrokenPipeError(), ConnectionResetError()):
+            with self.subTest(error=error), patch("urllib.request.getproxies", return_value={}), \
+                    patch("http.client.HTTPSConnection") as factory, planner._github_session(), \
+                    patch("time.monotonic", side_effect=[1, 2]), patch("time.sleep") as sleep:
+                conn = factory.return_value
+                response = conn.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = None
+                response.read.return_value = b'{"jobs": []}'
+                if isinstance(error, http.client.RemoteDisconnected):
+                    conn.getresponse.side_effect = [error, response]
+                else:
+                    conn.request.side_effect = [error, None]
+                self.assertEqual(planner._read_json(req, 5), {"jobs": []})
+                self.assertEqual(conn.request.call_count, 2)
+                self.assertEqual(conn.timeout, 4)
+                conn.close.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_protocol_errors_close_connection_and_reach_caller_retry_policy(self):
+        import http.client
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+
+        req = urllib.request.Request("https://api.github.com/jobs")
+        for error in (http.client.IncompleteRead(b"{"), http.client.BadStatusLine("bad"), http.client.ResponseNotReady()):
+            with self.subTest(error=error), patch("urllib.request.getproxies", return_value={}), \
+                    patch("http.client.HTTPSConnection") as factory, planner._github_session():
+                conn = factory.return_value
+                if isinstance(error, http.client.IncompleteRead):
+                    conn.getresponse.return_value.status = 200
+                    conn.getresponse.return_value.read.side_effect = error
+                else:
+                    conn.getresponse.side_effect = error
+                with self.assertRaises(urllib.error.URLError) as caught:
+                    planner._read_json(req, 5)
+                self.assertIs(caught.exception.reason, error)
+                conn.request.assert_called_once()
+                conn.close.assert_called_once()
+
+    def test_fresh_disconnect_does_not_trigger_another_reconnect(self):
+        import http.client
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+
+        for reused in (False, True):
+            with self.subTest(reused=reused), patch("urllib.request.getproxies", return_value={}), \
+                    patch("http.client.HTTPSConnection") as factory, planner._github_session():
+                conn = factory.return_value
+                if not reused:
+                    conn.sock = None
+                conn.getresponse.side_effect = http.client.RemoteDisconnected()
+                with self.assertRaises(urllib.error.URLError):
+                    planner._read_json(urllib.request.Request("https://api.github.com/jobs"), 5)
+                self.assertEqual(conn.request.call_count, 2 if reused else 1)
+
+    def test_expired_plan_runs_all_work_without_contacting_github(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        env = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "test",
+               "GITHUB_RUN_ID": "100", "GITHUB_RUN_NUMBER": "100", "GITHUB_SHA": "a" * 40}
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env), patch.object(planner, "MAIN_DEADLINE_S", 0), \
+                patch.object(planner, "_git", return_value=b"a" * 40), patch.object(planner, "_read_json") as read, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(planner.main(["--main"]), 0)
+        read.assert_not_called()
+        self.assertIn("planning deadline", err.getvalue())
+        result = dict(line.split("=", 1) for line in out.getvalue().splitlines())
+        for key in planner.ALL_BOOL_KEYS:
+            self.assertEqual(result[key], "true", key)
+        self.assertEqual(result["host_linux_bin_cache"], "false")
+
+    def test_reuses_connection_with_remaining_timeout_and_closes_at_end(self):
+        import gzip
+        import urllib.request
+        from unittest.mock import patch
+
+        req = urllib.request.Request("https://api.github.com/repos/o/r")
+        with patch("urllib.request.getproxies", return_value={}), patch("http.client.HTTPSConnection") as factory:
+            conn = factory.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.side_effect = [" GZip ", None]
+            response.read.side_effect = [gzip.compress(b'{"id": 1}'), b'{"id": 2}']
+            with planner._github_session():
+                self.assertEqual(planner._read_json(req, 10), {"id": 1})
+                self.assertEqual(planner._read_json(req, 2), {"id": 2})
+                conn.sock.settimeout.assert_called_with(2)
+                self.assertEqual(conn.timeout, 2)
+                self.assertEqual(conn.request.call_count, 2)
+                self.assertEqual(conn.request.call_args.kwargs["headers"]["Accept-Encoding"], "gzip")
+            factory.assert_called_once_with("api.github.com")
+            conn.close.assert_called_once()
+
+    def test_exhausted_budget_and_failed_connection_cannot_supply_evidence(self):
+        import time
+        import urllib.error
+        from unittest.mock import patch
+
+        with patch("urllib.request.getproxies", return_value={}), patch("http.client.HTTPSConnection") as factory, \
+                planner._github_session(), patch("time.sleep") as sleep:
+            conn = factory.return_value
+            with self.assertRaises(TimeoutError):
+                planner._gh("https://api.github.com", "/jobs", "test", time.monotonic())
+            conn.request.assert_not_called()
+            response = conn.getresponse.return_value
+            response.status = 503
+            with self.assertRaises(urllib.error.HTTPError):
+                planner._gh("https://api.github.com", "/jobs", "test", time.monotonic() + 30)
+            self.assertEqual(conn.request.call_count, 2)
+            self.assertEqual(conn.close.call_count, 2)
+            sleep.assert_called_once()
+            response.read.assert_not_called()
+
+    def test_invalid_gzip_discards_connection_and_never_returns_jobs(self):
+        import urllib.request
+        from unittest.mock import patch
+
+        with patch("urllib.request.getproxies", return_value={}), patch("http.client.HTTPSConnection") as factory, \
+                planner._github_session():
+            conn = factory.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "gzip"
+            response.read.return_value = b'{"jobs": []}'
+            with self.assertRaises(OSError):
+                planner._read_json(urllib.request.Request("https://api.github.com/jobs"), 2)
+            conn.close.assert_called_once()
+
+    def test_custom_endpoint_and_proxy_use_urllib(self):
+        import io
+        import urllib.request
+        from unittest.mock import patch
+
+        for proxy, url in (({}, "https://git.example.com/jobs"), ({"https": "proxy"}, "https://api.github.com/jobs")):
+            with patch("urllib.request.getproxies", return_value=proxy), patch("http.client.HTTPSConnection") as factory, \
+                    patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")), planner._github_session():
+                self.assertEqual(planner._read_json(urllib.request.Request(url), 3), {})
+                factory.return_value.request.assert_not_called()
+
+
 class TestListedTree(unittest.TestCase):
     def test_only_exclude_unrelated_commits(self):
         from unittest.mock import Mock, patch
