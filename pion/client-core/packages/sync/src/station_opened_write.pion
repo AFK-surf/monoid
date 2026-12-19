@@ -16,9 +16,7 @@ struct OpenedWrites {
   rows : Array[(String, store::ChatNamed)]
 }
 
-fn write_opened_targets(b : sql::Burst, station : String, cid : String, r : ChatExistingRow, merged : base_codec::Json, clean : base_codec::Json, session : Option[String], thread : Option[Int64], mine : Int) -> sql::SqlResult[Option[OpenedWrites]] {
-  let by_session = r.opened_sess_kept.is_some() && r.opened_sess_kept == session && session != Some(cid)
-  if !r.opened_id_kept && !by_session { return sql::SqlResult::Ok(None) }
+fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id : Bool, keep_sess : Bool, merged : base_codec::Json, clean : base_codec::Json, session : Option[String], thread : Option[Int64], mine : Int) -> sql::SqlResult[Option[OpenedWrites]] {
   let before = b.db.table_generation(store::CHAT_OPENED_NAMED)
   let slim = store::chat_opened_slim_from_json(clean)
   let d = chat_made_cols(merged)
@@ -27,14 +25,14 @@ fn write_opened_targets(b : sql::Burst, station : String, cid : String, r : Chat
   let named = store::ChatNamed::{ id: cid, marked: mark != 0, json: Some(slim), title: d.title, thread: th, archived: false, mine: mine != 0, creator: None }
   let rows : Array[(String, store::ChatNamed)] = []
   let mut statements = 0
-  if r.opened_id_kept {
+  if keep_id {
     statements += 1
     match store::rewrite_opened_named_id(b, station, cid, d.title, thread, mark, mine, slim) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(n) => if n == 1 { rows.push((cid, named)) }
     }
   }
-  if by_session {
+  if keep_sess {
     let key = session.unwrap_or("")
     statements += 1
     match store::rewrite_opened_named_session(b, station, key, cid, d.title, thread, mark, mine, slim) {
