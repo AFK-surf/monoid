@@ -816,7 +816,7 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ -z "$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -824,13 +824,15 @@ jobs:
           fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            # Keep only the obj/ + sig/ + ccver/ rows this run used (and ssa/'s .syms sidecars): `pionc cache pack-ci`
-            # drops testbin/, testmeta/, bin/, ssa/, older commits' rows and killed runs' temporaries (pins/, ssa_tmp/,
-            # ws_stage/, *.tmp.*), never ~/.cache/pion/git (--git-dir names no directory). Fails closed: no unpacked save.
+            # Keep obj/ + sig/ + ccver/ for native checks/tests AND ssa/ + bin/ for the wasm32 builds (`pion_core.wasm`
+            # and `pion_ui.wasm`: wasm32 makes no obj/, its package rows live in ssa/ and linked outputs in bin/; keeping
+            # them avoids a cold wasm32 rebuild on every warm run, matching `pion-ui-web-build`). `pionc cache pack-ci`
+            # drops testbin/, testmeta/, older commits' rows and killed runs' temporaries (pins/, ssa_tmp/, ws_stage/,
+            # *.tmp.*), never ~/.cache/pion/git (--git-dir names no directory). Fails closed: no unpacked save.
             # (pack-ci keeps staging dirs it cannot tell are dead, such as a cut run's fresh ssa_tmp/ and ws_stage/
             # entries: on this one-job hosted runner, its builds ended, they are removed first)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+            if "$PIONC" cache pack-ci --drop-testbin --used-since "$JOB_START_EPOCH" \
               --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
               echo "Saving packed CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
               echo "ok=true" >> "$GITHUB_OUTPUT"

@@ -60,6 +60,7 @@ test "unmounting a second rail_workspaces_node does not break the first window's
   if t.find("Other WS") is Option::None {
     panic("workspace switcher popover failed to open after second rail unmounted")
   }
+  t.dispose(keep_glyph_atlas=true)
   sf::close_all_presented()
   sfbase::reset()
 }

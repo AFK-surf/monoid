@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2107,27 +2108,68 @@ def _history_jobs(*skipped: str) -> list[dict]:
 class MainPushTest(unittest.TestCase):
     """`--main` over a real git history and a made-up API."""
 
+    _base_tmp: str = ""
+    _base_shas: list[str] = []
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._base_tmp = tempfile.mkdtemp(prefix="pion-ui-main-base-")
+        try:
+            subprocess.check_output(["git", "init", "-q"], cwd=cls._base_tmp)
+            subprocess.check_output(["git", "config", "user.email", "test@example.com"], cwd=cls._base_tmp)
+            subprocess.check_output(["git", "config", "user.name", "Test"], cwd=cls._base_tmp)
+            os.makedirs(os.path.join(cls._base_tmp, ".github", "workflows"))
+            shutil.copyfile(WORKFLOW_PATH, os.path.join(cls._base_tmp, ".github/workflows/pion-ui.yml"))
+            subprocess.check_output(["git", "add", "--", ".github/workflows/pion-ui.yml"], cwd=cls._base_tmp)
+            cls._base_shas = [
+                cls._commit_in(cls._base_tmp, p)
+                for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")
+            ]
+        except Exception:
+            shutil.rmtree(cls._base_tmp, ignore_errors=True)
+            cls._base_tmp = ""
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._base_tmp:
+            shutil.rmtree(cls._base_tmp, ignore_errors=True)
+            cls._base_tmp = ""
+
+    @staticmethod
+    def _head_sha(repo: str) -> str:
+        with open(os.path.join(repo, ".git", "HEAD"), encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if head.startswith("ref: "):
+            ref_path = os.path.join(repo, ".git", head[5:])
+            if os.path.isfile(ref_path):
+                with open(ref_path, encoding="utf-8") as rfh:
+                    return rfh.read().strip()
+        elif len(head) == 40:
+            return head
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo).decode().strip()
+
+    @classmethod
+    def _commit_in(cls, repo: str, p: str) -> str:
+        os.makedirs(os.path.join(repo, os.path.dirname(p) or "."), exist_ok=True)
+        with open(os.path.join(repo, p), "a", encoding="utf-8") as f:
+            f.write(f"# {p}\n")
+        subprocess.check_output(["git", "add", "--", p], cwd=repo)
+        subprocess.check_output(["git", "commit", "-q", "-m", p], cwd=repo)
+        return cls._head_sha(repo)
+
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="pion-ui-main-")
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
-        self.git("init", "-q")
-        self.git("config", "user.email", "test@example.com")
-        self.git("config", "user.name", "Test")
-        os.makedirs(os.path.join(self.tmp, ".github", "workflows"))
-        with open(WORKFLOW_PATH, encoding="utf-8") as f, open(os.path.join(self.tmp, ".github/workflows/pion-ui.yml"), "w", encoding="utf-8") as g:
-            g.write(f.read())
-        self.shas = [self.commit(p) for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")]
+        os.rmdir(self.tmp)
+        shutil.copytree(self._base_tmp, self.tmp)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.shas = list(self._base_shas)
 
     def git(self, *a) -> str:
         return subprocess.check_output(["git", *a], cwd=self.tmp).decode().strip()
 
     def commit(self, p: str) -> str:
-        os.makedirs(os.path.join(self.tmp, os.path.dirname(p) or "."), exist_ok=True)
-        with open(os.path.join(self.tmp, p), "a", encoding="utf-8") as f:
-            f.write(f"# {p}\n")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", p)
-        return self.git("rev-parse", "HEAD")
+        return self._commit_in(self.tmp, p)
 
     def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None, now_epoch=None):
         import ci_plan_pion_ui as m

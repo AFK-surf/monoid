@@ -226,7 +226,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             handler = functools.partial(QuietHandler, directory=str(repo_dir))
             with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
                 port = httpd.server_address[1]
-                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
                 try:
                     cache_dir = root / "cache"
@@ -472,7 +472,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             handler = functools.partial(QuietHandler, directory=str(repo_dir))
             with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
                 port = httpd.server_address[1]
-                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
                 try:
                     cache_dir = root / "cache"
