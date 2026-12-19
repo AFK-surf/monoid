@@ -376,7 +376,7 @@ test "opened pack retries the first fill after a child write invalidates it" {
   s.dispose()
 }
 
-let PACK_GONE : String = "DELETE FROM chat_opened_edge WHERE parent_station=?1"
+let PACK_GONE : String = "DELETE FROM chat_opened_edge WHERE (sub_station, sub_req_id, parent_station, parent_id) IN ("
 let PACK_ADD : String = "INSERT INTO chat_opened_edge ("
 
 // A core whose edge writes say how many edges they were handed.
