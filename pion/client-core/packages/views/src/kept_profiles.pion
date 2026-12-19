@@ -325,6 +325,29 @@ struct ItemRows {
 
 let PROFILE_ITEM_PUT : String = store::sql_guarded_upsert("profile_item", ["address", "ord"], ["key", "digest", "row"])
 
+/// The most slots' rows one statement writes (5 parameters a row, under SQLite's oldest bound of 999).
+let PROFILE_ITEM_PUT_ROWS : Int = 199
+
+let PROFILE_ITEM_PUT_FULL : String = store::sql_guarded_upsert("profile_item", ["address", "ord"], ["key", "digest", "row"], rows=PROFILE_ITEM_PUT_ROWS)
+
+/// The slots' rows of `puts` (address, slot, digest, text) under `key`, `PROFILE_ITEM_PUT_ROWS` a statement: never a
+/// statement a slot, each of whose asks costs more than its row on a phone.
+fn profile_items_put(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int], key : String, puts : Array[(String, Int, String, String)]) -> sql::SqlResult[Unit] {
+  let mut at = 0
+  while at < puts.length() {
+    let n = if puts.length() - at < PROFILE_ITEM_PUT_ROWS { puts.length() - at } else { PROFILE_ITEM_PUT_ROWS }
+    let ps : Array[sql::SqlParam] = Array::with_capacity(n * 5)
+    for i in at..<(at + n) {
+      let (a, ord, d, text) = puts[i]
+      for p in [sql::SqlParam::Text(a), sql::SqlParam::Int(ord), sql::SqlParam::Text(key), sql::SqlParam::Text(d), sql::SqlParam::Text(text)] { ps.push(p) }
+    }
+    let q = if n == 1 { PROFILE_ITEM_PUT } else if n == PROFILE_ITEM_PUT_ROWS { PROFILE_ITEM_PUT_FULL } else { store::sql_guarded_upsert("profile_item", ["address", "ord"], ["key", "digest", "row"], rows=n) }
+    match run(q, ps) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    at += n
+  }
+  sql::SqlResult::Ok(())
+}
+
 /// A slot's `item` put in `it`, its text's digest `d` (`row` the text written beside the rows, none where kept).
 fn item_put(it : ItemRows, item : base_codec::Json, d : Bytes, row : Option[(Int, String)]) -> Bool {
   it.items.push(item)
@@ -348,9 +371,11 @@ fn items_made(
   }
   let got : Map[String, ItemRows] = Map::new()
   match db.query_each(
-    "SELECT sp.address,sp.ord,CASE WHEN json_valid(p.profiled) AND json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') ELSE -1 END,pi.digest," +
-    "CASE WHEN pi.digest IS NULL THEN sp.json WHEN sp.address IN (SELECT value FROM json_each(?3)) THEN NULL ELSE pi.row END FROM station_part_profiles p JOIN station s ON s.address=p.address AND s.kind='overview' AND s.made IN (2,-2) " +
-    "JOIN station_profile sp ON sp.address=p.address LEFT JOIN profile_item pi ON pi.address=sp.address AND pi.ord=sp.ord AND pi.key=?1 WHERE p.address IN (SELECT value FROM json_each(?2))",
+    // (a station's count and whether the memo holds it read once a station, never once a slot)
+    "WITH t(address,cnt,held) AS MATERIALIZED (SELECT p.address,CASE WHEN json_valid(p.profiled) AND json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') ELSE -1 END," +
+    "p.address IN (SELECT value FROM json_each(?3)) FROM station_part_profiles p JOIN station s ON s.address=p.address AND s.kind='overview' AND s.made IN (2,-2) WHERE p.address IN (SELECT value FROM json_each(?2))) " +
+    "SELECT sp.address,sp.ord,t.cnt,pi.digest,CASE WHEN pi.digest IS NULL THEN sp.json WHEN t.held THEN NULL ELSE pi.row END FROM t " +
+    "JOIN station_profile sp ON sp.address=t.address LEFT JOIN profile_item pi ON pi.address=sp.address AND pi.ord=sp.ord AND pi.key=?1",
     [sql::SqlParam::Text(key), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(list))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(held)))],
     fn(r : sql::SqlRow) -> Bool {
       let a = r.col_text(0)
@@ -636,6 +661,8 @@ fn kept_stations_for_profiles(
           _ => ()
         }
       }
+      // (the slots' rows of every station whose rows were written, put together after them)
+      let puts : Array[(String, Int, String, String)] = []
       for i in 0..<pending_inserts.length() {
         let (address, rows_json, digest, rev, items, meta, digests) = pending_inserts[i]
         let (stmt, args) = profile_row_write(address, key, digest, sql::param_of_json(rev), rows_json, meta)
@@ -643,9 +670,7 @@ fn kept_stations_for_profiles(
           // (kept as written, at the revision it was made of: held by the memo as a read of it would hold it; its
           // slots' rows not kept written beside it, only where it was, so none of another revision is)
           sql::SqlResult::Ok(n) if n > 0 => {
-            for put in match itemized.get(address) { Some(it) => it.puts; None => [] } {
-              match run(PROFILE_ITEM_PUT, [sql::SqlParam::Text(address), sql::SqlParam::Int(put.0), sql::SqlParam::Text(key), sql::SqlParam::Text(put.1), sql::SqlParam::Text(put.2)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-            }
+            for put in match itemized.get(address) { Some(it) => it.puts; None => [] } { puts.push((address, put.0, put.1, put.2)) }
             match ppm_rows_key(rev, Some(digest)) {
               Some(k) => committed_digests.push((address, k, items, digests))
               None => ()
@@ -655,7 +680,7 @@ fn kept_stations_for_profiles(
           _ => ()
         }
       }
-      sql::SqlResult::Ok(())
+      profile_items_put(run, key, puts)
     }
     let flushed = match db.in_transaction() {
       sql::SqlResult::Ok(true) => run_writes(fn(s, p) { db.run_typed(s, params=p) })

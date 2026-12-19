@@ -176,3 +176,88 @@ test "profile item rows: a slot's row lost or spoiled is made again, another lan
   let _ = pir_same(db, None, 50, "writable again")
   sh.dispose()
 }
+
+/// `ws/a` made of `n` profiles whose names say quotes, a backslash, a line's end and Chinese, copied to each of `to`,
+/// none of their rows kept: a cold read of them all to come.
+fn pir_stations(core : ClientCore, n : Int, to : Array[String]) -> Unit {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let fs = match sab_profile(i, i, "ok") { base_codec::Json::Obj(fs) => fs; _ => panic("profile item rows: a profile") }
+    let named : Array[(String, base_codec::Json)] = []
+    for f in fs { named.push(if f.0 == "name" { ("name", base_codec::json_str("\u{8d26}\u{53f7} " + i.to_string() + " \"q\" \\ \n\u{4e2d}")) } else { f }) }
+    ps.push(base_codec::json_obj(named))
+  }
+  owf_whole(core, sab_fields(ps))
+  for st in to { spp_copy(core, st) }
+  mt_run(core.db, "DELETE FROM profile_row")
+  mt_run(core.db, "DELETE FROM profile_item")
+}
+
+/// Every station's accounts as read, by address (`spp_parts`), its decorations counted in `prepared`.
+fn pir_all(core : ClientCore, memo : views::ProfilePartsMemo, prepared : Array[Int]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { prepared[0] += 1; sab_decorate(p) }
+  let parts = pcb_ok(views::profile_station_parts(core.db, "ws", present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
+  for p in parts { out.set(p.0, base_codec::json_stringify(base_codec::json_arr(p.2))) }
+  out
+}
+
+/// Each of `stations`' rows kept a slot a row as read, byte for byte, the digest the rows', each slot an integer.
+fn pir_kept_each(db : sql::Sql, read : Map[String, String], stations : Array[String], n : Int) -> Unit {
+  for st in stations {
+    let q = "SELECT " + pir_rows_of("r") + ",r.profiled FROM profile_row r WHERE r.address=?"
+    match db.all(q, params=[base_codec::json_str(st)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+        pir_must(Some(sql::col_text(rs[0], 0)) == read.get(st), st + ": kept byte for byte as read")
+        pir_must(Some(sql::col_text(rs[0], 1)) == views::profile_rows_digest(sql::col_text(rs[0], 0)), st + ": the digest the rows'")
+      }
+      _ => pir_must(false, st + ": its rows kept")
+    }
+    pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE address='" + st + "' AND typeof(ord)='integer'") == n, st + ": its slots kept, each an integer")
+  }
+}
+
+test "profile item rows: four stations' 400 slots made cold are written 199 a statement, in one transaction" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "pir-many")
+  let stations = ["ws/a", "ws/b", "ws/c", "ws/d"]
+  pir_stations(core, 100, ["ws/b", "ws/c", "ws/d"])
+  let start = sh.ran.length()
+  let prepared = [0]
+  let read = pir_all(core, views::ProfilePartsMemo::new(), prepared)
+  let end = sh.ran.length()
+  pir_must(prepared[0] == 400, "every slot prepared once: " + prepared[0].to_string())
+  pir_must(pcs_asked(sh, start, end, "INSERT INTO profile_item") == 3, "the slots written 199 a statement: " + pcs_asked(sh, start, end, "INSERT INTO profile_item").to_string())
+  pir_must(pcs_asked(sh, start, end, "BEGIN IMMEDIATE") == 1 && pcs_asked(sh, start, end, "COMMIT") == 1, "in one transaction")
+  pir_must(pir_count(core.db, "SELECT count(*) FROM profile_item") == 400, "400 slots kept")
+  pir_kept_each(core.db, read, stations, 100)
+  // (as written a station at a time, a statement a slot: the same bytes)
+  for st in stations { pir_must(read.get(st) == read.get("ws/a"), st + ": as ws/a") }
+  let _ = pir_same(core.db, None, 100, "ws/a, a statement a slot's")
+  // (a core that kept nothing reads them all: none prepared, none written)
+  let again = sh.ran.length()
+  let prepared2 = [0]
+  let cold = pir_all(core, views::ProfilePartsMemo::new(), prepared2)
+  pir_must(prepared2[0] == 0 && pcs_asked(sh, again, sh.ran.length(), "INSERT") == 0, "a cold read prepares and writes none: " + prepared2[0].to_string())
+  for st in stations { pir_must(cold.get(st) == read.get(st), st + ": read cold as made") }
+  sh.dispose()
+}
+
+test "profile item rows: of two stations made cold, one whose rows are refused writes none of its slots" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "pir-half")
+  pir_stations(core, 30, ["ws/b"])
+  // (ws/b's part moving as its rows are written: its write takes nothing, as a revision moved meanwhile leaves it)
+  mt_run(core.db, "CREATE TEMP TRIGGER pir_moved BEFORE INSERT ON profile_row WHEN new.address = 'ws/b' BEGIN " +
+    "UPDATE station_part_profiles SET profiled_rev = profiled_rev + 1 WHERE address = 'ws/b'; SELECT RAISE(IGNORE); END")
+  let start = sh.ran.length()
+  let read = pir_all(core, views::ProfilePartsMemo::new(), [0])
+  pir_must(pcs_asked(sh, start, sh.ran.length(), "INSERT INTO profile_item") == 1, "ws/a's slots written in one statement")
+  pir_kept_each(core.db, read, ["ws/a"], 30)
+  pir_must(pir_count(core.db, "SELECT count(*) FROM profile_item WHERE address='ws/b'") == 0, "none of ws/b's slots written")
+  pir_must(pir_count(core.db, "SELECT count(*) FROM profile_row WHERE address='ws/b'") == 0, "nor its rows")
+  mt_run(core.db, "DROP TRIGGER pir_moved")
+  sh.dispose()
+}
