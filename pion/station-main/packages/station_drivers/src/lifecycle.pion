@@ -298,7 +298,7 @@ pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Js
                               base_codec::Json::Str(cid) => {
                                 if station_common::str_has_prefix(cid, "call:") {
                                   let scoped = "sub:" + child_id + ":" + cid
-                                self.on_tool_call_start(scoped)
+                                  self.on_tool_call_start(scoped)
                                 }
                               }
                               _ => ()
