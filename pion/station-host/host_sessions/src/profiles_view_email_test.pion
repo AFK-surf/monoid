@@ -1,0 +1,79 @@
+// The overview says the address each signed-in account's home says, as the Node station reads it (accounts/index.ts
+// `homeSaysSoon`, `accountFiles`): every runtime's own files in its order, the next where one says none; a copy's as
+// its host told it; a gateway's none. Each file is read again only once it changed (`ProfileEmails`).
+
+import "base_codec"
+import "station_sys"
+
+fn pve_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+// A profile `more` adds to, viewed over `files` (a path's end and what that file holds).
+fn pve_view(runtime : String, kind : String, files : Array[(String, String)], more~ : String = "") -> base_codec::Json {
+  let p = pve_json("{\"id\":\"p1\",\"name\":\"p1\",\"runtime\":\"" + runtime + "\",\"access\":{\"kind\":\"" + kind + "\"},\"home\":\"homes/p1\",\"env\":{}" + more + "}")
+  let read_fn = fn(path : String) -> Result[base_codec::Json, String] {
+    for f in files { if path == "/data/homes/p1/" + f.0 { return Ok(pve_json(f.1)) } }
+    Err("missing")
+  }
+  profile_view_with("/data", p, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), [], None, None, read_fn, fn(_path : String) -> Bool { true })
+}
+
+fn pve_must(v : base_codec::Json, email : String, what : String) -> Unit {
+  if email == "" {
+    if !(prop(v, "email") is Null) { panic(what + ": " + base_codec::json_stringify(v)) }
+  } else if field(v, "email") != email {
+    panic(what + ": " + base_codec::json_stringify(v))
+  }
+}
+
+let PVE_AGY_TOKEN : String = "agy/.gemini/antigravity-cli/antigravity-oauth-token"
+
+test "profiles view: an Antigravity CLI login's address is its token's, the one kept beside it only where the token says none" {
+  let token = (PVE_AGY_TOKEN, "{\"token\":{\"access_token\":\"t\"},\"id_token_email\":\"lin@example.com\"}")
+  let kept = ("agy/account.json", "{\"email\":\"old@example.com\"}")
+  pve_must(pve_view("agy", "subscription", [token, kept]), "lin@example.com", "the token over the address kept from before")
+  pve_must(pve_view("agy", "subscription", [kept]), "old@example.com", "no token: the address kept")
+  pve_must(pve_view("agy", "subscription", [(PVE_AGY_TOKEN, "{\"token\":{}}"), kept]), "old@example.com", "a token saying none: the address kept")
+  pve_must(pve_view("agy", "subscription", [token]), "lin@example.com", "the token alone")
+  pve_must(pve_view("agy", "subscription", []), "", "nothing signed in")
+  let copy = ",\"share\":{\"borrowed\":true,\"id\":\"s1\",\"host\":\"st-a\",\"email\":\"host@example.com\"}"
+  pve_must(pve_view("agy", "subscription", [token, kept], more=copy), "host@example.com", "a copy: its host's word")
+}
+
+test "profiles view: every runtime's login says its address from its own file" {
+  pve_must(pve_view("claude", "subscription", [(".claude.json", "{\"oauthAccount\":{\"emailAddress\":\"lin@example.com\"}}"), ("claude.json", "{\"oauthAccount\":{\"emailAddress\":\"old@example.com\"}}")]), "lin@example.com", "Claude's .claude.json first")
+  pve_must(pve_view("claude", "subscription", [("claude.json", "{\"oauthAccount\":{\"emailAddress\":\"alice@example.com\"}}")]), "alice@example.com", "Claude's claude.json where .claude.json is missing")
+  pve_must(pve_view("grok", "subscription", [("grok/auth.json", "{\"a\":{\"key\":\"k\"},\"b\":{\"email\":\"lin@example.com\"}}")]), "lin@example.com", "Grok's first entry saying one")
+  pve_must(pve_view("cursor", "subscription", [("cursor/auth.json", "{\"email\":\"lin@example.com\"}")]), "lin@example.com", "Cursor")
+  pve_must(pve_view("devin", "subscription", [("devin/account.json", "{\"email\":\"lin@example.com\"}")]), "lin@example.com", "Devin")
+  pve_must(pve_view("kiro", "subscription", [("kiro/account.json", "{\"email\":\"lin@example.com\"}")]), "lin@example.com", "Kiro")
+  pve_must(pve_view("claude", "service", [("colab-auth.json", "{\"email\":\"lin@example.com\"}")], more=",\"service\":\"colab\""), "lin@example.com", "the Colab service")
+  pve_must(pve_view("agy", "env", [(PVE_AGY_TOKEN, "{\"id_token_email\":\"lin@example.com\"}")]), "", "a gateway says none")
+  pve_must(pve_view("kiro", "env", [("kiro/account.json", "{\"email\":\"lin@example.com\"}")]), "", "a gateway says none of a file left behind")
+}
+
+test "profiles view: an Antigravity CLI token is read once while it stands, and again as it changes" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("agy-email")
+  let home = root + "/homes/p1"
+  ds_write(home + "/" + PVE_AGY_TOKEN, "{\"id_token_email\":\"lin@example.com\"}")
+  ds_write(home + "/agy/account.json", "{\"email\":\"old@example.com\"}")
+  let reads : Array[String] = []
+  let read_fn = fn(p : String) -> Result[base_codec::Json, String] {
+    reads.push(p)
+    match ds_read(p) { Some(t) => match base_codec::json_parse(t) { Ok(j) => Ok(j); Err(_) => Err("bad file") }; None => Err("missing") }
+  }
+  let p = pve_json("{\"id\":\"p1\",\"name\":\"p1\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\",\"env\":{}}")
+  let view = fn(emails : ProfileEmails) -> base_codec::Json {
+    profile_view_with(root, p, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), [], None, None, read_fn, fn(_path : String) -> Bool { true }, emails=Some(emails))
+  }
+  let first = ProfileEmails::new(Map::new())
+  pve_must(view(first), "lin@example.com", "the token, cold")
+  let next = ProfileEmails::new(first.current)
+  pve_must(view(next), "lin@example.com", "the token, kept")
+  debug_assert(reads.length() == 1, "read once while it stands: " + reads.length().to_string())
+  ds_write(home + "/" + PVE_AGY_TOKEN, "{\"id_token_email\":\"alice@example.com\",\"more\":true}")
+  pve_must(view(ProfileEmails::new(next.current)), "alice@example.com", "a login made again is told at once")
+  ds_rm_rf(root)
+}
