@@ -60,7 +60,7 @@ fn thread_before(db : sql_db::Db, tid : base_codec::Json, before : String, refer
 // `include_handed`: as `peer_thread`'s, for reads alone.
 fn peer_thread_agents(db : sql_db::Db, thread : base_codec::Json, home : String, ws : String, include_handed~ : Bool = false) -> Result[Array[Map[String,base_codec::Json]],sql_db::SqlError] {
   let handed = if include_handed { base_codec::json_str("handed:"+ws) } else { base_codec::json_null() }
-  db.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) ORDER BY m.joined_at,m.rowid",[
+  db.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND ((COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) OR (?4 IS NOT NULL AND (s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(NULLIF(h.ws,''),?2)=?3)))) ORDER BY m.joined_at,m.rowid",[
     thread,base_codec::json_str(home),base_codec::json_str(ws),handed,
   ])
 }
@@ -102,7 +102,7 @@ fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Js
   let target = base_codec::json_str(key)
   // Execution history spans all threads of a session. A shared thread never grants it. One this workspace handed to
   // another station (`handed:<ws>`, with or without `handed_over`) keeps its history here, read back from there.
-  let row = match db.first("SELECT s.runtime,s.model FROM sessions s WHERE s.key=?1 AND ((COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) OR s.ws=?4)",[target,base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str("handed:"+ws)])? {
+  let row = match db.first("SELECT s.runtime,s.model FROM sessions s WHERE s.key=?1 AND ((COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) OR s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(NULLIF(h.ws,''),?2)=?3))",[target,base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str("handed:"+ws)])? {
     Some(r) => r
     None => return Err(reject("unknown chat in this workspace"))
   }

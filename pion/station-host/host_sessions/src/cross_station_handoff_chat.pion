@@ -708,6 +708,7 @@ fn execute_native_chat_handoff_with(
         ("session", base_codec::json_str(job.key)),
         ("link", base_codec::json_str(job.origin_link)),
         ("workspace", base_codec::json_str(job.ws)),
+        ("workspacePath", base_codec::json_str(job.workspace_path)),
       ])),
       ("workspaceAnchor", anchor),
       ("chain", base_codec::json_arr(trimmed_chain)),
