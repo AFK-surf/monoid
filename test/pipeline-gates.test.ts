@@ -1876,3 +1876,49 @@ exit 1
   assert.equal(r2Fail.githubEnv, "");
   assert.equal(r2Fail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
 });
+
+test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, feeds all 6 ui_suites jobs, and keeps sfreplay_flows 100% covered", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  assert.match(planJob, /cold_ui_pin:\s*\$\{\{\s*steps\.cold-pin\.outputs\.cold_ui_pin\s*\}\}/);
+  assert.match(planJob, /lookup-only:\s*true/);
+  assert.match(planJob, /steps\.cas-probe\.outputs\.cache-matched-key/);
+
+  const coldCas = jobBlock(pionUi, "pion-ui-cold-cas");
+  assert.match(coldCas, /timeout-minutes:\s*3\b/);
+  assert.match(coldCas, /needs\.plan\.outputs\.ui_suites == 'true' && needs\.plan\.outputs\.cold_ui_pin == 'true' && github\.event_name != 'schedule'/);
+  assert.match(coldCas, /retention-days:\s*1\b/);
+  assert.doesNotMatch(coldCas, /uses:\s*actions\/cache\/save@/);
+  assert.match(coldCas, /name:\s*pion-ui-cold-cas\b/);
+
+  const uiSuiteJobs = [
+    "pion-app-sfpages",
+    "pion-app-pages-test",
+    "pion-app-ui-motion",
+    "pion-app-pages-motion",
+    "pion-app-realsize",
+    "pion-app-replay-flows",
+  ];
+  for (const jobName of uiSuiteJobs) {
+    const block = jobBlock(pionUi, jobName);
+    assert.match(block, /needs:\s*\[plan,\s*pion-ui-cold-cas\]/, `${jobName} must depend on pion-ui-cold-cas`);
+    assert.match(
+      block,
+      /\(needs\.pion-ui-cold-cas\.result == 'success' \|\| needs\.pion-ui-cold-cas\.result == 'skipped'\)/,
+      `${jobName} must allow pion-ui-cold-cas success or skipped`,
+    );
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, `${jobName} must skip CAS cache restore when prewarmed`);
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas/, `${jobName} must download pion-ui-cold-cas artifact`);
+    assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
+  }
+
+  const gate = jobBlock(pionUi, "pion-ui-gate");
+  assert.match(gate, /- pion-ui-cold-cas\b/);
+  assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
+  assert.match(gate, /"pion-ui-cold-cas:\$RES_COLD_CAS"/);
+
+  // sfreplay_flows full coverage: 1,2,3/4 + 1/2 on replay-flows, 4/4 on pages-motion, 2/2 on realsize, none on pages-test.
+  assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3\/4 1\/2/);
+  assert.match(jobBlock(pionUi, "pion-app-pages-motion"), /pion\/app\/packages\/sfreplay_flows[\s\S]*--shard "4\/4"/);
+  assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
+});
