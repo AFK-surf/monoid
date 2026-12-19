@@ -41,7 +41,8 @@ fn kept_declarations() -> Array[KeptDecl] {
 /// table that sweep does not read by `key`.
 fn kept_key_index(table : String) -> Option[(String, String)] {
   match table {
-    "chat_row" | "profile_row" | "profile_item" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
+    "chat_row" | "profile_row" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
+    "profile_item" => Some(("profile_item_key", "CREATE INDEX profile_item_key ON profile_item (key, address, ord, digest)"))
     _ => None
   }
 }
