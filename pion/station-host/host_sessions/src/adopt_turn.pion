@@ -467,7 +467,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     Some(sp) => warm_runner_lease_for(w, owner.data, sp, profile, home, true, said)
     None => None
   }
-  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false, lease: lease }
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false, lease: lease }
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l
     Err(why) => { slot.box.release(w); return Err(why) }

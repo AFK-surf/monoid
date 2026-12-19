@@ -17,6 +17,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(),
     memory: None,
     moves: None,

@@ -120,7 +120,8 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
   fo_seed_session(db,key,"claude","cc",0,"NULL","m")
   debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:k','ember',1)").is_ok())
   r2_seed_turn(db,key,"t-1","cc","input",100L)
-  let slot = osr_make_warm(key,"t-1")
+  let slot = osr_make_warm(key,"warm-1")
+  let runner_stamp = slot.stamp
   owner.warm.set(key,slot)
   // The idle refresh response gates the unsolicited output. No prompt or
   // wall-clock delay can make the child advance past that barrier.
@@ -158,7 +159,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
       let first = move first
       let link = match runner_link(w,socket,pid,stop) { Ok(l) => l; Err(e) => panic(e) }
       let agent = claude_agent(w,link_io(w,link),None,true,"")
-      let _ = warm_session(w,link,stop,leave,box,first,agent,told)
+      let _ = warm_session(w,runner_stamp,link,stop,leave,box,first,agent,told)
     })
     while true {
       let req = match owner.box.recv_timeout(5000L) { Ok(Some(r)) => r; _ => { host_runtime::cancel(stop); panic("missing runner event") } }
@@ -180,7 +181,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
           debug_assert(denied.is_none() && reply.send(denied))
         }
         SelfStarted(k,stamp,reply) => {
-          debug_assert(k == key && stamp == "t-1" && self_id == "")
+          debug_assert(k == key && stamp == runner_stamp && self_id == "")
           debug_assert(self_started(w,engine,db,owner,k,"stale").is_none())
           let t = match self_started(w,engine,db,owner,k,stamp) { Some(t) => t; None => panic("self turn refused") }
           self_id = t.input.turn
