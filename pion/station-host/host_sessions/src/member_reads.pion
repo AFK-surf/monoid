@@ -557,12 +557,15 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
   let id = http::url_decode(parts[2].replace("+", "%2B"))
   let (keys, why) = match parts[1] {
     "sessions" => {
-      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`, `subchats`, `delete`)
-      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted" || id == "subchats" || id == "delete") { return None }
+      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`, `subchats`, `delete`;
+      // marks.ts `batch-pin`, which checks each session it names)
+      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted" || id == "subchats" || id == "delete" || id == "batch-pin") { return None }
       if session_seen(db, viewer, id, here=true) { return None }
       ([id], "no such chat in this workspace")
     }
     "threads" => {
+      // (projects.ts `batch-classify`, never a thread's id: it checks each thread it names)
+      if parts.length() == 3 && method == "POST" && parts[2] == "batch-classify" { return None }
       if thread_in_workspace(db, viewer, parts[2]) { return None }
       let n = sql_db::parse_int64_strict(parts[2]).unwrap_or(0L)
       let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
