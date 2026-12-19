@@ -428,17 +428,17 @@ fn decimal_fd(s : String) -> Int {
 fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, mcp_unix : Int = -1) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
-  open_schema(w,data + "/stillfail.db")?
+  let fresh_schema = open_schema(w,data + "/stillfail.db")?
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
   let token = host_runtime::CancelToken::new()
   with_actors(w,data,app,assets,id,token,control.handover,fn(actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,mcp_unix=mcp_unix))
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,mcp_unix=mcp_unix,fresh_schema=fresh_schema))
   },previous_gone=!control.expecting_carried(),vault_settled=!(control.carries && control.took_over.load() == 1))?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
@@ -681,10 +681,15 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       // Open the foreground stores before any background SQLite writers take the writer lock.
       // Run one bounded non-blocking pre-door step so fresh/small DBs are ready before HTTP doors open
       // and before background index/backfill workers start; large DBs or write-lock contention hand off
-      // immediately to the background worker.
-      let counts_ready = match host_sessions::prewarm_session_counts(data + "/stillfail.db") {
-        Ok(true) => true
-        _ => false
+      // immediately to the background worker. On a freshly created DB, `open_schema_db` already
+      // initialized `session_count_meta` (`complete=1`) and `remote_run_progress` (`done=1`).
+      let counts_ready = if fresh_schema {
+        true
+      } else {
+        match host_sessions::prewarm_session_counts(data + "/stillfail.db") {
+          Ok(true) => true
+          _ => false
+        }
       }
       spawn(owners, fn() -> Unit {
         tracker.enter("usage_maintenance")
@@ -694,12 +699,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         host_sessions::run_usage_maintenance(w, data + "/stillfail.db", token, fn() -> Unit {
           if sessions.try_send(host_sessions::Request::Told("usage", "{}", "{}", "")) { host_sessions::wake() }
           if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
-        })
+        }, fresh_schema=fresh_schema)
         tracker.leave(w, "usage_maintenance")
       })
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
       read_indexes_bg = Some(bg)
-      spawn(owners, fn() -> Unit { tracker.enter("remote_runs_backfill"); host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token); tracker.leave(w, "remote_runs_backfill") })
+      if !fresh_schema {
+        spawn(owners, fn() -> Unit { tracker.enter("remote_runs_backfill"); host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token); tracker.leave(w, "remote_runs_backfill") })
+      }
       spawn(owners, fn() -> Unit { tracker.enter("wal_checkpoint"); host_sessions::run_wal_checkpoint_worker(w, data + "/stillfail.db", token); tracker.leave(w, "wal_checkpoint") })
       // The second worker can take a fresh deletion while the first waits for S3.
       for n in 0..<2 {

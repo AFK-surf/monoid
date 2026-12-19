@@ -377,10 +377,10 @@ fn attach_lengths_reader(data : String) -> Result[sql_db::Db, sql_db::SqlError] 
 
 fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
   if data == "" { return }
-  let db = match attach_lengths_reader(data) {
-    Ok(d) => d
-    Err(e) => { io_eprintln(w, "transcript_lengths reader db attach: " + e.message); return }
-  }
+  // Attach SQLite lazily on the first transcript-length batch so cold startup
+  // avoids opening and parsing the schema on an idle background reader.
+  let mut db_opt : Option[sql_db::Db] = None
+  let mut attach_failed = false
   // (the reader's caches, made as a batch comes and let go of once the thread idled past a memory sample, with the
   // allocator caches its reads left: `host_runtime::recv_trim_idle`)
   let held : Array[readops_core::ReaderState] = []
@@ -407,23 +407,34 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
     if !awake || host_runtime::cancelled(stop) { break }
     let batch = self.drain_pending(clear_wake=woke_from_chan)
     if batch.length() > 0 {
-      if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
-      let state = held[0]
-      for item in batch {
-        if host_runtime::cancelled(stop) { break }
-        let (session, ver) = item
-        match readops_local::session_transcript_length(db, state, data, session) {
-          Some(n) => self.record_undelivered(session, ver, n)
-          None => ()
+      if db_opt.is_none() && !attach_failed {
+        match attach_lengths_reader(data) {
+          Ok(d) => db_opt = Some(d)
+          Err(e) => {
+            io_eprintln(w, "transcript_lengths reader db attach: " + e.message)
+            attach_failed = true
+          }
         }
       }
-      host_runtime::trim_thread_if_due()
+      if let Some(db) = db_opt {
+        if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
+        let state = held[0]
+        for item in batch {
+          if host_runtime::cancelled(stop) { break }
+          let (session, ver) = item
+          match readops_local::session_transcript_length(db, state, data, session) {
+            Some(n) => self.record_undelivered(session, ver, n)
+            None => ()
+          }
+        }
+        host_runtime::trim_thread_if_due()
+      }
     }
     self.flush_undelivered(box)
   }
   held.clear()
   self.flush_undelivered(box)
-  db.close()
+  match db_opt { Some(db) => db.close(); None => () }
 }
 
 fn actor_trace_and_lengths_wait_ms(wait_ms : Int64, traces : host_mesh::Traces, lengths : TranscriptLengthsGatherer, now_mono : Int64) -> Int64 {

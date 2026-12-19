@@ -31,19 +31,23 @@ pub fn wal_checkpoint_step(db : sql_db::Db, last_dv : Int64) -> (Int64, Bool, In
 /// connection of its own, every `WAL_CHECKPOINT_INTERVAL_MS` while anything is written: the actor's connection does it
 /// itself only past 10,000 pages (`sql_db::WRITER_CONN_PRAGMAS`). Ends as `token` is cancelled.
 pub fn run_wal_checkpoint_worker(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
+  // Defer opening the worker's SQLite connection until the first checkpoint interval elapses
+  // so cold startup does not contend on an idle connection that immediately sleeps for 30 s.
+  // timer: the log written into the database at most once a WAL_CHECKPOINT_INTERVAL_MS (read/pool.ts CHECKPOINT_MS)
+  sleep_watch_ms(w, token, WAL_CHECKPOINT_INTERVAL_MS)
+  if host_runtime::cancelled(token) { return }
   let db = match wal_checkpoint_db(w, db_path, token) {
     Some(d) => d
     None => return
   }
-  // (a first look that cannot read the version takes it as unseen: the first checkpoint runs, finding the log as is)
-  let mut last_dv = stats_age_data_version(db).unwrap_or(-1L)
+  // Start with last_dv = -1 so the first wake checkpoints any writes made during the initial interval.
+  let mut last_dv = -1L
   while !host_runtime::cancelled(token) {
+    let (next_dv, _, _, _) = wal_checkpoint_step(db, last_dv)
+    last_dv = next_dv
     // (a look with nothing committed since reads one pragma and writes nothing)
     // timer: the log written into the database at most once a WAL_CHECKPOINT_INTERVAL_MS (read/pool.ts CHECKPOINT_MS)
     sleep_watch_ms(w, token, WAL_CHECKPOINT_INTERVAL_MS)
-    if host_runtime::cancelled(token) { break }
-    let (next_dv, _, _, _) = wal_checkpoint_step(db, last_dv)
-    last_dv = next_dv
   }
   db.close()
 }

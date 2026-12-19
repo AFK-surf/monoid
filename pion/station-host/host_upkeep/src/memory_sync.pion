@@ -219,6 +219,11 @@ struct Found {
 
 // `#read`: the memory's files in `dir` as they are now (in the order read) and the paths held as they were.
 fn Memory::read(self : Memory, dir : String, kept : Kept) -> Result[(Array[(String, Found)], Array[String]), String] {
+  // Fast path: when using the real `--builder memory` worker and neither kept records
+  // nor the workspace memory directory exist yet, the scan is guaranteed empty.
+  if self.program.program != "" && kept.files.length() == 0 && station_sys::lstat_raw_err(dir) == Err(-2) {
+    return Ok(([], []))
+  }
   let hashes : Array[(String, base_codec::Json)] = []
   for p in kept.files.keys() { match kept.files.get(p) { Some(r) => hashes.push((p, base_codec::json_str(r.hash))); None => () } }
   let strs = fn(xs : Array[String]) -> base_codec::Json { let o : Array[base_codec::Json] = []; for x in xs { o.push(base_codec::json_str(x)) }; base_codec::json_arr(o) }
