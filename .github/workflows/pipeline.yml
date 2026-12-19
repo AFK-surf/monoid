@@ -1167,6 +1167,39 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        if: runner.environment == 'self-hosted'
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: &pipeline-natives-mac-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            station/native
+            station/test/archive-rs
+            station/tools/load
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/station/scripts
+            pion/station/packages/host_shim/native
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pipeline-natives-mac-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
@@ -1296,6 +1329,38 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        if: runner.environment == 'self-hosted'
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: &pipeline-natives-mac-reader-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            pion/base
+            pion/rules
+            pion/station
+            pion/station-main
+            pion/station-test-harness
+            pion/station-host/scripts
+            pion/cli
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pipeline-natives-mac-reader-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
@@ -1381,6 +1446,31 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        if: runner.environment == 'self-hosted'
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: &pipeline-shell-native-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pipeline-shell-native-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -1622,6 +1712,19 @@ jobs:
           }
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-shell-native-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-shell-native-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       # (the Windows shell in the native cache, as a run before fetched them: a download is not every run's
       # to break off, 39431384793)
@@ -2312,8 +2415,38 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - if: runner.environment != 'self-hosted'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pipeline-check-mac-paths |
+            .github/actions
+            scripts
+            station/native
+            station/src/ops
+            station/test/archive-rs
+            station/tools/load
+            vendor
+            client/shell
+            cloud/dht-node
+            libs/mesh-transport
+            pion/wasm_vm/bench/wasmi_ref
+            pion/app/scripts
+            pion/app/native
+            pion/app/ios
+            pion/base/packages/shell/native
+            pion/app/packages/stillfail_host/native
+            pion/client-core/packages/core_abi/native
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-check-mac-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment != 'self-hosted'
         run: bash scripts/git-history.sh main
         env:
@@ -3117,7 +3250,32 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: &pipeline-station-host-macos-paths |
+            .github/actions
+            scripts
+            shared
+            station/assets
+            station/test
+            station/side
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            client/i18n
+            pion/client-core/packages/core_abi/native
+            pion/client-core/test
+            pion/station-host
+            pion/station
+            pion/station-main
+            pion/station-test-harness
+            pion/cli
+            pion/runner
+            pion/sched
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools/codecgen
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -3127,7 +3285,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
@@ -3236,7 +3394,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -3246,7 +3404,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
@@ -3347,7 +3505,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -3357,7 +3515,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
@@ -4435,6 +4593,40 @@ jobs:
       # (when the job began, for monoid's deadline below)
       - run: echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pipeline-android-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            cloud
+            shared
+            client/i18n
+            pion/app
+            pion/base
+            pion/client-core
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/rules
+            pion/sched
+            pion/station/packages/sqlite_ffi
+            pion/station/scripts
+            pion/tools
+            pion/ui
+            pion/updater
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-android-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # versionCode counts commits
       - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
