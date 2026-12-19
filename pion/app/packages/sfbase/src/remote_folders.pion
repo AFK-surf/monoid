@@ -137,7 +137,7 @@ pub fn remote_records_of(value : Option[codec::Json]) -> (ImmArray[core_bus::Typ
     }
   }
   collections::arr_sort_by(folders, fn(a : core_bus::TypedRemoteFolder, b : core_bus::TypedRemoteFolder) { rr_order(a.rank, a.id, b.rank, b.id) })
-  let kept = collections::arr_filter(items, fn(i : core_bus::TypedRemoteItem) { collections::arr_any(folders, fn(f : core_bus::TypedRemoteFolder) { f.id == i.folder && f.realm == i.realm }) })
+  let kept = collections::arr_filter(items, fn(i : core_bus::TypedRemoteItem) { i.folder == "" || collections::arr_any(folders, fn(f : core_bus::TypedRemoteFolder) { f.id == i.folder && f.realm == i.realm }) })
   collections::arr_sort_by(kept, fn(a : core_bus::TypedRemoteItem, b : core_bus::TypedRemoteItem) { rr_order(a.rank, a.id, b.rank, b.id) })
   (folders.take_imm(), kept.take_imm())
 }

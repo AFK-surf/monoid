@@ -60,7 +60,7 @@ struct RDrag {
   held : signals::Signal[Option[view::NodeId]]
   row_h : signals::Ref[Double]
   targets : collections::OrderedMap[String, RTarget]
-  scrolls : collections::OrderedMap[Int, (view::View, view::Scroll)]
+  scrolls : collections::OrderedMap[Int, (view::View, view::Scroll, () -> Double, () -> Double)]
 }
 
 ///|
@@ -105,10 +105,14 @@ fn rfolder_ranks(src : sfbase::Source, ws : String, realm : String, id : String)
 }
 
 ///|
-/// The rank a bookmark goes at in folder `id` (whose: `realm`): before bookmark `before` ("" at its end).
-fn rrank_in(src : sfbase::Source, ws : String, realm : String, id : String, before : String, moving : String) -> String {
+/// The rank a bookmark goes at in folder `id` (whose: `realm`; "": top-level pinned under 已固定): before bookmark
+/// `before`, or at the front when `first` is true (else at its end).
+fn rrank_in(src : sfbase::Source, ws : String, realm : String, id : String, before : String, moving : String, first? : Bool) -> String {
   let items = collections::arr_filter(signals::untracked(fn() { sfbase::remote_folder_items(src, ws, realm, id) }), fn(i) { i.id != moving })
   if before == "" {
+    if first.unwrap_or(false) && !items.is_empty() {
+      return ws_records::rank_between(Option::None, Some(items[0].rank))
+    }
     return sfbase::remote_rank_after(collections::arr_map(items, fn(i) { i.rank }))
   }
   let mut at = -1
@@ -124,10 +128,11 @@ fn rrank_in(src : sfbase::Source, ws : String, realm : String, id : String, befo
 }
 
 ///|
-/// Tab `id` of workspace `ws` kept as a bookmark in folder `folder` (whose: `realm`), before bookmark `before` ("": at
-/// its end): what runs in it goes on. A sign-in waiting to end refused, said so. Whether it went.
-pub fn remote_tab_to_folder(src : sfbase::Source, ws : String, id : String, realm : String, folder : String, before? : String) -> Bool {
-  match rtab_item_ops(src, ws, id, realm, folder, before.unwrap_or("")) {
+/// Tab `id` of workspace `ws` kept as a bookmark in folder `folder` (whose: `realm`; "": pinned straight under 已固定),
+/// before bookmark `before` (or at the front when `first` is true, else at its end): what runs in it goes on. A
+/// sign-in waiting to end refused, said so. Whether it went.
+pub fn remote_tab_to_folder(src : sfbase::Source, ws : String, id : String, realm : String, folder : String, before? : String, first? : Bool) -> Bool {
+  match rtab_item_ops(src, ws, id, realm, folder, before.unwrap_or(""), first?=first) {
     Some((ops, item)) => {
       // (the bookmark holds this very tab, whatever else of its folder runs)
       rwrite_apply(src, ws, RWrite::{ ops, created: [(item, id)] })
@@ -140,7 +145,7 @@ pub fn remote_tab_to_folder(src : sfbase::Source, ws : String, id : String, real
 ///|
 /// What keeps tab `id` of workspace `ws` as a bookmark in folder `folder` (whose: `realm`) before bookmark `before`
 /// ("": at its end), and the bookmark's id; None where it can be none (a sign-in waiting to end: said so).
-fn rtab_item_ops(src : sfbase::Source, ws : String, id : String, realm : String, folder : String, before : String) -> Option[(Array[codec::Json], String)] {
+fn rtab_item_ops(src : sfbase::Source, ws : String, id : String, realm : String, folder : String, before : String, first? : Bool) -> Option[(Array[codec::Json], String)] {
   guard signals::untracked(fn() { sfbase::remote_space_tab(ws, id) }) is Some(tab) else { return Option::None }
   if tab.page is sfbase::Page::Screen(at) && at.until_gone {
     rsay(sf::t("web-pages.remote.folders.signInRefused"))
@@ -153,7 +158,7 @@ fn rtab_item_ops(src : sfbase::Source, ws : String, id : String, realm : String,
     sfbase::Page::Terminal(at) => at.station
     _ => ""
   }
-  let rank = rrank_in(src, ws, realm, folder, before, "")
+  let rank = rrank_in(src, ws, realm, folder, before, "", first?=first)
   let item_id = sfbase::remote_record_id("ri")
   Some(([sfbase::remote_op_item(realm, item_id, rank, folder, sfbase::remote_page_title(tab.page), remote_station_name(src, station), target)], item_id))
 }
@@ -217,27 +222,35 @@ fn ritem_let_go(src : sfbase::Source, ws : String, owner : String, id : String) 
 }
 
 ///|
-/// Bookmark `item` of workspace `ws` moved to folder `folder` (whose: `realm`), before bookmark `before` ("": at its
-/// end): another's whose moved as a row of that whose (the one it was taken away in the same write).
-pub fn remote_item_move(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before? : String) -> Unit {
-  rwrite_apply(src, ws, ritem_move_write(src, ws, item, realm, folder, before.unwrap_or("")))
+/// Bookmark `item` of workspace `ws` moved to folder `folder` (whose: `realm`; "": pinned straight under 已固定), before
+/// bookmark `before` (or at the front when `first` is true, else at its end): another's whose moved as a row of that
+/// whose (the one it was taken away in the same write).
+pub fn remote_item_move(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before? : String, first? : Bool) -> Unit {
+  rwrite_apply(src, ws, ritem_move_write(src, ws, item, realm, folder, before.unwrap_or(""), first?=first))
 }
 
 ///|
-/// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` ("": at
-/// its end): the tab it holds held still, by its id.
-fn ritem_move_write(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before : String) -> RWrite {
-  RWrite::{ ops: ritem_move_ops(src, ws, item, realm, folder, before), created: [] }
+/// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` (or at the
+/// front when `first` is true, else at its end): the tab it holds held still, by its id.
+fn ritem_move_write(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before : String, first? : Bool) -> RWrite {
+  RWrite::{ ops: ritem_move_ops(src, ws, item, realm, folder, before, first?=first), created: [] }
 }
 
 ///|
-/// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` ("": at
-/// its end): another whose's row taken away in the same write. None where it goes nowhere (before itself).
-fn ritem_move_ops(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before : String) -> Array[codec::Json] {
+/// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` (or at the
+/// front when `first` is true, else at its end): another whose's row taken away in the same write. None where it goes
+/// nowhere (before itself).
+fn ritem_move_ops(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem, realm : String, folder : String, before : String, first? : Bool) -> Array[codec::Json] {
   if before == item.id {
     return []
   }
-  let rank = rrank_in(src, ws, realm, folder, before, item.id)
+  if first.unwrap_or(false) && before == "" && realm == item.realm && folder == item.folder {
+    let all = signals::untracked(fn() { sfbase::remote_folder_items(src, ws, realm, folder) })
+    if !all.is_empty() && all[0].id == item.id {
+      return []
+    }
+  }
+  let rank = rrank_in(src, ws, realm, folder, before, item.id, first?=first)
   let ops : Array[codec::Json] = []
   if realm != item.realm {
     ops.push(sfbase::remote_op_delete("remote_item", item.realm, item.id))
@@ -450,7 +463,7 @@ fn ritem_menu(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteIte
     Some(sf::menu_item_of(sf::t("web-pages.remote.folders.moveTo"), icon="folder", fn() { }, submenu=fn() {
       rmove_menu(src, ws, item.realm + "/" + item.folder, fn(f) { ritem_move_write(src, ws, item, f.realm, f.id, "") })
     })),
-    Some(sf::menu_item_of(sf::t("web-pages.remote.folders.moveOut"), icon="arrow-up-right", fn() { remote_item_out(src, ws, item) })),
+    Some(sf::menu_item_of(sf::t(if item.folder == "" { "web-main.chat.unpin" } else { "web-pages.remote.folders.moveOut" }), icon="arrow-up-right", fn() { remote_item_out(src, ws, item) })),
   ]
   match signals::untracked(fn() { sfbase::remote_item_tab(src, ws, item) }) {
     Some(t) => {
@@ -590,7 +603,7 @@ fn rdrag_let_go(win : Int) -> Unit {
   rdrag.row_h.v = 0.0
   rdrag.what.set(Option::None)
   match collections::ordered_map_get_mapkey(rdrag.scrolls, win) {
-    Some((_, sc)) => sc.edge_toward(0.0)
+    Some((_, sc, _, _)) => sc.edge_toward(0.0)
     Option::None => ()
   }
 }
@@ -599,9 +612,12 @@ fn rdrag_let_go(win : Int) -> Unit {
 /// What is carried held at `y` in window `win`: its sidebar gone on by itself toward its top or its foot while it is
 /// held that near them, the nearer the faster, else still.
 fn rdrag_edge_at(win : Int, y : Double) -> Unit {
-  guard collections::ordered_map_get_mapkey(rdrag.scrolls, win) is Some((port, sc)) else { return }
+  guard collections::ordered_map_get_mapkey(rdrag.scrolls, win) is Some((port, sc, top_fn, foot_fn)) else { return }
   guard port.alive() else { return }
-  let (_, top, _, h) = port.placed_window_now()
+  let (_, raw_top, _, raw_h) = port.placed_window_now()
+  let top_h = signals::untracked(top_fn)
+  let top = raw_top + top_h
+  let h = raw_h - top_h - signals::untracked(foot_fn)
   let speed = if y < top + rdrag_edge {
     -reorder_edge_speed * sf::dmin(1.0, (top + rdrag_edge - y) / rdrag_edge)
   } else if y > top + h - rdrag_edge {
@@ -613,14 +629,16 @@ fn rdrag_edge_at(win : Int, y : Double) -> Unit {
 }
 
 ///|
-/// What scrolls window `win`'s sidebar (`port` its viewport, `sc` its way), gone on while something carried is held at
-/// its edges, kept while `port` lives.
-pub fn remote_drag_scrolls(port : view::View, sc : view::Scroll) -> Unit {
+/// What scrolls window `win`'s sidebar (`port` its viewport, `sc` its way, `top`/`foot` its covered insets), gone on
+/// while something carried is held at its edges, kept while `port` lives.
+pub fn remote_drag_scrolls(port : view::View, sc : view::Scroll, top? : () -> Double, foot? : () -> Double) -> Unit {
   let win = ui::reactive_window_id()
-  rdrag.scrolls.set(win, (port, sc))
+  let top = top.unwrap_or(fn() { 0.0 })
+  let foot = foot.unwrap_or(fn() { 0.0 })
+  rdrag.scrolls.set(win, (port, sc, top, foot))
   port.owns(fn() {
     match collections::ordered_map_get_mapkey(rdrag.scrolls, win) {
-      Some((p, _)) if physical_equal(p, port) => rdrag.scrolls.remove(win)
+      Some((p, _, _, _)) if physical_equal(p, port) => rdrag.scrolls.remove(win)
       _ => ()
     }
   })
@@ -671,14 +689,34 @@ fn rdrag_takes(t : RTarget) -> Bool {
   let here = signals::untracked(t.ws)
   match rdrag.what.untracked() {
     Some(RDragged::Tab(ws, _)) => here == ws && t.kind != "today"
-    Some(RDragged::Item(ws, i)) => here == ws && !(t.kind == "item" && t.before == i.id)
+    Some(RDragged::Item(ws, i)) => {
+      if here != ws || (t.kind == "item" && t.before == i.id) { return false }
+      if t.kind == "pinned" && i.realm == t.realm && i.folder == "" {
+        let top = signals::untracked(fn() { sfbase::remote_folder_items(t.src, here, t.realm, "") })
+        if !top.is_empty() && top[0].id == i.id { return false }
+      }
+      true
+    }
     Option::None => false
   }
 }
 
 ///|
-/// The place under (x, y) of those shown now that takes what is carried: a bookmark's before its folder's.
+/// The place under (x, y) of those shown now within the scroll viewport that takes what is carried: a bookmark's before
+/// its folder's or 已固定's.
 fn rdrag_at(x : Double, y : Double) -> Option[RTarget] {
+  match collections::ordered_map_get_mapkey(rdrag.scrolls, rdrag.win.untracked()) {
+    Some((port, _, top_fn, foot_fn)) if port.alive() => {
+      let (vx, vy, vw, vh) = port.placed_window_now()
+      let top_h = signals::untracked(top_fn)
+      let top = vy + top_h
+      let h = vh - top_h - signals::untracked(foot_fn)
+      if x < vx || x >= vx + vw || y < top || y >= top + h {
+        return Option::None
+      }
+    }
+    _ => ()
+  }
   let mut best : Option[RTarget] = Option::None
   { let it = collections::ordered_map_iter_lazy(rdrag.targets); while true { match (it.next)() { Some((_, t)) => {
     if !t.node.alive() || t.node.shown_nowhere() {
@@ -704,8 +742,10 @@ fn rdrag_drop(w : RDragged, t0 : RTarget) -> Unit {
   guard rtarget_now(t0) is Some(t) else { return }
   let here = signals::untracked(t.ws)
   match (w, t.kind) {
+    (RDragged::Tab(ws, id), "pinned") if ws == here => remote_tab_to_folder(t.src, ws, id, t.realm, "", first=true) |> ignore
     (RDragged::Tab(ws, id), "folder") if ws == here => remote_tab_to_folder(t.src, ws, id, t.realm, t.folder) |> ignore
     (RDragged::Tab(ws, id), "item") if ws == here => remote_tab_to_folder(t.src, ws, id, t.realm, t.folder, before=t.before) |> ignore
+    (RDragged::Item(ws, i), "pinned") if ws == here => remote_item_move(t.src, ws, i, t.realm, "", first=true)
     (RDragged::Item(ws, i), "folder") if ws == here => remote_item_move(t.src, ws, i, t.realm, t.folder)
     (RDragged::Item(ws, i), "item") if ws == here => remote_item_move(t.src, ws, i, t.realm, t.folder, before=t.before)
     (RDragged::Item(ws, i), "today") if ws == here => remote_item_out(t.src, ws, i)
@@ -738,6 +778,13 @@ fn rdrag_said() -> String {
   if t.kind == "today" {
     return sf::t("web-main.folders.drop_to", args=[("name", sf::t("web-pages.remote.running"))])
   }
+  if t.kind == "pinned" || (t.kind == "item" && t.folder == "") {
+    return match rdrag.what.get() {
+      Some(RDragged::Tab(_, _)) => sf::t("web-main.chat.pin")
+      Some(RDragged::Item(_, i)) if i.folder != "" => sf::t("web-main.folders.drop_pin")
+      _ => ""
+    }
+  }
   guard t.kind == "folder" else { return "" }
   let ws = signals::untracked(t.ws)
   let mut name = ""
@@ -753,7 +800,9 @@ fn rdrag_said() -> String {
 ///|
 /// The lifted drag card and insertion seam shown on the window overlay while something is carried, reusing chatlist's
 /// `drag_card_node` and `drag_seam_node` (folder_drag.pion).
-pub fn remote_drag_ghost_node(v : view::View) -> Unit {
+pub fn remote_drag_ghost_node(v : view::View, top? : () -> Double, foot? : () -> Double) -> Unit {
+  let top = top.unwrap_or(fn() { 0.0 })
+  let foot = foot.unwrap_or(fn() { 0.0 })
   v.show(fn() { rdrag.what.get() is Some(_) }, at_once=true, fn(owner) {
     owner.over(.Is(true), loc="src/sfpages/remote_folders_node.pion@stillfail").points(.Is(false)) |> ignore
     let window = peek_layer(v)
@@ -765,25 +814,28 @@ pub fn remote_drag_ghost_node(v : view::View) -> Unit {
       (x, y)
     }
     let bounds = fn() {
-      match collections::ordered_map_get_mapkey(rdrag.scrolls, rdrag.win.untracked()) {
-        Some((port, _)) if port.alive() => port.placed_window_now()
+      let (x, y, w, h) = match collections::ordered_map_get_mapkey(rdrag.scrolls, rdrag.win.untracked()) {
+        Some((port, _, _, _)) if port.alive() => port.placed_window_now()
         _ => v.placed_window_now()
       }
+      let top_h = signals::untracked(top)
+      (x, y + top_h, w, h - top_h - signals::untracked(foot))
     }
     // (drawn on `layer`, not inside `t.node`: bookmark rows live inside `fold_part_node`, which clips above y=0)
     layer.switch_by(fn() { rdrag.over.get() }, fn(p, key) {
       guard key != "" else { return }
-      guard collections::ordered_map_get_mapkey(rdrag.targets, key) is Some(t) && t.kind == "item" && t.node.alive() else { return }
+      guard collections::ordered_map_get_mapkey(rdrag.targets, key) is Some(t) && (t.kind == "item" || t.kind == "pinned") && t.node.alive() else { return }
       let (_, top, _, sh) = bounds()
-      let (_, ty, tw, _) = t.node.placed_window_now()
-      guard ty >= top && ty <= top + sh && tw > 0.0 else { return }
+      let (_, ty, tw, th) = t.node.placed_window_now()
+      let seam_at = if t.kind == "pinned" { ty + th } else { ty }
+      guard seam_at >= top && seam_at <= top + sh && tw > 0.0 else { return }
       let holder = layer.box(fn(_) { }, loc="src/sfpages/remote_folders_node.pion@stillfail").lives_with(p)
       holder
       .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/remote_folders_node.pion@stillfail")
       .offset(.By(fn() {
-        let (x, y, _, _) = t.node.placed_window_now()
+        let (x, y, _, hh) = t.node.placed_window_now()
         let (ox, oy) = origin()
-        (x - ox, y - oy)
+        (x - ox, (if t.kind == "pinned" { y + hh } else { y }) - oy)
       }), loc="src/sfpages/remote_folders_node.pion@stillfail")
       .width(.By(fn() { Some(t.node.placed_window_now().2) }), loc="src/sfpages/remote_folders_node.pion@stillfail")
       .height(.Is(Some(0.0)), loc="src/sfpages/remote_folders_node.pion@stillfail")
@@ -791,7 +843,7 @@ pub fn remote_drag_ghost_node(v : view::View) -> Unit {
       .presses(.Is(false))
       |> ignore
       let end = sf::list_line_in(.Side)
-      let start = end + folder_row_in
+      let start = end + (if t.kind == "pinned" || t.folder == "" { 0.0 } else { folder_row_in })
       drag_seam_node(p, holder, (Some(start), Some(-fdrag_seam_dot / 2.0), Some(end), Option::None))
     }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     let what = fn() { rdrag.what.get() }
@@ -805,7 +857,10 @@ pub fn remote_drag_ghost_node(v : view::View) -> Unit {
     let seam_y = fn() {
       let key = rdrag.over.untracked()
       match collections::ordered_map_get_mapkey(rdrag.targets, key) {
-        Some(t) if t.kind == "item" && t.node.alive() => Some(t.node.placed_window_now().1)
+        Some(t) if (t.kind == "item" || t.kind == "pinned") && t.node.alive() => {
+          let (_, ty, _, th) = t.node.placed_window_now()
+          Some(if t.kind == "pinned" { ty + th } else { ty })
+        }
         _ => Option::None
       }
     }
@@ -966,6 +1021,13 @@ fn rkeys_end_at(at : sf::ListAt) -> Double {
 }
 
 ///|
+/// Room reserved at the end of a compact row's head line while its close key shows, guaranteeing at least 4pt between
+/// the row's text and the key's hover box in every look (Comma's square rows sit the key further in than default).
+fn rrow_keys_end_room(at : sf::ListAt) -> Double {
+  sf::row_keys_room(1) + sf::dmax(0.0, rkeys_end_at(at) + 4.0 - sf::list_row_start(at))
+}
+
+///|
 /// How far a row's lit ground reaches past the slot its keys stand in, at its end: a square row's keys clear of its
 /// corner whole are as far in from the ground as it is round.
 let rkeys_ground_out : Double = 2.0
@@ -994,7 +1056,7 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
     let row = arc_line_row_node(slot, at, ritem_icon(first), fn() { item().title }, fn() { if keys_show() { "" } else { item().station_name } }, on, fn() { tab() is Some(_) }, fn() {
       sfbase::remote_item_open(src, signals::untracked(ws), signals::untracked(item))
       on_pick()
-    }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, compact=true, indent=fn() { folder_row_in })
+    }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, compact=true, indent=fn() { if first.folder == "" { 0.0 } else { folder_row_in } })
     row.on_menu(fn(m) { sf::menu(ritem_menu(src, signals::untracked(ws), signals::untracked(item)), from=sf::at_point(m.wx, m.wy)) }) |> ignore
     rdrag_source_node(row, fn() { RDragged::Item(signals::untracked(ws), signals::untracked(item)) })
     rflip_node(row, "i/" + first.realm + "/" + first.id)
@@ -1073,9 +1135,10 @@ fn rsection_icon() -> Double {
 
 ///|
 /// The folders' one heading in `line` (已固定, as the chats' folders' is), 新建文件夹 at its end: there with no folder
-/// yet too, so one is made where it will stand.
+/// yet too, so one is made where it will stand. Also accepts carried tabs/bookmarks to pin directly at the top of 已固定.
 fn rfolders_head_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer) -> Unit {
   line.box(fn(h) {
+    let _over = rdrop_node(h, RTarget::{ node: h, key: "pinned", kind: "pinned", realm: "personal", folder: "", before: "", src: src, ws: ws, win: ui::reactive_window_id() })
     rsection_node(h, at, fn() { sf::t("web-main.folders.view_top") }, fn(acts, size) {
       sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-pages.remote.folders.newTitle") }, fn() { remote_folder_sheet(src, signals::untracked(ws)) }, tips=tips, size=size, icon_size=rsection_icon(), loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
     })

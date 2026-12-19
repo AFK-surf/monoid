@@ -33,7 +33,7 @@ test "远程: a bookmark let go before one gone from its folder writes nothing" 
 test "remote_drag_ghost_node places card beside the sidebar, draws seam on item hover, and keeps clear on narrow screens" {
   sf::presenters_reset()
   sfbase::reset()
-  let short_item = core_bus::TypedRemoteItem::{ realm: "personal", id: "i-1", rank: "a", folder: "f-a", title: "sf-04s-mac-mini", station_name: "sf-04", kind: "screen", station: "st1", screen: "desktop", cwd: "" }
+  let short_item = core_bus::TypedRemoteItem::{ realm: "personal", id: "i-1", rank: "a", folder: "f-a", title: "sf-01s-mac-mini", station_name: "sf-01", kind: "screen", station: "st1", screen: "desktop", cwd: "" }
   let long_item = core_bus::TypedRemoteItem::{ ..short_item, id: "i-2", title: "a-very-long-machine-name-that-exceeds-the-sidebar-width-by-a-lot" }
   let made = sfbase::made_source()
   let target_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -47,12 +47,16 @@ test "remote_drag_ghost_node places card beside the sidebar, draws seam on item 
       .width(.Is(Some(248.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
       .height(.Is(Some(400.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
       |> ignore
+      side.box(fn(hdr) {
+        hdr.width(.Is(Some(248.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(64.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+      |> ignore
       side.box(fn(row) {
         row.width(.Is(Some(248.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(28.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
         target_ref.v = Some(row)
       }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
       |> ignore
-      remote_drag_ghost_node(side)
+      remote_drag_ghost_node(side, top=fn() { 64.0 })
     }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
@@ -71,6 +75,20 @@ test "remote_drag_ghost_node places card beside the sidebar, draws seam on item 
   if (card.1 + card.3 / 2.0 - 120.0).abs() > 2.0 {
     panic("drag card not centered vertically on pointer y=120: y=\{card.1} h=\{card.3}")
   }
+  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text == "sf-01s-mac-mini" })) {
+    panic("short drag card title was truncated")
+  }
+  // Pointer near top header band clamps drag card below `top` (64pt + 6pt gap = 70pt).
+  rdrag.at.set((140.0, 20.0))
+  t.draw()
+  guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == sf::theme().p.raised && r.0 >= 296.0 }) is Some(top_card) else {
+    panic("top-clamped drag card missing")
+  }
+  if top_card.1 < 70.0 - 0.5 {
+    panic("drag card overlapped top header band: y=\{top_card.1} (expected >= 70.0)")
+  }
+  rdrag.at.set((140.0, 120.0))
+  t.draw()
   // Hovering an item target draws the 2pt accent insertion seam.
   guard target_ref.v is Some(row_node) else { panic("no target row") }
   let item_key = "0|i/personal/i-1"
@@ -79,6 +97,19 @@ test "remote_drag_ghost_node places card beside the sidebar, draws seam on item 
   t.draw()
   if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == fdrag_seam_w && r.2 > 100.0 })) {
     panic("missing 2pt accent insertion seam on item hover")
+  }
+  // Hovering `pinned` (已固定) draws the 2pt accent seam along its bottom edge and shows the drop_pin hint for a folder bookmark.
+  let pinned_key = "0|pinned"
+  rdrag.targets.set(pinned_key, RTarget::{ node: row_node, key: pinned_key, kind: "pinned", realm: "personal", folder: "", before: "", src: made, ws: fn() { "ws1" }, win: 0 })
+  rdrag.over.set(pinned_key)
+  t.draw()
+  let pinned_seam_y = row_node.placed_window_now().1 + row_node.placed_window_now().3
+  if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == fdrag_seam_w && (r.1 + r.3 / 2.0 - pinned_seam_y).abs() < 1.0 && r.2 > 100.0 })) {
+    panic("missing 2pt accent insertion seam under 已固定 heading")
+  }
+  let want_pin_hint = sf::t("web-main.folders.drop_pin")
+  if t.find(want_pin_hint) is Option::None {
+    panic("missing drop_pin hint on drag card: " + want_pin_hint)
   }
   // Hovering `today` shows the destination hint on the card.
   let today_key = "0|today"
@@ -102,6 +133,7 @@ test "remote_drag_ghost_node places card beside the sidebar, draws seam on item 
     panic("drag card audit faults")
   }
   rdrag.targets.remove(item_key)
+  rdrag.targets.remove(pinned_key)
   rdrag.targets.remove(today_key)
   rdrag.over.set("")
   rdrag.held.set(Option::None)

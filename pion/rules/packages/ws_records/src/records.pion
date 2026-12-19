@@ -215,7 +215,11 @@ pub fn record_body(kind : String, raw : base_codec::Json) -> Result[base_codec::
     return Ok(base_codec::json_obj(out))
   }
   if kind == "remote_item" {
-    let folder = match text_of(raw, "folderId") { Some(f) if is_id(f) => f; _ => return Err(refusal("folderId: a folder's id", "badFolder")) }
+    let folder = match base_codec::json_get(raw, "folderId") {
+      None | Some(Null) | Some(Str("")) => ""
+      Some(Str(f)) if is_id(f) => f
+      _ => return Err(refusal("folderId: a folder's id", "badFolder"))
+    }
     let title = match trimmed(base_codec::json_get(raw, "title"), 160, "title", "badTitle") { Ok(t) => t; Err(e) => return Err(e) }
     if !is_obj(target_raw) { return Err(refusal("target: a screen or a terminal", "badTarget")) }
     let station = match text_of(target_raw, "station") { Some(s) if is_id(s) => s; _ => return Err(refusal("target.station: a station's id", "badTarget")) }

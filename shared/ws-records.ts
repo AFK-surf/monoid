@@ -124,7 +124,7 @@ export function recordBody(kind: string, scope: WsRecordScope, raw: unknown): Re
     return out;
   }
   if (kind === "remote_item") {
-    const folderId = typeof raw.folderId === "string" && ID.test(raw.folderId) ? raw.folderId : refuse("folderId: a folder's id", "badFolder");
+    const folderId = raw.folderId === undefined || raw.folderId === null || raw.folderId === "" ? "" : typeof raw.folderId === "string" && ID.test(raw.folderId) ? raw.folderId : refuse("folderId: a folder's id", "badFolder");
     const title = trimmed(raw.title, 160, "title", "badTitle");
     const t = raw.target;
     if (!isObj(t)) return refuse("target: a screen or a terminal", "badTarget");

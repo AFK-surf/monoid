@@ -108,8 +108,15 @@ fn arc_lines(src : sfbase::Source, ws : String, runs : Array[RemoteRow]) -> Arra
     }
     Option::None => ()
   }
-  // (the folders under one heading, its ＋ there with none yet: the team's first, each one's mark saying whose)
+  // (the folders under one heading, its ＋ there with none yet: top-level pinned items first, then each folder's)
   out.push(ArcLine::FHead)
+  for realm in ["team", "personal"] {
+    for i in items {
+      if i.realm == realm && i.folder == "" {
+        out.push(ArcLine::Item(realm, "", i.id))
+      }
+    }
+  }
   for realm in ["team", "personal"] {
     for f in folders {
       if f.realm != realm {
@@ -195,8 +202,16 @@ fn arc_more_keys(lines : Array[ArcLine]) -> Map[String, Bool] {
 fn arc_kid_last_keys(lines : Array[ArcLine]) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
   for i, l in lines {
-    let kid = l is ArcLine::Item(_, _, _) || l is ArcLine::FEmpty(_, _)
-    let next_kid = i + 1 < lines.length() && (lines[i + 1] is ArcLine::Item(_, _, _) || lines[i + 1] is ArcLine::FEmpty(_, _))
+    let kid = match l {
+      ArcLine::Item(_, folder, _) => folder != ""
+      ArcLine::FEmpty(_, _) => true
+      _ => false
+    }
+    let next_kid = i + 1 < lines.length() && (match lines[i + 1] {
+      ArcLine::Item(_, folder, _) => folder != ""
+      ArcLine::FEmpty(_, _) => true
+      _ => false
+    })
     if kid && !next_kid {
       out.set(arc_line_key(l), true)
     }
@@ -213,7 +228,7 @@ let arc_slot_apart : Double = 4.0
 fn arc_line_folded(l : ArcLine) -> Bool {
   match l {
     ArcLine::FEmpty(realm, folder) => sfbase::remote_folder_folded(realm, folder)
-    ArcLine::Item(realm, folder, _) => sfbase::remote_folder_folded(realm, folder)
+    ArcLine::Item(realm, folder, _) if folder != "" => sfbase::remote_folder_folded(realm, folder)
     _ => false
   }
 }
@@ -265,7 +280,7 @@ pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> Str
     list.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
     // (gone on by itself while a row carried is held at its top or its foot: remote_folders_node's)
     let sc = view::Scroll::list()
-    remote_drag_scrolls(list, sc)
+    remote_drag_scrolls(list, sc, top=top, foot=foot)
     list.scrolls(sc, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, fn(col) {
       arc_lines_node(col, src, ws, at, tips, m, runs, fn() { lines.get() }, top, foot, on_pick)
     })
@@ -273,7 +288,7 @@ pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> Str
   }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   |> ignore
   // (what a mouse carries, over all of it)
-  remote_drag_ghost_node(v)
+  remote_drag_ghost_node(v, top=top, foot=foot)
 }
 
 ///|
@@ -420,8 +435,8 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
     let items = by_key.get().1
     for k in items.keys() {
       match items.get(k) {
-        Some(i) => m.set(arc_record_key(i.realm, i.folder), m.get(arc_record_key(i.realm, i.folder)).unwrap_or(0) + 1)
-        Option::None => ()
+        Some(i) if i.folder != "" => m.set(arc_record_key(i.realm, i.folder), m.get(arc_record_key(i.realm, i.folder)).unwrap_or(0) + 1)
+        _ => ()
       }
     }
     m
@@ -773,7 +788,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
       let menu = arc_tab_menu(src, signals::untracked(ws), signals::untracked(item))
       sf::menu(menu, from=sf::at_point(x, y))
     }
-    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(item().page) }, fn() { arc_tab_under(src, item().page) }, on, fn() {
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(item().page) }, fn() { if keys_show() { "" } else { arc_tab_under(src, item().page) } }, on, fn() {
       item().page is sfbase::Page::Screen(a) && a.until_gone
     }, fn() {
       // (a phone's: its page on the stack, as 远程 shows a tab there; else shown in the canvas)
@@ -783,7 +798,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
         sfbase::remote_space_select(signals::untracked(ws), signals::untracked(item).id)
       }
       on_pick()
-    }, icon_now=fn() { sfbase::remote_page_icon(item().page) }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } }, compact=true, held=fn(d) { open_menu(d.wx, d.wy) })
+    }, icon_now=fn() { sfbase::remote_page_icon(item().page) }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, compact=true, held=fn(d) { open_menu(d.wx, d.wy) })
     row.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
     rtab_carried(row, ws, first.id)
     slot.show(keys_show, fn(o) {
@@ -817,8 +832,8 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
     sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
     let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first), fn() { sfbase::remote_page_title(now()) }, fn() {
-      if signing() { sf::t("web-pages.remote.live.signIn") } else { "↗" }
-    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } }, compact=true)
+      if keys_show() { "" } else if signing() { sf::t("web-pages.remote.live.signIn") } else { "↗" }
+    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, compact=true)
     row.on_menu(fn(m) {
       let p = signals::untracked(now)
       sf::menu([
