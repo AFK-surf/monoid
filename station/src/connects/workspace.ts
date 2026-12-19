@@ -839,7 +839,12 @@ export class WorkspaceConnects {
           }
           return [...collected.values()];
         };
-        if (!paged && readRoutes().length > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
+        if (!paged) {
+          if (readRoutes().length > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
+        } else {
+          if (typeof this.d.store.connectRoutePeers === "function") this.d.store.connectRoutePeers(id);
+          if (kind === "feishu") this.d.feishuThreads?.snapshot(id);
+        }
         const transfer = pending ?? { token: randomBytes(16).toString("hex"), enabled: entry.enabled !== false, described };
         await this.d.config.updateSoon((raw) => {
           const c = raw.connects.find((c: Json) => c.id === id);
@@ -847,28 +852,45 @@ export class WorkspaceConnects {
           c.enabled = false;
           c.hubTransfer = transfer;
         });
-        await this.d.reconcileConnect!(kind, id);
-        await this.remote.learnHub(id, workspace, described, connectId);
-        if (paged) {
-          const routePeers = typeof this.d.store.connectRoutePeers === "function" ? this.d.store.connectRoutePeers(id) : [];
-          this.#tellHubMove(workspace, id, HUB_PEER, connectId, routePeers);
-          const hasFeishuThreads = kind === "feishu" && this.d.feishuThreads?.snapshot(id) != null;
-          answer = {
-            id: connectId,
-            localId: id,
-            token: transfer.token,
-            config: hubConfigFromStation(entry, this.d.here(), described),
-            threads: [],
-            paged: true,
-            hasFeishuThreads,
-          };
+        try {
+          await this.d.reconcileConnect!(kind, id);
+          await this.remote.learnHub(id, workspace, described, connectId);
+          if (paged) {
+            const routePeers = typeof this.d.store.connectRoutePeers === "function" ? this.d.store.connectRoutePeers(id) : [];
+            const hasFeishuThreads = kind === "feishu" && this.d.feishuThreads?.snapshot(id) != null;
+            this.#tellHubMove(workspace, id, HUB_PEER, connectId, routePeers);
+            answer = {
+              id: connectId,
+              localId: id,
+              token: transfer.token,
+              config: hubConfigFromStation(entry, this.d.here(), described),
+              threads: [],
+              paged: true,
+              hasFeishuThreads,
+            };
+            return;
+          }
+          const routes = readRoutes();
+          const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
+          this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
+          answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here(), described), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
           return;
+        } catch (err) {
+          if (pending === undefined) {
+            try { await this.remote.forgetHub(id); } catch {}
+            try {
+              await this.d.config.updateSoon((raw) => {
+                const c = raw.connects.find((c: Json) => c.id === id);
+                if (c?.hubTransfer?.token === transfer.token) {
+                  c.enabled = transfer.enabled;
+                  delete c.hubTransfer;
+                }
+              });
+            } catch {}
+            try { await this.d.reconcileConnect!(kind, id); } catch {}
+          }
+          throw err;
         }
-        const routes = readRoutes();
-        this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
-        const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
-        answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here(), described), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
-        return;
       }
       if (stage === "routes") {
         if (pending == null || typeof body.token !== "string" || body.token === "" || body.token !== pending.token) {

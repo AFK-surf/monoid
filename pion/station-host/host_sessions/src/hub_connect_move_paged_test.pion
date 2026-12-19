@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
@@ -108,6 +109,13 @@ test "hub_move_routes_page exports 10050 routes across pages without duplicates 
   let unshadowed_key = "C00000\u{0000}00001.001"
   debug_assert(seen.get(unshadowed_key) == Some("st_here"), "invalid connect_threads must not shadow local route")
 
+  // Paged route answer must be read-only (changed == false).
+  let route_ans = match hub_move_routes_page_answer(data, "demo@origin", "demo-hub", "ws1/st_here", "multi-session", base_codec::json_obj([("limit", base_codec::json_int(10))])) {
+    Ok(a) => a
+    Err(r) => panic(r.words)
+  }
+  debug_assert(!route_ans.changed, "routes page answer must not mark config changed")
+
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
@@ -185,6 +193,7 @@ test "hub_feishu_threads_page_from_snapshot paginates >300 KiB snapshot within b
       Ok(a) => a
       Err(r) => panic(r.words)
     }
+    debug_assert(!ans.changed, "feishu-threads page answer must not mark config changed")
     let page = prop(ans.body, "feishuThreads")
     let next = prop(ans.body, "next")
     let page_bytes = base_codec::json_stringify(page).to_bytes().length()
@@ -236,12 +245,19 @@ test "hub_feishu_threads_page_from_snapshot paginates >300 KiB snapshot within b
   debug_assert(merged_topics.get("omt_00599") == Some("omr_00599_" + pad), "last topic matches")
   debug_assert(merged_seen.get("oc_00599") == Some(1796490000599L), "last seen matches")
 
-  // Non-feishu kind returns null feishuThreads and null next.
+  // Non-feishu kind returns null feishuThreads, null next, and changed == false.
   let non_feishu = match hub_move_feishu_threads_page_answer(data, "f1", "f1", "slack", base_codec::json_obj([])) {
     Ok(a) => a
     Err(r) => panic(r.words)
   }
-  debug_assert(prop(non_feishu.body, "feishuThreads") is Null && prop(non_feishu.body, "next") is Null, "slack returns null feishuThreads")
+  debug_assert(!non_feishu.changed && prop(non_feishu.body, "feishuThreads") is Null && prop(non_feishu.body, "next") is Null, "slack returns null feishuThreads with changed=false")
+
+  // Missing feishu snapshot returns null feishuThreads, null next, and changed == false.
+  let missing_feishu = match hub_move_feishu_threads_page_answer(data, "f-missing", "f-missing", "feishu", base_codec::json_obj([])) {
+    Ok(a) => a
+    Err(r) => panic(r.words)
+  }
+  debug_assert(!missing_feishu.changed && prop(missing_feishu.body, "feishuThreads") is Null && prop(missing_feishu.body, "next") is Null, "missing feishu snapshot returns null with changed=false")
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
@@ -264,4 +280,160 @@ test "hub_move paged routes and feishu-threads require matching token" {
     Ok(_) => panic("resume must not bypass token")
   }
   debug_assert(hub_move_paged_token_check("tok_ok", base_codec::json_obj([("token", base_codec::json_str("tok_ok"))])).is_ok(), "matching token accepted")
+}
+
+test "hub_move_prepare paged preflight rejects corrupt feishu-threads.json without mutating config" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-prepare-paged-preflight")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);").is_ok(), "ddl")
+  db.close()
+
+  let entry = match base_codec::json_parse("{\"id\":\"f-demo\",\"workspace\":\"ws-demo\",\"kind\":\"feishu\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_demo\",\"appSecret\":\"sec_demo\"},\"bind\":{\"runtime\":\"claude\"}}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let cfg = base_codec::json_obj([("connects", base_codec::json_arr([entry]))])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  debug_assert(station_sys::write_file_atomic(data + "/feishu-threads.json", "{corrupt".to_bytes()), "write corrupt feishu-threads")
+
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  let own = prop(entry, "feishu")
+  let fp = connect_print("feishu", own)
+  let mut told = 0
+  let res = hub_move_prepare(
+    w,
+    data,
+    box,
+    "ws-demo",
+    "f-demo",
+    "f-demo",
+    entry,
+    "feishu",
+    own,
+    fp,
+    base_codec::json_null(),
+    "",
+    false,
+    "st-here",
+    base_codec::json_obj([("paged", base_codec::json_bool(true))]),
+    fn(_, _) { told += 1 },
+  )
+  match res {
+    Err(r) => debug_assert(r.status == 503, "corrupt feishu-threads fails with 503")
+    Ok(_) => panic("expected preflight failure on corrupt feishu-threads.json")
+  }
+  let after_entries = connects_of(base_codec::json_obj(read_config_obj(w, data)))
+  let after = match hub_move_entry(after_entries, "f-demo") { Some(c) => c; None => panic("entry missing") }
+  debug_assert(prop(after, "enabled") is Bool(true), "connector remains enabled")
+  debug_assert(prop(after, "hubTransfer") is Null, "hubTransfer not written")
+  debug_assert(told == 0, "no peer broadcast on preflight failure")
+  debug_assert(box.receive().is_none(), "no pause requested on preflight failure")
+  box.release(w)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_move_prepare paged rolls back config, remote alias, and resumes on post-pause failure" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-prepare-paged-rollback")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);").is_ok(), "ddl")
+  db.close()
+
+  let entry = match base_codec::json_parse("{\"id\":\"f-demo\",\"workspace\":\"ws-demo\",\"kind\":\"feishu\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_demo\",\"appSecret\":\"sec_demo\"},\"bind\":{\"runtime\":\"claude\"}}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let cfg = base_codec::json_obj([("connects", base_codec::json_arr([entry]))])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+
+  let own = prop(entry, "feishu")
+  let fp = connect_print("feishu", own)
+
+  // Case 1: pause send fails (stopped mailbox) -> config rolled back to enabled without hubTransfer.
+  let closed_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let closed_box = match closed_r { Ok(b) => b; Err(e) => panic(e) }
+  closed_box.stop()
+  let mut told1 = 0
+  let res1 = hub_move_prepare(
+    w,
+    data,
+    closed_box,
+    "ws-demo",
+    "f-demo",
+    "f-demo",
+    entry,
+    "feishu",
+    own,
+    fp,
+    base_codec::json_null(),
+    "",
+    false,
+    "st-here",
+    base_codec::json_obj([("paged", base_codec::json_bool(true))]),
+    fn(_, _) { told1 += 1 },
+  )
+  closed_box.release(w)
+  match res1 {
+    Err(r) => debug_assert(r.status == 503, "stopped mailbox returns 503")
+    Ok(_) => panic("expected 503 when pause send fails")
+  }
+  let after1 = match hub_move_entry(connects_of(base_codec::json_obj(read_config_obj(w, data))), "f-demo") { Some(c) => c; None => panic("entry missing") }
+  debug_assert(prop(after1, "enabled") is Bool(true) && prop(after1, "hubTransfer") is Null, "case 1 config restored")
+  debug_assert(told1 == 0, "case 1 no peer broadcast")
+
+  // Case 2: pause succeeds, feishu-threads.json becomes corrupt before post-pause read ->
+  // remote alias forgotten, config restored, ConnectsResumeOne queued, no peer broadcast.
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  let helper_data = data
+  let mut told2 = 0
+  let mut status2 = 0
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match box.recv_timeout(5000L) {
+        Ok(Some(Request::ConnectsPause(_, pause_reply))) => {
+          let _ = station_sys::write_file_atomic(helper_data + "/feishu-threads.json", "{corrupt".to_bytes())
+          let _ = pause_reply.send(true)
+        }
+        _ => ()
+      }
+    })
+    let res2 = hub_move_prepare(
+      w,
+      data,
+      box,
+      "ws-demo",
+      "f-demo",
+      "f-demo",
+      entry,
+      "feishu",
+      own,
+      fp,
+      base_codec::json_null(),
+      "",
+      false,
+      "st-here",
+      base_codec::json_obj([("paged", base_codec::json_bool(true))]),
+      fn(_, _) { told2 += 1 },
+    )
+    match res2 {
+      Err(r) => status2 = r.status
+      Ok(_) => panic("expected 503 when post-pause feishu-threads snapshot fails")
+    }
+  })
+  debug_assert(status2 == 503, "post-pause corrupt snapshot returns 503")
+  let after2 = match hub_move_entry(connects_of(base_codec::json_obj(read_config_obj(w, data))), "f-demo") { Some(c) => c; None => panic("entry missing") }
+  debug_assert(prop(after2, "enabled") is Bool(true) && prop(after2, "hubTransfer") is Null, "case 2 config restored")
+  debug_assert(remote_connect_of(data, "f-demo").is_none(), "case 2 remote hub alias forgotten")
+  debug_assert(told2 == 0, "case 2 no peer broadcast")
+  match box.receive() {
+    Some(Request::ConnectsResumeOne(rid)) => debug_assert(rid == "f-demo", "case 2 resumed local connector")
+    _ => panic("case 2 expected ConnectsResumeOne")
+  }
+  box.release(w)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
