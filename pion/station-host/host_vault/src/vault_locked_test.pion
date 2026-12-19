@@ -10,6 +10,7 @@ import "station_ops"
 import "station_rules_bridge"
 import "station_vault"
 import "station_sys"
+import "station_store"
 
 // Shared Ed25519 lock & vault-record signing helpers for security-mode unit & E2E tests.
 
@@ -282,20 +283,16 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   files.set(station_cloud::lock_path(dir), "{\"entries\":[" + genesis_raw + "]}")
 
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
-  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
-  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
-  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)")
-  let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
+  deep_ok(station_store::init_schema(db), "store")
   let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, version INTEGER NOT NULL DEFAULT 0, body TEXT, PRIMARY KEY(ws, id))")
   let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
-  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
-  let _ = db.run("INSERT INTO threads(id,surface) VALUES(1,'chat')", [])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session) VALUES(1,'s1')", [])
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,connect,scope,runtime,profile,workspace,created_at,last_active_at) VALUES('s1','w1','tok1','alice@example.com','c','thread','claude','p','/tmp',1,1)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','c',1)", [])
   let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"epoch\":1,\"members\":[\"sub_alice\"]}')", [])
 
   let dev_priv = test_seed32(61)
@@ -328,7 +325,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_save_in_db failed: " + grant_error(e))
   }
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,1,'message','agent','s1','save',?,1700001000000)", [text(save_card.card_json)])
+  record_locked_card(d1, 1, save_card.request_id, save_card.card_json)
   let r_save_raw = match d1.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(save_card.request_id)]) { Ok(Some(r)) => row_text(r, "body"); _ => panic("missing save req") }
   let r_save_j = match base_codec::json_parse(r_save_raw) { Ok(j) => j; Err(_) => panic("json") }
   let item_id = field(r_save_j, "item")
@@ -381,7 +378,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_describe_in_db failed: " + grant_error(e))
   }
-  let _ = d2.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,2,'message','agent','s1','desc',?,1700001000100)", [text(desc_card.card_json)])
+  record_locked_card(d2, 2, desc_card.request_id, desc_card.card_json)
   d2.close()
   let desc_post = base_codec::json_stringify(base_codec::json_obj([("request", text(desc_card.request_id))]))
   let (st_desc_early, _) = door.member_with(alice, "POST", "/described", "", desc_post, now_ms + 100L, "w1", fn() -> Bool { false }, lock_fn)
@@ -400,7 +397,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_delete_in_db failed: " + grant_error(e))
   }
-  let _ = d3.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,3,'message','agent','s1','del',?,1700001000200)", [text(del_card.card_json)])
+  record_locked_card(d3, 3, del_card.request_id, del_card.card_json)
   d3.close()
   let del_post = base_codec::json_stringify(base_codec::json_obj([("request", text(del_card.request_id))]))
   let (st_del_early, _) = door.member_with(alice, "POST", "/removed", "", del_post, now_ms + 200L, "w1", fn() -> Bool { false }, lock_fn)
@@ -421,7 +418,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_save_in_db 2 failed: " + grant_error(e))
   }
-  let _ = d_end.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,4,'message','agent','s1','save2',?,1700001000300)", [text(save_card2.card_json)])
+  record_locked_card(d_end, 4, save_card2.request_id, save_card2.card_json)
   let req2_body = match d_end.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(save_card2.request_id)]) {
     Ok(Some(r)) => row_text(r, "body")
     _ => panic("save_card2 request row missing")
@@ -459,7 +456,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   let present_after = actor.held.with_lock(fn(held_after) { held_after.contains(held_key("w1", save_card2.request_id)) })
   debug_assert(!present_after, "end_session evicted immediate grant from held")
 
-  // Verify all 3 requests settled as granted and all 3 cards closed!
+  // The first decision must also install the outbox on a fresh store.
   let d4 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   let settled_cnt = match d4.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws='w1' AND status='granted'", []) {
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
@@ -469,6 +466,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
     _ => -1
   }
+  deliver_locked_cards(d4, 4, "granted")
   d4.close()
   debug_assert(settled_cnt == 4, "all 4 requests settled granted")
   debug_assert(closed_cnt == 4, "all 4 chat cards closed in closed_cards")
@@ -518,20 +516,16 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   files.set(station_cloud::lock_path(dir), "{\"entries\":[" + genesis_raw + "]}")
 
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
-  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
-  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
-  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)")
-  let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
+  deep_ok(station_store::init_schema(db), "store")
   let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, version INTEGER NOT NULL DEFAULT 0, body TEXT, PRIMARY KEY(ws, id))")
   let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
-  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
-  let _ = db.run("INSERT INTO threads(id,surface) VALUES(1,'chat')", [])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session) VALUES(1,'s1')", [])
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,connect,scope,runtime,profile,workspace,created_at,last_active_at) VALUES('s1','w1','tok1','alice@example.com','c','thread','claude','p','/tmp',1,1)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','c',1)", [])
   let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"epoch\":1,\"members\":[\"sub_alice\"]}')", [])
   let _ = db.run("INSERT INTO vault_items(ws,vault,id,body) VALUES('w1','v_enc','i_exist','{\"epoch\":1,\"listing\":{\"name\":\"Existing API\",\"about\":\"Old about\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.example.com\"]}}')", [])
 
@@ -579,9 +573,9 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   assert_client_card_contract(desc_card.card_json, desc_card.request_id, "describe")
   assert_client_card_contract(del_card.card_json, del_card.request_id, "remove")
 
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,1,'message','agent','s1','save',?,1700002000000)", [text(save_card.card_json)])
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,2,'message','agent','s1','desc',?,1700002000010)", [text(desc_card.card_json)])
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,3,'message','agent','s1','del',?,1700002000020)", [text(del_card.card_json)])
+  record_locked_card(d1, 1, save_card.request_id, save_card.card_json)
+  record_locked_card(d1, 2, desc_card.request_id, desc_card.card_json)
+  record_locked_card(d1, 3, del_card.request_id, del_card.card_json)
   d1.close()
 
   let make_deny = fn(req_id : String, seed : Bytes) -> String {
@@ -639,6 +633,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
     _ => -1
   }
+  deliver_locked_cards(d2, 3, "denied")
   let outcome_cnt = match d2.first("SELECT COUNT(*) AS c FROM entries WHERE thread=1 AND json_extract(card,'$.vault.outcome.status')='denied'", []) {
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
     _ => -1

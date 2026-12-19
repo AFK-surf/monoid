@@ -28,6 +28,8 @@ pub struct CardOutcomeWorker {
   pub mut cursor : String
   pub mut again : Bool
   pub mut next_at : Int64
+  mut vault_repair_at : Int64
+  mut vault_through : base_codec::Json
   pub deferred : Map[String, Int64]
   pub scanning : Map[String, Bool]
   pub active_scans : Map[String, station_store::CardEditScan]
@@ -41,6 +43,8 @@ pub fn CardOutcomeWorker::new() -> CardOutcomeWorker {
     cursor: "0",
     again: false,
     next_at: 0L,
+    vault_repair_at: 0L,
+    vault_through: base_codec::json_null(),
     deferred: Map::new(),
     scanning: Map::new(),
     active_scans: Map::new(),
@@ -432,6 +436,20 @@ pub fn actor_card_tick(
   }
   if !card_worker.ready {
     card_worker.set_ready(true, now_tick)
+  }
+  if card_worker.vault_repair_at >= 0L && now_tick >= card_worker.vault_repair_at {
+    match repair_vault_cards(db, card_worker.vault_through) {
+      Ok(VaultRepair::Done) => card_worker.vault_repair_at = -1L
+      Ok(VaultRepair::More(through)) => {
+        card_worker.vault_through = through
+        card_worker.wake(now_tick)
+        card_worker.vault_repair_at = now_tick
+      }
+      Ok(VaultRepair::Wait) | Err(_) => card_worker.vault_repair_at = now_tick + CARD_OUTBOX_RETRY_MS
+    }
+  }
+  if card_worker.vault_repair_at >= 0L && card_worker.vault_repair_at - now_tick < outcomes_wait {
+    outcomes_wait = card_worker.vault_repair_at - now_tick
   }
   let card_wait = card_worker.step_host(on, db, db_path, now_tick, stop, box)
   let wait = if outcomes_wait < card_wait { outcomes_wait } else { card_wait }
