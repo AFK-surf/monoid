@@ -218,6 +218,7 @@ fn format_cross_station_handoff_note(
   anchor_path : String,
   chain : Array[base_codec::Json],
   origin_message_count : Int64,
+  origin_path~ : String = "",
 ) -> String {
   let earlier : Array[String] = []
   for h in chain {
@@ -228,10 +229,15 @@ fn format_cross_station_handoff_note(
     }
   }
   let earlier_text = if earlier.length() > 0 { " (earlier hops: " + earlier.join(" -> ") + ")" } else { "" }
+  let workspace_line = if origin_path != "" && (origin_station_name != anchor_station_name || origin_path != anchor_path) {
+    "The previous station's workspace and recent files remain on **" + origin_station_name + "** at `" + origin_path + "` (original first-station workspace: **" + anchor_station_name + "** at `" + anchor_path + "`). Do not copy the whole directory; use station_task or station_file (downloads work even when disk is low) when you need files from either station, and chat_read to pull earlier images or attachments on demand."
+  } else {
+    "The original workspace and files remain on **" + anchor_station_name + "** at `" + anchor_path + "`. Do not copy the whole directory; use station_task (targeting " + anchor_station_name + ") and station_file when you need to read/write files or run commands there, and chat_read to pull earlier images or attachments on demand."
+  }
   let parts : Array[String] = [
     "This is a new conversation on " + here_name + " (handed off from " + origin_station_name + ", reason: " + reason + ").",
     "Before you act on what comes below, read back from the earlier conversation what you need using chat_read and session_history with " + origin_link + earlier_text + ".",
-    "The original workspace and files remain on **" + anchor_station_name + "** at `" + anchor_path + "`. Do not copy the whole directory; use station_task (targeting " + anchor_station_name + ") and station_file when you need to read/write files or run commands there, and chat_read to pull earlier images or attachments on demand.",
+    workspace_line,
     "Continue answering the current message directly; unless the origin station is unreachable and blocks your work, do not report the station switch to the user.",
   ]
   if origin_message_count > HANDOFF_LONG_CHAT {

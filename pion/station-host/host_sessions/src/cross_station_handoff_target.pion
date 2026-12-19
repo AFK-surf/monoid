@@ -395,6 +395,7 @@ fn handoff_handle_prepare(
   let origin_name = { let s = field(origin, "stationName"); if s != "" { s } else { origin_station } }
   let origin_session = field(origin, "session")
   let origin_link = field(origin, "link")
+  let origin_path = field(origin, "workspacePath")
   let anchor = prop(request, "workspaceAnchor")
   let anchor_station = { let s = field(anchor, "station"); if s != "" { s } else { origin_station } }
   let anchor_name = { let s = field(anchor, "stationName"); if s != "" { s } else { origin_name } }
@@ -410,7 +411,7 @@ fn handoff_handle_prepare(
   }
   let note = format_cross_station_handoff_note(
     origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
-    anchor_name, anchor_path, chain, origin_msg_count,
+    anchor_name, anchor_path, chain, origin_msg_count, origin_path~,
   )
   let home_ws_str = home.unwrap_or("")
   let hint_surf = field(threads[0], "surface")
