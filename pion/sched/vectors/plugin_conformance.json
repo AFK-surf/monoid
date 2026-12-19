@@ -5832,6 +5832,38 @@
           }
         ]
       }
+    },
+    "borrowed": {
+      "policy": {
+        "version": 1,
+        "defaultScheduler": "example.sched_model_router"
+      },
+      "world": {
+        "targets": [
+          {
+            "id": "here",
+            "runtimes": [
+              "claude"
+            ]
+          }
+        ],
+        "accounts": [
+          {
+            "id": "loan",
+            "runtime": "claude",
+            "models": [
+              "x"
+            ],
+            "hostStationId": "pool-host",
+            "borrowedCopy": true,
+            "shareScope": {
+              "stations": [
+                "here"
+              ]
+            }
+          }
+        ]
+      }
     }
   },
   "cases": [
@@ -26840,6 +26872,72 @@
         },
         "trace": {
           "matchedRuleId": "builtin:chat_placement",
+          "mode": "enforce",
+          "evaluatedTiers": [],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null,
+          "schedulerPlugin": "example.sched_model_router"
+        },
+        "pluginFaults": []
+      }
+    },
+    {
+      "name": "router-local-borrowed",
+      "world": "borrowed",
+      "request": {
+        "kind": "session_handoff",
+        "runtime": "claude",
+        "model": "x",
+        "stationId": "here",
+        "event": "turn",
+        "session": {
+          "id": "s"
+        }
+      },
+      "nowMs": 1,
+      "plugins": [
+        "router"
+      ],
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "stay"
+        },
+        {
+          "path": "decision.selected.accountId",
+          "eq": "loan"
+        },
+        {
+          "path": "pluginFaults.*",
+          "count": 0
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "stay",
+          "selected": {
+            "targetId": "here",
+            "accountId": "loan",
+            "tier": "",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "here",
+              "accountId": "loan",
+              "tier": "",
+              "score": 0
+            }
+          ],
+          "why": "local account"
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
           "mode": "enforce",
           "evaluatedTiers": [],
           "filteredOut": [],

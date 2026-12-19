@@ -39,6 +39,18 @@ fn listed(row : proto::Json, key : String, value : String) -> Bool {
   false
 }
 
+/// Borrowed copies can run in their share scope, never back on the lending station.
+pub fn SchedRow::runs_on(self : SchedRow, target_id : String) -> Bool {
+  if target_id == "" { return false }
+  let host = self.field("hostStationId")
+  if host == target_id { return !self.flag("borrowedCopy") }
+  match proto::jget(self.raw, "shareScope") {
+    Some(proto::Json::Str(sharing)) => sharing == "all"
+    Some(sharing) => proto::jbool(sharing, "all").unwrap_or(false) || listed(sharing, "stations", target_id)
+    None => false
+  }
+}
+
 pub fn SchedRow::serves(self : SchedRow, model : String) -> Bool {
   if model == "" { return true }
   if listed(self.raw, "disabledModels", model) { return false }

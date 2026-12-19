@@ -166,8 +166,7 @@ fn handle_native_chat_handoff_prepared(
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     match outcome.pending_reply {
       Some(done) => {
-        let r = handoff_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err)
-        finish_unmoved(w,s,engine,db,owner,outcome.key,done,r)
+        complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
       }
       None => {
         if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {

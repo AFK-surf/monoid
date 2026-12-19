@@ -237,3 +237,20 @@ test "runtime switch pre-checks models enabled: mixed profiles pass, all-off ref
   let _ = station_sys::rmdir(dir)
   db.close()
 }
+
+test "configure model change: a preset without an account and explicit unpin honor the preferred account" {
+  let db = configure_store()
+  let presets = fn() -> Array[base_codec::Json] { [test_args("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6\"}}")] }
+  let preset = match parse_change(test_args("{\"preset\":\"p1\"}"),presets) { Ok(Some(c)) => c; _ => panic("preset") }
+  for change in [preset,test_args("{\"runtime\":\"codex\",\"model\":\"gpt-6\",\"profile\":null}")] {
+    let _ = db.run("UPDATE sessions SET profile='prior',profile_pinned=1 WHERE key='kid'",[])
+    let picked : Array[String] = []
+    match apply_session_change(db,"kid",change,1000L,test_picker(picked)("ws1"),preferred_account="p-codex") {
+      Err(e) => panic(e.message)
+      Ok(_) => ()
+    }
+    let row = hs_row(db,"kid")
+    debug_assert(picked[0] == "ws1:codex:p-codex" && text_column(row,"profile") == "p-codex" && int_column(row,"profile_pinned") == 0L,"selected without pin")
+  }
+  db.close()
+}

@@ -259,7 +259,6 @@ enum Job {
   PrepareMessage(MessagePrepJob)
   // What a Slack worker asks of host_sessions (slack_models_hook.pion `take_slack_asks`).
   SlackModels(host_connects::SlackModelsAsk,Option[host_mesh::PlaneInbox],Int64)
-  ThreadModels(ThreadModelsJob)
   SlackUpgrade(host_connects::SlackUpgradeAsk)
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
@@ -592,7 +591,6 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
           Some(PrepareMessage(job)) => job.run(w)
-          Some(ThreadModels(j)) => j.run(stop_tok)
           Some(SlackModels(ask,plane,deadline)) => { let _ = ask.reply.send(slack_models_hook_in_dir(ask.data,ask.connect_id,ask.user,ask.first_only,clock_now_ms(w),plane,stop_tok,deadline).to_imm()) }
           Some(SlackUpgrade(ask)) => { let _ = ask.reply.send(upgrade_slack_connect_manifest(w, ask.data, ask.connect_id, ask.stop)) }
           Some(CarrySubagents(job)) => job.run()
@@ -750,7 +748,6 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
     PrepareMessage(j) => j.complete(Err("station stopping"))
-    ThreadModels(j) => j.complete([])
     SlackModels(ask,_,_) => { let _ = ask.reply.send([]) }
     SlackUpgrade(ask) => { let _ = ask.reply.send(Err("station stopping")) }
     CarrySubagents(j) => j.refuse()

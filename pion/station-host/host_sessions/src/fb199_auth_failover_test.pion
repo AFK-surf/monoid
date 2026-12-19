@@ -309,7 +309,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   // 3. Cross-station subscription handoff fails -> falls back to local OpenRouter and resumes turn!
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_chk, key: "s-chk", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_chk, key: "s-chk", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no usable subscription account on target station", turn: "t-chk", error_msg: "Failed to authenticate: OAuth token revoked",
       fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
@@ -331,7 +331,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   let tok_con = owner.failover.handoff_in_flight.get("s-con").unwrap_or(-1L)
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
-      choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff",
       threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
       turn: "t-con", error_msg: "401 OAuth token revoked", fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
@@ -355,7 +355,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-stop") && owner.failover.handoff_stopped_tokens.get("s-stop") == Some(tok_stop), "parked auth run marked stopped")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", turn: "t-stop", error_msg: "401 OAuth token revoked",
       fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
@@ -383,7 +383,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   let tok_any = owner.failover.handoff_in_flight.get("s-any").unwrap_or(-1L)
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_any, key: "s-any", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_any, key: "s-any", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", turn: "t-any", error_msg: "401 OAuth token revoked",
       fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,
@@ -408,7 +408,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   debug_assert(owner.failover.handoff_stopped_tokens.get("s-any-stop") == Some(tok_any_stop), "AuthHandoffAny marked stopped")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_any_stop, key: "s-any-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_any_stop, key: "s-any-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", turn: "t-any-stop", error_msg: "401 OAuth token revoked",
       fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,

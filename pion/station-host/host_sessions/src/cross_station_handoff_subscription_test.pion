@@ -297,7 +297,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   let tok_nat = owner.failover.handoff_in_flight.get("s-nat").unwrap_or(-1L)
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_nat, key: "s-nat", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_nat, key: "s-nat", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no usable subscription account on target station", turn: "t-nat", error_msg: "rate_limit",
       fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
@@ -317,7 +317,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   let tok_con = owner.failover.handoff_in_flight.get("s-con").unwrap_or(-1L)
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
-      choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff",
       threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
       turn: "t-con", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
@@ -339,7 +339,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-stop") && owner.failover.handoff_stopped_tokens.get("s-stop") == Some(tok_stop), "held turn let go, its handoff marked stopped")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", turn: "t-stop", error_msg: "rate_limit",
       fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
@@ -550,7 +550,7 @@ test "handoff subscription: a stopped turn whose handoff went through is not tak
   let _ = handoff_write_json(handoff_out_path(dir, "s-cok"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-cok")), ("session", base_codec::json_str("s-cok")), ("state", base_codec::json_str("preparing"))]))
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
-      choice: None, token: tok_c, key: "s-cok", ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_c, key: "s-cok", ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
       to: "station-b", to_name: "B", target_session: "sb", target_link: "l", handoff_id: "ho-cok", error: "",
       threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_cok", title: "T", auto_title: "", connect: "feishu-1", captured_max_n: 1L }]),
       triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_cok", ts: "m-1", author: "lin@example.com", text: "hi", attachments: "" }]),
@@ -592,7 +592,7 @@ test "handoff subscription: a stopped native chat turn whose staging went throug
   debug_assert(stop_session_at(db, owner, "s-nok", jobs, now + 3L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      choice: None, token: tok_n, key: "s-nok", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_n, key: "s-nok", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
       to: "station-b", to_name: "B", thread_a: 1L, thread_b: 7L, target_link: "l", handoff_id: "ho-nok", exported_max_n: 1L, exported_max_letter_n: 0L,
       error: "", turn: "t-nok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })

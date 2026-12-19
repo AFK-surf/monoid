@@ -116,7 +116,7 @@ test "a connect's new chat is placed by the policy in force among its stations, 
   }
   // The edge connect's chats go to the edge pool alone: station-b (station-c is tainted).
   let edge = connect_placement_request("connect-edge", "connect-edge/chan-1/100.1", "chan-1", "claude", "")
-  sched_must(base_codec::json_stringify(edge) == "{\"kind\":\"chat_placement\",\"source\":\"connect\",\"connectId\":\"connect-edge\",\"key\":\"connect-edge/chan-1/100.1\",\"channel\":\"chan-1\",\"runtime\":\"claude\"}", "the request: " + base_codec::json_stringify(edge))
+  sched_must(base_codec::json_stringify(edge) == "{\"kind\":\"chat_placement\",\"event\":\"place\",\"source\":\"connect\",\"connectId\":\"connect-edge\",\"key\":\"connect-edge/chan-1/100.1\",\"channel\":\"chan-1\",\"runtime\":\"claude\"}", "the request: " + base_codec::json_stringify(edge))
   sched_must(wire_place(policy, all(0), edge) == "station-b", "the edge pool's station: " + wire_place(policy, all(0), edge))
   // station-b did not take it: asked again without it, the policy has none left (no spillover) and refuses, never
   // handing it to the tainted station nor to one outside the pool.

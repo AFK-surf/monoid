@@ -16,6 +16,7 @@ fn tc_name(c : Option[ThreadCommand]) -> String {
 test "a thread command is read as args.ts threadCommand reads it" {
   // (parity-format-views.test.mjs' cases)
   let cases : Array[(String, String)] = [
+    ("@Bot -compact", "compact"), ("<at id=ou_1></at> -clear", "clear"), ("@Alice (<at id=ou_1></at>) @Bot -stop", "stop"),
     ("-stop", "stop"), (" -STOP ", "stop"), ("<@U1> -compact", "compact"), ("<@U1><@U2>   -clear", "clear"),
     ("<@> -stop", "none"), ("<@U-1> -stop", "none"), ("-stopnow", "none"), ("please -stop", "none"),
     ("<@U1 -stop", "none"), ("-Clear\n", "clear"),
@@ -411,4 +412,13 @@ test "a thread's held -clear before -stop on a non-steerable turn posts busy onc
   // (iii) M2 after -stop stays undelivered (delivered_at IS NULL).
   tc_must(!tc_delivered(db, key, 4), "M2 after -stop stays undelivered")
   db.close()
+}
+
+test "thread commands leave model requests to the agent" {
+  for text in ["-model","-model claude","@Bot -model x","<@A> -MODEL","<at id=ou_1></at> -model"] {
+    tc_must(thread_command(text).is_none(),text)
+  }
+  tc_must(thread_command("@Bot -stop") is Some(Stop),"stop")
+  tc_must(thread_command("@Bot -compact") is Some(Compact),"compact")
+  tc_must(thread_command("@Bot -clear") is Some(Clear),"clear")
 }

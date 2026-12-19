@@ -43,15 +43,15 @@ fn handoff_request(key : String, here : String, reason : String, runtime : Strin
 // Otherwise the failed turn ends. Neither choice replays it through cap_queue.
 pub enum HandoffChoice {
   Transfer(String)
-  StayHere
-  QueueHere
+  StayHere(String)
+  QueueHere(String)
   Declined(String)
 }
 
 fn HandoffChoice::description(self : HandoffChoice, here : String) -> String {
   match self {
-    StayHere => "stay on " + here
-    QueueHere => "queue on " + here
+    StayHere(_) => "stay on " + here
+    QueueHere(_) => "queue on " + here
     Declined(e) => e
     Transfer(id) => "handoff to " + id
   }
@@ -74,8 +74,8 @@ fn handoff_choose(policy : base_codec::Json, local : HandoffLocal, peers : Array
   ],with_key(request,"excludedTargets",strs_json(excluded)))
   let d = prop(out,"decision")
   match field(d,"action") {
-    "stay" => StayHere
-    "queue" => QueueHere
+    "stay" => StayHere(field(prop(d,"selected"),"accountId"))
+    "queue" => QueueHere(field(prop(d,"selected"),"accountId"))
     "handoff" => {
       let id = field(prop(d,"selected"),"targetId")
       for peer in peers { if id != "" && id == peer.0 && id != here && !excluded.contains(id) { return Transfer(id) } }

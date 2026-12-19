@@ -288,7 +288,7 @@ fn settings_flag(v : base_codec::Json) -> base_codec::Json {
 // `pick` chooses the login of a runtime for a model (its id named, else any this workspace may run on: peer_profile).
 // `infer`: a model asked with no runtime that the chat's runtime does not run moves it to the one runtime the workspace
 // runs it on (chat-configure.ts `applyHere`, the agents' chat_configure; not the app's settings).
-fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json, now : Int64, pick : Picker, infer~ : Bool = false) -> Result[Unit,sql_db::SqlError] {
+fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json, now : Int64, pick : Picker, infer~ : Bool = false, preferred_account~ : String = "") -> Result[Unit,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let row = match t.first("SELECT runtime,profile,profile_pinned,profiles,model,effort,runtime_session_id,context FROM sessions WHERE key=?1",[k])? { Some(r) => r; None => return Err(reject("unknown session " + key)) }
   let was = text_column(row,"runtime")
@@ -353,6 +353,12 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   let choose = fn(keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
     if named != "" { return (pick.run)(runtime,model_text,named) }
     if pool.length() > 1 { return pick_in(pick,runtime,model_text,pool,current,keep) }
+    if preferred_account != "" && named == "" && pool.length() == 0 && (!pinned_now || clear_profile || profiles.is_some()) {
+      match (pick.run)(runtime,model_text,preferred_account) {
+        Ok(p) => return Ok(p)
+        Err(_) => () // Account disappeared since the pool snapshot. Use the normal picker.
+      }
+    }
     if keep && current != "" {
       match (pick.run)(runtime,model_text,current) {
         Ok(p) => return Ok(p)
@@ -402,7 +408,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
     return Ok(())
   }
-  if repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
+  if preferred_account != "" || repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
     let profile = choose(!repick)?
     if !repick && named == "" && profiles.is_none() {
       // (a model its login does not serve: another of those it may run on, its list and pin as they were)
@@ -595,7 +601,7 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   Ok(out)
 }
 
-fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64, by~ : String = "", prepared~ : Option[(String,String,base_codec::Json)] = None) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
+fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64, by~ : String = "", preferred_account~ : String = "", infer~ : Bool = false, prepared~ : Option[(String,String,base_codec::Json)] = None) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
   let k = base_codec::json_str(key)
   // The settings door may already have read the workspace and parsed this
   // change on this actor step. A later pool completion must read both again.
@@ -612,7 +618,7 @@ fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
   db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
     let before = describe(t,k)?
     let before_run = run_shown_from_db(t,key,cfg)?
-    match change { Some(c) => apply_session_change(t,key,c,now_ms,profile_picker_at(w_opt,t,owner,home,now_ms)(ws))?; None => () }
+    match change { Some(c) => apply_session_change(t,key,c,now_ms,profile_picker_at(w_opt,t,owner,home,now_ms)(ws),infer~,preferred_account~)?; None => () }
     let after = describe(t,k)?
     let after_run = run_shown_from_db(t,key,cfg)?
     let out = base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)])

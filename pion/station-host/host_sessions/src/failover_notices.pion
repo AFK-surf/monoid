@@ -348,14 +348,10 @@ fn after_session_configured_with(
   eff : ConfigureEffect,
   now_ms : Int64,
   now_switch~ : Bool = false,
-  model_thread_id~ : Int64 = 0L,
   on_compact~ : Option[(String) -> Unit] = None,
   on_deliver~ : Option[(String) -> Unit] = None,
   on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
 ) -> Unit {
-  if model_thread_id > 0L {
-    model_notice(db,key,model_thread_id,"Using " + model_label(eff.after.runtime,eff.after.model.unwrap_or("")) + ".",now_ms)
-  }
   if !eff.updated {
     if eff.afresh_only {
       told_session(owner, key)
@@ -363,6 +359,7 @@ fn after_session_configured_with(
     }
     return
   }
+  cancel_model_switch(owner,key)
   let _ = owner.failover.overloaded_retries.remove(key)
   let ran_anew = run_shown_changed(eff.before, eff.after)
   let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile
@@ -371,7 +368,7 @@ fn after_session_configured_with(
   let mode_changed = eff.before.tui != eff.after.tui
   let switching = now_switch && (ran_anew || acp_switch) && can_switch_now_run(db, owner, key)
   if switching {
-    if ran_anew && model_thread_id == 0L {
+    if ran_anew {
       post_run_changed_notice(w_opt, db, owner.data, key, eff.before, eff.after, now_ms)
     }
     let _ = stop_for_switch_now(db, owner, key)
@@ -380,7 +377,7 @@ fn after_session_configured_with(
     if context_changed || runtime_changed || acp_switch || mode_changed {
       evict_idle(owner, key)
     }
-    if ran_anew && model_thread_id == 0L {
+    if ran_anew {
       post_run_changed_notice(w_opt, db, owner.data, key, eff.before, eff.after, now_ms)
     }
     told_session(owner, key)
@@ -485,7 +482,6 @@ fn after_session_configured(
   key : String,
   eff : ConfigureEffect,
   now_switch~ : Bool = false,
-  model_thread_id~ : Int64 = 0L,
 ) -> Unit {
   after_session_configured_with(
     Some(w),
@@ -495,7 +491,6 @@ fn after_session_configured(
     eff,
     owner.wall_ms(w),
     now_switch=now_switch,
-    model_thread_id~,
     on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w, s, e, db, owner, k) }),
     on_deliver=Some(fn(k : String) -> Unit { match deliver_pending(w, s, e, db, owner, only_keys=Some([k])) { Err(err) => io_eprintln(w, err); _ => () } }),
     on_resume=Some(fn(srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
