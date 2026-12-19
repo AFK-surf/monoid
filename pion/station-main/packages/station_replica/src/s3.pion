@@ -578,6 +578,7 @@ pub struct S3HttpResponse {
 
 pub enum S3ErrorKind {
   Offline
+  Cancelled
   Auth
   NotFound
   HttpError(Int, String)
@@ -687,7 +688,7 @@ fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) ->
     let wait_ms = (p.take_wait)(chunk, ceiling, (p.now_ms)(), (p.rtts)())
     if wait_ms > 0.0 {
       if !(p.sleep)(wait_ms) {
-        return Err(S3ErrorKind::Offline)
+        return Err(S3ErrorKind::Cancelled)
       }
     }
     rem = rem - chunk
@@ -725,7 +726,7 @@ fn S3Client::request(
       if res.status >= 200 && res.status < 300 { check_version_headers(res.headers)? }
       Ok(res)
     }
-    Err(_) => Err(S3ErrorKind::Offline)
+    Err(msg) => if msg == "S3 request cancelled" { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
   }
 }
 

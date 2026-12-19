@@ -4,6 +4,7 @@ import "host_runtime"
 import "locate"
 import "sql_db"
 import "station_common"
+import "station_ops"
 import "station_replica"
 import "station_store"
 import "station_sys"
@@ -321,6 +322,9 @@ fn worker_archive(
     send: fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       s3_send(w, stop, method, url, headers, b)
     },
+    abort_send: Some(fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      s3_send_abort(w, m, u, hs, b)
+    }),
     pace: fn() -> Option[station_replica::S3Pace] {
       let mbps = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).upload_mbps
       Some(s3_pace(Some(w), stop, upload_pace(), mbps, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
@@ -350,6 +354,9 @@ fn worker_archive(
     seal_most: CLOUD_SEAL_MOST,
     evict_most: CLOUD_EVICT_MOST,
     evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { read_disk_low_paused(data) || station_ops::is_disk_low(data) },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
   if interactive { holder.push(archive) }
   archive
@@ -477,6 +484,7 @@ struct CloudSource {
 fn s3_error_text(e : station_replica::S3ErrorKind) -> String {
   match e {
     station_replica::S3ErrorKind::Offline => "the S3/R2 target is not reached"
+    station_replica::S3ErrorKind::Cancelled => "S3 request cancelled"
     station_replica::S3ErrorKind::Auth => "the S3/R2 target refused this station's credentials"
     station_replica::S3ErrorKind::NotFound => "the cloud archive is not in the S3/R2 target"
     station_replica::S3ErrorKind::HttpError(s, m) => "S3 " + s.to_string() + ": " + m

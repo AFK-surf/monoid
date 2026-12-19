@@ -161,6 +161,7 @@ fn LiveView::get(self : LiveView, key : String, logical : String, head : Bool = 
     Ok(bytes) => bytes
     Err(NotFound) => return Ok(None)
     Err(Offline) => return Err("S3 request failed or timed out")
+    Err(Cancelled) => return Err("S3 request cancelled")
     Err(_) => return Err("Cannot read the S3 copy. Check bucket permissions.")
   }
   let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:if head { self.tag } else { self.origin },logical_path:logical}

@@ -1798,8 +1798,8 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
     }),
   )
   match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
-    Err(S3ErrorKind::Offline) => ()
-    _ => panic("expected Offline when transport cancelled mid-multipart")
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled when transport cancelled mid-multipart")
   }
   debug_assert(cancel_aborted.length() == 1 && cancel_aborted[0] == "up-cancel", "cancelled multipart still issues AbortMultipartUpload via abort_send")
 }
@@ -1888,7 +1888,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
   debug_assert(high_rate < low_rate, "LEDBAT high RTT queuing delay reduces effective rate below low RTT")
   debug_assert(high_wait > low_wait * 1.25, "LEDBAT high RTT queuing delay produces materially longer total wait")
 
-  // 3. Cancellation during pacing aborts immediately with Offline and sends 0 HTTP requests.
+  // 3. Cancellation during pacing aborts immediately with Cancelled and sends 0 HTTP requests.
   let mut http_calls = 0
   let cancel_pace = Pace::new()
   let c3 = S3Client::new(
@@ -1907,8 +1907,8 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
     }),
   )
   match c3.object_request("PUT", "k3", Map::new(), payload) {
-    Err(S3ErrorKind::Offline) => ()
-    _ => panic("expected Offline on cancelled pace sleep")
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on cancelled pace sleep")
   }
   debug_assert(http_calls == 0, "cancelled pace sleep sends zero HTTP requests")
 }

@@ -65,8 +65,8 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     abort_send=Some(abort_send),
   )
   match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
-    Err(station_replica::S3ErrorKind::Offline) => ()
-    _ => return Err("s3 multipart cancel after part 1 did not return Offline")
+    Err(station_replica::S3ErrorKind::Cancelled) => ()
+    _ => return Err("s3 multipart cancel after part 1 did not return Cancelled")
   }
 
   // 3. Paced PUT over real HTTP: 65536 * 5 + 7 bytes at 8.0 Mbps (1,000,000 B/s).
