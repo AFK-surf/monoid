@@ -31,6 +31,18 @@ case "${1:?usage: release.sh station|android}" in
     # warning let stable.yml's station job, never given it, put ad hoc parts out (2026-11-02).
     if [ -n "${MACOS_DEVELOPER_ID_KEYCHAIN_B64_1:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then export STILLFAIL_SIGN_STATION=1
     else echo "no signing keychain (MACOS_DEVELOPER_ID_KEYCHAIN_B64_1, KEYCHAIN_PASSWORD_AFK): not releasing a station with ad hoc native parts" >&2; exit 1; fi
+    # Windows Authenticode signing via Azure Artifact Signing (.github/sign-station-win.sh): opt-in until the
+    # production environment's Azure Artifact Signing vars/secrets are provisioned, fail-closed on partial config or
+    # once STILLFAIL_REQUIRE_WIN_SIGN=1 is set.
+    win_sign_any="${AZURE_TRUSTED_SIGNING_ENDPOINT:-}${AZURE_TRUSTED_SIGNING_ACCOUNT:-}${AZURE_TRUSTED_SIGNING_CERT_PROFILE:-}${AZURE_TENANT_ID:-}${AZURE_CLIENT_ID:-}${AZURE_CLIENT_SECRET:-}"
+    if [ -n "$win_sign_any" ] || [ -n "${STILLFAIL_REQUIRE_WIN_SIGN:-}" ]; then
+      for v in AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_ACCOUNT AZURE_TRUSTED_SIGNING_CERT_PROFILE \
+               AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
+        eval "val=\${$v:-}"
+        [ -n "$val" ] || { echo "incomplete Windows signing config: $v is unset" >&2; exit 1; }
+      done
+      export STILLFAIL_SIGN_WIN_STATION=1
+    fi
     sh scripts/release.sh ${beta:+$beta}
     ;;
   android)
