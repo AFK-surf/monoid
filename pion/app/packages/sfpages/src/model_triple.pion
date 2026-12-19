@@ -2829,11 +2829,12 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     let has_star_now = signals::untracked(has_star)
     let btn_inset = fn() { if has_star_now { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
     line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    let opt_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       mc.alpha(.By(fn() { if unrunnable() { triple_unrunnable_alpha } else { 1.0 } }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      triple_option_node(mc, name, picked, fn(row) {
+      opt_ref.v = Some(triple_option_node(mc, name, picked, fn(row) {
         // (all of its name in the room its column leaves it, on a second line where one is not enough: what goes with
         // the model picked beside the models takes the room its words need first)
         row.box(fn(nc) {
@@ -2892,17 +2893,11 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
           }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
-      }, has_trail=fn() { settings::field(o(), "fromStation") is Some(codec::Json::Object(_)) }, active=active, no_ground=true, tight_end=true, lead_inset=btn_inset, press=go)
-      |> ignore
+      }, has_trail=fn() { settings::field(o(), "fromStation") is Some(codec::Json::Object(_)) }, active=active, no_ground=true, tight_end=true, lead_inset=btn_inset, press=go))
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore
-    line.ground(.By(fn() {
-      if picked() || active() || sf::hovered_node(line) {
-        ui::tree_theme().color(.Hover)
-      } else {
-        0L
-      }
-    }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    let opt_btn = collections::opt_unwrap(opt_ref.v)
+    sf::hover_ground_node(line, lit=Some(fn() { sf::lit_in_node(line) || sf::lit_node(opt_btn) }), extra=fn() { picked() || active() })
     // (its star beside the row, not in it: a press of its own, as wide as an icon button is and as tall as the row,
     // in a slot of the row's height: icon_button's, what is pressed side by side one height)
     triple_beside_slot(line, fn(slot) {
@@ -2981,10 +2976,11 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
     sf::style_node(line, fn() { triple_liking() }, loc="src/sfpages/model_triple.pion@stillfail")
     let btn_inset = fn() { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) }
     line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    let opt_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      triple_option_node(mc, label, on, fn(row) {
+      opt_ref.v = Some(triple_option_node(mc, label, on, fn(row) {
         row.box(fn(nc) {
           sf::style_node(nc, fn() {
             let nw = names_w()
@@ -3022,17 +3018,11 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
-      }, keep_check=true, no_ground=true, tight_end=true, press=go, able=able)
-      |> ignore
+      }, keep_check=true, no_ground=true, tight_end=true, press=go, able=able))
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore
-    line.ground(.By(fn() {
-      if on() || (able() && sf::hovered_node(line)) {
-        ui::tree_theme().color(.Hover)
-      } else {
-        0L
-      }
-    }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    let opt_btn = collections::opt_unwrap(opt_ref.v)
+    sf::hover_ground_node(line, lit=Some(fn() { able() && (sf::lit_in_node(line) || sf::lit_node(opt_btn)) }), extra=on)
     // (beside it, where a model's star is: taken out of those used most)
     triple_beside_slot(line, fn(slot) {
       sf::icon_button_node(slot, "close", fn() { sf::t("web-main.model.forgetCombo", args=[("name", label())]) }, fn() {
