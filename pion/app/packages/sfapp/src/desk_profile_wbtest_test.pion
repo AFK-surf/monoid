@@ -6,6 +6,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 import "utf16"
@@ -1031,8 +1032,19 @@ test "first station gate across workspace places and settings" {
 test "first station gate shows the workspace switcher, settings and two secondary desktop buttons" {
   let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
   t.draw()
-  let (gx, gy, _, _) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
-  if gx < 640.0 || gy < 12.0 || gy > 52.0 { panic("settings outside the top bar") }
+  let mid_line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
+  let (gx, gy, _, gh) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+  if gx < 640.0 || gy < sf::bar_keys_top() - 1.0 || gy + gh > sf::wide_bar_h() + 1.0 { panic("settings outside the desktop top bar: gy=\{gy} gh=\{gh}") }
+  if (gh - sf::bar_key_side()).abs() >= 0.5 || (gy + gh / 2.0 - mid_line).abs() >= 0.5 { panic("settings scale/line mismatch: gy=\{gy} gh=\{gh} line=\{mid_line}") }
+  let (ws_x, ws_y, _, ws_h) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if ws_x < 640.0 || (ws_h - sf::bar_key_side()).abs() >= 0.5 || (ws_y + ws_h / 2.0 - mid_line).abs() >= 0.5 { panic("workspace button scale/line mismatch: ws_y=\{ws_y} ws_h=\{ws_h} line=\{mid_line}") }
+  let runs = t.text_runs()
+  let ws_runs = collections::arr_filter(runs, fn(r) { r.text == "星火工作室" })
+  let title_runs = collections::arr_filter(runs, fn(r) { r.text == "添加第一台 station" })
+  if ws_runs.length() != 1 || title_runs.length() != 1 { panic("expected one workspace and one title run") }
+  let ws_lh = ws_runs[0].bottom - ws_runs[0].top
+  let title_lh = title_runs[0].bottom - title_runs[0].top
+  if !(ws_lh < title_lh) { panic("desktop workspace title (\{ws_lh}) must be smaller than heading (\{title_lh})") }
   t.tap(28.0, 772.0)
   t.run_for(ui::move_most_ms)
   if sf::presenting() || t.find("添加第一台 station") is None { panic("hidden rail accepted a press") }
@@ -1157,7 +1169,43 @@ test "first station gate and Hub profile fallback fit Comma on desktop and phone
       t.run_for(ui::move_most_ms)
       let title = if hub { sf::t("web-pages.settings.profiles.addFirst") } else { "添加第一台 station" }
       if t.find(title) is None { panic("missing \{title} at \{width}") }
+      if !hub {
+        let runs = t.text_runs()
+        let ws_runs = collections::arr_filter(runs, fn(r) { r.text == "星火工作室" })
+        let title_runs = collections::arr_filter(runs, fn(r) { r.text == "添加第一台 station" })
+        if ws_runs.length() != 1 || title_runs.length() != 1 { panic("expected one workspace and one title run at \{width}") }
+        let ws_lh = ws_runs[0].bottom - ws_runs[0].top
+        let title_lh = title_runs[0].bottom - title_runs[0].top
+        if !phone {
+          let mid_line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
+          let (_, gy, _, gh) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+          let (_, ws_y, _, ws_h) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+          if (gh - sf::bar_key_side()).abs() >= 0.5 || (gy + gh / 2.0 - mid_line).abs() >= 0.5 { panic("Comma desktop settings scale/line mismatch: gy=\{gy} gh=\{gh} line=\{mid_line}") }
+          if (ws_h - sf::bar_key_side()).abs() >= 0.5 || (ws_y + ws_h / 2.0 - mid_line).abs() >= 0.5 { panic("Comma desktop workspace scale/line mismatch: ws_y=\{ws_y} ws_h=\{ws_h} line=\{mid_line}") }
+          if !(ws_lh < title_lh) { panic("Comma desktop workspace title (\{ws_lh}) must be smaller than heading (\{title_lh})") }
+          let bar_height_faults = collections::arr_filter(t.height_faults(), fn(f) { f.contains("星火工作室") || f.contains("设置") || f.contains("收件箱") })
+          if t.squeeze_faults() != [] || bar_height_faults != [] {
+            panic("Comma desktop bar squeeze/height faults: squeeze=\{t.squeeze_faults().join("; ")} height=\{bar_height_faults.join("; ")}")
+          }
+        } else {
+          let (_, _, _, ws_h) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+          if (ws_h - 34.0).abs() >= 0.5 || !(ws_lh >= 24.0) { panic("phone workspace switcher changed: ws_h=\{ws_h} ws_lh=\{ws_lh}") }
+        }
+      }
       if t.placed_faults() != [] || t.corner_faults() != [] { panic("Comma layout for \{mode} at \{width}") }
+    }
+  }
+  // Windows desktop (window_inset=true, own window controls) and Medium desktop (768x1024).
+  for comma in [false, true] {
+    for spec in [(1280.0, 800.0, 3, 8.0, true), (768.0, 1024.0, 0, 16.0, false)] {
+      let (w, h, pf, corner, inset) = spec
+      new_run()
+      let src = fixture_app("settings-first-station")
+      sf::set_comma_look(comma)
+      settings::fixture_page("settings-first-station") |> ignore
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=pf, window_corner=corner, window_inset=inset, corners_held=false, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1200@stillfail")
+      t.run_for(ui::move_most_ms)
+      if t.placed_faults() != [] || t.corner_faults() != [] { panic("first station layout faults at \{w}x\{h} pf=\{pf} comma=\{comma}") }
     }
   }
   sf::set_comma_look(false)
@@ -1261,4 +1309,113 @@ test "first station gate stays reachable from global inbox via workspace switch,
   let (ox, _) = collections::opt_unwrap(t.find("添加第一台 station"))
   if (ox - 640.0).abs() > 2.0 { panic("onboarding off center after inbox switch: \{ox}") }
   if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout faults after inbox round-trip") }
+}
+
+///|
+test "desktop narrow Home, Attention, and Chat Info keep desktop scale while phone touch stays unchanged" {
+  // Desktop narrow Home (480x800, mouse): no 40pt glass pills, workspace title <= 14pt.
+  for comma in [false, true] {
+    new_run()
+    let src = fixture_app("home")
+    sf::set_comma_look(comma)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=480.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1318@stillfail")
+    t.run_for(ui::move_most_ms)
+    let top_pills = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 && g.1 < 60.0 })
+    for g in top_pills {
+      if (g.3 - sf::bar_group_h()).abs() >= 0.5 { panic("comma=\{comma} narrow desktop Home pill h=\{g.3} want=\{sf::bar_group_h()}") }
+    }
+    let (_, _, _, set_h) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+    if (set_h - sf::bar_key_side()).abs() >= 0.5 { panic("comma=\{comma} narrow desktop Home settings h=\{set_h} want=\{sf::bar_key_side()}") }
+    let ws_runs = collections::arr_filter(t.text_runs(), fn(r) { r.text == "星火工作室" })
+    if ws_runs.length() == 1 && ws_runs[0].bottom - ws_runs[0].top >= 24.0 {
+      panic("comma=\{comma} narrow desktop Home workspace text too large: \{ws_runs[0].bottom - ws_runs[0].top}")
+    }
+    if t.corner_faults() != [] || t.audit() != [] { panic("comma=\{comma} narrow desktop Home faults") }
+  }
+  // Desktop Large Attention page (inbox=off, 1280x800, mouse): pill matches bar_group_h.
+  for comma in [false, true] {
+    new_run()
+    let src = fixture_app("home")
+    sf::set_comma_look(comma)
+    (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("inbox", codec::Json::False)]))]), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1338@stillfail")
+    sfbase::app.nav.replace(.Place("attention"))
+    t.run_for(ui::move_most_ms)
+    let att_pills = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 && g.0 > 640.0 && g.1 < 120.0 })
+    for g in att_pills {
+      if (g.3 - sf::bar_group_h()).abs() >= 0.5 { panic("comma=\{comma} desktop Attention pill h=\{g.3} want=\{sf::bar_group_h()}") }
+    }
+    if t.corner_faults() != [] { panic("comma=\{comma} desktop Attention corner faults") }
+  }
+  // Phone touch Home (390x844, platform=2): stays 40pt pills and 20pt workspace title.
+  new_run()
+  let psrc = fixture_app("home")
+  sf::set_comma_look(true)
+  let pt = ui::Tester::new(fn(c) { view(c, psrc) }, tree=app_tree(psrc), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/desk_profile_wbtest_test.pion:1352@stillfail")
+  pt.run_for(ui::move_most_ms)
+  let (_, _, _, pws_h) = collections::opt_unwrap(pt.query(.Button, label="星火工作室")).rect
+  if (pws_h - 34.0).abs() >= 0.5 { panic("phone Home workspace button changed: h=\{pws_h}") }
+  let (_, _, _, pset_h) = collections::opt_unwrap(pt.query(.Button, label="设置")).rect
+  if (pset_h - 34.0).abs() >= 0.5 { panic("phone Home settings button changed: h=\{pset_h}") }
+  let p_pills = collections::arr_filter(pt.drawn_glass(), fn(g) { g.4 == 6 && g.1 < 60.0 })
+  for g in p_pills {
+    if (g.3 - 40.0).abs() >= 0.5 { panic("phone Home pill changed: h=\{g.3}") }
+  }
+  // Desktop Chat Info popover (1280x800, mouse): single-line rows < 40pt (32pt Comma small panel / 36pt still.fail), never 44pt.
+  for comma in [false, true] {
+    new_run()
+    let csrc = fixture_app("chat")
+    open_fixture_over("chat", csrc)
+    sf::set_comma_look(comma)
+    let ct = ui::Tester::new(fn(c) { view(c, csrc) }, tree=app_tree(csrc), w=1280.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1365@stillfail")
+    ct.run_for(ui::move_most_ms)
+    ct.click(.Button, label="对话信息")
+    ct.run_for(ui::move_most_ms)
+    for row_lbl in ["全部 4 个 PR", "图片、文件和链接"] {
+      match ct.query(.Button, label=row_lbl) {
+        Some(n) => if n.rect.3 >= 40.0 { panic("comma=\{comma} desktop Chat Info row '\{row_lbl}' too tall: h=\{n.rect.3}") }
+        None => panic("comma=\{comma} desktop Chat Info missing row '\{row_lbl}'")
+      }
+    }
+    if ct.corner_faults() != [] || ct.audit() != [] { panic("comma=\{comma} desktop Chat Info faults: corners=\{ct.corner_faults().join("; ")} audit=\{ct.audit().join("; ")}") }
+  }
+  // Desktop narrow Chat top bar (480x800, mouse): glass pills match bar_group_h().
+  for comma in [false, true] {
+    new_run()
+    let nsrc = fixture_app("chat")
+    open_fixture_over("chat", nsrc)
+    sf::set_comma_look(comma)
+    let nt = ui::Tester::new(fn(c) { view(c, nsrc) }, tree=app_tree(nsrc), w=480.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1382@stillfail")
+    nt.run_for(ui::move_most_ms)
+    let n_pills = collections::arr_filter(nt.drawn_glass(), fn(g) { g.4 == 6 && g.1 < 60.0 })
+    if n_pills.is_empty() { panic("comma=\{comma} narrow desktop Chat missing top bar glass pills") }
+    for g in n_pills {
+      if (g.3 - sf::bar_group_h()).abs() >= 0.5 { panic("comma=\{comma} narrow desktop Chat pill h=\{g.3} want=\{sf::bar_group_h()}") }
+    }
+    if nt.corner_faults() != [] || nt.audit() != [] { panic("comma=\{comma} narrow desktop Chat faults: corners=\{nt.corner_faults().join("; ")} audit=\{nt.audit().join("; ")}") }
+  }
+  // Desktop standalone .Service window (platform=0 & platform=3): uses desktop viewer_bar_node, single 移回主窗口 when app does not own window keys.
+  for spec in [(0, false), (3, true)] {
+    let (pf, inset) = spec
+    new_run()
+    let ssrc = fixture_app("chat")
+    sf::set_comma_look(false)
+    let st = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      app_looks_told(root, ssrc)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfpages::service_window_node(root, ssrc, .Service("ws1/st1", "j-web"), fn() { ui::system_bars().top })
+    }, w=1280.0, h=800.0, platform=pf, window_inset=inset, loc="src/sfapp/desk_profile_wbtest_test.pion:1400@stillfail")
+    st.run_for(ui::move_most_ms)
+    let dock_label = sf::t("web-pages.window.backToMain")
+    let docks = collections::arr_filter(st.semantics(), fn(s) { !s.hidden && s.role is .Button && s.label == dock_label })
+    if pf == 0 {
+      if docks.length() != 1 { panic("platform=0 standalone Service expected 1 \{dock_label}, got \{docks.length()}") }
+      if docks[0].rect.1 + docks[0].rect.3 > sf::viewer_bar_h_now() + 2.0 { panic("platform=0 standalone Service bar too tall: bottom=\{docks[0].rect.1 + docks[0].rect.3}") }
+    } else if !docks.is_empty() {
+      panic("platform=3 standalone Service duplicated \{dock_label} inside viewer bar: \{docks.length()}")
+    }
+    if st.corner_faults() != [] || st.audit() != [] { panic("platform=\{pf} standalone Service faults: corners=\{st.corner_faults().join("; ")} audit=\{st.audit().join("; ")}") }
+  }
+  sf::set_comma_look(false)
 }

@@ -204,7 +204,7 @@ pub let panel_pad : Double = 6.0
 pub let text_in : Double = 16.0
 
 // origin: agent_stats_node.mbt:26:5:39:39
-pub let quiet_row_style : ui::Style = ui::css("row w=Full min_h=S11 py=S1 gap=S3").then(ui::style(px=room_of(text_in)))
+pub let quiet_row_style : ui::Style = ui::css("row w=Full py=S1 gap=S3").then(ui::style(px=room_of(text_in)))
 
 // origin: agent_stats_node.mbt:31:5:40:40
 pub let quiet_row_middle : ui::Style = quiet_row_style.then(ui::css("align=ACenter"))
@@ -7752,6 +7752,16 @@ pub let top_bar_title_look : view::WordsLook = view::WordsLook::{
   line: 30.0,
   wrap: false,
   tracking: .ScaledPoints(-0.4),
+  balance: false,
+  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+}
+
+pub let top_bar_title_desktop_look : view::WordsLook = view::WordsLook::{
+  size: 16.0,
+  weight: 600,
+  line: 22.0,
+  wrap: false,
+  tracking: .ScaledPoints(-0.2),
   balance: false,
   max_lines: 0, diagonal_fractions: false, tabular: Option::None
 }

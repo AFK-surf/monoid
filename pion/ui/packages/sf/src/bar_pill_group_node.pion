@@ -80,9 +80,14 @@ pub fn bar_pill_group_node(parent : view::View, body : (view::View) -> Unit, hei
 }
 
 ///|
-/// Groups multiple narrow top-bar icon actions into one floating 40pt liquid glass capsule when placed in a pushed
+pub fn nav_pill_group_node(parent : view::View, body : (view::View) -> Unit, gap? : Double, adaptive? : Bool, loc~ : String = "") -> view::View {
+  bar_pill_group_node(loc=loc, parent, body, height=nav_pill_h(), pad=nav_pill_pad(), keys=nav_pill_key(), gap?=gap, adaptive?=adaptive)
+}
+
+///|
+/// Groups multiple narrow top-bar icon actions into one floating liquid glass capsule when placed in a pushed
 /// narrow page's floating top bar (`back_bar_lent`), gated on `shown` so no empty glass capsule is ever painted.
-/// `count` reports how many 34pt icon buttons are currently visible inside the capsule so the bar can balance its
+/// `count` reports how many icon buttons are currently visible inside the capsule so the bar can balance its
 /// opposite side and keep the inline title dead-centered. Outside that floating bar, renders `body` directly.
 
 pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (view::View) -> Unit, count? : () -> Int, loc~ : String = "") -> Unit {
@@ -94,7 +99,7 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
         let my_owner = owner_ref.v + 1
         owner_ref.v = my_owner
         // (the group's gap as it lays its keys out: bar_pill_group_node's, Comma's keys_apart at least)
-        let step = pg_bar_pill_key + (if comma_look_set.untracked() { dmax(pg_bar_pill_gap, keys_apart()) } else { pg_bar_pill_gap })
+        let step = nav_pill_key() + (if comma_look_set.untracked() { dmax(pg_bar_pill_gap, keys_apart()) } else { pg_bar_pill_gap })
         parent.reacts(fn() {
           if shown() {
             let n = count()
@@ -117,7 +122,7 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
       None => ()
     }
     parent.show(shown, at_once=true, fn(slot) {
-      bar_pill_group_node(loc=loc, slot, height=pg_back_pill_h, pad=pg_bar_pill_pad, gap=pg_bar_pill_gap, adaptive=true, body) |> ignore
+      bar_pill_group_node(loc=loc, slot, height=nav_pill_h(), pad=nav_pill_pad(), keys=nav_pill_key(), gap=pg_bar_pill_gap, adaptive=true, body) |> ignore
     }, loc="src/controls/bar_pill_group_node.pion@ui")
   } else {
     body(parent)

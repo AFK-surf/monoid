@@ -544,7 +544,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
       main_h + sub_h
     }
     let (top_pad, _) = narrow_back_bar_pads(frame().top)
-    top_pad + dmax(pg_back_pill_h, title_h) + pg_back_foot
+    top_pad + dmax(nav_pill_h(), title_h) + pg_back_foot
   }
   let top_h = fn(node : view::View) -> Double {
     let f = frame()
@@ -661,7 +661,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
                 // (as wide as its words, sharing the line's lack with what is at its end by their widths, 80 at least:
                 // pg_title_words' in a row; alone in its line, all of it)
                 w.grow(.Is(1.0), loc="src/controls/page_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(pg_title_least)), loc="src/controls/page_node.pion@ui") |> ignore
-                w.box(fn(t) { styled_words(t, title, fn() { pg_title }) |> ignore }, loc="src/controls/page_node.pion@ui") |> ignore
+                w.box(fn(t) { styled_words(t, title, fn() { if touch_input() { pg_title } else { desk_title } }) |> ignore }, loc="src/controls/page_node.pion@ui") |> ignore
               }, loc="src/controls/page_node.pion@ui")
               |> ignore
               // what it does at its line's end (head_end's: a row of them each 10 apart, as the title's line has them),
@@ -748,7 +748,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
               .lies_along(.Is(view::Lies::Start), loc="src/controls/page_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
               .shrink(.Is(pg_balance_yields), loc="src/controls/page_node.pion@ui")
-              .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
+              .min_width(.Is(Some(nav_pill_h())), loc="src/controls/page_node.pion@ui")
               |> ignore
               nav_back_circle_node(left, fn() { frame().back.unwrap_or("") }, on_back, loc="src/controls/page_node.pion@ui")
               left.box(fn(bal) {
@@ -779,7 +779,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
               right
               .row(.Is(true), loc="src/controls/page_node.pion@ui")
               .shrink(.Is(1.0), loc="src/controls/page_node.pion@ui")
-              .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
+              .min_width(.Is(Some(nav_pill_h())), loc="src/controls/page_node.pion@ui")
               .lies_along(.Is(view::Lies::End), loc="src/controls/page_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
               |> ignore
@@ -867,7 +867,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
 /// window-controls capsule width on the right.
 fn narrow_back_bar_pads(top : Double) -> (Double, Double) {
   if top == 0.0 && ui::window_keys_own_now() {
-    (7.0, window_keys_room(roots=ui::tree_corner_roots_now()) + pg_back_pill_x)
+    ((54.0 - nav_pill_h()) / 2.0, window_keys_room(roots=ui::tree_corner_roots_now()) + pg_back_pill_x)
   } else {
     (pg_back_top, pg_back_pill_x)
   }
@@ -935,13 +935,14 @@ fn page_foot(foot : view::View) -> Double {
 
 fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> Unit, dismiss? : Bool, loc~ : String = "") -> Unit {
   let dismiss = match dismiss { Some(v) => v, None => false }
-  let corner = control_corner_for(fn() { pg_back_pill_h / 2.0 })
+  let pill_h = nav_pill_h()
+  let corner = control_corner_for(fn() { pill_h / 2.0 })
 
-  bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
+  bar_pill_group_node(loc=loc, parent, height=pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
     pill.box(made_for=loc, fn(b) {
       b
-      .width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
-      .height(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
+      .width(.Is(Some(pill_h)), loc="src/controls/page_node.pion@ui")
+      .height(.Is(Some(pill_h)), loc="src/controls/page_node.pion@ui")
       .radius(.Is(corner), loc="src/controls/page_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
@@ -956,7 +957,7 @@ fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> 
       pressed_node(b, back, .Is(corner), view::Role::Link, label, loc="src/controls/page_node.pion@ui")
       b.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.pion@ui") |> ignore
       bind_pill_press(b)
-      icon_node(b, if dismiss { "close" } else { "chevron-left" }, if dismiss { nav_dismiss_icon } else { nav_back_icon }, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.pion@ui")
+      icon_node(b, if dismiss { "close" } else { "chevron-left" }, nav_back_icon_size(dismiss=dismiss), .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.pion@ui")
       |> ignore
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2412,8 +2413,9 @@ fn round_key_node_by(parent : view::View, icon : String, label : () -> String, p
 /// `label`; `press` done as it is pressed.
 
 pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, comma_corner? : Double, loc~ : String = "") -> Unit {
-  let side = match side { Some(v) => v, None => 34.0 }
-  let icon_size = match icon_size { Some(v) => v, None => 22.0 }
+  let lent_key = parent.lent(bar_keys_lent)
+  let side = match side { Some(v) => v, None => lent_key.unwrap_or(34.0) }
+  let icon_size = match icon_size { Some(v) => v, None => if lent_key is Some(_) && !touch_input() { 16.0 } else { 22.0 } }
   let ink = match ink { Some(v) => v, None => fn() { theme().p.text } }
 
   round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc, comma_corner?=comma_corner) |> ignore
@@ -2424,8 +2426,9 @@ pub fn round_key_node(parent : view::View, icon : String, label : () -> String, 
 /// and `menu_drag_button` attach directly to the button without an extra interactive wrapper that would clamp hit room.
 
 pub fn round_key_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, loc~ : String = "") -> view::View {
-  let side = match side { Some(v) => v, None => 34.0 }
-  let icon_size = match icon_size { Some(v) => v, None => 22.0 }
+  let lent_key = parent.lent(bar_keys_lent)
+  let side = match side { Some(v) => v, None => lent_key.unwrap_or(34.0) }
+  let icon_size = match icon_size { Some(v) => v, None => if lent_key is Some(_) && !touch_input() { 16.0 } else { 22.0 } }
   let ink = match ink { Some(v) => v, None => fn() { theme().p.text } }
 
   round_key_node_by(parent, icon, label, open, side, icon_size, ink, opener, Option::None, loc)
@@ -2458,7 +2461,7 @@ pub fn disc_key_node(parent : view::View, label : () -> String, press : () -> Un
 /// giving way in its row where it has not the room (the line then ends in an ellipsis, as every one-line words' do).
 
 pub fn top_bar_title_node(parent : view::View, words : () -> String, look? : view::WordsLook, loc~ : String = "") -> view::View {
-  let look = match look { Some(v) => v, None => top_bar_title_look }
+  let look = match look { Some(v) => v, None => if touch_input() { top_bar_title_look } else { top_bar_title_desktop_look } }
 
   parent.box(made_for=loc, fn(w) {
     w

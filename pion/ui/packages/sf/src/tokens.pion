@@ -2537,6 +2537,48 @@ pub fn bar_group_h() -> Double {
 }
 
 ///|
+/// Whether native input is touch (constant for the run; safe during node construction without reactive reads).
+pub fn touch_input() -> Bool {
+  native_input() is .Finger
+}
+
+///|
+/// Input-aware compact navigation pill height (40pt touch, 36pt mouse still.fail, 32pt mouse Comma).
+pub fn nav_pill_h() -> Double {
+  if touch_input() { pg_back_pill_h } else { bar_group_h() }
+}
+
+///|
+/// Input-aware compact navigation pill padding (3pt touch, 2pt mouse).
+pub fn nav_pill_pad() -> Double {
+  if touch_input() { pg_bar_pill_pad } else { bar_group_pad }
+}
+
+///|
+/// Input-aware compact navigation pill button side (34pt touch, 32pt mouse still.fail, 28pt mouse Comma).
+pub fn nav_pill_key() -> Double {
+  if touch_input() { pg_bar_pill_key } else { bar_key_side() }
+}
+
+///|
+/// Input-aware icon size inside compact navigation bars (`touch_size` on touch, 16pt on mouse).
+pub fn nav_icon_size(touch_size? : Double) -> Double {
+  let touch_size = match touch_size { Some(v) => v, None => 20.0 }
+  if touch_input() { touch_size } else { 16.0 }
+}
+
+///|
+/// Input-aware back/dismiss icon size inside compact navigation back circles.
+pub fn nav_back_icon_size(dismiss? : Bool) -> Double {
+  let dismiss = match dismiss { Some(v) => v, None => false }
+  if touch_input() {
+    if dismiss { nav_dismiss_icon } else { nav_back_icon }
+  } else {
+    16.0
+  }
+}
+
+///|
 /// How far under a bar's top its buttons stand (a bar 45 high, its line under it; a 32 button's 6).
 pub fn bar_keys_top() -> Double {
   dmax(0.0, (wide_bar_h() - hairline_h - bar_key_side()) / 2.0)

@@ -32,7 +32,7 @@ fn pane_pages(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
   // out nowhere meanwhile (none of it built, pressed or read out), the focus in it let go of then, after it is kept)
   v.show(gated, at_once=true, fn(g) {
     g.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").focus_returns() |> ignore
-    pane_gate_node(g, src)
+    pane_gate_node(g, src, tips)
   }, loc="src/sfdesk/page_pane.pion@stillfail")
   v.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").laid_nowhere(.By(gated), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
@@ -46,7 +46,7 @@ fn pane_pages(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
 /// once for the workspace in view: on the page's ground, sfpages' page (lock_wait_node); over its top the window's
 /// title bar where its buttons are in the app's top row (pane_made_host's), and the workspace's button where the
 /// system's tabs are the rail (gate_heading_node).
-fn pane_gate_node(g : view::View, src : sfbase::Source) -> Unit {
+fn pane_gate_node(g : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
   g.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
   g.switch_by(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, pane_gate_kind(src, w)) }) }, fn(p, gate) {
     // (all of the pane, as the page it is in the place of; what waits clear of the column of the system's bars down
@@ -57,13 +57,13 @@ fn pane_gate_node(g : view::View, src : sfbase::Source) -> Unit {
     let here = fn() { settings::here_of(core, w.id, w.name) }
     let content = match gate {
       Some((_, sfbase::PaneGate::Lock)) => sfpages::lock_wait_node(p, core, here())
-      Some((_, sfbase::PaneGate::NoStation)) => sfpages::first_station_gate_node(p, core, here, clear=fn() { if sf::native_on() { sf::wide_bar_h() + sf::window_keys_bar_over_now() } else { first_station_bar_top() + 40.0 + 16.0 } })
+      Some((_, sfbase::PaneGate::NoStation)) => sfpages::first_station_gate_node(p, core, here, clear=fn() { if sf::native_on() { sf::wide_bar_h() + sf::window_keys_bar_over_now() } else { sf::wide_bar_h() + sf::window_keys_bar_over_now() + 16.0 } })
       _ => return
     }
     content.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
     let first = gate == Some((w.id, sfbase::PaneGate::NoStation))
     if first {
-      p.show(fn() { !sf::native_on() }, fn(bar) { first_station_bar_node(bar, src) }, loc="src/sfdesk/page_pane.pion@stillfail")
+      p.show(fn() { !sf::native_on() }, fn(bar) { first_station_bar_node(bar, src, tips) }, loc="src/sfdesk/page_pane.pion@stillfail")
     }
     p.show(fn() { ui::window_inset() && (!first || sf::native_on()) }, fn(t) {
       t
@@ -919,37 +919,43 @@ fn pane_w_at(src : sfbase::Source, n : view::View) -> Double {
 }
 
 ///|
-fn first_station_bar_top() -> Double {
-  sf::dmax(12.0, sf::window_keys_bar_over_now())
-}
-
-///|
-fn first_station_bar_node(bar : view::View, src : sfbase::Source) -> Unit {
+fn first_station_bar_node(bar : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
   bar
   .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
   .row(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-  .height(.By(fn() { Some(first_station_bar_top() + 40.0) }), loc="src/sfdesk/page_pane.pion@stillfail")
+  .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
   .padding(.By(fn() {
-    let left = if ui::window_keys_left() { window_buttons_in + window_buttons_w + 12.0 } else { 16.0 }
-    let right = if ui::window_keys_own_now() { sf::window_keys_room(roots=ui::tree_corner_roots_now()) + bar_in } else { 16.0 }
-    (left, first_station_bar_top(), right, 0.0)
+    let roots = ui::tree_corner_roots_now()
+    let comma = sf::comma_look_now()
+    let left = if ui::window_keys_left() {
+      window_buttons_in + window_buttons_w + 12.0
+    } else if comma {
+      sf::bar_keys_top() - sf::bar_group_pad
+    } else {
+      sf::dmax(bar_in, sf::window_key_in(bar_in, roots=roots))
+    }
+    let end_room = sf::window_end_in(bar_in, roots=roots)
+    let right = if ui::window_keys_own_now() || comma { end_room } else { sf::dmax(bar_in, end_room) }
+    (left, sf::window_keys_bar_over_now(), right, 1.0)
   }), loc="src/sfdesk/page_pane.pion@stillfail")
   .gap(.Is(8.0), loc="src/sfdesk/page_pane.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/page_pane.pion@stillfail")
   |> ignore
   bar.show(fn() { sfbase::inbox_on(src) && sfbase::attention_allowed(src) }, fn(left) {
-    sf::bar_pill_group_node(left, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(pill) {
-      sf::round_key_node(pill, "bell", fn() { sfbase::tr("web-main.attention.inboxTitle") }, attention_open_place, loc="src/sfdesk/page_pane.pion@stillfail")
+    sf::bar_pill_group_node(left, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(pill) {
+      sf::icon_button_node(pill, "bell", fn() { sfbase::tr("web-main.attention.inboxTitle") }, attention_open_place, tips=tips, loc="src/sfdesk/page_pane.pion@stillfail")
+      |> ignore
     }, loc="src/sfdesk/page_pane.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/page_pane.pion@stillfail")
   bar.box(fn(space) {
-    space.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").height(.Is(Some(40.0)), loc="src/sfdesk/page_pane.pion@stillfail").presses(.By(fn() { ui::window_inset() })).moves_window(.By(fn() { ui::window_inset() })) |> ignore
+    space.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").height(.By(fn() { Some(sf::wide_bar_h() - 1.0) }), loc="src/sfdesk/page_pane.pion@stillfail").presses(.By(fn() { ui::window_inset() })).moves_window(.By(fn() { ui::window_inset() })) |> ignore
   }, loc="src/sfdesk/page_pane.pion@stillfail")
   |> ignore
-  sfpages::workspace_pill_node(bar, src, fn() { sfbase::workspace_in_view(src).0 })
-  sf::bar_pill_group_node(bar, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(pill) {
-    sf::round_key_node(pill, "settings", fn() { sfbase::tr("android-chat.home.settings") }, rail_gear, loc="src/sfdesk/page_pane.pion@stillfail")
+  sfpages::workspace_pill_node(bar, src, fn() { sfbase::workspace_in_view(src).0 }, desktop=true)
+  sf::bar_pill_group_node(bar, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(pill) {
+    sf::icon_button_node(pill, "settings", fn() { sfbase::tr("android-chat.home.settings") }, rail_gear, tips=tips, loc="src/sfdesk/page_pane.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/page_pane.pion@stillfail")
   |> ignore
 }

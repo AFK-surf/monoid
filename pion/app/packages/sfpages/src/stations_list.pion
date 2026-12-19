@@ -552,7 +552,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         settings::join_dialog(core, signals::untracked(ws), settings::text(sv, "id"), settings::text(sv, "name"))
       }, fn(btn, live) {
         btn.transitions_only() |> ignore
-        sf::style_node(btn, fn() { sf::list_row_style_own(btn, sl_protect_row()) }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(btn, fn() { sf::list_row_style_own(btn, sl_protect_row().then(ui::style(min_h=.Fixed(sf::theme().items.least)))) }, loc="src/sfpages/stations_list.pion@stillfail")
         btn.radius(.Is(sf::list_row_corner_own(btn, sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         match lit {
           Some(g) => g.bind_bot(key, btn, live)

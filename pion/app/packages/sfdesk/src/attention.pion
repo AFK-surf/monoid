@@ -1567,25 +1567,27 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
     set_acts(fn(k) {
       // (筛选's key is there whatever else is, so the group always is)
       k.show(at_once=true, fn() { sfbase::inbox_on(src) }, fn(slot) {
-        sf::bar_pill_group_node(slot, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
-          attention_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
-          attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
+        sf::nav_pill_group_node(slot, gap=2.0, adaptive=true, fn(pill) {
+          let key_side = sf::nav_pill_key()
+          let icon_sz = sf::nav_icon_size(touch_size=18.0)
+          attention_filter_key_node(pill, src, w, tips?=tips, size=key_side, icon_size=icon_sz)
+          attention_rest_key_node(pill, src, tips?=tips, size=key_side, icon_size=icon_sz)
           pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
             sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
               attention_read_all(src, signals::untracked(unread))
-            }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+            }, tips?=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/attention.pion@stillfail")
           pill.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
             sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
               attention_clear_read(src, w, signals::untracked(read))
-            }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+            }, tips?=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/attention.pion@stillfail")
         }, loc="src/sfdesk/attention.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
-    }, fn(_) { 40.0 })
+    }, fn(_) { sf::nav_pill_h() })
     Option::None => ()
   }
   // (the page's list a block a row: what it lists worked out once a change (its rows, each with whether a row comes
@@ -1615,24 +1617,29 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
     Some(_) => Option::None
     Option::None =>
     Some(fn(a) {
-      sf::bar_pill_group_node(a, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
-        attention_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
-        attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
+      let desk = !sf::touch_input() || sf::look_node(a) is sf::Look::Wide
+      let pill_h = if desk { sf::bar_group_h() } else { 40.0 }
+      let pill_pad = if desk { sf::bar_group_pad } else { 3.0 }
+      let key_side = if desk { sf::bar_key_side() } else { 34.0 }
+      let icon_sz = if desk { 16.0 } else { 18.0 }
+      sf::bar_pill_group_node(a, height=pill_h, pad=pill_pad, keys=key_side, gap=2.0, adaptive=true, fn(pill) {
+        attention_filter_key_node(pill, src, w, tips?=tips, size=key_side, icon_size=icon_sz)
+        attention_rest_key_node(pill, src, tips?=tips, size=key_side, icon_size=icon_sz)
         pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             attention_read_all(src, signals::untracked(unread))
-          }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+          }, tips?=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention.pion@stillfail")
         pill.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
           sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
             attention_clear_read(src, w, signals::untracked(read))
-          }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+          }, tips?=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention.pion@stillfail")
         sf::icon_button_node(pill, "settings", fn() { sf::t("web-main.attention.settings") }, fn() {
           open_settings_at(settings::Route::Notifications)
-        }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+        }, tips?=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore

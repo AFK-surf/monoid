@@ -146,7 +146,7 @@ test "comma look: bar_pill_group buttons match Comma corners on hover instead of
     ui::set_glass_solid(Option::None)
   }
   check_hover_r(true, comma_control_corner, comma_control_corner, 6.0)
-  check_hover_r(false, dialog_corner_key_side / 2.0, pg_back_pill_h / 2.0, 17.0)
+  check_hover_r(false, dialog_corner_key_side / 2.0, nav_pill_h() / 2.0, 17.0)
 }
 
 test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular" {

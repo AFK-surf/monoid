@@ -864,7 +864,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
                 }, fn(b) {
                   let hot = fn() { f == picked_local() || sf::lit_node(b) }
                   sf::style_node(b, fn() { if hot() { local_row_hot() } else { local_row() } }, loc="src/sfpages/font_setting.pion@stillfail")
-                  b.min_height(.Is(Some(44.0)), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
+                  b.min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
                   b.box(fn(names) {
                     names.grow(.Is(1.0), loc="src/sfpages/font_setting.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
                     sf::words_node(names, fn() { entry.localized }, fn() { local_name }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore

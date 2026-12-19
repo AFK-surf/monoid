@@ -21,10 +21,16 @@ fn bar_room_at(width : Double) -> Double {
 }
 
 ///|
-/// A top bar's least height in a window `width` wide, the status bar's and its own (bar_h) as one length (TopGlassBar,
+/// A compact top bar's height for the current native input (50pt touch, `sf::wide_bar_h()` mouse).
+fn bar_h_now() -> Double {
+  if sf::touch_input() { bar_h } else { sf::wide_bar_h() }
+}
+
+///|
+/// A top bar's least height in a window `width` wide, the status bar's and its own (`bar_h_now()`) as one length (TopGlassBar,
 /// Chat.kt BarFrame: the status bar's padding, then heightIn(min = TopBarHeight)).
 fn top_bar_h_at(width : Double) -> Double {
-  status_top_now(width) + bar_h
+  status_top_now(width) + bar_h_now()
 }
 
 ///|

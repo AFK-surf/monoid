@@ -863,7 +863,7 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
         b.box(fn(g) {
           sf::style_node(g, fn() { vault_browse_group() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           g.box(fn(head) {
-            sf::style_node(head, fn() { vault_browse_head() }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            sf::style_node(head, fn() { vault_browse_head().then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             sf::check_node(head, all_on, fn(on) {
               for it in ws_items {
                 picked.put(item_key(ws_id, it), on)

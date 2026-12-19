@@ -18044,7 +18044,7 @@ let sl_blocked_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, c
 
 // origin: stations_list.mbt:1115:1:34:34
 fn sl_protect_row() -> ui::Style {
-  css_kept("row w=Full px=S3 py=S2 min_h=S11 gap=S2 align=ACenter")
+  css_kept("row w=Full px=S3 py=S2 gap=S2 align=ACenter")
 }
 
 // origin: stations_list.mbt:1119:1:40:40
@@ -19625,3 +19625,6 @@ let folder_order_name : ui::Style = ui::css("row h=S12 px=S3 align=ACenter")
 
 ///|
 let folder_order_grip : ui::Style = ui::css("w=S11 h=S12 align=ACenter justify=JCenter gap=S1")
+
+///|
+let ws_pill_desktop_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
