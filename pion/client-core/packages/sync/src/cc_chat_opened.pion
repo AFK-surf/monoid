@@ -1187,12 +1187,12 @@ fn ClientCore::chat_opened_cached(
               match previous { Some(prev_key) => self.opened_kept.drop_key(prev_key); None => () }
               for tk in query_seen.keys() { entry.pack_dirty.set(tk, true) }
               entry.pack_tail += tail_asked.length() + meta_changed.length()
+              self.opened_kept.next_id += 1L
+              entry.id = self.opened_kept.next_id
               if !entry.pack_persisted || (loaded.is_some() && (refresh || meta_changed.length() > 0)) ||
               new_stations.length() > 0 || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY || entry.pack_tail >= OPENED_PACK_REWRITE_TAIL {
                 self.queue_opened_pack(entry, parent_id, lang, brand_name)
               }
-              self.opened_kept.next_id += 1L
-              entry.id = self.opened_kept.next_id
               entry.split_raw = split_raw
               self.opened_kept.put(key, entry)
               self.opened_draw_hit(entry, draw, cur_chat_gen, old=old_id, pairs=query_pairs, patch=patched_map[0])
