@@ -16,17 +16,18 @@ fn v13_seed_legacy_db(path : String) -> Unit {
     Ok(d) => d
     Err(e) => panic("create v13 db: " + e.message)
   }
-  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "set v13")
+  debug_assert(db.exec("PRAGMA synchronous = OFF").is_ok(), "sync off")
   debug_assert(
-    db.exec("CREATE TABLE processes (pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL)").is_ok(),
-    "create processes",
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("PRAGMA user_version = 13")?
+      t.exec("CREATE TABLE processes (pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL)")?
+      t.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER)")?
+      let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(7777,1000,'job','v13')", [])?
+      let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,pgid,started_at,log) VALUES('j-v13','s1','n','echo','/','t','running',7777,1000,'')", [])?
+      Ok(())
+    }).is_ok(),
+    "seed v13 legacy db",
   )
-  debug_assert(
-    db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER)").is_ok(),
-    "create legacy v13 jobs without ran_at",
-  )
-  debug_assert(db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(7777,1000,'job','v13')", []).is_ok(), "seed v13 proc")
-  debug_assert(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,pgid,started_at,log) VALUES('j-v13','s1','n','echo','/','t','running',7777,1000,'')", []).is_ok(), "seed v13 job")
   db.close()
 }
 
@@ -106,7 +107,7 @@ test "parity(search): open_schema_db removes legacy search.db on startup" (w : W
   let dir = root + "/sf-search-db-rm-" + station_sys::proc_ppid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let legacy = dir + "/search.db"
-  debug_assert(station_sys::write_file_atomic(legacy, "an index of before".to_bytes()), "seed search.db")
+  debug_assert(station_sys::write_file_mode(legacy, "an index of before".to_bytes(), 420), "seed search.db")
   debug_assert(station_sys::read_file_strict(legacy).is_ok(), "search.db exists before open_schema_db")
   let db_path = dir + "/stillfail.db"
   debug_assert(open_schema_db(db_path, 1000L).is_ok(), "open_schema_db ok")

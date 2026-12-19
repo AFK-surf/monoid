@@ -21,9 +21,15 @@ fn told_path(name : String) -> String {
 fn told_db(path : String) -> sql_db::Db {
   let db = told_ok(sql_db::Db::create(path), "db")
   let _ = told_ok(station_store::init_schema(db), "store schema")
-  let _ = told_ok(ensure_vault_use_index_schema(db), "vault schema")
-  let _ = told_ok(station_store::install_card_outbox(db), "outbox schema")
-  let _ = told_ok(db.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1,'alice@example.com');"), "session")
+  let _ = told_ok(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      ensure_vault_use_index_schema(t)?
+      station_store::install_card_outbox(t)?
+      t.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1,'alice@example.com');")?
+      Ok(())
+    }),
+    "seed told db",
+  )
   db
 }
 

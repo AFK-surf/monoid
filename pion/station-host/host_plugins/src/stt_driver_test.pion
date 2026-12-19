@@ -86,11 +86,11 @@ fn service_says(d : SttDriver, conn : Int64, msg : websocket::Message) -> Unit {
 }
 
 fn stt_pcm(n : Int, salt : Int) -> String {
-  let sb = StringBuilder::new()
+  let b = Bytes::new(n)
   for i in 0..<n {
-    sb.write_byte(((i * 31 + salt) & 0xFF) as Byte)
+    b[i] = ((i * 31 + salt) & 0xFF) as Byte
   }
-  sb.to_string()
+  b.to_string()
 }
 
 test "stt: the committed modules are the builds their manifests name" (w : World) {
@@ -303,11 +303,7 @@ test "stt: the hub keeps sessions apart by member and bounded" (w : World) {
     Ok(_) => panic("another member fed it")
   }
   ck(hub.audio(WS, "sub-lin", "stt-000000000000000000000001", 0L, "AAAA", 10L) is Ok(_), "the member's own")
-  let big = StringBuilder::new()
-  for _ in 0..<(STT_PIECE_MOST / 4 + 1) {
-    big.write_string("AAAA")
-  }
-  match hub.audio(WS, "sub-lin", "stt-000000000000000000000001", 1L, big.to_string(), 10L) {
+  match hub.audio(WS, "sub-lin", "stt-000000000000000000000001", 1L, rep("AAAA", STT_PIECE_MOST / 4 + 1), 10L) {
     Err(r) => ck(r.status == 413, "a piece too large")
     Ok(_) => panic("too large taken")
   }

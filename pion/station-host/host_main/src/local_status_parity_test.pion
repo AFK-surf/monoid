@@ -85,10 +85,14 @@ test "parity(local-status): station_status counts busy, warm, waiting, total eac
   }
 
   // TASKS_MOST = 50 cap while busy counts all 55 running sessions.
+  let cap_sql = StringBuilder::new()
+  cap_sql.write_string("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running) VALUES")
   for i in 0..<53 {
     let k = "cap-" + i.to_string()
-    debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running) VALUES('" + k + "','chat','thread','claude','cc','/w','" + k + "',1," + (100 + i).to_string() + ",1)").is_ok(), "insert " + k)
+    if i > 0 { cap_sql.write_string(",") }
+    cap_sql.write_string("('" + k + "','chat','thread','claude','cc','/w','" + k + "',1," + (100 + i).to_string() + ",1)")
   }
+  debug_assert(db.exec(cap_sql.to_string()).is_ok(), "insert 53 cap sessions")
   let raw_cap = station_status_with_state(state, db, "0.1.9", now, [])
   let cap_j = match json::parse(raw_cap) { Ok(v) => v; Err(e) => panic(e) }
   match json::obj_get(cap_j, "tasks") {
@@ -156,25 +160,31 @@ test "parity(local-status): WaitingTracker maintains top-limit via O(1) PK seeks
     )
   }
 
-  mk("s0", "Zero")
-  mk("s1", "First")
-  mk("s2", "Second")
-  mk("s3", "Third")
-  mk("other", "Other")
-  ask("s0", "t0", "need_human", "'need-0'")
-  // Pending message hides s0 initially.
   debug_assert(
-    store.db.exec(
-      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','C','th0',1);" +
-      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s0','chat',1);" +
-      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','0.1','person','p@x','hold',1);" +
-      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s0',NULL);",
-    ).is_ok(),
-    "seed s0 pending",
+    store.db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      mk("s0", "Zero")
+      mk("s1", "First")
+      mk("s2", "Second")
+      mk("s3", "Third")
+      mk("other", "Other")
+      ask("s0", "t0", "need_human", "'need-0'")
+      // Pending message hides s0 initially.
+      debug_assert(
+        store.db.exec(
+          "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','C','th0',1);" +
+          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s0','chat',1);" +
+          "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','0.1','person','p@x','hold',1);" +
+          "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s0',NULL);",
+        ).is_ok(),
+        "seed s0 pending",
+      )
+      ask("s1", "t1", "need_human", "'need-1'")
+      ask("s2", "t2", "need_human", "'need-2'")
+      ask("s3", "t3", "need_human", "'need-3'")
+      Ok(())
+    }).is_ok(),
+    "seed initial waiting rows",
   )
-  ask("s1", "t1", "need_human", "'need-1'")
-  ask("s2", "t2", "need_human", "'need-2'")
-  ask("s3", "t3", "need_human", "'need-3'")
 
   let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::default_rw_flags()) {
     Ok(d) => d

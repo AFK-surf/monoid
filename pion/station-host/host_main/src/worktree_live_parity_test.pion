@@ -72,6 +72,7 @@ fn wt_live_run_git(
     "GIT_COMMITTER_EMAIL=lin@example.com",
     "GIT_COMMITTER_DATE=1700000000 +0000",
     "GIT_TERMINAL_PROMPT=0",
+    "GIT_CONFIG_PARAMETERS='core.fsync=none' 'gc.auto=0'",
   ]
   match extra_env {
     Some(m) => {
@@ -370,25 +371,25 @@ fn wt_live_init_repo(repo : String) -> (String, String, String) {
   debug_assert(station_sys::mkdir_p(repo + "/out/b"), "mkdir out/b")
   debug_assert(station_sys::mkdir_p(repo + "/other"), "mkdir other")
   let _ = wt_live_git(repo, ["init", "-b", "main"])
-  debug_assert(station_sys::write_file_atomic(repo + "/root.txt", "root-v1\n".to_bytes()), "root.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/in/a.txt", "in-a-v1\n".to_bytes()), "in/a.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/root.txt", "root-v1\n".to_bytes(), 420), "root.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/in/a.txt", "in-a-v1\n".to_bytes(), 420), "in/a.txt")
   let big = Bytes::new(96 * 1024)
   for i in 0..<big.length() { big[i] = 0x55.to_byte() }
-  debug_assert(station_sys::write_file_atomic(repo + "/in/big.bin", big), "in/big.bin")
-  debug_assert(station_sys::write_file_atomic(repo + "/out/a.txt", "out-a-v1\n".to_bytes()), "out/a.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/out/b/x.txt", "out-b-x-v1\n".to_bytes()), "out/b/x.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/other/z.txt", "other-z-v1\n".to_bytes()), "other/z.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/in/big.bin", big, 420), "in/big.bin")
+  debug_assert(station_sys::write_file_mode(repo + "/out/a.txt", "out-a-v1\n".to_bytes(), 420), "out/a.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/out/b/x.txt", "out-b-x-v1\n".to_bytes(), 420), "out/b/x.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/other/z.txt", "other-z-v1\n".to_bytes(), 420), "other/z.txt")
   let _ = wt_live_git(repo, ["add", "."])
   let _ = wt_live_git(repo, ["commit", "-m", "c1"])
   let c1 = wt_live_git(repo, ["rev-parse", "HEAD"])
 
-  debug_assert(station_sys::write_file_atomic(repo + "/in/a.txt", "in-a-v2\n".to_bytes()), "in/a.txt v2")
-  debug_assert(station_sys::write_file_atomic(repo + "/out/a.txt", "out-a-v2\n".to_bytes()), "out/a.txt v2")
+  debug_assert(station_sys::write_file_mode(repo + "/in/a.txt", "in-a-v2\n".to_bytes(), 420), "in/a.txt v2")
+  debug_assert(station_sys::write_file_mode(repo + "/out/a.txt", "out-a-v2\n".to_bytes(), 420), "out/a.txt v2")
   let _ = wt_live_git(repo, ["add", "."])
   let _ = wt_live_git(repo, ["commit", "-m", "c2"])
   let c2 = wt_live_git(repo, ["rev-parse", "HEAD"])
 
-  debug_assert(station_sys::write_file_atomic(repo + "/root.txt", "root-v3\n".to_bytes()), "root.txt v3")
+  debug_assert(station_sys::write_file_mode(repo + "/root.txt", "root-v3\n".to_bytes(), 420), "root.txt v3")
   let _ = wt_live_git(repo, ["add", "."])
   let _ = wt_live_git(repo, ["commit", "-m", "c3"])
   let c3 = wt_live_git(repo, ["rev-parse", "HEAD"])
