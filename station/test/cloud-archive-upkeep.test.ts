@@ -419,9 +419,9 @@ test("one round seals every conversation it looked at, a batch committed once it
 test("a round that let go all it may leaves the next due conversation for the next round, not passed over", async () => {
   const { r, cloudOf, at } = rig();
   const sessions = [await archivedSession(r, "1700000000.000100"), await archivedSession(r, "1700000002.000100"), await archivedSession(r, "1700000004.000100")];
-  const later = Math.max(...sessions.map((x) => r.session(x.key).archivedAt!)) + 16 * DAY_MS;
+  const later = Math.max(...sessions.map((x) => r.session(x.key).archivedAt!)) + 8 * DAY_MS;
   at(later);
-  assert.deepEqual(await cloudOf().upkeep(later - 14 * DAY_MS), { sealed: 3, evicted: 0 });
+  assert.deepEqual(await cloudOf().upkeep(later - 6 * DAY_MS), { sealed: 3, evicted: 0 });
   const cloud = cloudOf({ most: { check: 2, evict: 1, evictEveryMs: 0 } });
   for (let round = 1; round <= 3; round++) {
     assert.equal((await cloud.upkeep(later)).evicted, 1, `round ${round}`);
@@ -541,8 +541,8 @@ test("while no round may let any go, those due are passed over and the next to s
   const { r, cloudOf, at } = rig();
   const x = await archivedSession(r, "1700000000.000100");
   const a = await archivedSession(r, "1700000002.000100");
-  const later = Math.max(r.session(x.key).archivedAt!, r.session(a.key).archivedAt!) + 16 * DAY_MS;
-  assert.deepEqual(await cloudOf().upkeep(later - 14 * DAY_MS), { sealed: 2, evicted: 0 });
+  const later = Math.max(r.session(x.key).archivedAt!, r.session(a.key).archivedAt!) + 8 * DAY_MS;
+  assert.deepEqual(await cloudOf().upkeep(later - 6 * DAY_MS), { sealed: 2, evicted: 0 });
   const b = await archivedSession(r, "1700000004.000100");
   at(later);
   const cloud = cloudOf({ most: { check: 1 } });

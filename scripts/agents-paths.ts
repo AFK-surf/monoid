@@ -49,7 +49,7 @@ function main() {
     "pion/station/AGENTS.md": 26_020,
     "pion/station-main/AGENTS.md": 17_491,
     "station/src/agents/AGENTS.md": 19_258,
-    "station/src/replica/AGENTS.md": 18_941,
+    "station/src/replica/AGENTS.md": 18_940,
     "station/src/sessions/AGENTS.md": 18_574,
   };
 

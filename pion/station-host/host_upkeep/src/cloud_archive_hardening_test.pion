@@ -304,7 +304,7 @@ test "cloud eviction checks a shared attachment bundle with one range" (w : Worl
       (cfg.send)(method, url, headers, body)
     },
   })
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
   let receipt = match cloud.seal(rig.db, "s1", cloud.targets(true)[0].id) { Ok(r) => r; Err(e) => panic(e) }
   let (catalog, text) = ca_published(cloud, receipt)
   let manifest = match catalog.manifest(receipt.manifest_key, text) { Ok(m) => m; Err(e) => panic(e) }
@@ -343,7 +343,7 @@ test "cloud eviction asks for a missing catalog root once and keeps the fence" (
       (cfg.send)(method, url, headers, body)
     },
   })
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
   let receipt = match cloud.seal(rig.db, "s1", cloud.targets(true)[0].id) { Ok(r) => r; Err(e) => panic(e) }
   let catalog = ca_catalog(cloud, receipt)
   let root = match catalog.state { Some(state) => state.root.unwrap_or(""); None => "" }

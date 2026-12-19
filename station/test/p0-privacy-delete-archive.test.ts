@@ -97,7 +97,7 @@ test("cloudEvict then deleteSession erases remote manifest/chat/exclusive CAS wh
   try {
     const s1 = await makeArchived(r, "1700000001.000100", { sharedPayload: "SHARED-BYTES", uniquePayload: "UNIQUE-S1" });
     const s2 = await makeArchived(r, "1700000002.000100", { sharedPayload: "SHARED-BYTES", uniquePayload: "UNIQUE-S2" });
-    const tSeal = Math.max(s1.archivedAt, s2.archivedAt) + 14 * DAY_MS;
+    const tSeal = Math.max(s1.archivedAt, s2.archivedAt) + 6 * DAY_MS;
 
     at(tSeal);
     assert.deepEqual(await cloud.upkeep(tSeal), { sealed: 2, evicted: 0 });
@@ -323,7 +323,7 @@ test("cold-stored .jsonl.zst transcript is not double-compressed in CloudArchive
     const s = await makeArchived(r, "1700000020.000100", { zstTranscript: true });
     const zstPath = packed(s.transcript);
     const origBytes = readFileSync(zstPath);
-    const tSeal = s.archivedAt + 14 * DAY_MS;
+    const tSeal = s.archivedAt + 6 * DAY_MS;
 
     assert.deepEqual(await cloud.upkeep(tSeal), { sealed: 1, evicted: 0 });
     const [receipt] = r.store.cloudReceipts(s.key);
@@ -572,14 +572,14 @@ test("multi-target recovery: newly added target Y verifies cleanly without deadl
   try {
     // s1 is sealed & evicted ONLY on target X.
     const s1 = await makeArchived(r, "1700000030.000100", { uniquePayload: "S1-ON-X" });
-    const tSeal = s1.archivedAt + 14 * DAY_MS;
+    const tSeal = s1.archivedAt + 6 * DAY_MS;
     assert.deepEqual(await cloud.upkeep(tSeal), { sealed: 1, evicted: 0 });
     assert.deepEqual(await cloud.upkeep(tSeal + DAY_MS), { sealed: 0, evicted: 1 });
 
     // Now add target Y and seal s2 on both X and Y, then delete s2.
     useBoth = true;
     const s2 = await makeArchived(r, "1700000031.000100", { uniquePayload: "S2-ON-Y" });
-    const tSeal2 = s2.archivedAt + 14 * DAY_MS;
+    const tSeal2 = s2.archivedAt + 6 * DAY_MS;
     await cloud.upkeep(tSeal2);
     const r2y = r.store.cloudReceipts(s2.key).find((x) => x.targetId === "r2y");
     assert.ok(r2y !== undefined, "s2 sealed on target Y");
@@ -616,7 +616,7 @@ test("64 deferred deletions cannot starve an orphan on another backup target", a
   const { r, cloud, at } = makeRig({ backup, client: (target) => remote.client(target) });
   try {
     const s1 = await makeArchived(r, "1700000040.000100", { uniquePayload: "PROTECTED" });
-    at(s1.archivedAt + 14 * DAY_MS);
+    at(s1.archivedAt + 6 * DAY_MS);
     const receipt = await cloud.seal(s1.key, "r2x");
     const [targetX, targetY] = backup().s3;
     const { catalog, manifest } = await published(remote, receipt, targetX);
@@ -687,7 +687,7 @@ for (const failure of ["bundle PUT", "final check", "cleanup"] as const) test(`s
   } });
   try {
     const first = await makeArchived(r, "1700000050.000100", { sharedPayload: "SHARED-CANCEL", uniquePayload: "FIRST" });
-    const firstSeal = first.archivedAt + 14 * DAY_MS;
+    const firstSeal = first.archivedAt + 6 * DAY_MS;
     at(firstSeal);
     const receipt = await cloud.seal(first.key, "r2");
     const { catalog, manifest } = await published(remote, receipt);
@@ -696,7 +696,7 @@ for (const failure of ["bundle PUT", "final check", "cleanup"] as const) test(`s
     const before = new Map(remote.objects);
 
     const second = await makeArchived(r, "1700000051.000100", { sharedPayload: "SHARED-CANCEL", uniquePayload: "EXCLUSIVE-CANCEL" });
-    const cancelledAt = second.archivedAt + 14 * DAY_MS;
+    const cancelledAt = second.archivedAt + 6 * DAY_MS;
     at(cancelledAt);
     cancel = () => { void cloud.cancelConversation(second.key); };
     interrupt = true;
@@ -740,7 +740,7 @@ test("re-anchored multi-member archive recovers via manifest.members, protects s
     // Bind B into conversation A so A is the original anchor and members = [A, B].
     r.store.db.prepare("UPDATE sessions SET conv = ? WHERE key = ?").run(a.key, b.key);
 
-    const tSeal = Math.max(a.archivedAt, b.archivedAt, c.archivedAt) + 14 * DAY_MS;
+    const tSeal = Math.max(a.archivedAt, b.archivedAt, c.archivedAt) + 6 * DAY_MS;
     at(tSeal);
     assert.deepEqual(await cloud.upkeep(tSeal), { sealed: 2, evicted: 0 });
     at(tSeal + DAY_MS);
@@ -797,7 +797,7 @@ test("a restored hot receipt keeps C when A needs a retry before B", async () =>
     const b = await makeArchived(r, "1700000064.000100");
     const c = await makeArchived(r, "1700000065.000100");
     r.store.db.prepare("UPDATE sessions SET conv=? WHERE key IN (?,?)").run(a.key, b.key, c.key);
-    at(Math.max(a.archivedAt, b.archivedAt, c.archivedAt) + 15 * DAY_MS);
+    at(Math.max(a.archivedAt, b.archivedAt, c.archivedAt) + 7 * DAY_MS);
     const original = await cloud.seal(a.key, "r2");
     assert.equal(await cloud.evictNow(a.key), true);
     await cloud.bringBack(a.key);
@@ -864,7 +864,7 @@ test("lost PUT responses preserve a committed archive and remove an unpublished 
     const s1 = await makeArchived(r, "1700000070.000100", { uniquePayload: "TIMEOUT-CHAT" });
     const message = "long chat ".repeat(60_000);
     r.store.db.prepare("UPDATE entries SET text=? WHERE thread=? AND n=1").run(message, s1.thread);
-    const tSeal = s1.archivedAt + 14 * DAY_MS;
+    const tSeal = s1.archivedAt + 6 * DAY_MS;
     at(tSeal);
     await assert.rejects(cloud.seal(s1.key, "r2"), /after chat PUT/);
     assert.ok(lostChat && !remote.objects.has(lostChat), "the unpublished chat is removed before seal returns");

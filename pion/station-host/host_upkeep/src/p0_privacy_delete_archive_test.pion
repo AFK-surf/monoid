@@ -282,7 +282,7 @@ test "P0: a recovered survivor keeps shared content after the original anchor is
   debug_assert(station_sys::write_file_atomic(ws_c + "/uploads/shared.bin", "SHARED-PION".to_bytes()), "sc shared")
   debug_assert(station_sys::write_file_atomic(ws_c + "/uploads/c-only.bin", "C-ONLY-PION".to_bytes()), "sc exclusive")
 
-  let t_seal = 1000L + 14L * CLOUD_DAY_MS
+  let t_seal = 1000L + 6L * CLOUD_DAY_MS
   rig.now_ref[0] = t_seal
   let r_seal = match archive.upkeep(db, t_seal) { Ok(r) => r; Err(e) => panic(e) }
   debug_assert(r_seal.sealed == 2, "sealed AB and C")
@@ -375,7 +375,7 @@ test "CMFT retention skips remote eviction checks and protects chats that qualif
       Ok(response)
     },
   })
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
   debug_assert(live_ok(archive.upkeep(db, rig.now_ref[0])).sealed == 1, "seal the worker before eviction is due")
   for day in [16L, 17L] {
     rig.now_ref[0] = 1000L + day * CLOUD_DAY_MS
@@ -383,7 +383,7 @@ test "CMFT retention skips remote eviction checks and protects chats that qualif
     let result = live_ok(archive.upkeep(db, rig.now_ref[0]))
     debug_assert(result.sealed == 0 && result.evicted == 0 && rig.bucket.ranges == ranges, "upkeep skips bundle verification")
     let before = requests
-    debug_assert(!live_ok(archive.prepare_evict_if_due(db, "worker", rig.now_ref[0], (cfg.backup)().evict_archived_after_days)).is_some(), "keep the evidence after 15 days")
+    debug_assert(!live_ok(archive.prepare_evict_if_due(db, "worker", rig.now_ref[0], (cfg.backup)().evict_archived_after_days)).is_some(), "keep the evidence past the eviction deadline")
     debug_assert(!live_ok(archive.evict_now(db, "worker")), "manual eviction keeps the evidence")
     debug_assert(requests == before, "neither eviction path contacts the bucket")
   }
@@ -499,7 +499,7 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
       Ok(response)
     },
   })
-  let now = 1000L + 14L * CLOUD_DAY_MS
+  let now = 1000L + 6L * CLOUD_DAY_MS
   rig.now_ref[0] = now
   let target = archive.targets(true)[0]
   let open = fn() -> Catalog { live_ok(Catalog::open(archive.client_of(target), "ws", CA_ORIGIN, None)) }

@@ -132,7 +132,7 @@ test "backup removal: drain 513 queued deletions in two bounded passes over live
     let id = i.to_string()
     let _ = rig.add_archived("s"+id,i.to_int64(),1000L,"rt-"+id)
   }
-  let now = 1000L+14L*CLOUD_DAY_MS
+  let now = 1000L+6L*CLOUD_DAY_MS
   rig.now_ref[0] = now
   debug_assert(live_ok(archive.upkeep(db,now)).sealed==8,"eight live manifests")
   let binding = delete_target_scope(archive.targets(true)[0])

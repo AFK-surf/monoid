@@ -1,5 +1,5 @@
 // Full end-to-end parity for `station/test/cloud-archive.test.ts` and `station/test/cloud-archive-move.test.ts`:
-// sealing, 15-day eviction, upload/HEAD failures, stale receipts on new messages, shared transcripts,
+// sealing, 7-day eviction, upload/HEAD failures, stale receipts on new messages, shared transcripts,
 // byte-for-byte restore & direct attachment reads, Antigravity derived cache cleanup, restored-station
 // receipt recovery without 64-starvation + 10-min cooldown, missing chunk & scoped object cache,
 // default_hidden / pending_cards preservation, external repo uploads untouched, bounded upkeep cursor,
@@ -328,7 +328,7 @@ fn CaRig::cloud(
   self : CaRig,
   s3_on : Bool = true,
   include_transcripts : Bool = true,
-  days : Int = 15,
+  days : Int = station_replica::default_evict_archived_after_days,
   origin : String = CA_ORIGIN,
   formerly : Array[String] = [],
   bucket_name : String = "kept",
@@ -412,7 +412,7 @@ fn ca_cleanup(root : String) -> Unit {
   }
 }
 
-test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict / upload & HEAD failures / restore & attachment & re-evict" (w : World) {
+test "parity(cloud-archive): no target / no transcripts / 6d seal / 7d evict / upload & HEAD failures / restore & attachment & re-evict" (w : World) {
   host_shim::set_world(w)
   // 1. No S3 target or includeTranscripts=false -> nothing sealed or evicted.
   for tc in [(false, true), (true, false)] {
@@ -427,16 +427,16 @@ test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict /
     ca_cleanup(rig.root)
   }
 
-  // 2. Seal at 14 days and let go at 15 days.
+  // 2. Seal at 6 days and let go at 7 days.
   let rig = CaRig::new()
   let (tr, up, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let cloud = rig.cloud()
   rig.now_ref[0] = 1000L + CLOUD_DAY_MS / 2L
   let r0 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(r0.sealed == 0 && r0.evicted == 0, "not sealed within 1 day")
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
-  let r14 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r14.sealed == 1 && r14.evicted == 0, "sealed at 14d, not evicted")
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
+  let r6 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r6.sealed == 1 && r6.evicted == 0, "sealed at 6d, not evicted")
   let receipt = ca_receipt(rig, "s1")
   let (catalog, text) = ca_published(cloud, receipt)
   let manifest = match catalog.manifest(receipt.manifest_key, text) { Ok(m) => m; Err(e) => panic(e) }
@@ -444,19 +444,19 @@ test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict /
   debug_assert(rig.bucket.objects.contains(ca_archived_object(catalog, manifest.chat_key)), "the published chat bundle exists")
   debug_assert(rig.bucket.conditional_puts >= 2, "created and updated the fence with conditions")
   let puts_after_seal = rig.bucket.puts
-  let r14b = match cloud.upkeep(rig.db, 1000L + 14L * CLOUD_DAY_MS + 3600000L) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r14b.sealed == 0 && rig.bucket.puts == puts_after_seal, "sealed already: 0 puts")
+  let r6b = match cloud.upkeep(rig.db, 1000L + 6L * CLOUD_DAY_MS + 3600000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r6b.sealed == 0 && rig.bucket.puts == puts_after_seal, "sealed already: 0 puts")
 
   // 3. A missing or unreadable object blocks eviction.
-  rig.now_ref[0] = 1000L + 15L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 7L * CLOUD_DAY_MS
   for mode in ["refused", "offline", "missing"] {
     rig.bucket.head_mode = mode
     match cloud.evict_now(rig.db, "s1") { Ok(v) => debug_assert(!v, mode); Err(e) => panic(e) }
     debug_assert(station_sys::lstat_raw(tr).is_some(), mode + " keeps the transcript")
   }
   rig.bucket.head_mode = "ok"
-  let r15 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r15.evicted == 1, "evicted at 15d")
+  let r7 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r7.evicted == 1, "evicted at 7d")
   debug_assert(station_sys::lstat_raw(tr).is_none() && station_sys::lstat_raw(up).is_none(), "transcript & upload evicted")
   debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "last entry kept")
   debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 1, "latest turn kept")

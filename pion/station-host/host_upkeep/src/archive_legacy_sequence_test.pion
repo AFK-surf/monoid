@@ -52,7 +52,7 @@ fn seq_v1(rig : CaRig, names : Array[String], bound : Bool, adopted : Bool, shar
 }
 
 fn sequence_archive(rig : CaRig,names : Array[String],current : Bool = false,adopted : Bool = false,bound : Bool = true) -> station_store::CloudReceipt {
-  rig.now_ref[0]=1000L+14L*CLOUD_DAY_MS
+  rig.now_ref[0]=1000L+6L*CLOUD_DAY_MS
   for i in 0..<names.length() {
     let key = names[i]
     let (_,file,_) = rig.add_archived(key,(i+1).to_int64(),1000L,"rt-"+key)

@@ -61,7 +61,7 @@ test("no S3/R2 target, or none keeping transcripts: nothing is sealed and nothin
   }
 });
 
-test("archived under 15 days: sealed into its cloud archive, nothing let go; past them, let go", async () => {
+test("archived under 7 days: sealed into its cloud archive, nothing let go; past them, let go", async () => {
   const { r, bucket, cloud } = rig();
   const { key, transcript, workspace, thread } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
@@ -69,7 +69,7 @@ test("archived under 15 days: sealed into its cloud archive, nothing let go; pas
   assert.ok(before.length >= 2, "a person's message and the agent's answer");
   // Not even sealed in its first day: one shown again soon is never sent.
   assert.deepEqual(await cloud.upkeep(archivedAt + DAY_MS / 2), { sealed: 0, evicted: 0 });
-  assert.equal(await cloud.upkeep(archivedAt + 14 * DAY_MS).then((d) => d.sealed), 1);
+  assert.equal(await cloud.upkeep(archivedAt + 6 * DAY_MS).then((d) => d.sealed), 1);
   const [receipt] = receipts(r, key);
   assert.ok(receipt !== undefined && receipt.hasChat && receipt.hasTranscripts && receipt.evictedAt === null);
   const { catalog, manifest } = await published(bucket, receipt);
@@ -78,12 +78,12 @@ test("archived under 15 days: sealed into its cloud archive, nothing let go; pas
   assert.match(manifest.chatBlob.key, /^b:r:[0-9a-f]{64}$/);
   const chatObject = await archivedObject(catalog, manifest.chatBlob.key);
   assert.ok(bucket.objects.has(chatObject), "the published chat has a bundle");
-  assert.ok(onDisk(transcript) && existsSync(join(workspace, "uploads", "shot.png")) && evictedAt(r, thread) === null, "still on the disk at 14 days");
+  assert.ok(onDisk(transcript) && existsSync(join(workspace, "uploads", "shot.png")) && evictedAt(r, thread) === null, "still on the disk at 6 days");
   // Sealed already: not sent again.
   const puts = bucket.puts;
-  assert.deepEqual(await cloud.upkeep(archivedAt + 14.5 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.deepEqual(await cloud.upkeep(archivedAt + 6.5 * DAY_MS), { sealed: 0, evicted: 0 });
   assert.equal(bucket.puts, puts);
-  assert.deepEqual(await cloud.upkeep(archivedAt + 15 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.deepEqual(await cloud.upkeep(archivedAt + 7 * DAY_MS), { sealed: 0, evicted: 1 });
   assert.ok(!onDisk(transcript), "its exclusive transcript left the disk");
   assert.deepEqual(readdirSync(join(workspace, "uploads")), [], "the files sent in its chat left the disk");
   assert.ok(existsSync(workspace), "its session's directory stays");
@@ -171,7 +171,7 @@ test("shown again and gone on with: the old receipt no longer counts; sealed ane
   await settle();
   const later = r.session(key).archivedAt!;
   assert.ok(later >= archivedAt);
-  // Its days counted from now: still on the disk 15 days after the first archiving, the old receipt stale.
+  // Its days counted from now: still on the disk 7 days after the first archiving, the old receipt stale.
   assert.equal(await cloud.evictNow(r.store.conversationOf(key)), false, "the old receipt does not hold what was said since");
   assert.equal(evictedAt(r, thread), null);
   assert.equal((await cloud.upkeep(later + 2 * DAY_MS)).sealed, 1, "sealed again");
@@ -924,10 +924,10 @@ test("a round letting none go holds back no round after it", async () => {
   const { key } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
   // (sealed, not yet due: none let go)
-  at(archivedAt + 15 * DAY_MS - 30 * 60_000);
-  assert.deepEqual(await cloud.upkeep(archivedAt + 15 * DAY_MS - 30 * 60_000), { sealed: 1, evicted: 0 });
-  at(archivedAt + 15 * DAY_MS + 30 * 60_000);
-  assert.deepEqual(await cloud.upkeep(archivedAt + 15 * DAY_MS + 30 * 60_000), { sealed: 0, evicted: 1 }, "due within the hour, let go");
+  at(archivedAt + 7 * DAY_MS - 30 * 60_000);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 7 * DAY_MS - 30 * 60_000), { sealed: 1, evicted: 0 });
+  at(archivedAt + 7 * DAY_MS + 30 * 60_000);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 7 * DAY_MS + 30 * 60_000), { sealed: 0, evicted: 1 }, "due within the hour, let go");
   await r.close();
 });
 
