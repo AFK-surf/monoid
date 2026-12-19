@@ -408,12 +408,9 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST", 4) if key != "" && parts[3] == "settings" => {
       let by = if viewer.email != "" { viewer.email } else { viewer.sub }
-      match configure_settings_db(Some(w), db, owner, key, ask.json(), clock_now_ms(w), by=by) {
-        Ok((v, eff)) => {
-          after_session_configured(w, s, engine, db, owner, key, eff, now_switch=true)
-          reply(200, base_codec::json_stringify(v))
-        }
-        Err(e) => settings_refused(e.message, ask.json())
+      match settings_submit(w,s,engine,db,owner,key,ask.json(),by,MemberSettings(ask.bare())) {
+        Some(r) => r
+        None => later_reply(owner.data)
       }
     }
     // (read by the reader's own readops, its window as asked: `member_read`)

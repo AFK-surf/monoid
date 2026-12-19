@@ -369,13 +369,15 @@ fn active_by_account(owner : TurnOwner) -> Map[String,Int] {
 // message whose turn has not started (`connect_pending_starts`) and those waiting in the queue for its session
 // (`CapQueue::counts`), none counted twice; and all those waiting in the queue. A chat admitted a moment ago or
 // waiting its turn takes the room a count of turns alone would still promise.
-fn backlog_by_account(db : sql_db::Db, owner : TurnOwner) -> (Map[String,Int], Int) {
+// Return the pending total too, so a station and its accounts use the same snapshot.
+fn backlog_by_account(db : sql_db::Db, owner : TurnOwner) -> (Map[String,Int], Int, Int) {
+  let pending = connect_pending_starts(db,owner)
   let held = active_by_account(owner)
   let (queued_total,queued) = owner.failover.cap_queue.counts()
-  for more in [connect_pending_starts(db,owner).1,queued] {
+  for more in [pending.1,queued] {
     for id in more.keys() { held.set(id,held.get(id).unwrap_or(0) + more[id]) }
   }
-  (held,queued_total)
+  (held,queued_total,pending.0)
 }
 
 // The usable accounts as the summary counts them, each as the workspace's policy says it is where one is in force or
@@ -453,7 +455,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
-  let (held,queued_total) = backlog_by_account(db,owner)
+  let (held,queued_total,_) = backlog_by_account(db,owner)
   let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []

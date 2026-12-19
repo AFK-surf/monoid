@@ -166,8 +166,7 @@ fn handle_native_chat_handoff_prepared(
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     match outcome.pending_reply {
       Some(done) => {
-        let body = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))]))
-        let _ = done.send(reply(409, body))
+        let _ = done.send(handoff_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err))
       }
       None => {
         if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
@@ -273,8 +272,18 @@ fn handle_native_chat_handoff_prepared(
     }
     None => ()
   }
+  // The source CAS is the commit point. Activation after it is recoverable,
+  // including when the pool is full. Only a manual move waits for that phase.
+  let manual = match outcome.pending_reply {
+    Some(ManualMove(p)) => Some(p)
+    Some(done) => {
+      let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.key,outcome.target_link,outcome.handoff_id))
+      None
+    }
+    None => None
+  }
   let send_activating_202 = fn() -> Unit {
-    match outcome.pending_reply {
+    match manual {
       Some(done) => {
         let body = base_codec::json_stringify(base_codec::json_obj([
           ("ok", base_codec::json_bool(true)), ("activating", base_codec::json_bool(true)),
@@ -295,7 +304,7 @@ fn handle_native_chat_handoff_prepared(
         target_link: outcome.target_link, out_file, delta_entries_json: de_json,
         delta_deliveries_json: dd_json, delta_letters_json: dl_json,
         delta_letter_deliveries_json: dld_json, stop: owner.stop, plane, box: owner.box,
-        pending_reply: outcome.pending_reply,
+        pending_reply: manual,
       }))) {
         let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
         handoff_schedule_recover_backoff(owner, owner.mono_ms())

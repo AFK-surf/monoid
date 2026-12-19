@@ -130,11 +130,13 @@ fn add_connect_held_guarded(w : World, job : MemberConnects, asker : Asker, id :
   if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_print(kind,own))? }
   // (the directory is looked at again where the connect is written: another station may have claimed the id meanwhile)
   let here = match job.plane { Some(p) => here_of(p).0; None => "" }
+  let enforced = connect_policy_enforced(job.data,ws)
+  let station = optional(here).unwrap_or(sched_here(job.data).0)
   let claimed : Array[String] = []
   let holder_of = fn() -> String { if here == "" || ws == "" || id == "" { "" } else { host_upkeep::connect_claimed_elsewhere(w,job.data,here,ws,id) } }
   match edit_config(w,job.data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
     connect_write_check(cfg,id,refuse,holder_of,claimed)?
-    match put_new_connect(cfg,asker,id,input) { Ok(_) => Ok(true); Err(r) => Err(r) }
+    match put_new_connect(cfg,asker,id,input,here=station,enforced~) { Ok(_) => Ok(true); Err(r) => Err(r) }
   }) {
     Ok(_) => Ok(())
     Err(r) => match (claimed.length() > 0, job.plane) {
@@ -158,10 +160,24 @@ fn hub_check_duplicate(job : MemberConnects, workspace : String, fp : String) ->
   }
 }
 
+fn connect_policy_enforced(data : String, ws : String) -> Bool {
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=2000) {
+    Ok(db) => {
+      let on = sched_in_force(db,ws)
+      sched_policy_let_go(db)
+      db.close()
+      on
+    }
+    Err(_) => false
+  }
+}
+
 fn check_connect_enable(w : World, job : MemberConnects, asker : Asker, id : String, patch : base_codec::Json) -> Result[Answered,Refusal] {
   let proposed_cfg = read_config_obj(w,job.data)
   check_connect_edit(proposed_cfg,id,job.call.hub_enable)?
-  patch_connect(proposed_cfg,asker,id,patch,job.call.local)?
+  let ws = optional(asker.viewer.workspace).unwrap_or(asker.home)
+  let enforced = connect_policy_enforced(job.data,ws)
+  patch_connect(proposed_cfg,asker,id,patch,job.call.local,here=sched_here(job.data).0,enforced~)?
   let proposed = connects_of(base_codec::json_obj(proposed_cfg))
   let _ = asker.mine(proposed,id)?
   let next = match hub_move_entry(proposed,id) { Some(c) => c; None => return Err(refusal(404,"Connector not found")) }

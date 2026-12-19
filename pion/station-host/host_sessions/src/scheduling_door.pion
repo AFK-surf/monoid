@@ -280,7 +280,31 @@ fn sched_decide_with_plugins(plugins : Option[host_plugins::SchedPlugins], live 
 
 // One decision on the sessions actor: pion/sched alone, the live signals `soft` added to its world.
 fn sched_decide_actor_soft(soft : Array[host_plugins::SoftTaint], given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {
-  sched_decide_core(None,soft,given,request)
+  let checked : Array[(String,form::Json)] = []
+  for kv in given { checked.push(if kv.0 == "policy" { ("policy",sched_policy_actor_safe(kv.1)) } else { kv }) }
+  sched_decide_core(None,soft,checked,request)
+}
+
+// Actor admission and account checks enforce the declarative constraints even when
+// the pool's scheduler is fail-closed. Never mutate the cached policy shared with it.
+fn sched_policy_actor_safe(policy : form::Json) -> form::Json {
+  let fields = match policy { form::Json::Obj(fs) => fs; _ => return policy }
+  let out : Array[(String,form::Json)] = []
+  for kv in fields {
+    if kv.0 == "defaultScheduler" || kv.0 == "onSchedulerFault" { continue }
+    if kv.0 == "rules" && kv.1 is form::Json::Arr(rs) {
+      let rules : Array[form::Json] = []
+      for r in rs {
+        if r is form::Json::Obj(parts) && sched_core::jstr(r,"scheduler","") != "" {
+          let rule : Array[(String,form::Json)] = []
+          for part in parts { rule.push(if part.0 == "scheduler" { ("scheduler",form::Json::Str("default")) } else { part }) }
+          rules.push(form::Json::Obj(rule))
+        } else { rules.push(r) }
+      }
+      out.push(("rules",form::Json::Arr(rules)))
+    } else { out.push(kv) }
+  }
+  form::Json::Obj(out)
 }
 
 fn sched_decide_core(plugins : Option[host_plugins::SchedPlugins], soft : Array[host_plugins::SoftTaint], given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {

@@ -26,8 +26,9 @@
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
   left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
-  (`reason` "manual"). Never read it of a chat's workspace: its agent writes there. Why: chats put on one station
-  were moved off it unasked.
+  (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
+  several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
+  station were moved off it unasked.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
   out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
   `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the

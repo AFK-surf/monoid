@@ -454,7 +454,9 @@ fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, s : Scope, engine
 fn apply_connect_edit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, given : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
   // (an automatic run's decision model one the station verified now for the connect's workspace: model_tiers.pion)
   let asker = Asker::{..given,decision_models:decision_model_ids(w,db,data,optional(field(existing,"workspace"))),profile_checks:profile_checks_from_db(db)}
-  update_connect(w,data,asker,cid,input,expected=expected,local=local)?
+  let ws = optional(host_connects::connect_workspace(existing)).unwrap_or(asker.home)
+  let enforced = sched_in_force(db,ws)
+  update_connect(w,data,asker,cid,input,expected=expected,local=local,enforced~)?
   match sync_single_session_bind(w,s,engine,db,owner,data,cid,prop(existing,"bind"),by=asker.id()) {
     Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }
     Ok(_) => ()

@@ -235,7 +235,7 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   debug_assert(c_p.length() == 0 && a_p.length() == 1 && r_p == 0 && rb_om1 && ab_after_rb, "P1-3: partial recovery must rollback om_1 before abort")
 
   // P1-6: enforced `SchedPolicy` (`WIRE_PLACE_POLICY`) routes `connect-edge` to edge-labeled `station-c` over less-busy core `station-b`!
-  let enforced_pol = match sched_kept(WIRE_PLACE_POLICY).enforced() { Some(p) => base_codec::json_stringify(p); None => panic("policy") }
+  let enforced_pol = match sched_kept(WIRE_PLACE_POLICY.replace("chat_placement","session_handoff")).enforced() { Some(p) => base_codec::json_stringify(p); None => panic("policy") }
   let job_pol = CrossStationHandoffJob::{
     ..csh_make_job(dir, "s-pol", "rate_limit", [("station-b", "B"), ("station-c", "C")], now),
     connect: "connect-edge",
