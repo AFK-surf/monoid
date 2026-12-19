@@ -102,7 +102,7 @@ fn csh_chat_make_job(
   }
   NativeChatHandoffJob::{
     token: 1L, data: dir, here: "station-a", here_name: "Station A", key, ws: "ws-1", home_ws: "ws-1",
-    reason: "rate_limit", explicit_to: "", local: HandoffLocal::{input:"",account:""}, policy_json: "", plugins: None, home_thread_id: tid,
+    reason: "rate_limit", explicit_to: "", active_turn:false,defer_transfer:false,infer_runtime:false, local: HandoffLocal::{input:"",account:""}, policy_json: "", plugins: None, home_thread_id: tid,
     thread_json: base_codec::json_stringify(handoff_row_to_json(trow)),
     session_json: base_codec::json_stringify(handoff_row_to_json(srow)),
     runtime: "claude", model: "claude-sonnet-4-6", workspace_path: text_column(srow, "workspace"),

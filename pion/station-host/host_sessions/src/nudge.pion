@@ -102,16 +102,17 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   match finish(w,e,db,key,run.turn,None,keep_running=true,owner=Some(owner)) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
   let by = nudge_by(srow,row)
   match e.start_turn_for(owner.wall_ms(w),turn,k,kind,by) {
-    Err(err) => { io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
+    Err(err) => { cancel_model_switch(owner,key,turn=run.turn); io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
     _ => ()
   }
   match start_nudge_with(Some(w), Some(s), e, db, owner, key, srow, turn, words, run, owner.wall_ms(w)) {
     Err(err) => {
+      cancel_model_switch(owner,key,turn=run.turn)
       let _ = finish(w,e,db,key,turn,Some(err),comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,s_opt=Some(s),opener=owner.opener,owner=Some(owner))
       let _ = owner.nudging.remove(key)
       false
     }
-    Ok(_) => true
+    Ok(_) => { carry_model_switch(owner,key,run.turn,turn); true }
   }
 }
 

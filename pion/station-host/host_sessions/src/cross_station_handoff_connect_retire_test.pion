@@ -123,7 +123,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
     handle_cross_station_handoff_done(
       w, s, engine, db, owner, dir, None,
       CrossStationHandoffOutcome::{
-        choice: None, token: 5L, key: "s-done", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
+        deferred:false, resolved_runtime:"", choice: None, token: 5L, key: "s-done", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "handoff:x:1", target_link: "https://app.example.test/o/ws-1/station-b/handoff%3Ax%3A1",
         handoff_id: "ho-done", error: "",
         threads: ImmArray::from_array([chr_spec(tid, "om_done")]), triggers: ImmArray::from_array([]),

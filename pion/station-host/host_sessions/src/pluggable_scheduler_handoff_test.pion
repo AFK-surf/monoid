@@ -63,7 +63,7 @@ test "session handoff: local stay or queue, reject, exclude refused peer and sto
   for count in [0,1] {
     let input = "{\"stations\":[{\"id\":\"a\",\"here\":true}],\"accounts\":[{\"id\":\"p\",\"hostStationId\":\"a\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":" + count.to_string() + ",\"maxConcurrentSessions\":1}}],\"fullAccountStations\":[\"a\"]}"
     let choice = handoff_choose(policy,HandoffLocal::{input,account:"p"},[("b",handoff_test_peer())],req,[],1000L,Some(sp))
-    debug_assert(if count == 0 { choice is StayHere } else { choice is QueueHere },"local state " + count.to_string())
+    debug_assert(if count == 0 { choice is StayHere("p") } else { choice is QueueHere("p") },"local state " + count.to_string())
   }
   let empty = HandoffLocal::{ input:"",account:"" }
   debug_assert(handoff_choose(policy,empty,[("b",handoff_test_peer())],req,["b"],1000L,Some(sp)) is Declined("no eligible account"),"excluded peer")

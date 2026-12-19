@@ -60,6 +60,7 @@ pub fn DecideAsk::accepts(self : DecideAsk, action : String, tid : String, aid :
     "place" => {
       if kind != "chat_placement" && kind != "compute_task" { return false }
       if kind == "compute_task" && aid != "" { return false }
+      if has_str(jstrs(self.request, "excludedTargets"), tid) { return false }
       let explicit = jstr(self.request, "explicitStation", "")
       if explicit != "" && tid != explicit { return false }
     }

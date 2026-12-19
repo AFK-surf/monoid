@@ -47,6 +47,9 @@ pub struct NativeChatHandoffJob {
   pub home_ws : String
   pub reason : String
   pub explicit_to : String
+  pub active_turn : Bool
+  pub defer_transfer : Bool
+  pub infer_runtime : Bool
   pub local : HandoffLocal
   pub policy_json : String
   pub plugins : Option[host_plugins::PluginTools]
@@ -92,6 +95,8 @@ pub struct NativeChatHandoffOutcome {
   pub exported_max_n : Int64
   pub exported_max_letter_n : Int64
   pub choice : Option[HandoffChoice]
+  pub deferred : Bool
+  pub resolved_runtime : String
   pub error : String
   pub turn : String
   pub error_msg : String
@@ -263,6 +268,9 @@ fn try_submit_native_chat_handoff(
   fail_kind : TurnFailKind,
   pending_reply : Option[HandoffReply],
   change : Option[base_codec::Json],
+  active_turn~ : Bool = false,
+  defer_transfer~ : Bool = false,
+  infer_runtime~ : Bool = false,
   subscription_only~ : Bool = false,
 ) -> Result[Int64, String] {
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws)?
@@ -282,7 +290,7 @@ fn try_submit_native_chat_handoff(
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
   let job = NativeChatHandoffJob::{
-    local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json),
+    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json),
     token, data: owner.data, here, here_name, key, ws: elig.ws, home_ws, reason, explicit_to,
     policy_json, plugins: owner.failover.handoff_plugins, home_thread_id: elig.home_thread_id,
     thread_json: base_codec::json_stringify(handoff_row_to_json(elig.thread_row)),
@@ -497,7 +505,7 @@ fn handoff_chat_export_pages_ro_full(
 /// Off-actor pool execution for native chat handoff (`HandoffPoolJob::StartChat`).
 fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
   let plane = match job.plane { Some(p) => p; None => return }
-  let effective_job = if job.candidates.length() > 0 {
+  let effective_job = if job.active_turn || job.candidates.length() > 0 {
     job
   } else {
     let q = host_mesh::ReplyQueue::new(1)
@@ -550,7 +558,7 @@ fn execute_native_chat_handoff_with(
 ) -> NativeChatHandoffOutcome {
   let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
-      choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
+      deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
       ok: false, retain_in_flight: retain, to: "", to_name: "", thread_a: job.home_thread_id,
       thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: err,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
@@ -588,6 +596,7 @@ fn execute_native_chat_handoff_with(
   // multi-station selection still restricts what the scheduler may choose.
   let scope_limits = job.reason != "manual" && (job.reason != "model_change" || session_stations_allow_auto(kept_to))
   for c in job.candidates {
+    if job.active_turn { break }
     if scope_limits && !session_stations_admits(kept_to,job.here,c.0) { continue }
     if job.explicit_to != "" {
       if c.0 != job.explicit_to { continue }
@@ -623,6 +632,12 @@ fn execute_native_chat_handoff_with(
       Err(_) => ()
     }
   }
+  let job = if job.infer_runtime {
+    let (rt,model) = match peer_model_runtime(probed,job.model) { Ok(v) => v; Err(e) => return fail(e,false) }
+    let original = match base_codec::json_parse(job.session_json) { Ok(v) => v; Err(_) => return fail("invalid session",false) }
+    let (target,pending_reply) = resolved_model_target(original,job.pending_reply,rt,model)
+    NativeChatHandoffJob::{..job,runtime:rt,model,pending_reply,session_json:base_codec::json_stringify(target)}
+  } else { job }
   if job.explicit_to != "" && !explicit_found {
     return fail("target station " + job.explicit_to + " is not an online eligible station in workspace", false)
   }
@@ -690,11 +705,15 @@ fn execute_native_chat_handoff_with(
     let (to_id, to_name) = match policy_opt {
       Some(pol) => {
         let choice = handoff_choose(pol,job.local,policy_left,place_req,excluded,job.now_ms,plugins)
+        // Active settings may switch locally, but may never initiate a peer operation.
+        if job.active_turn && !(choice is StayHere(_) || choice is QueueHere(_)) {
+          return fail("session is currently running a turn",false)
+        }
         match choice {
           Transfer(id) => (id,cand_names.get(id).unwrap_or(id))
           other => {
             let why = other.description(job.here)
-            return NativeChatHandoffOutcome::{ ..fail(why,false), choice:Some(other) }
+            return NativeChatHandoffOutcome::{ ..fail(why,false), choice:Some(other), resolved_runtime:job.runtime,pending_reply:job.pending_reply }
           }
         }
       }
@@ -704,6 +723,9 @@ fn execute_native_chat_handoff_with(
         rank_pos = rank_pos + 1
         pair
       }
+    }
+    if job.defer_transfer {
+      return NativeChatHandoffOutcome::{..fail("",false),deferred:true,to:to_id,to_name,resolved_runtime:job.runtime,pending_reply:job.pending_reply}
     }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
@@ -751,7 +773,6 @@ fn execute_native_chat_handoff_with(
       ("session", sess_j),
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
-      ("modelCommand",base_codec::json_bool(model_thread(job.pending_reply) > 0L)),
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
       ("stationScope", session_stations_wire(kept_to)),
     ])
@@ -836,7 +857,7 @@ fn execute_native_chat_handoff_with(
       continue
     }
     return NativeChatHandoffOutcome::{
-      choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
+      deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
       ok: true, retain_in_flight: false, to: to_id, to_name, thread_a: job.home_thread_id,
       thread_b, target_link, handoff_id, exported_max_n, exported_max_letter_n, error: "",
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,

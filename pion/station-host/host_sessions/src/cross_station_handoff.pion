@@ -60,6 +60,9 @@ pub struct CrossStationHandoffJob {
   pub known_id : String
   pub known_origin : String
   pub described_json : String
+  pub active_turn : Bool
+  pub defer_transfer : Bool
+  pub infer_runtime : Bool
   pub local : HandoffLocal
   pub policy_json : String
   pub plugins : Option[host_plugins::PluginTools]
@@ -104,6 +107,8 @@ pub struct CrossStationHandoffOutcome {
   pub target_link : String
   pub handoff_id : String
   pub choice : Option[HandoffChoice]
+  pub deferred : Bool
+  pub resolved_runtime : String
   pub error : String
   pub threads : ImmArray[HandoffThreadSpec]
   pub triggers : ImmArray[HandoffTriggerMsg]
@@ -441,14 +446,17 @@ fn handoff_admit_local(
   // (asked `subscriptionOnly`: a station left with billed-per-use keys alone refuses, so its asker tries the next)
   subscription_only~ : Bool = false, exact~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
-  let (pending_total, _) = connect_pending_starts(db, owner)
-  match station_sessions_full(cfg, owner.active.length() + pending_total) {
-    Some(why) => return Err("station session limit reached: " + why)
-    None => ()
+  // A model change waits in cap_queue on its next turn.
+  if !exact {
+    let (pending_total, _) = connect_pending_starts(db, owner)
+    match station_sessions_full(cfg, owner.active.length() + pending_total) {
+      Some(why) => return Err("station session limit reached: " + why)
+      None => ()
+    }
   }
   let snap = Some(ProfileStatusSnapshot::load(db))
   if exact {
-    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,moving=true,snap~) {
+    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~) {
       Ok(p) => return Ok((runtime,p))
       Err(_) => return Err("no usable account on target station")
     }

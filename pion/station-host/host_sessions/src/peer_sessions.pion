@@ -179,7 +179,10 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
         }
       }
     }
-    "session.configure" => peer_configure(w,s,engine,self,owner,cloud,ws,req.peer,request)
+    "session.configure" => {
+      if try_peer_model_change(w,s,engine,self.db,owner,cloud,ws,req,request) { return true }
+      peer_configure(w,s,engine,self,owner,cloud,ws,req.peer,request)
+    }
     "session.notice" => peer_notice(self,cloud,ws,req.peer,request)
     "thread.classify" => classify_peer(w,self,cloud,ws,request)
     "session.open"

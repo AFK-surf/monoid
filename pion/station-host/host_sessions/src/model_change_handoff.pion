@@ -3,25 +3,31 @@ import "host_http"
 import "host_mesh"
 import "sched_core"
 import "sql_db"
-import "station_drivers"
 import "station_rules_bridge"
 
 // Keep the caller and the original validated settings with the pool job. Only the
 // actor applies them, after a decision to stay and after checking the flight token.
 pub enum SettingsDestination {
-  ThreadSettings(Int64)
+  McpSettings(host_http::Pending,String)
+  PeerSettings(host_mesh::PeerRequest,String,String,String)
   LocalSettings(host_http::Pending)
   MemberSettings(host_mesh::MemberAsk)
 }
 
 pub enum HandoffReply {
+  DeferredModelChange(String,String)
   ManualMove(host_http::Pending)
   ModelChange(SettingsDestination,String,String)
 }
 
 fn HandoffReply::send(self : HandoffReply, r : host_http::Reply) -> Bool {
   match self {
-    ModelChange(ThreadSettings(_),_,_) => true // the owning actor posts in the thread
+    DeferredModelChange(_,_) => true
+    ModelChange(McpSettings(done,rid),_,_) => done.send(model_rpc_reply(r,rid))
+    ModelChange(PeerSettings(req,key,title,link),_,_) => {
+      reply_peer(req,model_peer_reply(r,key,title,link))
+      true
+    }
     ManualMove(p) | ModelChange(LocalSettings(p),_,_) => p.send(r)
     ModelChange(MemberSettings(a),_,_) => { a.answer(r.status,"application/json",r.body); true }
   }
@@ -35,10 +41,10 @@ fn model_change_success(to : String, name : String, key : String, link : String,
   ])
 }
 
-fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination) -> host_http::Reply {
-  match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by~) {
+fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, infer : Bool, preferred_account~ : String = "") -> host_http::Reply {
+  match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by~,infer~,preferred_account~) {
     Ok((v,eff)) => {
-      after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true,model_thread_id=match dest { ThreadSettings(t) => t; _ => 0L })
+      after_session_configured(w,s,engine,db,owner,key,eff,now_switch=!infer)
       reply(200,base_codec::json_stringify(v))
     }
     Err(e) => settings_refused(e.message,args)
@@ -46,13 +52,18 @@ fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
 }
 
 fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, pending : HandoffReply, choice : Option[HandoffChoice], error : String) -> host_http::Reply {
+  if let DeferredModelChange(text,by) = pending {
+    let aid = match choice { Some(StayHere(a)) | Some(QueueHere(a)) => a; Some(Declined(why)) => return said(400,why); _ => return said(409,error) }
+    let args = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return said(400,"invalid settings") }
+    return settings_local(w,s,engine,db,owner,key,args,by,true,preferred_account=aid)
+  }
   match (pending,choice) {
-    (ModelChange(dest,text,by),Some(StayHere)) | (ModelChange(dest,text,by),Some(QueueHere)) => {
+    (ModelChange(dest,text,by),Some(StayHere(aid))) | (ModelChange(dest,text,by),Some(QueueHere(aid))) => {
       let args = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return said(400,"invalid settings") }
-      let r = settings_local(w,s,engine,db,owner,key,args,by,dest)
+      let r = settings_local(w,s,engine,db,owner,key,args,by,dest.agent(),preferred_account=aid)
       if r.status != 200 { return r }
       let fields = fields_of(match base_codec::json_parse(r.body) { Ok(v) => Some(v); Err(_) => None })
-      fields.push(("queued",base_codec::json_bool(choice is Some(QueueHere))))
+      fields.push(("queued",base_codec::json_bool(choice is Some(QueueHere(_)))))
       sched_reply(200,fields)
     }
     (_,Some(Declined(why))) => said(400,why)
@@ -63,10 +74,13 @@ fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
 // The settings parser has already rejected invalid runtime, context and speed values.
 // Leave unrelated columns intact and clear runtime-specific defaults on a switch.
 fn handoff_target_settings(row : Map[String,base_codec::Json], change : Option[base_codec::Json]) -> base_codec::Json {
-  let original = handoff_row_to_json(row)
+  apply_handoff_target(handoff_row_to_json(row),change)
+}
+
+fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::Json]) -> base_codec::Json {
   let c = match change { Some(v) => v; None => return original }
-  let rt = optional(field(c,"runtime")).unwrap_or(text_column(row,"runtime"))
-  let moved = rt != text_column(row,"runtime")
+  let rt = optional(field(c,"runtime")).unwrap_or(field(original,"runtime"))
+  let moved = rt != field(original,"runtime")
   let mut next = with_key(original,"runtime",base_codec::json_str(rt))
   for k in ["model","effort","speed","context"] {
     match base_codec::json_get(c,k) {
@@ -122,28 +136,17 @@ fn model_change_request(db : sql_db::Db, row : Map[String,base_codec::Json], key
   Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts")))
 }
 
-// Only a missing local runtime/model may turn a rolled-back settings error into
-// a placement. Never route around a policy refusal, a pinned account or a DB error.
-fn model_change_missing(w : World, db : sql_db::Db, owner : TurnOwner, ws : String, home : String, target : base_codec::Json, e : sql_db::SqlError) -> Bool {
-  if e.code != -1 || e.message.starts_with(SCHED_REFUSED) { return false }
-  let fields = read_config_obj(w,owner.data)
-  if fields.length() == 0 { return false }
-  let cfg = base_codec::json_obj(fields)
+// Concurrency alone can wait locally. Use the same strict health checks as target admission.
+fn model_change_local_usable(w : World, db : sql_db::Db, owner : TurnOwner, ws : String, home : String, target : base_codec::Json, now : Int64) -> Bool {
+  let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
   let rt = field(target,"runtime")
   let model = optional(field(target,"model"))
-  let snap = ProfileStatusSnapshot::load(db)
-  for entry in values(prop(cfg,"profiles")) {
-    if !profile_serves_ws(entry,Some(ws),optional(home)) { continue }
-    match parse_profile_config(cfg,owner.data,field(entry,"id"),rt) {
-      Ok(p) if station_drivers::profile_serves_model(snap.live_catalog(p),model) => return false
-      _ => ()
-    }
-  }
-  true
+  select_profile_with_config(Some(w),db,owner,cfg,optional(home),now,rt,model,Some(ws),[],[],true,uncapped=true,moving=false,snap=Some(ProfileStatusSnapshot::load(db))).is_ok()
 }
 
 fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination) -> Option[host_http::Reply] {
-  let local = fn() -> Option[host_http::Reply] { Some(settings_local(w,s,engine,db,owner,key,args,by,dest)) }
+  let infer = dest.agent()
+  let local = fn() -> Option[host_http::Reply] { Some(settings_local(w,s,engine,db,owner,key,args,by,infer)) }
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local() }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local() }
@@ -154,13 +157,26 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   let policy = match sched_route_policy(db,ws) { Ok(p) => p; Err(e) => return Some(said(400,e)) }
   if owner.failover.handoff_in_flight.contains(key) { return Some(said(409,"handoff already in progress for this session")) }
   let now = clock_now_ms(w)
+  let model = field(c,"model")
+  let mut infer_runtime = false
+  let mut change = c
+  if infer && field(c,"runtime") == "" && model != "" {
+    let matches : Array[String] = []
+    for rt in model_runtimes_at(Some(w),db,owner.data,ws,home,model) {
+      if rt != "acp" && !matches.contains(rt) { matches.push(rt) }
+    }
+    if matches.length() > 1 { return Some(said(400,ambiguous_runtime(model,matches))) }
+    if matches.length() == 1 { change = with_key(c,"runtime",base_codec::json_str(matches[0])) }
+    else { infer_runtime = true }
+  }
+  let c = change
   let apply = fn() -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
-    configure_settings_db(Some(w),db,owner,key,args,now,by~,prepared=Some((home,ws,c)))
+    configure_settings_db(Some(w),db,owner,key,args,now,by~,infer~,prepared=Some((home,ws,c)))
   }
   let finish = fn(result : Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError]) -> Option[host_http::Reply] {
     match result {
       Ok((v,eff)) => {
-        after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true,model_thread_id=match dest { ThreadSettings(t) => t; _ => 0L })
+        after_session_configured(w,s,engine,db,owner,key,eff,now_switch=!infer)
         Some(reply(200,base_codec::json_stringify(v)))
       }
       Err(e) => Some(settings_refused(e.message,args))
@@ -168,28 +184,26 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   }
   let policy = match policy { Some(p) => p; None => return finish(apply()) }
   let target = handoff_target_settings(row,Some(c))
-  if field(target,"runtime") == text_column(row,"runtime") && field(target,"model") == text_column(row,"model") { return finish(apply()) }
+  if !infer_runtime && field(target,"runtime") == text_column(row,"runtime") && field(target,"model") == text_column(row,"model") { return finish(apply()) }
   let req = match model_change_request(db,row,key,sched_here(owner.data).0,target) { Ok(r) => r; Err(e) => return Some(said(400,e.message)) }
-  if !handoff_custom(policy,req,now) {
-    let result = apply()
-    match result {
-      Err(e) if model_change_missing(w,db,owner,ws,home,target,e) => ()
-      _ => return finish(result)
-    }
-  }
+  let custom = handoff_custom(policy,req,now)
+  if !infer_runtime && !custom && model_change_local_usable(w,db,owner,ws,home,target,now) { return finish(apply()) }
+  let active_turn = custom && owner.active.contains(key) && !infer
+  let defer_transfer = infer && owner.active.contains(key)
+  let active_turn_id = match owner.active.get(key) { Some(r) if defer_transfer => r.turn; _ => "" }
   let done = HandoffReply::ModelChange(dest,base_codec::json_stringify(c),by)
-  match try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",now,"","",TurnFailKind::Other,Some(done),change=Some(c)) {
-    Ok(_) => None
+  match try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",now,active_turn_id,"",TurnFailKind::Other,Some(done),change=Some(c),active_turn~,defer_transfer~,infer_runtime~) {
+    Ok(_) => {
+      if defer_transfer { owner.failover.model_probe.set(key,(active_turn_id,active_turn_id)) }
+      None
+    }
     Err(e) => Some(said(409,e))
   }
 }
 
 fn finish_unmoved(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,done : HandoffReply,r : host_http::Reply) -> Unit {
-  if let ModelChange(ThreadSettings(tid),_,_) = done {
-    // An uncertain CAS stays frozen until recovery establishes route ownership.
-    if !owner.failover.handoff_in_flight.contains(key) {
-      model_failed(db,key,tid,r,owner.wall_ms(w))
-    }
+  if done is DeferredModelChange(_,_) {
+    if r.status != 200 && !owner.failover.handoff_in_flight.contains(key) { model_switch_failed(db,key,settings_error(r),owner.wall_ms(w)) }
   } else { let _ = done.send(r) }
   if !owner.failover.handoff_in_flight.contains(key) {
     let _ = deliver_pending(w,s,engine,db,owner,only_keys=Some([key]))

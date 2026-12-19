@@ -278,3 +278,20 @@ test "scheduler disabled models override the allowlist and all context variants"
   }
   ck(row.serves("n") && row.serves(""), "exact allowlist match or no model requested")
 }
+
+test "scheduler runs_on respects host and share scope for borrowed copies" {
+  for borrowed in [false, true] {
+    for sample in [
+      ("null", false, false), ("false", false, false), ("\"all\"", true, true), ("\"here\"", false, false),
+      ("{\"all\":true}", true, true), ("{\"all\":false,\"stations\":[\"here\",\"host\"]}", true, false),
+    ] {
+      let (sharing,here,other) = sample
+      let s = match proto::parse_json(sharing) { Ok(v) => v; Err(e) => panic(e) }
+      let row = SchedRow::{ raw: proto::obj([("hostStationId",proto::js("host")),("borrowedCopy",proto::Json::Bool(borrowed)),("shareScope",s)]) }
+      ck(!row.runs_on("") && row.runs_on("host") == !borrowed,sharing)
+      ck(row.runs_on("here") == here && row.runs_on("other") == other,sharing)
+    }
+  }
+  let empty = SchedRow::{ raw: proto::obj([]) }
+  ck(!empty.runs_on("") && !empty.runs_on("here"),"missing host and scope")
+}

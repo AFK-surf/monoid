@@ -879,7 +879,7 @@ fn deliver_pending_with(
       }
       continue
     }
-    if owner.failover.model_lookup.contains(key) || owner.failover.handoff_in_flight.contains(key) { continue }
+    if owner.failover.handoff_in_flight.contains(key) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
