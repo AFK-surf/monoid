@@ -283,3 +283,41 @@ test "store on native SQLite: a write that commits held positions leaves none of
   again.close()
   r.done()
 }
+
+test "native workspace preference bursts skip committed equals and settle uncommitted equals" {
+  let r = rig(under="-burst-pref")
+  let db = sn_open(r)
+  let watch = sn_watch(db)
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "1"))
+  let _ = watch.all()
+  let burst = sql::Burst::new(db)
+  let _ = ok(store::put_workspace_pref_in_burst(burst, "ws", "links", "1"))
+  must(!burst.is_open() && watch.all() == 0, "committed equal opens no burst")
+  let _ = ok(burst.begin())
+  let _ = watch.all()
+  let _ = ok(store::put_workspace_pref_in_burst(burst, "ws", "links", "1"))
+  must(watch.all() == 0, "open burst skips equal")
+  let _ = ok(store::put_workspace_pref_in_burst(burst, "ws", "links", "2"))
+  burst.rollback()
+  let _ = ok(store::pref_put_soon_staged(db, "ws", "links", "2", sn_never))
+  let _ = ok(store::pref_put_soon_staged(db, "ws", "links", "3", sn_never))
+  let _ = ok(db.flush_soon())
+  must(sn_pref_row(db, "ws", "links") == Some("3"), "coalesced")
+  let _ = watch.all()
+  for raw in ["4", "3"] { let _ = ok(store::pref_put_soon_staged(db, "ws", "links", raw, sn_never)) }
+  let _ = ok(db.flush_soon())
+  must(watch.take(SN_PREF_PUT) == 0, "round trip writes no preference")
+  for key in ["vault", "lock", "choice:usual:models"] {
+    let _ = ok(store::pref_put_soon_staged(db, "ws", key, "1", sn_never))
+    must(store::pref_pending_count(db) == 0 && sn_pref_row(db, "ws", key) == Some("1"), "immediate")
+  }
+  let _ = ok(sql::Burst::new(db).in_tx(fn(b) { store::put_workspace_pref_in_burst(b, "ws", "choice:usual:models", "1") }))
+  must(!db.has_soon_open(), "fresh synchronous burst commits")
+  let _ = ok(db.run("UPDATE workspace_pref SET json='5' WHERE key='links'"))
+  let _ = ok(store::put_workspace_pref_in_burst(sql::Burst::in_step(db), "ws", "links", "3"))
+  let _ = ok(store::delete_workspace_pref(db, "ws", "links"))
+  let _ = ok(store::put_workspace_pref_in_burst(sql::Burst::in_step(db), "ws", "links", "3"))
+  must(sn_pref_row(db, "ws", "links") == Some("3"), "rewritten after raw SQL and deletion")
+  db.close()
+  r.done()
+}

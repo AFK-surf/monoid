@@ -330,6 +330,7 @@ pub fn update_thread_read_detailed(
 }
 
 fn cached_workspace_pref(db : sql::Sql, workspace : String, key : String) -> Option[Option[String]] {
+  if let Some(raw) = pref_pending_get(db, workspace, key) { return Some(Some(raw)) }
   match heard_pending_get(db, workspace, key) {
     Some(raw) => Some(Some(raw))
     None => row_cache_get_workspace_pref(db, workspace, key)
@@ -394,7 +395,7 @@ pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[S
   if db.is_closed() || !row_cache_trusted(db) || keys.length() == 0 { return sql::SqlResult::Ok(()) }
   let entries : Map[String, Option[String]] = Map::new()
   for k in keys {
-    if !entries.contains(k) && heard_pending_get(db, workspace, k).is_none() && row_cache_get_workspace_pref(db, workspace, k).is_none() {
+    if !entries.contains(k) && !pref_pending_has(db, workspace, k) && heard_pending_get(db, workspace, k).is_none() && row_cache_get_workspace_pref(db, workspace, k).is_none() {
       entries.set(k, None)
     }
   }
@@ -449,10 +450,11 @@ pub fn list_workspace_prefs_prefix(
 
 // Positions held for the open batch's commit (`heard_stage_in_soon`) written first, so a read of the table sees them.
 fn prefs_held_written(db : sql::Sql) -> sql::SqlResult[Unit] {
-  if heard_pending_count(db) == 0 {
-    return sql::SqlResult::Ok(())
+  let b = sql::Burst::in_step(db)
+  match heard_flush_pending(b, keep=db.in_savepoint()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => pref_flush_pending(b, keep=db.in_savepoint())
   }
-  heard_flush_pending(sql::Burst::in_step(db), keep=db.in_savepoint())
 }
 
 fn is_vault_or_lock_pref_key(key : String) -> Bool {
@@ -497,14 +499,14 @@ fn logical_pref_gen(db : sql::Sql, cache_name : String) -> Int64 {
 
 /// Logical generation of vault/lock `workspace_pref` rows on `db`.
 /// Preserved across known non-vault preference writes (`heard:*`, `place:*`, `choice:*`, etc.) and fails open
-/// (jumps to `db.table_generation("workspace_pref")`) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
+/// (returns the physical table generation) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
 pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
   logical_pref_gen(db, "vault_pref_gen")
 }
 
 /// Logical generation of `choice:usual:*` `workspace_pref` rows on `db`.
 /// Preserved across unrelated preference writes (`heard:*`, `place:*`, `vault*`, etc.) and fails open
-/// (jumps to `db.table_generation("workspace_pref")`) on any `choice:usual:*` write, raw SQLite write, rollback, or read-only toggle.
+/// (returns the physical table generation) on any `choice:usual:*` write, raw SQLite write, rollback, or read-only toggle.
 pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
   logical_pref_gen(db, "choice_usual_pref_gen")
 }
@@ -515,7 +517,7 @@ pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
 // One that fails is left held for the commit, as it would be (what it wrote of the table lets the caches lapse).
 fn pref_settle_soon(db : sql::Sql) -> Unit {
   if db.has_soon_open() && !db.in_savepoint() {
-    let _ = heard_flush_pending(sql::Burst::in_step(db))
+    let _ = prefs_held_written(db)
   }
 }
 
@@ -524,7 +526,8 @@ fn pref_settle_soon(db : sql::Sql) -> Unit {
 /// written, and no position held for the batch says otherwise), is not written again: no statement, no commit, the
 /// table's generation unmoved; but one only in the deferred batch still open is written where that commits the batch.
 pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
-  let had_pending = heard_pending_forget(db, workspace, key)
+  if db.in_savepoint() { return put_workspace_pref_in_burst(sql::Burst::in_step(db), workspace, key, json) }
+  let had_pending = heard_pending_forget(db, workspace, key) || pref_pending_forget(db, workspace, key)
   if !had_pending && !db.is_closed() {
     match row_cache_get_workspace_pref_tagged(db, workspace, key) {
       Some((tag, prev)) if prev == json && row_cache_skips_same(db, tag) => return sql::SqlResult::Ok(())
@@ -548,7 +551,8 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
 
 /// Delete one workspace preference key from `workspace_pref`.
 pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Unit] {
-  let _ = heard_pending_forget(db, workspace, key)
+  if db.in_savepoint() { return delete_workspace_pref_in_burst(sql::Burst::in_step(db), workspace, key) }
+  let _ = heard_pending_forget(db, workspace, key) || pref_pending_forget(db, workspace, key)
   pref_settle_soon(db)
   let before_gen = db.table_generation("workspace_pref")
   match db.run_typed(sql_pref_delete(), [
@@ -784,12 +788,45 @@ pub fn load_and_bump_conn_seq(db : sql::Sql, now_ms : Int64 = 0L) -> Int64 {
 /// cache and logical generations kept across it as `put_workspace_pref` keeps them. Its rollback, whole or to its
 /// savepoint, moves every table's generation (`Sql::note_write`), so nothing kept of it outlives one.
 pub fn put_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
-  let _ = heard_pending_forget(b.db, workspace, key)
+  pref_write_in_burst(b, workspace, key, Some(json))
+}
+
+fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : Option[String]) -> sql::SqlResult[Unit] {
+  let db = b.db
+  if !db.in_savepoint() && db.has_soon_open() && pref_pending_has(db, workspace, key) {
+    match pref_flush_pending(sql::Burst::in_step(db)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let old = pref_pending_take(db, workspace, key)
+  let mark = db.soon_batch()
+  let heard = heard_pending_forget(db, workspace, key)
+  if !heard && old.is_none() && !db.is_closed() {
+    match (json, row_cache_get_workspace_pref_tagged(db, workspace, key)) {
+      (Some(raw), Some((tag, prev))) if prev == raw && (b.is_open() || row_cache_skips_same(db, tag)) => return sql::SqlResult::Ok(())
+      _ => ()
+    }
+  }
+  let params = [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)]
+  let stmt = match json {
+    Some(raw) => {
+      params.push(sql::SqlParam::Text(raw))
+      sql_pref_put()
+    }
+    None => sql_pref_delete()
+  }
   let before_gen = b.db.table_generation("workspace_pref")
-  match b.run_typed(sql_pref_put(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key), sql::SqlParam::Text(json)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  match b.run_typed(stmt, params) {
+    sql::SqlResult::Err(e) => {
+      if let Some(raw) = old { pref_pending_restore(db, mark, workspace, key, raw) }
+      sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(_) => {
-      pref_written_keep(b.db, before_gen, workspace, key, Some(json))
+      if let Some(raw) = old {
+        db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
+      }
+      pref_written_keep(db, before_gen, workspace, key, json)
       sql::SqlResult::Ok(())
     }
   }
@@ -804,10 +841,7 @@ pub fn upsert_workspace_in_burst(b : sql::Burst, id : String, json : String, con
 
 /// `delete_workspace_pref` in a burst's transaction, as `put_workspace_pref_in_burst`.
 pub fn delete_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String) -> sql::SqlResult[Unit] {
-  let _ = heard_pending_forget(b.db, workspace, key)
-  run_kept_in_burst(b, "workspace_pref", sql_pref_delete(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)], fn(gen) {
-    pref_written_keep(b.db, gen, workspace, key, None)
-  })
+  pref_write_in_burst(b, workspace, key, None)
 }
 
 /// A write of `table` in a burst, `kept` handed the table's generation before it once it is written.

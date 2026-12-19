@@ -105,22 +105,11 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
   self.ws_settings_seq += 1
   // (the workspace's ways page says whether its Antigravity messages go as files)
   self.ways.touched = true
-  self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed: held.owed, met: held.met })
-  if !self.ws_settings_manager(ws) {
-    return
-  }
-  let stations = self.stars_stations(ws)
-  for i in 0..<stations.length() {
-    let (address, id) = stations[i]
-    if besides == Some(address) {
-      continue
-    }
-    if !self.stars_reached(address) {
-      self.ws_settings_mark(ws, true, id, true)
-    } else {
-      self.carry_workspace_settings(address)
-    }
-  }
+  let reached : Array[String] = []
+  let owed = held.owed.copy()
+  if self.ws_settings_manager(ws) { self.carry_stations(ws, besides, owed, reached) }
+  self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed, met: held.met })
+  for address in reached { self.carry_workspace_settings(address) }
 }
 
 /// `owedTo`: whether station `address` is owed a carry, or was never read here.

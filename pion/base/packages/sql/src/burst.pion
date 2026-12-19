@@ -61,6 +61,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     _ => ()
   }
   if self.db.soon_open {
+    if self.db.savepoint_depth == 0 { self.db.savepoint_undo.clear() }
     self.db.savepoint_seq += 1L
     let sp = "burst_" + self.db.savepoint_seq.to_string()
     match self.db.exec_now("SAVEPOINT " + sp) {
@@ -119,7 +120,9 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
       SqlResult::Ok(_) => {
         self.savepoint = None
         self.open = false
+        let released = self.db.savepoint_depth
         self.db.savepoint_depth -= 1
+        self.db.promote_savepoint_undo(released)
         if self.db.savepoint_depth == 0 && self.db.in_soon_depth == 0 {
           match self.db.flush_soon() {
             SqlResult::Ok(_) => {
@@ -157,16 +160,21 @@ pub fn Burst::rollback(self : Burst) -> Unit {
   match self.savepoint {
     Some(sp) => {
       self.savepoint = None
+      let rolled = self.db.savepoint_depth
       self.db.savepoint_depth -= 1
       if self.db.soon_open {
         match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
           SqlResult::Ok(_) => {
             let _ = self.db.exec_now("RELEASE SAVEPOINT " + sp)
+            self.db.run_savepoint_undo(rolled)
           }
           SqlResult::Err(_) =>
           match self.db.in_transaction() {
             SqlResult::Ok(true) => ()
-            _ => self.db.rollback_soon()
+            _ => {
+              self.db.rollback_soon()
+              self.db.savepoint_undo.clear()
+            }
           }
         }
       }

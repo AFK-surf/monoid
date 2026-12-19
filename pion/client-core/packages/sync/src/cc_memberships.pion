@@ -184,10 +184,10 @@ fn ClientCore::read_memberships(self : ClientCore, address : String) -> Unit {
           ),
         ])
         self.memberships.failures.remove(address)
-        let _ = self.put_workspace_pref_soon(ws, mb_record_key(address), base_codec::json_stringify(held))
+        let _ = self.put_workspace_pref_soon_staged(ws, mb_record_key(address), base_codec::json_stringify(held))
       } else if status == 404 {
         self.memberships.failures.remove(address)
-        let _ = self.put_workspace_pref_soon(ws, mb_record_key(address), "{\"old\":true}")
+        let _ = self.put_workspace_pref_soon_staged(ws, mb_record_key(address), "{\"old\":true}")
       } else {
         self.memberships.failures.set(address, self.station_refusal(status, said).message)
       }
