@@ -10,12 +10,16 @@
 #include <unistd.h>
 #include "station_sqlite.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 #define REQUIRE(cond)                                                            \
     do {                                                                         \
@@ -995,6 +999,20 @@ static void test_wal_hook(void) {
     REQUIRE(g_wal_hook_cb == NULL);
 }
 
+#ifndef _WIN32
+static void *stq_stamp_tsan_worker(void *arg) {
+    const char *db_path = (const char *)arg;
+    int64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+    for (int i = 0; i < 40; i++) {
+        int64_t h = stq_open(db_path, 6, 0);
+        REQUIRE(h > 0);
+        (void)stq_file_stamp(db_path, &w0, &w1, &w2, &w3);
+        REQUIRE(stq_close(h) == 0);
+    }
+    return NULL;
+}
+#endif
+
 int main(void) {
     test_file_id();
     test_wal_hook();
@@ -1429,6 +1447,132 @@ int main(void) {
         unlink(db_path);
         rmdir(dir);
     }
+
+#ifndef _WIN32
+    // POSIX fcntl(F_SETLK) lock survival across stq_file_stamp (verified from forked child
+    // because same-process F_GETLK always returns F_UNLCK), plus bounded fd lifecycle and
+    // concurrent open/stamp/close stress for TSan.
+    {
+        char dir[] = "/tmp/stq_fcntl_XXXXXX";
+        REQUIRE(mkdtemp(dir) != NULL);
+        char db_path[256], shm_path[256];
+        snprintf(db_path, sizeof(db_path), "%s/wal.db", dir);
+        snprintf(shm_path, sizeof(shm_path), "%s/wal.db-shm", dir);
+
+        uint8_t hdr[100];
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "SQLite format 3", 16);
+        hdr[18] = 2;
+        hdr[19] = 2;
+        FILE *fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+
+        uint8_t shm[96];
+        memset(shm, 0, sizeof(shm));
+        uint32_t i_ver = 3007000u, i_chg = 7u, mx_fr = 3u, n_pg = 5u;
+        uint16_t sz_pg = 4096u;
+        memcpy(shm + 0, &i_ver, 4);
+        memcpy(shm + 8, &i_chg, 4);
+        shm[12] = 1u;
+        shm[13] = 0u;
+        memcpy(shm + 14, &sz_pg, 2);
+        memcpy(shm + 16, &mx_fr, 4);
+        memcpy(shm + 20, &n_pg, 4);
+        memcpy(shm + 48, shm, 48);
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+
+        // (a) Hold F_WRLCK on both .db and .db-shm while stq_open is active; 10x stq_file_stamp
+        // must NOT release either lock (verified via fork() + F_GETLK).
+        int lock_db_fd = open(db_path, O_RDWR);
+        int lock_shm_fd = open(shm_path, O_RDWR);
+        REQUIRE(lock_db_fd >= 0 && lock_shm_fd >= 0);
+        struct flock fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        fl.l_start = 1073741824; // SQLite PENDING_BYTE
+        fl.l_len = 1;
+        REQUIRE(fcntl(lock_db_fd, F_SETLK, &fl) == 0);
+        fl.l_start = 120; // SQLite WAL_WRITE_LOCK
+        fl.l_len = 1;
+        REQUIRE(fcntl(lock_shm_fd, F_SETLK, &fl) == 0);
+
+        int64_t h = stq_open(db_path, 6, 0);
+        REQUIRE(h > 0);
+        int64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+        for (int i = 0; i < 10; i++) {
+            REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+            REQUIRE(w0 == (int64_t)((2ULL << 32) | 7ULL));
+        }
+
+        pid_t parent_pid = getpid();
+        pid_t child = fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            int cdb = open(db_path, O_RDWR);
+            int cshm = open(shm_path, O_RDWR);
+            if (cdb < 0 || cshm < 0) _exit(2);
+            struct flock q;
+            memset(&q, 0, sizeof(q));
+            q.l_type = F_WRLCK;
+            q.l_whence = SEEK_SET;
+            q.l_start = 1073741824;
+            q.l_len = 1;
+            if (fcntl(cdb, F_GETLK, &q) != 0 || q.l_type != F_WRLCK || q.l_pid != parent_pid) _exit(3);
+            memset(&q, 0, sizeof(q));
+            q.l_type = F_WRLCK;
+            q.l_whence = SEEK_SET;
+            q.l_start = 120;
+            q.l_len = 1;
+            if (fcntl(cshm, F_GETLK, &q) != 0 || q.l_type != F_WRLCK || q.l_pid != parent_pid) _exit(4);
+            close(cdb);
+            close(cshm);
+            _exit(0);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+        REQUIRE(stq_close(h) == 0);
+        close(lock_db_fd);
+        close(lock_shm_fd);
+
+        // (b) 50 rounds of stq_open + stq_file_stamp + stq_close must not leak fds.
+        int probe0 = open("/dev/null", O_RDONLY);
+        REQUIRE(probe0 >= 0);
+        close(probe0);
+        for (int r = 0; r < 50; r++) {
+            int64_t rh = stq_open(db_path, 6, 0);
+            REQUIRE(rh > 0);
+            REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+            REQUIRE(stq_close(rh) == 0);
+        }
+        int probe1 = open("/dev/null", O_RDONLY);
+        REQUIRE(probe1 >= 0);
+        close(probe1);
+        REQUIRE(probe1 <= probe0 + 2);
+
+        // (c) Concurrent stq_open / stq_file_stamp / stq_close across 4 threads (for TSan).
+        pthread_t threads[4];
+        for (int t = 0; t < 4; t++) {
+            REQUIRE(pthread_create(&threads[t], NULL, stq_stamp_tsan_worker, db_path) == 0);
+        }
+        for (int t = 0; t < 4; t++) {
+            REQUIRE(pthread_join(threads[t], NULL) == 0);
+        }
+        int probe2 = open("/dev/null", O_RDONLY);
+        REQUIRE(probe2 >= 0);
+        close(probe2);
+        REQUIRE(probe2 <= probe0 + 2);
+
+        unlink(shm_path);
+        unlink(db_path);
+        rmdir(dir);
+    }
+#endif
 
     printf("station_sqlite_test: ALL PASSED\n");
     return 0;

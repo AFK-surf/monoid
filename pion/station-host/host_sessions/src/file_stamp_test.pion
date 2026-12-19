@@ -453,3 +453,30 @@ test "file_stamp P1-A: commit seq advances and concurrent readers never rewind l
   wdb.close()
   fst_rm(dir)
 }
+
+test "file_stamp POSIX lock survival: WAL BEGIN IMMEDIATE write lock survives repeated stq_file_stamp" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("posix-lock")
+  let path = dir + "/lock.db"
+  let w1 = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(w1.set_journal_wal(), "wal")
+  fst_ok(w1.exec("CREATE TABLE lock_t(id INTEGER PRIMARY KEY, v INT)"), "ddl")
+  fst_ok(w1.run("INSERT INTO lock_t(id, v) VALUES(1, 1)", []), "seed")
+  let w2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("w2 open") }
+
+  // Hold WAL_WRITE_LOCK via BEGIN IMMEDIATE on w1, hammer sqlite_ffi::file_stamp 10 times,
+  // and verify w2 still sees SQLITE_BUSY on BEGIN IMMEDIATE (proving fcntl locks were not dropped).
+  fst_ok(w1.exec("BEGIN IMMEDIATE"), "w1 begin immediate")
+  for _ in 0..<10 {
+    debug_assert(sqlite_ffi::file_stamp(path) is Some(_), "file_stamp succeeds under WAL write lock")
+  }
+  match w2.exec("BEGIN IMMEDIATE") {
+    Ok(_) => panic("WAL_WRITE_LOCK was lost after stq_file_stamp!")
+    Err(e) => debug_assert(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY, got " + e.code.to_string())
+  }
+  fst_ok(w1.exec("ROLLBACK"), "w1 rollback")
+  let _ = w2.close()
+  w1.close()
+  fst_rm(dir)
+}
