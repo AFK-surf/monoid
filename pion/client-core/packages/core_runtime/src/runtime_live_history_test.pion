@@ -153,6 +153,9 @@ fn rlh_transcripts(h : Harness) -> Unit {
     if stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
       return Some(match details.get(sk) { Some(d) => [base_codec::json_arr([base_codec::json_str(d)])]; None => [] })
     }
+    if stmt == store::sql_session_detail_session_and_threads(false) {
+      return Some(match details.get(sk) { Some(d) => [base_codec::json_arr([base_codec::Json::Null, base_codec::json_str(d)])]; None => [] })
+    }
     if stmt == "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)" {
       match details.get(sk) {
         Some(d) => match base_codec::json_parse(d) {

@@ -400,6 +400,11 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
   md_of_kept(md_store, text, thread, now_ms).0
 }
 
+/// `md_of` of exactly `text`'s current reading, never an older one taken meanwhile, its tree kept under `of_`.
+pub fn md_of_exact(md_store : store::MdStore, text : String, of_ : String, now_ms : Int64) -> base_codec::Json {
+  md_of_kept(md_store, text, 0, now_ms, exact=true, of_=of_).0
+}
+
 fn md_has_mention_to(to : Option[base_codec::Json]) -> Bool {
   match to {
     Some(j) =>
@@ -515,7 +520,7 @@ pub fn md_for_origin(tree : base_codec::Json, origin : String) -> base_codec::Js
 /// (`markdown.ts` `isProvisionalMarkdown`). `raw`: for a page going to the app typed, whose `md` crosses as the JSON
 /// kept of it (`core_bus` `RawJson`) and is read by nothing on the way: the current reading's JSON kept is taken
 /// unread, as the one `Json::Str` standing for it (`MdTrees::get_raw`), once checked a whole array (else read as ever).
-pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64, raw : Bool = false) -> (base_codec::Json, Bool) {
+pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64, raw : Bool = false, exact~ : Bool = false, of_~ : String = "") -> (base_codec::Json, Bool) {
   // (read once this run while kept in memory, `markdown.ts` `kept`: no key, no row read or touched, nothing parsed)
   let trees = md_store.trees()
   match if raw { trees.get_raw(text) } else { trees.get(text) } {
@@ -544,7 +549,7 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
     }
     None => ()
   }
-  match md_store.on_stale {
+  match if exact { None } else { md_store.on_stale } {
     Some(refresh) =>
     match md_store.older_kept(md_k) {
       Some(old) =>
@@ -569,7 +574,7 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
   md_store.read_afresh(text_units)
   let (json_bytes, json_units) = store::md_json_size_hint(parsed_md)
   md_store.note_fresh(store::md_now_us() - from, json_bytes)
-  md_store.put_prepared_tree(md_k, parsed_md, "t:" + thread.to_string(), now_ms)
+  md_store.put_prepared_tree(md_k, parsed_md, if of_ == "" { "t:" + thread.to_string() } else { of_ }, now_ms)
   trees.put_sized(text, parsed_md, text_units, json_units)
   (parsed_md, false)
 }
@@ -577,19 +582,20 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
 /// The `md_kept` rows of `texts`' trees read in one statement before each is drawn by `md_of_kept`: those not read this
 /// run alone, keyed once (`remember_key`, taken by `md_of_kept`), and older readings asked only where a stale tree is
 /// taken (`on_stale`), so words an opening's preload never saw (`sent`, mentions, notices) read no row one at a time.
-pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String]) -> Unit {
+pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String], older~ : Bool = true) -> Unit {
   if texts.length() == 0 { return }
+  let older = older && md_store.on_stale.is_some()
   let trees = md_store.trees()
   let keyed : Map[String, Bool] = Map::new()
   let keys : Array[String] = []
   for text in texts {
-    if trees.has(text) || md_store.key_preloaded(text, md_store.on_stale.is_some()) || keyed.contains(text) { continue }
+    if trees.has(text) || md_store.key_preloaded(text, older) || keyed.contains(text) { continue }
     keyed.set(text, true)
     let k = md_store.take_key_for(text)
     md_store.remember_key(text, k)
     keys.push(k)
   }
-  if keys.length() > 0 { md_store.preload(keys, older=md_store.on_stale.is_some()) }
+  if keys.length() > 0 { md_store.preload(keys, older=older) }
 }
 
 /// An agent's message whose tree is drawn after the page's words are all known (`md_preload_texts`), in its place.
