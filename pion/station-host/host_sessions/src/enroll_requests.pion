@@ -52,7 +52,7 @@ struct EnrollDecidePayload {
   command : String
   token : String
   expires_at : String
-  name : String
+  name : Option[String]
   lock : Bool
 }
 
@@ -176,6 +176,17 @@ fn enroll_session_archived(db : sql_db::Db, session : String) -> Bool {
     Ok(None) => true
     Err(_) => false
   }
+}
+
+fn enroll_name_chars(s : String) -> Int {
+  let bs = s.to_bytes()
+  let mut n = 0
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xc0) != 0x80 {
+      n = n + 1
+    }
+  }
+  n
 }
 
 fn enroll_has_control_chars(s : String) -> Bool {
@@ -404,18 +415,40 @@ struct EnrollSettled {
   closed_n : Int64
 }
 
-fn enroll_settle_in_tx(db : sql_db::Db, id : String, status : String, by : String, now_ms : Int64) -> Result[Option[EnrollSettled], sql_db::SqlError] {
+fn enroll_settle_in_tx(
+  db : sql_db::Db,
+  id : String,
+  status : String,
+  by : String,
+  now_ms : Int64,
+  final_name? : Option[String],
+) -> Result[Option[EnrollSettled], sql_db::SqlError] {
+  let final_name = match final_name { Some(n) => n; None => None }
   let decided_secs = now_ms / 1000L
   db.tx(fn(t : sql_db::Db) -> Result[Option[EnrollSettled], sql_db::SqlError] {
-    let changed = t.run(
-      "UPDATE enroll_requests SET status = ?2, by = ?3, decided_at = ?4 WHERE id = ?1 AND status = 'pending'",
-      [
-        base_codec::json_str(id),
-        base_codec::json_str(status),
-        base_codec::json_str(by),
-        base_codec::json_int64(decided_secs),
-      ],
-    )?
+    let changed = match final_name {
+      Some(n) =>
+      t.run(
+        "UPDATE enroll_requests SET status = ?2, by = ?3, decided_at = ?4, name = ?5 WHERE id = ?1 AND status = 'pending'",
+        [
+          base_codec::json_str(id),
+          base_codec::json_str(status),
+          base_codec::json_str(by),
+          base_codec::json_int64(decided_secs),
+          base_codec::json_str(n),
+        ],
+      )?
+      None =>
+      t.run(
+        "UPDATE enroll_requests SET status = ?2, by = ?3, decided_at = ?4 WHERE id = ?1 AND status = 'pending'",
+        [
+          base_codec::json_str(id),
+          base_codec::json_str(status),
+          base_codec::json_str(by),
+          base_codec::json_int64(decided_secs),
+        ],
+      )?
+    }
     if changed != 1 {
       return Ok(None)
     }
@@ -449,6 +482,9 @@ fn enroll_settle_in_tx(db : sql_db::Db, id : String, status : String, by : Strin
       if by != "" {
         out_fields.push(("by", base_codec::json_str(by)))
       }
+      if status == "approved" {
+        out_fields.push(("name", base_codec::json_str(row.name)))
+      }
       station_store::install_card_outbox(t)?
       let _ = station_store::enqueue_card_outcome(
         t,
@@ -475,14 +511,16 @@ fn enroll_card_closed(box : host_runtime::Mailbox[Request], thread : Int64, clos
 
 /// Zero-secret approval notice: contains only the grant id, populated `STILLFAIL_ENROLL_*` variable names,
 /// and how to invoke `station_enroll { run, command }` — never any raw token or install command.
-fn enroll_approved_notice(row : EnrollRow, by : String, grant : HeldEnrollGrant) -> String {
+fn enroll_approved_notice(row : EnrollRow, by : String, grant : HeldEnrollGrant, proposed_name? : String) -> String {
+  let proposed = match proposed_name { Some(p) => p; None => "" }
+  let renamed = if proposed != "" && proposed != row.name { " (renamed from \"" + proposed + "\")" } else { "" }
   let mode_label = if row.mode == "tasks" { "tasks-only station" } else { "full station" }
   let vars : Array[String] = []
   for pair in enroll_grant_env(grant) {
     vars.push(pair.0)
   }
   let lines : Array[String] = [
-    by + " approved your station enrollment request " + row.id + " for \"" + row.name + "\" (" + mode_label + ").",
+    by + " approved your station enrollment request " + row.id + " for \"" + row.name + "\"" + renamed + " (" + mode_label + ").",
     "The one-time enrollment credentials are held in station memory only under grant \"" + row.id + "\" (not persisted and never placed in chat or context).",
     "Run your install command with `station_enroll` passing `run: \"" + row.id + "\"` and `command` (e.g. invoking `ssh` or your remote runner). Available environment variables inside `command`: " + vars.join(", ") + " (all credential values are automatically redacted from stdout/stderr).",
     "Once enrolled, verify the new station appears in `station_list`, or call `station_enroll { cancel: \"" + row.id + "\" }` to revoke the in-memory grant early.",
@@ -585,7 +623,7 @@ fn enroll_ask(
     return Err("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to call station_enroll instead")
   }
   let name = name_raw.trim()
-  if name == "" || name.length() > ENROLL_NAME_MAX {
+  if name == "" || enroll_name_chars(name) > ENROLL_NAME_MAX {
     return Err("name is required (1-" + ENROLL_NAME_MAX.to_string() + " characters)")
   }
   if enroll_has_control_chars(name) {
@@ -832,8 +870,26 @@ fn enroll_decide(
   if allow && inst == "" && win == "" && doc == "" && cmd == "" && tok == "" {
     return Err((400, "", "approved enrollment must include at least one install command or token"))
   }
+  let proposed_name = row.name
+  let final_name : Option[String] = if allow {
+    match payload.name {
+      None => None
+      Some(raw) => {
+        let trimmed = raw.trim()
+        if trimmed == "" || enroll_name_chars(trimmed) > ENROLL_NAME_MAX {
+          return Err((400, "station.refused.badRequest", "name is required (1-" + ENROLL_NAME_MAX.to_string() + " characters)"))
+        }
+        if enroll_has_control_chars(trimmed) {
+          return Err((400, "station.refused.badRequest", "name cannot contain control characters"))
+        }
+        Some(trimmed)
+      }
+    }
+  } else {
+    None
+  }
   let next_status = if allow { "approved" } else { "denied" }
-  match enroll_settle_in_tx(db, id, next_status, viewer.email, now_ms) {
+  match enroll_settle_in_tx(db, id, next_status, viewer.email, now_ms, final_name=final_name) {
     Ok(Some(s)) => {
       enroll_card_closed(owner.box, s.row.thread, s.closed_n)
       let notice = if allow {
@@ -841,7 +897,7 @@ fn enroll_decide(
           id: s.row.id,
           ws: s.row.ws,
           session: s.row.session,
-          name: if payload.name.trim() != "" { payload.name.trim() } else { s.row.name },
+          name: s.row.name,
           mode: s.row.mode,
           by: viewer.email,
           install: inst,
@@ -853,7 +909,7 @@ fn enroll_decide(
           expires_at_ms: enroll_grant_expiry_ms(payload.expires_at, now_ms),
         }
         enroll_put_grant(grant, now_ms)
-        enroll_approved_notice(s.row, viewer.email, grant)
+        enroll_approved_notice(s.row, viewer.email, grant, proposed_name=proposed_name)
       } else {
         viewer.email + " denied your station enrollment request " + s.row.id + " for \"" + s.row.name + "\". Do not ask again unless they ask you to."
       }
@@ -998,6 +1054,15 @@ fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::
         Some(Str(s)) => s.trim() != ""
         _ => false
       }
+      let name_opt = if allow {
+        match base_codec::json_get(doc, "name") {
+          None | Some(Null) => None
+          Some(Str(s)) => Some(s)
+          Some(_) => return Some(coded(400, "name must be a string", "station.refused.badRequest"))
+        }
+      } else {
+        None
+      }
       let payload = EnrollDecidePayload::{
         install: field(doc, "install"),
         install_windows: field(doc, "installWindows"),
@@ -1005,7 +1070,7 @@ fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::
         command: field(doc, "command"),
         token: field(doc, "token"),
         expires_at: field(doc, "expiresAt"),
-        name: field(doc, "name"),
+        name: name_opt,
         lock: lock,
       }
       match enroll_decide(db, owner, id, ask.viewer, allow, payload, clock_now_ms(w)) {

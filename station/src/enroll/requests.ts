@@ -271,13 +271,14 @@ function grantExpiryMs(nowMs: number, expiresAt?: string): number {
   return nowMs + GRANT_DEFAULT_MS;
 }
 
-export function approvedNotice(r: EnrollRequest, grant: EnrollGrant): string {
+export function approvedNotice(r: EnrollRequest, grant: EnrollGrant, proposedName?: string): string {
   const stationName = (grant.name ?? "").trim() || r.name;
+  const renamed = proposedName !== undefined && proposedName !== stationName ? ` (renamed from "${proposedName}")` : "";
   const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
   const by = r.by ? ` by ${r.by}` : "";
   const vars = Object.keys(populatedEnrollEnv(grant));
   const lines: string[] = [
-    `Station enrollment request ${r.id} for ${kind} "${stationName}" was approved${by}.`,
+    `Station enrollment request ${r.id} for ${kind} "${stationName}"${renamed} was approved${by}.`,
   ];
   if (grant.expiresAt) lines.push(`One-time token expires at: ${grant.expiresAt}`);
   lines.push(
@@ -399,7 +400,7 @@ export class EnrollRequests {
       .prepare(
         `INSERT INTO enroll_requests (id, ws, session, name, mode, reason, person, status, by, thread, card_ts, at, decided_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET status = excluded.status, by = excluded.by, thread = excluded.thread, card_ts = excluded.card_ts, decided_at = excluded.decided_at`,
+         ON CONFLICT (id) DO UPDATE SET name = excluded.name, status = excluded.status, by = excluded.by, thread = excluded.thread, card_ts = excluded.card_ts, decided_at = excluded.decided_at`,
       )
       .run(r.id, r.ws, r.session, r.name, r.mode, r.reason, r.person, r.status, r.by, r.thread, r.cardTs, r.at, r.decidedAt);
   }
@@ -627,16 +628,32 @@ export class EnrollRequests {
     if (Object.keys(envVars).length === 0 || grant === undefined) {
       return { ok: false, status: 400, message: "approved enrollment requires token or install command", code: "station.refused.badRequest" };
     }
+    const proposedName = r.name;
+    let finalName = r.name;
+    if (grant.name !== undefined) {
+      try {
+        finalName = cleanName(grant.name);
+      } catch (e) {
+        return {
+          ok: false,
+          status: 400,
+          message: e instanceof Error ? e.message : "invalid station name",
+          code: "station.refused.badRequest",
+        };
+      }
+    }
+    const finalGrant: EnrollGrant = { ...grant, name: finalName };
+    r.name = finalName;
     this.#held.set(r.id, {
       id: r.id,
       ws: r.ws,
       session: r.session,
-      name: (grant.name ?? "").trim() || r.name,
+      name: finalName,
       mode: r.mode,
-      expiresAtMs: grantExpiryMs(this.#d.now(), grant.expiresAt),
-      grant: { ...grant },
+      expiresAtMs: grantExpiryMs(this.#d.now(), finalGrant.expiresAt),
+      grant: finalGrant,
     });
-    this.#settle(r, "approved", by, true, grant);
+    this.#settle(r, "approved", by, true, finalGrant, proposedName);
     return { ok: true, request: this.get(r.id) ?? r };
   }
 
@@ -777,7 +794,7 @@ export class EnrollRequests {
     return { thread: appThread.thread.id, ts };
   }
 
-  #settle(r: EnrollRequest, status: EnrollStatus, by: string, notify: boolean, grant?: EnrollGrant): void {
+  #settle(r: EnrollRequest, status: EnrollStatus, by: string, notify: boolean, grant?: EnrollGrant, proposedName?: string): void {
     if (r.status !== "pending") return;
     r.status = status;
     r.by = by;
@@ -785,6 +802,7 @@ export class EnrollRequests {
     const outcome: Record<string, unknown> = {
       status,
       ...(by ? { by } : {}),
+      ...(status === "approved" ? { name: r.name } : {}),
     };
     if (r.thread !== null && r.cardTs !== null && this.#d.cardOutcomes) {
       this.#d.cardOutcomes.save({ thread: r.thread, ts: r.cardTs, agent: r.session, field: "enroll", close: true, outcome }, () => this.#save(r));
@@ -799,7 +817,7 @@ export class EnrollRequests {
       try {
         const msg =
           status === "approved" && grant !== undefined
-            ? approvedNotice(r, grant)
+            ? approvedNotice(r, grant, proposedName)
             : status === "denied"
               ? deniedNotice(r)
               : expiredNotice(r);

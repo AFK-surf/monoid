@@ -272,3 +272,45 @@ test("station_enroll enforces person assignee on tasks mode, supports cancel, ex
     await ctx.cleanup();
   }
 });
+
+test("EnrollRequests.decide validates and persists approver-edited station name", async () => {
+  const ctx = setup();
+  try {
+    const r = await ctx.enroll.ask(ctx.session, "ws1", "mac-mini", "full", "CI runner", undefined);
+    const admin = { sub: "u_admin", email: "admin@example.com", role: "admin" };
+
+    // Invalid edited names must be rejected with 400 and leave the request pending.
+    for (const bad of ["", "   ", "a".repeat(65), "bad\nname"]) {
+      const res = ctx.enroll.decide(r.id, "ws1", admin, true, { name: bad, token: "tok_bad" });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.equal(res.status, 400);
+        assert.equal(res.code, "station.refused.badRequest");
+      }
+      assert.equal(ctx.enroll.get(r.id)?.status, "pending");
+      assert.equal(ctx.enroll.get(r.id)?.name, "mac-mini");
+    }
+
+    // Valid edited name is trimmed, persisted in SQLite, written into card outcome, and noted in the notice.
+    const ok = ctx.enroll.decide(r.id, "ws1", admin, true, {
+      name: "  prod-gpu  ",
+      token: "tok_renamed_12345678",
+      install: "curl -fsSL https://still.fail/install.sh | sh -s -- tok_renamed_12345678",
+    });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.request.name, "prod-gpu");
+      assert.equal(ok.request.status, "approved");
+    }
+    assert.equal(ctx.enroll.get(r.id)?.name, "prod-gpu");
+    const allCards = ctx.store.db.prepare("SELECT card FROM entries WHERE thread = ? AND card IS NOT NULL ORDER BY n DESC").all(r.thread) as { card: string }[];
+    const card = JSON.parse(allCards[0]?.card ?? "{}") as { enroll?: { outcome?: { status?: string; name?: string } } };
+    assert.equal(card.enroll?.outcome?.status, "approved");
+    assert.equal(card.enroll?.outcome?.name, "prod-gpu");
+    const note = ctx.notices[ctx.notices.length - 1]?.text ?? "";
+    assert.match(note, /"prod-gpu" \(renamed from "mac-mini"\)/);
+    assert.doesNotMatch(note, /tok_renamed_12345678/);
+  } finally {
+    await ctx.cleanup();
+  }
+});

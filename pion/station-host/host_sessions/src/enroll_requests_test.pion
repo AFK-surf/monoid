@@ -34,7 +34,7 @@ fn enroll_viewer(role : String, email : String, ws : String) -> host_mesh::Viewe
   }
 }
 
-fn enroll_payload(install : String, win : String, docker : String, cmd : String, token : String, lock : Bool = false) -> EnrollDecidePayload {
+fn enroll_payload(install : String, win : String, docker : String, cmd : String, token : String, lock : Bool = false, name : Option[String] = None) -> EnrollDecidePayload {
   EnrollDecidePayload::{
     install: install,
     install_windows: win,
@@ -42,7 +42,7 @@ fn enroll_payload(install : String, win : String, docker : String, cmd : String,
     command: cmd,
     token: token,
     expires_at: "",
-    name: "",
+    name: name,
     lock: lock,
   }
 }
@@ -314,6 +314,46 @@ test "enroll_requests: ask, zero-exposure approve & run, preflight check, RBAC, 
     Err(e) => debug_assert(e.contains("led by another chat"), "led sub-chat refused with leader guidance: " + e)
     Ok(_) => panic("led sub-chat must not post enrollment card")
   }
+
+  // 13. Approver-edited station name: invalid names return 400 and leave request pending;
+  // valid edited name is trimmed, persisted in SQLite, written into card outcome, and noted in the notice.
+  let asked_edit = match enroll_ask(w, db, owner, session, "ws-1", "mac-mini", "full", "Rename test", "", now + 17000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask rename test failed: " + e)
+  }
+  let req_edit = field(asked_edit, "request")
+  let mut too_long = ""
+  for _ in 0..<65 { too_long = too_long + "a" }
+  for bad in ["", "   ", too_long, "bad\nbox"] {
+    match enroll_decide(db, owner, req_edit, admin, true, enroll_payload("curl -fsSL https://still.fail/install.sh | sh -s -- tok_bad", "", "", "", "tok_bad", name=Some(bad)), now + 17100L) {
+      Err((400, "station.refused.badRequest", _)) => ()
+      _ => panic("expected 400 badRequest for invalid edited name: " + bad)
+    }
+  }
+  let before_edit_notes = owner.notices.pending.get(session).unwrap_or([]).length()
+  let dec_edit = match enroll_decide(db, owner, req_edit, admin, true, enroll_payload("curl -fsSL https://still.fail/install.sh | sh -s -- tok_ren99999", "", "", "", "tok_ren99999", name=Some("  prod-gpu  ")), now + 17200L) {
+    Ok(j) => j
+    Err((_, _, e)) => panic("renamed approve failed: " + e)
+  }
+  let dec_req = base_codec::json_get(dec_edit, "request").unwrap_or(base_codec::json_null())
+  debug_assert(field(dec_req, "name") == "prod-gpu", "decide response returns edited name")
+  match enroll_get_row(db, req_edit) {
+    Ok(Some(r)) => debug_assert(r.name == "prod-gpu" && r.status == "approved", "SQLite row persisted edited name")
+    _ => panic("renamed enroll row missing")
+  }
+  match db.first("SELECT outcome FROM card_outbox ORDER BY id DESC LIMIT 1", []) {
+    Ok(Some(orow)) => {
+      let oc = text_column(orow, "outcome")
+      debug_assert(oc.contains("\"name\":\"prod-gpu\""), "card outcome carries edited name: " + oc)
+    }
+    _ => panic("card outbox outcome missing")
+  }
+  let after_edit_notes = owner.notices.pending.get(session).unwrap_or([])
+  debug_assert(after_edit_notes.length() == before_edit_notes + 1, "rename approval queued notice")
+  let rename_note = after_edit_notes[after_edit_notes.length() - 1].text
+  debug_assert(rename_note.contains("\"prod-gpu\" (renamed from \"mac-mini\")"), "notice records rename: " + rename_note)
+  debug_assert(!rename_note.contains("tok_ren99999"), "notice never leaks token")
+  let _ = enroll_cancel(db, owner, session, req_edit, now + 17300L)
 
   db.close()
 }

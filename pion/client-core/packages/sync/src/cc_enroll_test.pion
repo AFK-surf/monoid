@@ -56,14 +56,14 @@ test "station.decideEnroll refuses without calling cloud when preflight request.
   rg_must(rg_str(rg_at(frame, "error"), "code") == "bad_params", "mode mismatch returns bad_params")
 }
 
-test "station.decideEnroll approve full preflights station, mints with authoritative name, and posts canonical fields" {
+test "station.decideEnroll approve full preflights station, mints with approver-edited name, and posts canonical fields" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let (core, _h, _) = rg_core(rt, "enr-full", lw_seed(242), st)
   let cloud = ro_cloud(core)
   let addr = LW_WS + "/" + LW_ST
-  // Caller passes a stale/spoofed name; station's /check returns the authoritative name "gpu-box".
-  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_full1\",\"allow\":true,\"mode\":\"full\",\"name\":\"stale-name\"}"
+  // Approver edits the proposed name "gpu-box" to "  prod-gpu  " before approving.
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_full1\",\"allow\":true,\"mode\":\"full\",\"name\":\"  prod-gpu  \"}"
   rg_must(lw_call(core, 2, "station.decideEnroll", p).is_none(), "async")
   let _ = rt.run_ready()
   rg_must(cloud.asked.length() == 0, "cloud not called before preflight check")
@@ -71,8 +71,8 @@ test "station.decideEnroll approve full preflights station, mints with authorita
   let _ = rt.run_ready()
   rg_must(cloud.asked.length() == 1, "one cloud enrollment call after preflight")
   rg_must(cloud.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/enrollments"), "cloud path: " + cloud.asked[0])
-  rg_must(cloud.asked[0].contains("\"name\":\"gpu-box\""), "cloud mints with station-authoritative name: " + cloud.asked[0])
-  rg_must(!cloud.asked[0].contains("stale-name"), "cloud must not use client-supplied stale name")
+  rg_must(cloud.asked[0].contains("\"name\":\"prod-gpu\""), "cloud mints with trimmed edited name: " + cloud.asked[0])
+  rg_must(!cloud.asked[0].contains("gpu-box"), "cloud uses edited name instead of original proposed name")
   cloud.answer(
     rt,
     0,
@@ -84,8 +84,9 @@ test "station.decideEnroll approve full preflights station, mints with authorita
   )
   rt.advance(20000)
   let _ = rt.run_ready()
-  let line = rg_answer(st, "POST /enroll/requests/en_full1/decide ", 200, "{\"ok\":true,\"request\":{\"id\":\"en_full1\",\"status\":\"approved\",\"by\":\"a@b.c\",\"mode\":\"full\",\"name\":\"gpu-box\"}}")
+  let line = rg_answer(st, "POST /enroll/requests/en_full1/decide ", 200, "{\"ok\":true,\"request\":{\"id\":\"en_full1\",\"status\":\"approved\",\"by\":\"a@b.c\",\"mode\":\"full\",\"name\":\"prod-gpu\"}}")
   rg_must(line.contains("\"allow\":true"), "body carries allow:true")
+  rg_must(line.contains("\"name\":\"prod-gpu\""), "body forwards edited name to station /decide: " + line)
   rg_must(line.contains("\"install\":\"curl -fsSL https://still.fail/install.sh | sh -s -- tok_one"), "body carries canonical install: " + line)
   rg_must(line.contains("\"installWindows\":\"irm https://still.fail/install.ps1 | iex"), "body carries canonical installWindows: " + line)
   rg_must(line.contains("\"installDocker\":\"docker run tok_one"), "body carries canonical installDocker: " + line)
@@ -93,16 +94,19 @@ test "station.decideEnroll approve full preflights station, mints with authorita
   rg_must(line.contains("\"token\":\"tok_one\""), "body carries token")
   rg_must(line.contains("\"expiresAt\":\"2099-01-01T00:00:00Z\""), "body carries expiresAt: " + line)
   rg_must(line.contains("\"lock\":true"), "body carries lock:true: " + line)
-  rg_must(rg_str(rg_at(rg_at(rg_frame(core, 2), "ok"), "request"), "status") == "approved", "ok request.status approved")
+  let ok_req = rg_at(rg_at(rg_frame(core, 2), "ok"), "request")
+  rg_must(rg_str(ok_req, "status") == "approved", "ok request.status approved")
+  rg_must(rg_str(ok_req, "name") == "prod-gpu", "ok request.name prod-gpu")
 }
 
-test "station.decideEnroll approve tasks preflights station, uses rig_add_k with authoritative name, and posts canonical fields" {
+test "station.decideEnroll approve tasks falls back to preflight name when name omitted and forwards it" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let (core, _h, g) = rg_core(rt, "enr-tasks", lw_seed(243), st)
   let cloud = ro_cloud(core)
   let addr = LW_WS + "/" + LW_ST
-  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_tasks1\",\"allow\":true,\"mode\":\"tasks\",\"name\":\"stale-rig\"}"
+  // Omit name: falls back to station /check's authoritative request.name ("my-rig").
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"en_tasks1\",\"allow\":true,\"mode\":\"tasks\"}"
   rg_must(lw_call(core, 3, "station.decideEnroll", p).is_none(), "async")
   let _ = rt.run_ready()
   rg_must(cloud.asked.length() == 0, "cloud not called before preflight check")
@@ -111,8 +115,7 @@ test "station.decideEnroll approve tasks preflights station, uses rig_add_k with
   let _ = rg_person_reads(st, [g])
   rg_must(cloud.asked.length() == 1, "one rig enrollment cloud call")
   rg_must(cloud.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/rigs/enrollments"), "rig cloud path: " + cloud.asked[0])
-  rg_must(cloud.asked[0].contains("\"name\":\"my-rig\""), "rig cloud call uses authoritative name: " + cloud.asked[0])
-  rg_must(!cloud.asked[0].contains("stale-rig"), "rig cloud call ignores client-supplied stale name")
+  rg_must(cloud.asked[0].contains("\"name\":\"my-rig\""), "rig cloud call uses fallback preflight name: " + cloud.asked[0])
   cloud.answer(
     rt,
     0,
@@ -127,18 +130,24 @@ test "station.decideEnroll approve tasks preflights station, uses rig_add_k with
   let root = lw_hash(g)
   let line = rg_answer(st, "POST /enroll/requests/en_tasks1/decide ", 200, "{\"ok\":true,\"request\":{\"id\":\"en_tasks1\",\"status\":\"approved\",\"by\":\"a@b.c\",\"mode\":\"tasks\",\"name\":\"my-rig\"}}")
   rg_must(line.contains("\"allow\":true"), "body carries allow:true")
+  rg_must(line.contains("\"name\":\"my-rig\""), "body carries name: " + line)
   rg_must(line.contains("\"install\":") && line.contains("rig:" + root), "tasks canonical install pins personal rig root: " + line)
   rg_must(rg_str(rg_at(rg_at(rg_frame(core, 3), "ok"), "request"), "status") == "approved", "ok request.status approved")
 }
 
-test "station.decideEnroll validates required params" {
+test "station.decideEnroll validates required and edited name params" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let (core, _, _) = rg_core(rt, "enr-bad", lw_seed(244), st)
+  let addr = LW_WS + "/" + LW_ST
   let (c1, _) = ro_now(core, 10, "station.decideEnroll", "{\"request\":\"en_1\",\"allow\":false}")
   rg_must(c1 == "invalid_params", "missing station: " + c1)
-  let (c2, _) = ro_now(core, 11, "station.decideEnroll", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\"}")
-  rg_must(c2 == "invalid_params", "missing name on allow: " + c2)
-  let (c3, _) = ro_now(core, 12, "station.decideEnroll", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"bogus\",\"name\":\"x\"}")
+  let (c2, _) = ro_now(core, 11, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\",\"name\":\"   \"}")
+  rg_must(c2 == "bad_params", "whitespace-only name on allow: " + c2)
+  let (c3, _) = ro_now(core, 12, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"bogus\",\"name\":\"x\"}")
   rg_must(c3 == "bad_params", "bad mode: " + c3)
+  let (c4, _) = ro_now(core, 13, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\",\"name\":\"bad\\nname\"}")
+  rg_must(c4 == "bad_params", "control char name on allow: " + c4)
+  let (c5, _) = ro_now(core, 14, "station.decideEnroll", "{\"station\":\"" + addr + "\",\"request\":\"en_1\",\"allow\":true,\"mode\":\"full\",\"name\":123}")
+  rg_must(c5 == "bad_params", "non-string name on allow: " + c5)
 }

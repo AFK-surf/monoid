@@ -89,9 +89,16 @@ export const EnrollLive = Layer.effectDiscard(
             return error(400, "allow (boolean) is required", code("station.refused.badRequest"));
           }
           const allow = op.allow;
+          let grantName: string | undefined;
+          if (allow && op.name !== undefined && op.name !== null) {
+            if (typeof op.name !== "string") {
+              return error(400, "name must be a string", code("station.refused.badRequest"));
+            }
+            grantName = op.name;
+          }
           const grant: EnrollGrant | undefined = allow
             ? {
-                name: strOpt(op.name),
+                ...(grantName !== undefined ? { name: grantName } : {}),
                 token: strOpt(op.token),
                 expiresAt: strOpt(op.expiresAt),
                 command: strOpt(op.command),
