@@ -350,7 +350,7 @@ pub fn put_profile_pace_split_in_burst(
   }
   if put {
     match b.run_typed(
-      "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (address) DO UPDATE SET etag = excluded.etag, rev = excluded.rev, from_hour = excluded.from_hour, max_hour = excluded.max_hour, max_quarter = excluded.max_quarter, body = excluded.body, updated_at = excluded.updated_at WHERE profile_pace.etag IS NOT excluded.etag OR profile_pace.rev IS NOT excluded.rev OR profile_pace.from_hour IS NOT excluded.from_hour OR profile_pace.max_hour IS NOT excluded.max_hour OR profile_pace.max_quarter IS NOT excluded.max_quarter OR profile_pace.body IS NOT excluded.body OR profile_pace.updated_at IS NOT excluded.updated_at",
       params=[addr, sql::SqlParam::Text(etag), sql::SqlParam::Text(rev), sql::SqlParam::Int(from_hour), sql::SqlParam::Int(max_hour), sql::SqlParam::Int(max_quarter), sql::SqlParam::Text(body), sql::SqlParam::Int64(updated_at)],
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -363,7 +363,7 @@ pub fn put_profile_pace_split_in_burst(
       let (kind, part, wanted) = item
       if !wanted && !all_parts { continue }
       let written = match part {
-        Some(text) => b.run_typed("INSERT OR REPLACE INTO profile_pace_part (address, kind, body) VALUES (?, ?, ?)", params=[addr, sql::SqlParam::Text(kind), sql::SqlParam::Text(text)])
+        Some(text) => b.run_typed("INSERT INTO profile_pace_part (address, kind, body) VALUES (?, ?, ?) ON CONFLICT (address, kind) DO UPDATE SET body = excluded.body WHERE profile_pace_part.body IS NOT excluded.body", params=[addr, sql::SqlParam::Text(kind), sql::SqlParam::Text(text)])
         None => b.run_typed("DELETE FROM profile_pace_part WHERE address = ? AND kind = ?", params=[addr, sql::SqlParam::Text(kind)])
       }
       match written { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
