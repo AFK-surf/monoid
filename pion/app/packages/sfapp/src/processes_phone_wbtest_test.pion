@@ -1,0 +1,11 @@
+import "collections"
+
+///|
+test "phone station process sort headers stay inside the viewport at large text sizes" {
+  for lang in ["zh", "en"] {
+    let t = screen_in("settings-station-processes", ("phone", 360.0, 740.0, 2, ""), lang, font_scale=1.6)
+    let headers = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("CPU ↓") && f.contains("cut off") })
+    if !headers.is_empty() { panic(headers.join("\n")) }
+    if t.find("CPU ↓") is Option::None { panic("The CPU sort header must be drawn") }
+  }
+}
