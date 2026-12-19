@@ -2279,7 +2279,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     let c = chart()
     c is Some(_) && !settings::flag(c, "detailsPreparing") && !(settings::flag(c, "empty") && settings::flag(settings::field(c, "wait"), "reading"))
   }
+  let body_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   let workload_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let rates_mounted : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // On non-phone windows (>= 600pt), keep `usageWorkload` warm while the workload block is still
   // unmounted (behind `tail_open` or `scrolls_window` virtualization), so shrinking the breakdown
   // card (e.g. switching to `模型` on medium screens) reveals workload rows immediately instead of
@@ -2308,7 +2310,24 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     }
     out
   }
-  sf::page_node(v, fn() { sf::t("web-pages.settings.usage.title") }, blocks, near_foot=(0.5, fn() { !tail_open.get() && chart_settled() }, fn() { tail_open.set(true) }), fn(b, key) {
+  // Blocks once made stay made as they are scrolled out of sight (page_node's `keep_alive`): scrolled back, the body
+  // (its chart, its breakdown) and the workload are drawn again as they were, not made again (a phone's 316-328 nodes
+  // a frame, scrolled back to the top). Only blocks already made: one never scrolled to (the workload, on a phone's
+  // cold open) is not made for it, nor asks what it reads.
+  let keep_alive = fn() {
+    let out : Array[String] = []
+    if body_mounted.get() {
+      out.push("body")
+    }
+    if workload_mounted.get() {
+      out.push("workload")
+    }
+    if rates_mounted.get() {
+      out.push("rates")
+    }
+    out
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.settings.usage.title") }, blocks, near_foot=(0.5, fn() { !tail_open.get() && chart_settled() }, fn() { tail_open.set(true) }), keep_alive=keep_alive, fn(b, key) {
     if key == "workload" {
       workload_mounted.set(true)
       b.owns(fn() { workload_mounted.set(false) }) |> ignore
@@ -2316,9 +2335,13 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       return
     }
     if key == "rates" {
+      rates_mounted.set(true)
+      b.owns(fn() { rates_mounted.set(false) }) |> ignore
       usage_rates_node(b, rates)
       return
     }
+    body_mounted.set(true)
+    b.owns(fn() { body_mounted.set(false) }) |> ignore
     sf::narrow_bar_choice_node(b, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.pion@stillfail")
     b.pick(fn() {
       match (chart(), chart_read().error) {

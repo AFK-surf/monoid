@@ -52,7 +52,7 @@ impl collections::MapKey for WideItem {
 /// edges: desk_block's 16 in; the first 16 under the head), then 80 at its foot and the frame's room; each part in its
 /// lane (lane_node) and made only while it shows (as desk_lanes' old list builds only the rows in view).
 
-fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, about : () -> String, tips : TipLayer, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], loc~ : String = "") -> Unit {
+fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, about : () -> String, tips : TipLayer, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], keep_alive? : () -> Array[String], loc~ : String = "") -> Unit {
   v.lends(page_top_lent, fn() { frame().top }) |> ignore
   // (its blocks as last read, and whether their last change put another set in their place: pg_blocks_read)
   let was : signals::Ref[collections::OrderedSet[String]] = signals::ref_new(collections::ordered_set_from_array([]))
@@ -80,7 +80,7 @@ fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[Str
     // (a block of the page's come or gone by data makes its way, the list's (View::comes); what the frame keeps over it
     // (a status bar's room, its head as the frame's bar names it or not) there and gone at once, as the window and the
     // frame are no cause of a way)
-    sc.scrolls_window(scroll, items, bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .WideBlock(_) }, goes=fn(k) { !other.v && k is .WideBlock(_) }, near_foot?=near_foot, end_room=fn() { desk_foot_h + frame().foot }, reused?=collections::opt_map(reused, fn(r) {
+    sc.scrolls_window(scroll, items, bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .WideBlock(_) }, goes=fn(k) { !other.v && k is .WideBlock(_) }, near_foot?=near_foot, end_room=fn() { desk_foot_h + frame().foot }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { WideItem::WideBlock(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
       fn(item) {
         match item {
           .WideBlock(k) => r(k)
