@@ -45,7 +45,9 @@ struct KeptGroup {
   output : Int64
 }
 
-/// Today's usage split into completed quarters `[day_q0 .. done_q)` and the newest quarter `cur_q`.
+/// Today's usage split into completed quarters `[day_q0 .. done_q)` and the newest quarter `cur_q`. `done_groups` are
+/// always the whole of their quarters; `cur_groups` are the whole of `cur_q` only while `cur_valid` (an ask ending
+/// within it, as one up to now does, keeps none of it: `[]`, never what that ask read up to its end).
 struct KeptToday {
   day : Int64
   done_q : Int64
@@ -55,6 +57,7 @@ struct KeptToday {
   cur_q : Int64
   cur_calls : Int64
   cur_tokens : Int64
+  cur_valid : Bool
   cur_groups : Array[KeptGroup]
 }
 
@@ -524,7 +527,11 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
   let last = if to == i64_top() { floor_div(i64_top(), qms) + 1L } else { floor_div(to, qms) }
   let d_lo = if ceil_div(first + off_q, 96L) < 0L { 0L } else { ceil_div(first + off_q, 96L) }
   let d_hi_req = if floor_div(last + off_q, 96L) > USAGE_KEPT_LAST_DAY { USAGE_KEPT_LAST_DAY } else { floor_div(last + off_q, 96L) }
-  if d_lo >= d_hi_req {
+  if d_lo > d_hi_req {
+    return None
+  }
+  // (no whole day: only today's, up to within its newest quarter, may be kept)
+  if d_lo == d_hi_req && (d_lo >= USAGE_KEPT_LAST_DAY || from > day_ms(d_lo, off_q)) {
     return None
   }
   let (gen0, sess0) = match db.usage_15m_cache_gens() {
@@ -553,12 +560,16 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
     let tail_day = floor_div(max_q + off_q, 96L)
     let d_hi = if tail_day < d_hi_req { tail_day } else { d_hi_req }
     let hi_ms = day_ms(d_hi, off_q)
-    let can_use_today = d_hi == tail_day &&
+    // (bounds first: past them a quarter's ms would overflow)
+    let today_in_bounds = d_hi == tail_day &&
     from <= hi_ms &&
     tail_day >= 0L &&
     tail_day < USAGE_KEPT_LAST_DAY &&
-    max_q < USAGE_KEPT_LAST_DAY * 96L - off_q &&
-    (to == i64_top() || to >= (max_q + 1L) * qms)
+    max_q < USAGE_KEPT_LAST_DAY * 96L - off_q
+    // The ask holds the newest quarter whole, or ends within it (one up to now): never before it, where quarters
+    // past its end would be read.
+    let full_cur = today_in_bounds && (to == i64_top() || to >= (max_q + 1L) * qms)
+    let can_use_today = today_in_bounds && (full_cur || to >= max_q * qms)
     if d_lo > d_hi || (d_lo == d_hi && !can_use_today) {
       return whole(conn)
     }
@@ -660,17 +671,17 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
     let mut keep_today : Option[KeptToday] = prev_today
     let mut today_hit = false
     let trailing : Array[UsageTotal] = if can_use_today {
-      let (done_groups, cur_groups, hit) : (Array[KeptGroup], Array[KeptGroup], Bool) = match prev_today {
-        Some(td) if td.day == tail_day && td.done_q == max_q && td.done_calls == tsig.done_calls && td.done_tokens == tsig.done_tokens && td.cur_q == max_q && td.cur_calls == tsig.cur_calls && td.cur_tokens == tsig.cur_tokens =>
-        (td.done_groups, td.cur_groups, true)
-        Some(td) if td.day == tail_day && td.done_q == max_q && td.done_calls == tsig.done_calls && td.done_tokens == tsig.done_tokens => {
-          let cur_rows = usage_totals_span(conn, max_q * qms, (max_q + 1L) * qms, offset, viewer)?
-          (td.done_groups, kept_arr(cur_rows), true)
-        }
-        Some(td) if td.day == tail_day && td.done_q < max_q && td.done_calls == tsig.prev_done_calls && td.done_tokens == tsig.prev_done_tokens => {
+      let prev_td : Option[KeptToday] = match prev_today {
+        Some(td) if td.day == tail_day => Some(td)
+        _ => None
+      }
+      // Today's whole quarters before the newest, `[day_q0, max_q)`.
+      let (done_groups, hit) : (Array[KeptGroup], Bool) = match prev_td {
+        Some(td) if td.done_q == max_q && td.done_calls == tsig.done_calls && td.done_tokens == tsig.done_tokens =>
+        (td.done_groups, true)
+        Some(td) if td.done_q < max_q && td.done_calls == tsig.prev_done_calls && td.done_tokens == tsig.prev_done_tokens => {
           let mid_rows = usage_totals_span(conn, td.done_q * qms, max_q * qms, offset, viewer)?
-          let cur_rows = usage_totals_span(conn, max_q * qms, (max_q + 1L) * qms, offset, viewer)?
-          (merge_kept_into(td.done_groups, kept_arr(mid_rows)), kept_arr(cur_rows), true)
+          (merge_kept_into(td.done_groups, kept_arr(mid_rows)), true)
         }
         _ => {
           let done_rows = if day_q0 < max_q {
@@ -678,12 +689,32 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
           } else {
             []
           }
-          let cur_rows = kept_arr(usage_totals_span(conn, max_q * qms, (max_q + 1L) * qms, offset, viewer)?)
-          (done_rows, cur_rows, false)
+          (done_rows, false)
+        }
+      }
+      // The newest quarter as kept whole, if it stands.
+      let prev_cur : Option[Array[KeptGroup]] = match prev_td {
+        Some(td) if td.cur_valid && td.cur_q == max_q && td.cur_calls == tsig.cur_calls && td.cur_tokens == tsig.cur_tokens =>
+        Some(td.cur_groups)
+        _ => None
+      }
+      // What the ask reads of the newest quarter, and what is kept of it whole.
+      let (cur_out, cur_valid, cur_groups) : (Array[KeptGroup], Bool, Array[KeptGroup]) = if full_cur {
+        let cg = match prev_cur {
+          Some(cg) => cg
+          None => kept_arr(usage_totals_span(conn, max_q * qms, (max_q + 1L) * qms, offset, viewer)?)
+        }
+        (cg, true, cg)
+      } else {
+        // (up to `to` within it, by `usage` alone: none of the quarters before it read again)
+        let part = if to <= max_q * qms { [] } else { kept_arr(usage_totals_span(conn, max_q * qms, to, offset, viewer)?) }
+        match prev_cur {
+          Some(cg) => (part, true, cg)
+          None => (part, false, [])
         }
       }
       today_hit = hit
-      today_pair = Some((done_groups, cur_groups))
+      today_pair = Some((done_groups, cur_out))
       keep_today = if done_groups.length() + cur_groups.length() <= USAGE_KEPT_MAX_TODAY_ROWS {
         Some(KeptToday::{
           day: tail_day,
@@ -694,6 +725,7 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
           cur_q: max_q,
           cur_calls: tsig.cur_calls,
           cur_tokens: tsig.cur_tokens,
+          cur_valid: cur_valid,
           cur_groups: cur_groups,
         })
       } else {
