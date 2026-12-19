@@ -82,14 +82,20 @@ fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body :
 /// A session's detail and its threads kept as its station answered them, both in the account's deferred transaction
 /// (each its own savepoint): whether the detail changed, and whether it named any thread.
 fn ClientCore::session_detail_keep(self : ClientCore, st : String, key : String, body : base_codec::Json, cut : Int64 = -1L) -> (Bool, Bool) {
+  let before = session_write_before(self.db)
   match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[(Bool, Bool)] {
     let changed = store::session_detail_put(self.db, st, key, body)
     sql::SqlResult::Ok((changed, self.session_detail_threads_put(st, body, cut=cut)))
   }) {
-    sql::SqlResult::Ok(kept) => kept
+    sql::SqlResult::Ok(kept) => {
+      self.carry_session_write(st, before)
+      kept
+    }
     // (the deferred transaction could not be begun: written as before, each its own)
     sql::SqlResult::Err(_) => {
+      let fresh = session_write_before(self.db)
       let changed = store::session_detail_put(self.db, st, key, body)
+      self.carry_session_write(st, fresh)
       (changed, self.session_detail_threads_put(st, body, cut=cut))
     }
   }
