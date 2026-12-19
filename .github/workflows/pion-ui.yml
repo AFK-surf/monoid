@@ -4118,6 +4118,13 @@ jobs:
             !/pion/app/android/
             !/pion/app/ios/
             !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
           sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
@@ -4546,6 +4553,13 @@ jobs:
             !/pion/app/android/
             !/pion/app/ios/
             !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
           sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
