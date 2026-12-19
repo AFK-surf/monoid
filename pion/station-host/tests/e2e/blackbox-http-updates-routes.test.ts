@@ -52,8 +52,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   for (const cli of ["qodercli", "qoderclicn"]) {
     const script = [
       "#!/bin/sh", 'if [ "$1" = "--version" ]; then echo 1.1.0; exit 0; fi',
-      '[ "$#" = 1 ] && [ "$1" = "--acp" ] || exit 1',
-      `exec "${process.execPath}" "${harness}" ${cli} same-id http resume named`,
+      `exec "${process.execPath}" "${harness}" ${cli} same-id http resume qoder "$@"`,
     ];
     writeFileSync(join(env.PATH, cli), script.join("\n") + "\n", { mode: 0o755 });
   }
@@ -132,8 +131,11 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       const profiles = (await ask(joined, "GET", "/overview")).json.profiles;
       const profile = profiles.find((p: { name: string }) => p.name === builtin);
       assert.deepEqual(profile.acp, { builtin, command, args: ["--acp"] });
+      assert.deepEqual(profile.check.acpModelNames, { "same-model": "Qwen4-Max", dfmodel: "DeepSeek-Flash" });
+      assert.deepEqual(profile.check.modelEfforts.acp, { "same-model": ["xhigh", "low"], dfmodel: ["high", "max", "none"] });
+      assert.deepEqual(profile.check.modelEffortDefaults.acp, { "same-model": "xhigh", dfmodel: "high" });
       const path = "/profiles/" + profile.id;
-      const session = { runtime: "acp", profile: profile.id, model: "same-model" };
+      const session = { runtime: "acp", profile: profile.id, model: "dfmodel", effort: "max" };
       assert.equal((await ask(joined, "POST", path + "/check", { byPerson: true })).status, 200);
       const opened = await ask(joined, "POST", "/sessions", session);
       assert.equal(opened.status, 200, opened.text);

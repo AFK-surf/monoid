@@ -254,6 +254,17 @@ fn context_window(windows : Map[String, base_codec::Json], ids : Array[String]) 
   window
 }
 
+// Qoder lists the selected level first. Keep the slider in increasing order
+// when all of this model's levels have a known rank.
+fn profile_levels(p : base_codec::Json, runtime : String, m : Option[String], catalog : base_codec::Json, index : Option[EffortIndex] = None) -> Option[Array[String]] {
+  let reported = reasoning_reported(runtime, m, catalog, index=index)
+  if runtime != "acp" || qoder_profile_edition(p).is_none() { return reported }
+  let levels = match reported { Some(xs) => xs; None => return None }
+  let ordered : Array[String] = []
+  for level in REASONING_LEVELS { if levels.contains(level) { ordered.push(level) } }
+  if ordered.length() == levels.length() { Some(ordered) } else { reported }
+}
+
 /// `profileEfforts`: a profile's levels for model `m` on `runtime`.
 fn profile_efforts(p : base_codec::Json, runtime : String, m : Option[String]) -> Array[String] {
   let catalog = cj_at(cj_at(p, "check"), "modelEfforts")
@@ -261,7 +272,7 @@ fn profile_efforts(p : base_codec::Json, runtime : String, m : Option[String]) -
     Some(x) => Some(x)
     None => cj_string(p, "model")
   }
-  reasoning_available(runtime, model, catalog)
+  match profile_levels(p, runtime, model, catalog) { Some(xs) => xs; None => reasoning_fallback(runtime) }
 }
 
 /// `effortDefault`: the model's own reasoning level on `runtime` (its account's where `allow` names it, else the
@@ -292,6 +303,9 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
       None => ()
     }
     let levels = cj_at(cj_at(cj_at(p, "check"), "modelEffortDefaults"), runtime)
+    if runtime == "acp" {
+      match cj_string(levels, id) { Some(level) => return Some(level); None => continue }
+    }
     let fs = cj_fields(levels)
     for j in 0..<fs.length() {
       if model_same(fs[j].0, id) || (base != id && model_same(fs[j].0, base)) {
@@ -325,7 +339,7 @@ fn common_efforts(profiles : Array[base_codec::Json], runtime : String, m : Opti
       Some(x) => Some(x)
       None => cj_string(profiles[i], "model")
     }
-    match reasoning_reported(runtime, model, cj_at(cj_at(profiles[i], "check"), "modelEfforts")) {
+    match profile_levels(profiles[i], runtime, model, cj_at(cj_at(profiles[i], "check"), "modelEfforts")) {
       Some(levels) => said.push(levels)
       None => ()
     }
@@ -589,7 +603,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       let reported : Array[Array[String]] = []
       for account in gather_profiles_of(g, r) {
         offered.push(account.profile)
-        let rep = reasoning_reported(r, Some(m), account.catalog, index=Some(account.efforts))
+        let rep = profile_levels(account.profile, r, Some(m), account.catalog, index=Some(account.efforts))
         match rep {
           Some(xs) => reported.push(xs)
           None => ()
@@ -629,7 +643,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     // On a canonical id without a context suffix the name lookup also
     // tells us whether series_of can find a family.
     let (name, unnamed) = if is_acp_only {
-      (m, false)
+      (acp_model_name(m, by_runtime[0].1), false)
     } else if key == m && !m.contains("[") {
       match base_codec::named_model_with(m, SIDE_EFFORTS, fn(e : String) -> Option[String] { side_effort_name(e, lang) }) {
         Some(n) => (n, false)
@@ -733,7 +747,7 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       None => []
     }
     let is_acp_only = runtime == "acp"
-    let name = if is_acp_only { m } else { model_name(m, lang) }
+    let name = if is_acp_only { acp_model_name(m, offered) } else { model_name(m, lang) }
     let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(name))]
     if !is_acp_only {
       let short = model_short_name(m, lang, known_name=Some(name))

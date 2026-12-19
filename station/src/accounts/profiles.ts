@@ -41,6 +41,8 @@ export type ProfileCheck = {
   /// The plan (lower case) its `models` were read under, where a subscription's allowance or login named one: an
   /// allowance naming another has them read again (accounts/index.ts `tierStale`).
   modelsPlan?: string;
+  /// Display names only. Sessions keep the exact ACP model ID.
+  acpModelNames?: Record<string, string>;
   /// runtime → model → reasoning levels, as the runtime reports them.
   modelEfforts?: Record<string, Record<string, string[]>>;
   /// runtime → model → its own reasoning level, where the runtime says one.
