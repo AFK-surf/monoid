@@ -7,7 +7,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
@@ -44,6 +44,7 @@ import { stationTools } from "./station-tools.ts";
 
 import { closed, data, drivers, ended, fake, fifoClosed, heardDelta, openings, rpc, setup, until, wentDeaf } from "./_agy-helpers.ts";
 
+describe("agy parallel 1", { concurrency: 4 }, () => {
 test("a Gemini key runs the Antigravity CLI in its profile's files, with the station's tools and instructions", async () => {
   const { options, events, driver, dump } = setup();
   const session = await driver.open({ ...options, model: "gemini-3.1-pro" }, (e) => events.push(e));
@@ -859,6 +860,7 @@ test("an opening that offers no models, its log naming no dial to its model serv
   assert.notEqual((failed as { unreached?: boolean }).unreached, true, "a key or an endpoint set wrong gives an empty catalog too");
   assert.equal(failureOf((failed as Error).message), "network", "still said in the network's words");
 });
+});
 
 test("an opening that offers no models logs its startup --log-file error lines before cleaning up stateDir and stays AgyNoCatalog when no googleapis.com dial failed", async () => {
   const { options, events, dump } = setup({ FAKE_AGY_OFFLINE: "100", FAKE_AGY_OFFLINE_LOG: "error" });
@@ -1010,6 +1012,7 @@ test("a process that ends by itself before it opened, its log saying it could no
   assert.deepEqual((told[0]!.fields.lines as string[]).map((l) => l.slice(0, 5)), ["E1210", "E1210"]);
 });
 
+describe("agy parallel 2", { concurrency: 4 }, () => {
 test("an opening given up (node.cancelOpen: timed out, stopped, closed) during its wait to open again ends there at once: no clock moved, no process started again", async () => {
   const { options, events, dump } = setup({ FAKE_AGY_OFFLINE: "100" });
   const time = testClock();
@@ -2699,6 +2702,7 @@ test("a long-running passive nudge turn on a borrowed Antigravity sign-in reopen
     store.close();
   }
 });
+});
 
 test("which profiles run it, and none of the machine's Google accounts", (t) => {
   const { options } = setup();
@@ -2724,6 +2728,7 @@ test("which profiles run it, and none of the machine's Google accounts", (t) => 
   assert.equal(capped.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000");
 });
 
+describe("agy parallel 3", { concurrency: 4 }, () => {
 test("a Google account: signed in in its terminal interface (the way chosen, Google's page relayed, the code pasted back), in the profile's files; then checked, and its sessions run on it", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "google");
   const dump = join(data, "google-dump");
@@ -2980,6 +2985,7 @@ test("a sign-in's HOME is its manager's own: one another manager (a station befo
   } finally {
     await logins.close();
   }
+});
 });
 
 test("a company's Google account through the accounts: made a profile that remembers it, signed in again the same way; its plan as `agy` says it", { skip: process.platform === "win32" && "no terminal to sign in in" }, async (t) => {
