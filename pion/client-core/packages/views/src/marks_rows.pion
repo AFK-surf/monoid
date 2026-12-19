@@ -704,6 +704,7 @@ struct MarksWorkspace {
 /// Marks for the mounted database, updated by committed chat changes.
 pub struct MarksMemo {
   marks_pending : store::MarksRowPending
+  kept_pending : MarksKeptPending
   mut topology : Option[MarksTopology]
   topology_parsed : MarksTopologyParsed
   ask_settled : Map[String, Bool]
@@ -765,6 +766,7 @@ pub struct MarksMemo {
 pub fn MarksMemo::new() -> MarksMemo {
   MarksMemo::{
     marks_pending: store::MarksRowPending::new(),
+    kept_pending: MarksKeptPending::new(),
     topology: None,
     topology_parsed: MarksTopologyParsed::new(),
     stations: Map::new(),
@@ -819,6 +821,7 @@ pub fn MarksMemo::new() -> MarksMemo {
 /// or the core stopped.
 pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.marks_pending.clear()
+  self.kept_pending.clear()
   self.clear_projection()
   self.ask_settled.clear()
   self.ask_settled_order.clear()

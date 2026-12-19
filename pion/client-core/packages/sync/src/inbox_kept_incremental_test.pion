@@ -5,6 +5,7 @@ import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
+import "views"
 
 /// Count the actual lookup keys bound to json_each, including a session lookup's first try by id.
 fn iki_open(widths : Array[Int]) -> (ClientCore, sqlite_shell::SqliteShell) {
@@ -14,7 +15,8 @@ fn iki_open(widths : Array[Int]) -> (ClientCore, sqlite_shell::SqliteShell) {
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let q = j_str(args, "sql")
-      if q == store::sql_chats_by_keys() || q == store::sql_chats_by_threads() || q == store::sql_chats_by_sessions() {
+      if q == store::sql_chats_by_keys() || q == store::sql_chats_by_threads() || q == store::sql_chats_by_sessions() ||
+      q == views::sql_marks_kept_by_keys() || q == views::sql_marks_kept_by_threads() || q == views::sql_marks_kept_by_sessions() {
         let p = present::cj_arr(args, "params")
         match base_codec::json_parse(sql::col_text(p, 0)) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => widths.push(xs.length())
@@ -85,7 +87,7 @@ test "incremental kept chats read only changed rows and bypass unknown generatio
     iki_put(core, station, "other", "other", 999)
     let from = s.ran.length()
     let _ = kio_marks(core)
-    kio_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)) && ikb_count(s, from, store::sql_chats_by_keys()) == 0, "hot")
+    kio_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)) && ikb_count_by(s, from, "keys") == 0, "hot")
     let _ = iki_check(core, widths, [], "unrelated")
   }
   for th in [999, 100] {
