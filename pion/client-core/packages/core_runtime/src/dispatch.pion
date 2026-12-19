@@ -8,42 +8,82 @@ import "sql"
 import "store"
 import "sync"
 
+enum CallDrainMode {
+  Standard
+  FrameAlone
+  OwnMarkYield
+}
+
+enum PrefsFollowerMode {
+  All
+  None
+  FilesTabsOnly
+  ByPatchKeys
+}
+
+struct CallPolicy {
+  affected_topic : Option[String]
+  defer_marks_push : Bool
+  defer_prefs_push : Bool
+  yield_first : Bool
+  drain_mode : CallDrainMode
+  prefs_follower_mode : PrefsFollowerMode
+  device_prefs_write : Bool
+}
+
+fn CallPolicy::new(
+  topic : Option[String],
+  defer_marks_push : Bool = false,
+  defer_prefs_push : Bool = false,
+  yield_first : Bool = false,
+  drain_mode : CallDrainMode = CallDrainMode::Standard,
+  prefs_follower_mode : PrefsFollowerMode = PrefsFollowerMode::All,
+  device_prefs_write : Bool = false,
+) -> CallPolicy {
+  CallPolicy::{
+    affected_topic: topic,
+    defer_marks_push: defer_marks_push,
+    defer_prefs_push: defer_prefs_push,
+    yield_first: yield_first,
+    drain_mode: drain_mode,
+    prefs_follower_mode: prefs_follower_mode,
+    device_prefs_write: device_prefs_write,
+  }
+}
+
+let DEFAULT_CALL_POLICY : CallPolicy = CallPolicy::new(None)
+
+/// Exact names only. Prefixes and parameter checks stay with the topic and device write predicates.
+fn call_policy(call_name : String) -> CallPolicy {
+  match call_name {
+    "settings.set" => CallPolicy::new(Some("settings"))
+    "prefs.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, prefs_follower_mode=PrefsFollowerMode::ByPatchKeys, device_prefs_write=true)
+    "client.device" => CallPolicy::new(Some("prefs"))
+    "keys.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, prefs_follower_mode=PrefsFollowerMode::None, device_prefs_write=true)
+    "files.tabs" => CallPolicy::new(Some("prefs"), prefs_follower_mode=PrefsFollowerMode::FilesTabsOnly, device_prefs_write=true)
+    "notify.permission" | "notify.set" | "notice.claim" => CallPolicy::new(Some("notify"))
+    "chat.draft" | "draft.put" => CallPolicy::new(Some("draft"))
+    "account.switch" | "auth.complete" => CallPolicy::new(Some("accounts"))
+    "preset.copy" | "preset.add" | "preset.put" | "preset.delete" => CallPolicy::new(Some("presets"))
+    "chat.send" | "decision.answer" | "decision.reply" | "chat.retry" | "chat.discard" => CallPolicy::new(Some("chat"))
+    "chat.read" => CallPolicy::new(Some("chats"), defer_marks_push=true)
+    "chat.rename" | "chat.pin" | "chat.archive" | "chat.hide" | "chat.mute" | "chat.keep" | "chat.create" => CallPolicy::new(Some("chats"))
+    "client.focus" => CallPolicy::new(None, defer_marks_push=true, drain_mode=CallDrainMode::FrameAlone)
+    "inbox.keep" => CallPolicy::new(None, defer_marks_push=true, yield_first=true, drain_mode=CallDrainMode::OwnMarkYield)
+    _ => DEFAULT_CALL_POLICY
+  }
+}
+
 /// The runtime topic a call answered by `sess.core` changes, refreshed after it.
 fn affected_topic_for_call(call_name : String) -> Option[String] {
-  if call_name == "settings.set" {
-    return Some("settings")
-  }
-  if call_name == "prefs.set" || call_name == "client.device" || call_name == "keys.set" {
-    return Some("prefs")
-  }
-  if call_name == "notify.permission" || call_name == "notify.set" || call_name == "notice.claim" {
-    return Some("notify")
-  }
-  if call_name == "chat.draft" || call_name == "draft.put" {
-    return Some("draft")
-  }
   if call_name.starts_with("composer.") {
     return Some("composer")
   }
-  if call_name == "account.switch" || call_name == "auth.complete" {
-    return Some("accounts")
-  }
-  if call_name == "preset.copy" || call_name == "preset.add" || call_name == "preset.put" || call_name == "preset.delete" {
-    return Some("presets")
-  }
-  if call_name == "files.tabs" {
-    return Some("prefs")
-  }
-  if call_name == "chat.send" || call_name == "decision.answer" || call_name == "decision.reply" ||
-  call_name == "chat.retry" || call_name == "chat.discard" {
-    return Some("chat")
-  }
-  if call_name == "chat.read" || call_name == "chat.rename" || call_name == "chat.pin" ||
-  call_name == "chat.archive" || call_name == "chat.hide" || call_name == "chat.mute" ||
-  call_name == "chat.keep" || call_name == "chat.delete" || call_name == "chat.create" {
+  // Historical refresh name only. The core does not register this call.
+  if call_name == "chat.delete" {
     return Some("chats")
   }
-  None
+  call_policy(call_name).affected_topic
 }
 
 /// Answer a message that does not parse: `bad_message` to its `id` when it has one.
@@ -163,33 +203,33 @@ fn prefs_follower_needed(
   if !call_ok || reread_tried || lang_changed {
     return true
   }
-  match req {
-    protocol::CoreRequest::Call(_, "client.device", _, _) => true
-    // (the keymap: the prefs' own alone)
-    protocol::CoreRequest::Call(_, "keys.set", _, _) => false
-    protocol::CoreRequest::Call(_, "files.tabs", _, _) => follower == "filesTabs"
-    protocol::CoreRequest::Call(_, "prefs.set", patch, _) => {
-      match patch {
-        base_codec::Json::Obj(_) => if json_has_any_key(patch, LANGUAGE_PREF_KEYS) { return true }
-        _ => return true
-      }
-      // A chat follows its own station and thread even when the selected workspace changes (views.ts chatPrefsIn).
-      if follower == "chat" {
-        return json_has_any_key(patch, ["chatTabs", "stationUpdatesDismissed"])
-      }
-      if json_has_any_key(patch, WORKSPACE_PREF_KEYS) { return true }
-      match follower {
-        // Keep both inputs of the TypeScript list selector (archiveHintIn and goneIn).
-        "chats" => json_has_any_key(patch, ["archiveHint", "failsGone"])
-        "workspaceMarks" => json_has_any_key(patch, ["badge", "badgeKinds", "experimental", "failsGone", "openChat", "lastChat"])
-        "longJobs" => json_has_any_key(patch, ["jobsSeen", "badgeKinds", "badge"])
-        "filesTabs" => json_has_any_key(patch, ["filesTabs"])
-        "driveBrowse" => json_has_any_key(patch, ["driveViews"])
-        "newChat" | "pick" | "adbShare" | "adbCard" | "station" | "stationPart" | "connects" => false
-        other if sync::form_topic_names().contains(other) => false
-        _ => true
-      }
+  let patch = match req {
+    protocol::CoreRequest::Call(_, call_name, patch, _) => match call_policy(call_name).prefs_follower_mode {
+      PrefsFollowerMode::All => return true
+      PrefsFollowerMode::None => return false
+      PrefsFollowerMode::FilesTabsOnly => return follower == "filesTabs"
+      PrefsFollowerMode::ByPatchKeys => patch
     }
+    _ => return true
+  }
+  match patch {
+    base_codec::Json::Obj(_) => if json_has_any_key(patch, LANGUAGE_PREF_KEYS) { return true }
+    _ => return true
+  }
+  // A chat follows its own station and thread even when the selected workspace changes (views.ts chatPrefsIn).
+  if follower == "chat" {
+    return json_has_any_key(patch, ["chatTabs", "stationUpdatesDismissed"])
+  }
+  if json_has_any_key(patch, WORKSPACE_PREF_KEYS) { return true }
+  match follower {
+    // Keep both inputs of the TypeScript list selector (archiveHintIn and goneIn).
+    "chats" => json_has_any_key(patch, ["archiveHint", "failsGone"])
+    "workspaceMarks" => json_has_any_key(patch, ["badge", "badgeKinds", "experimental", "failsGone", "openChat", "lastChat"])
+    "longJobs" => json_has_any_key(patch, ["jobsSeen", "badgeKinds", "badge"])
+    "filesTabs" => json_has_any_key(patch, ["filesTabs"])
+    "driveBrowse" => json_has_any_key(patch, ["driveViews"])
+    "newChat" | "pick" | "adbShare" | "adbCard" | "station" | "stationPart" | "connects" => false
+    other if sync::form_topic_names().contains(other) => false
     _ => true
   }
 }
@@ -288,11 +328,12 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let composer = if quiet { None } else { composer_call_refresh(sess, req) }
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
   // The frame refresh covers both router and runtime subscribers, including when the next wake runs it.
-  let yield_first = req is protocol::CoreRequest::Call(_, "inbox.keep", _, _)
-  let defer_marks_push = yield_first || req is protocol::CoreRequest::Call(_, "client.focus", _, _) || req is protocol::CoreRequest::Call(_, "chat.read", _, _)
-  let defer_prefs_push = req is protocol::CoreRequest::Call(_, "prefs.set", _, _) || req is protocol::CoreRequest::Call(_, "keys.set", _, _)
+  let policy = match req {
+    protocol::CoreRequest::Call(_, call_name, _, _) => call_policy(call_name)
+    _ => DEFAULT_CALL_POLICY
+  }
   let defer_overlay_push = sess.live_sync_enabled && refresh_info is Some(("chats", _))
-  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=defer_marks_push, defer_prefs_push=defer_prefs_push, defer_overlay_push=defer_overlay_push)
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push)
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
@@ -340,19 +381,19 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   // (`client.focus`: what it set going, a shown station's resources watch, a history's sweep, the Hub's samples, the
   // stations it dials below and what its frame readies, is no work of the message's own, left to the wake after it as
   // `client.wake`'s is, `drain_frame_alone`; its answer, frame and own refreshes said now)
-  match req {
-    protocol::CoreRequest::Call(_, "client.focus", _, _) => drain_frame_alone(sess, whole=whole)
-    protocol::CoreRequest::Call(_, "inbox.keep", _, _) => {
+  match policy.drain_mode {
+    CallDrainMode::FrameAlone => drain_frame_alone(sess, whole=whole)
+    CallDrainMode::OwnMarkYield => {
       // The reply and marks belong to the call. The next wake carries the record to stations.
       let steps = sess.telemetry.steps
       let own = steps.own_mark
       steps.own_mark = sess.sh.rt.ready_mark()
-      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
+      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=policy.yield_first)
       steps.own_mark = own
     }
-    _ if sub_gives_way(req) => drain_giving_way(sess, whole=whole, call=call)
-    _ => {
-      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
+    CallDrainMode::Standard if sub_gives_way(req) => drain_giving_way(sess, whole=whole, call=call)
+    CallDrainMode::Standard => {
+      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=policy.yield_first)
     }
   }
   // (the workspaces followed or the one in view changed: their stations linked as they now say,
@@ -492,9 +533,7 @@ fn emit_auth_key_confirmed_refresh(sess : RuntimeSession, ws : String, key : Str
 }
 
 fn is_device_prefs_write_call(call_name : String, params : base_codec::Json) -> Bool {
-  call_name == "prefs.set" ||
-  call_name == "files.tabs" ||
-  call_name == "keys.set" ||
+  call_policy(call_name).device_prefs_write ||
   call_name.starts_with("chat.tabs.") ||
   (call_name == "station.updateNotice" &&
     base_codec::json_get(params, "action") is Some(base_codec::Json::Str("dismiss")))
