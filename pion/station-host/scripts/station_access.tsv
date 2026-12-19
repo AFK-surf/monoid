@@ -494,7 +494,7 @@ spawn	host_devices/src/phone_link.pion	spawn_phone_connect_probe	run_phone_conne
 spawn	host_devices/src/phone_send.pion	handle_start_phone_send	stage_phone_send_file,Err	short	1
 spawn	host_devices/src/phone_send.pion	link_parent_cancel	host_runtime::Reactor::open,Ok	short	1
 spawn	host_devices/src/rig_handlers.pion	handle_attach_rig_tunnel	bridge_rig_device_tunnel,alive.store	resource	1
-spawn	host_devices/src/rig_outbox.pion	spawn_rig_outbox_dispatch	let,run_rig_outbox_worker_batch	short	1
+spawn	host_devices/src/rig_async.pion	spawn_rig_work	RigWork::Flush,let	short	1
 spawn	host_main/src/actors.pion	with_actors	colab_reap_patrol,io_eprintln	resident	1
 spawn	host_main/src/actors.pion	with_actors	host_mesh::run_mesh_actor,Err	resident	1
 spawn	host_main/src/admin_async.pion	AdminPool::start	host_sessions::session_maintenance_for_box,host_runtime::recv_trim_idle	resident	1
@@ -563,7 +563,7 @@ spawn	host_main/src/rig.pion	serve_rig	run_rig_cloud_sync_watcher	resident	1
 spawn	host_main/src/rig.pion	serve_rig	run_rig_duplex_dispatcher	resident	1
 spawn	host_main/src/rig.pion	serve_rig	station_status,host_http::Routes::new	resident	1
 spawn	host_main/src/rig.pion	spawn_rig_host_bridge	ch.recv,Some	resident	1
-spawn	host_main/src/rig.pion	spawn_rig_host_bridge	plane.rig_add_recovery_payload,Ok	short	1
+spawn	host_main/src/rig.pion	spawn_rig_bridge_work	RigBridgeWork::Heal,plane.rig_add_recovery_payload	short	1
 spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	announce_rig_from_cloud	short	1
 spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	host_runtime::cancelled,meet_rerun.store	short	1
 spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	read_optional_snapshot,dev.sync_rigs_from_cloud_json	resident	1

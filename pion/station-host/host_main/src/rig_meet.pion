@@ -377,7 +377,7 @@ fn meet_waiting_rigs_ws(state : RigMeetState, plane : host_mesh::PlaneInbox, dev
     ws,
     roster_j,
     fn(rid : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      match plane.ask_rig(Some(ws), rid, req) {
+      match plane.ask_rig(Some(ws), rid, req, timeout_ms=host_mesh::RIG_ASK_TIMEOUT_MS) {
         Ok(ans) => Ok(ans.json())
         Err(e) => Err(e)
       }

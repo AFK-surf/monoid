@@ -129,3 +129,15 @@ test "parity(rig-transport): Plane::ask refuses unvouched rig describe/task.prep
   debug_assert(ask_err(rig_id, "rig.proof", true).is_none(), "unvouched rig rig.proof admitted")
   debug_assert(plane.net.active.length() > 0, "dial issued for unvouched rig.proof")
 }
+
+test "ask_rig uses the caller's timeout when the plane does not answer" {
+  let inbox = PlaneInbox::new()
+  let request = base_codec::json_obj([("method", base_codec::json_str("rig.describe"))])
+  let start = clock_monotonic_us()
+  match inbox.ask_rig(Some("ws"), "offline", request, timeout_ms=50L) {
+    Err(e) => debug_assert(e == "peer request timed out", e)
+    Ok(_) => panic("idle plane answered")
+  }
+  debug_assert(clock_monotonic_us() - start < 5000000L, "the custom deadline must expire before the default rig read deadline")
+  inbox.stop(0L)
+}
