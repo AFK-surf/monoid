@@ -64,6 +64,14 @@
   touches and whether `waiting_led_all` is affected). Name only the key(s) the statement writes; another process's
   writes are told by `data_version` alone. A write moving a row's `child_station` or `parent_station` names its parent
   (`run_opened_view_link`): a row a parent's list leaves out may become one it shows, unknown to a child's touch.
+- What is kept of the live projects and tags (`projects_live_touched_since`) is told every write that moves
+  `projects_live_write_gen`, everything at once (`All`), but one thread's rows through `Db::run_projects_live_thread`
+  or `Db::all_projects_live_threads` (the `id`s it returns), and one session's through `Db::run_projects_live_session`,
+  `Db::run_opened_view_session`, `Db::all_opened_view_sessions` and a plain `INSERT INTO sessions` via
+  `Db::run_usage_session`. A plain `INSERT [OR IGNORE] INTO threads` naming neither `project` nor `tags` moves nothing:
+  add a trigger or default writing them and it must again. Name only the thread or session every row the statement and
+  its triggers write of `threads`, `thread_sessions`, `sessions` and `handed_over` is of; another process's writes are
+  told by none (the reader checks the file stamp before patching).
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

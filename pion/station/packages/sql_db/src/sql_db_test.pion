@@ -1899,3 +1899,246 @@ test "file_stamp helpers: stamp_stepped_by_one and untracked SQL detection" {
   expect(!file_stamp_eligible_path("file:memdb1?mode=memory"), "uri not eligible")
   expect(!file_stamp_eligible_path(""), "empty not eligible")
 }
+
+fn pl_touch_eq(a : ProjectsLiveTouch, b : ProjectsLiveTouch) -> Bool {
+  match (a, b) {
+    (ProjectsLiveTouch::All, ProjectsLiveTouch::All) => true
+    (ProjectsLiveTouch::Session(x), ProjectsLiveTouch::Session(y)) => x == y
+    (ProjectsLiveTouch::Thread(x), ProjectsLiveTouch::Thread(y)) => x == y
+    _ => false
+  }
+}
+
+fn pl_seq() -> Int {
+  match capture_projects_live_gens() {
+    Some((_, s)) => s
+    None => panic("no commit under way")
+  }
+}
+
+fn pl_told(writer : Db, writes : Array[(String, Option[ProjectsLiveTouch])]) -> Option[Array[ProjectsLiveTouch]] {
+  let since = pl_seq()
+  for w in writes {
+    writer.projects_live_touch = w.1
+    writer.note_table_write(w.0, false)
+    writer.projects_live_touch = None
+  }
+  writer.publish_shared_writes()
+  projects_live_touched_since(since)
+}
+
+test "projects_live: a thread made naming neither project nor tags moves nothing, one naming either still does" {
+  let unclassified = [
+    "INSERT OR IGNORE INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM threads WHERE surface = ?1)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (4, 'chat', 'CHAT', 'ts-4', 1000)",
+    "insert into Threads(surface,channel) values(1,2)",
+  ]
+  for sql in unclassified {
+    expect(is_unclassified_thread_insert_sql(sql), "unclassified: " + sql)
+    expect(!projects_live_write_touches("threads", sql), "moves nothing: " + sql)
+  }
+  let classified = [
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, project) VALUES (4, 'chat', 'CHAT', 'ts-4', 1000, 'delta')",
+    "INSERT INTO threads (id, tags) VALUES (4, '[]')", "INSERT INTO threads (id, PROJECT) VALUES (4, 'p')",
+    "INSERT OR REPLACE INTO threads (id, title) VALUES (4, 't')", "REPLACE INTO threads (id, title) VALUES (4, 't')",
+    "INSERT INTO threads VALUES (4, 'x')", "INSERT INTO threads DEFAULT VALUES", "INSERT INTO threads (\"project\") VALUES (1)",
+    "INSERT INTO threads (title) VALUES (1) ON CONFLICT DO UPDATE SET project = 'p'", "INSERT INTO threads (title) VALUES (1) -- x",
+    "WITH c AS (SELECT 1) INSERT INTO threads (title) SELECT 1 FROM c", "INSERT INTO threads (title) VALUES (1); UPDATE threads SET project=1",
+    "INSERT INTO threads (title, [project]) VALUES (1, 2)", "INSERT INTO threads (title VALUES (1)",
+  ]
+  for sql in classified {
+    expect(!is_unclassified_thread_insert_sql(sql), "classified: " + sql)
+    expect(projects_live_write_touches("threads", sql) || sql_write_target_table(sql) != Some("threads"), "moves: " + sql)
+  }
+  let writer = Db::mock_for_test(91L)
+  let gen = projects_live_write_gen()
+  writer.note_table_write(unclassified[0], false)
+  writer.publish_shared_writes()
+  expect(projects_live_write_gen() == gen, "an unclassified thread made moves no generation")
+}
+
+test "projects_live touches: whitelisted writers tell their thread or session, any other write everything" {
+  let writer = Db::mock_for_test(92L)
+  match pl_told(writer, [
+    ("UPDATE threads SET project = ?1, tags = ?2 WHERE id = ?3", Some(ProjectsLiveTouch::Thread(7L))),
+    ("INSERT INTO thread_sessions (thread, session) VALUES (?1, ?2)", Some(ProjectsLiveTouch::Thread(8L))),
+    ("UPDATE sessions SET archived_at = ?1 WHERE key = ?2", Some(ProjectsLiveTouch::Session("s1"))),
+    ("UPDATE threads SET title = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(9L))),
+  ]) {
+    Some(arr) => {
+      expect(arr.length() == 3, "3 touches (a title moves nothing): " + arr.length().to_string())
+      expect(pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(7L)), "thread 7")
+      expect(pl_touch_eq(arr[1], ProjectsLiveTouch::Thread(8L)), "thread 8")
+      expect(pl_touch_eq(arr[2], ProjectsLiveTouch::Session("s1")), "session s1")
+    }
+    None => panic("expected touches")
+  }
+  expect(
+    pl_told(writer, [
+      ("UPDATE threads SET project = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(7L))),
+      ("UPDATE threads SET project = ?1", None),
+    ]).is_none(),
+    "a write naming none tells everything",
+  )
+  let since = pl_seq()
+  writer.note_table_write("ROLLBACK", true)
+  writer.publish_shared_writes()
+  expect(projects_live_touched_since(since).is_none(), "a rollback tells everything")
+  // Past the most one commit names, or the ring keeps.
+  let many : Array[(String, Option[ProjectsLiveTouch])] = []
+  for i in 0..<PROJECTS_LIVE_TOUCHES_MOST {
+    many.push(("UPDATE threads SET tags = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(i.to_int64()))))
+  }
+  match pl_told(writer, many) {
+    Some(arr) => expect(arr.length() == PROJECTS_LIVE_TOUCHES_MOST, "64 kept")
+    None => panic("64 kept")
+  }
+  many.push(("UPDATE threads SET tags = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(99L))))
+  expect(pl_told(writer, many).is_none(), "65 tell everything")
+  let from = pl_seq()
+  for i in 0..<(PROJECTS_LIVE_RING_MOST + 3) {
+    let _ = pl_told(writer, [("UPDATE threads SET tags = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(i.to_int64())))])
+  }
+  expect(projects_live_touched_since(from).is_none(), "let go of: none")
+  let now = pl_seq()
+  match projects_live_touched_since(now - 2) {
+    Some(arr) => expect(arr.length() == 2, "the newest two")
+    None => panic("the newest two")
+  }
+  match projects_live_touched_since(now) {
+    Some(arr) => expect(arr.length() == 0, "none since now")
+    None => panic("none since now")
+  }
+  expect(projects_live_touched_since(now + 1).is_none(), "a seq not told yet: none")
+}
+
+test "projects_live touches: the shapes each whitelisted writer takes" {
+  // run_projects_live_thread
+  let thread_ok = [
+    "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE id = ?3", "DELETE FROM threads WHERE id = ?1",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL",
+    "INSERT OR IGNORE INTO thread_sessions (thread, session) VALUES (?1, ?2)", "INSERT INTO thread_sessions (thread, session) VALUES (?1, ?2) ON CONFLICT (session, thread) DO NOTHING",
+    "UPDATE thread_sessions SET left_at = ?1 WHERE thread = ?2", "DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2",
+  ]
+  for sql in thread_ok { expect(is_projects_live_thread_sql(sql), "thread ok: " + sql) }
+  let thread_bad = [
+    "UPDATE threads SET id = ?1 WHERE id = ?2", "UPDATE threads SET rowid = 5", "UPDATE OR REPLACE threads SET title = 1",
+    "INSERT INTO threads (title) VALUES (1)", "REPLACE INTO thread_sessions (thread, session) VALUES (1, 's')",
+    "INSERT OR REPLACE INTO thread_sessions (thread, session) VALUES (1, 's')",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT (thread, session) DO UPDATE SET session = 'x'",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT DO UPDATE SET left_at = NULL",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT (thread) DO UPDATE SET left_at = NULL",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL ON CONFLICT DO NOTHING",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') -- x", "UPDATE thread_sessions SET thread = 2 WHERE thread = 1",
+    "UPDATE thread_sessions SET session = 'x'", "DELETE FROM threads WHERE id = 1 -- x", "WITH c AS (SELECT 1) DELETE FROM threads",
+    "UPDATE sessions SET archived_at = 1", "DELETE FROM handed_over",
+  ]
+  for sql in thread_bad { expect(!is_projects_live_thread_sql(sql), "thread refused: " + sql) }
+  // all_projects_live_threads
+  expect(is_projects_live_threads_returning_sql("UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE home = ?3 RETURNING id"), "returning ok")
+  expect(!is_projects_live_threads_returning_sql("UPDATE threads SET id = id + 1 RETURNING id"), "returning moving id refused")
+  expect(!is_projects_live_threads_returning_sql("DELETE FROM threads RETURNING id"), "returning delete refused")
+  // run_projects_live_session
+  let session_ok = [
+    "DELETE FROM thread_sessions WHERE session = ?1", "UPDATE thread_sessions SET left_at = 1 WHERE session = ?1",
+    "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
+    "INSERT OR REPLACE INTO handed_over (session, station, at) VALUES (?1, ?2, ?3)", "INSERT OR IGNORE INTO handed_over (session, station, at) VALUES (?1, ?2, ?3)",
+    "DELETE FROM handed_over WHERE session = ?1", "UPDATE sessions SET archived_at = ?1, ws = ?2 WHERE key = ?3",
+  ]
+  for sql in session_ok { expect(is_projects_live_session_sql(sql), "session ok: " + sql) }
+  let session_bad = [
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, ?1)", "UPDATE thread_sessions SET session = ?1",
+    "INSERT INTO handed_over (session, station, at) VALUES (?1, ?2, ?3) ON CONFLICT (session) DO UPDATE SET session = 'x'",
+    "INSERT INTO handed_over (session, station, at) VALUES (?1, ?2, ?3) ON CONFLICT (station) DO NOTHING",
+    "UPDATE sessions SET key = ?1 WHERE key = ?2", "UPDATE sessions SET oid = 1", "DELETE FROM sessions WHERE key = ?1",
+    "INSERT INTO sessions (key) VALUES (?1)", "UPDATE threads SET project = 1", "UPDATE OR IGNORE sessions SET archived_at = 1",
+  ]
+  for sql in session_bad { expect(!is_projects_live_session_sql(sql), "session refused: " + sql) }
+}
+
+test "projects_live touches: rows returned tell their keys or ids, none for none, everything for a bad row or a failed step" {
+  let writer = Db::mock_for_test(93L)
+  let seq0 = pl_seq()
+  let gen0 = projects_live_write_gen()
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_rows([])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(pl_seq() == seq0 && projects_live_write_gen() == gen0, "no row: nothing told")
+  let t1 : Map[String, base_codec::Json] = Map::new()
+  t1.set("id", int64_to_json(11L))
+  let t2 : Map[String, base_codec::Json] = Map::new()
+  t2.set("id", int64_to_json(12L))
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_rows([t1, t2])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  match projects_live_touched_since(seq0) {
+    Some(arr) => expect(arr.length() == 2 && pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(11L)) && pl_touch_eq(arr[1], ProjectsLiveTouch::Thread(12L)), "ids told")
+    None => panic("ids told")
+  }
+  // A returning write that touches no column read: its rows tell nothing.
+  let seq1 = pl_seq()
+  writer.projects_live_returning = 1
+  writer.note_table_write("UPDATE sessions SET title = ?1 WHERE key = ?2 RETURNING key", false)
+  let s1 : Map[String, base_codec::Json] = Map::new()
+  s1.set("key", base_codec::json_str("s-ret"))
+  writer.note_projects_live_returning_rows([s1])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(pl_seq() == seq1, "a title returning keys tells nothing")
+  // Keys told.
+  writer.projects_live_returning = 1
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", false)
+  writer.note_projects_live_returning_rows([s1])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  match projects_live_touched_since(seq1) {
+    Some(arr) => expect(arr.length() == 1 && pl_touch_eq(arr[0], ProjectsLiveTouch::Session("s-ret")), "key told")
+    None => panic("key told")
+  }
+  // A row with no id, or a failed step: everything.
+  let bad : Map[String, base_codec::Json] = Map::new()
+  bad.set("id", base_codec::json_str("x"))
+  let seq2 = pl_seq()
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_rows([t1, bad])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(projects_live_touched_since(seq2).is_none(), "a bad row tells everything")
+  let seq3 = pl_seq()
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_failed()
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(projects_live_touched_since(seq3).is_none(), "a failed step tells everything")
+}
+
+test "projects_live touches: a commit held as committing gives no generation, told with the generation as one" {
+  let writer = Db::mock_for_test(94L)
+  let (g0, s0) = match capture_projects_live_gens() {
+    Some(p) => p
+    None => panic("expected gens before commit")
+  }
+  writer.projects_live_touch = Some(ProjectsLiveTouch::Thread(5L))
+  writer.note_table_write("UPDATE threads SET project = ?1 WHERE id = ?2", false)
+  writer.projects_live_touch = None
+  writer.begin_projects_live_commit()
+  writer.begin_projects_live_commit()
+  expect(projects_live_committing(), "committing")
+  expect(capture_projects_live_gens() == None, "none while committing")
+  writer.publish_shared_writes()
+  expect(capture_projects_live_gens() == None, "still none until it ends")
+  writer.end_projects_live_commit()
+  writer.end_projects_live_commit()
+  expect(!projects_live_committing(), "no longer committing")
+  expect(capture_projects_live_gens() == Some((g0 + 2, s0 + 1)), "moved before and after, told once")
+  match projects_live_touched_since(s0) {
+    Some(arr) => expect(arr.length() == 1 && pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(5L)), "the touch told")
+    None => panic("the touch told")
+  }
+}

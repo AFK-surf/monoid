@@ -389,6 +389,9 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if (self.pending_opened_view_write || (!reads_only && self.opened_view_returning_sessions is Some(_))) && commits {
     self.begin_opened_view_commit()
   }
+  if (self.pending_projects_live_write || (!reads_only && self.projects_live_returning_hit)) && commits {
+    self.begin_projects_live_commit()
+  }
   if self.has_pending_answers() && commits {
     self.begin_answers_commit()
   }
