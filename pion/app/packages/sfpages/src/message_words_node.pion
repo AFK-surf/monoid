@@ -721,7 +721,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               } else {
                 (raw_sy, raw_sh)
               }
-              let raw_r = if sh <= 56.0 { sh / 2.0 } else { sf::comma_composer_corner }
+              let raw_r = if sh <= 56.0 { sh / 2.0 } else { sf::composer_box_corner(sf::card_corner) }
               let sr = sf::dmin(raw_r, sf::dmin(sw / 2.0, sh / 2.0))
               let dx = (sx + sw) - (to.0 + to.2)
               let dy = (sy + sh) - (to.1 + to.3)

@@ -153,6 +153,7 @@ test "comma look: menu items use 6pt corner matching 12pt menu container, send b
   set_comma_look(true)
   comma_look_must(menu_item_corner() == 6.0, "menu_item_corner is 6pt in Comma look")
   comma_look_must(composer_box_corner(card_corner) == 24.0, "expanded composer corner is 24pt (radius-4xl) in Comma look")
+  comma_look_must(composer_capsule_in(24.0, wide_round.side) == composer_pad, "desktop composer control inset is 8pt")
   comma_look_must(menu_row_reach(theme().rows.pick) == 0.0, "menu_row_reach is 0 in Comma look")
   comma_look_must(look_corner(r_menu) == comma_float_corner, "menu container is 12pt")
   // Verify send_button_node stays circular (side / 2) in Comma look
@@ -179,6 +180,31 @@ test "comma look: menu items use 6pt corner matching 12pt menu container, send b
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
   comma_look_must(menu_item_corner() == small_panel_inner(r_menu), "menu_item_corner restored when off")
+}
+
+test "comma look: composer box corner matches round controls and composer_pad on desk and phone" {
+  for touch in [false, true] {
+    let want_side = if touch { narrow_round.side } else { wide_round.side }
+    let want_corner = if touch { 26.0 } else { 24.0 }
+    let plat = if touch { 2 } else { 0 }
+    let pt : ui::Pointing = if touch { .Finger } else { .Mouse }
+    let t = ui::Tester::new(fn(_c) { }, w=390.0, h=200.0, dark=false, platform=plat, pointing=pt, native=pt, tree=fn(root) {
+      set_comma_look(true)
+      root.box(fn(_) { }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    let got_corner = composer_box_corner(card_corner)
+    let got_side = theme().round.side
+    let got_in = composer_capsule_in(got_corner, got_side)
+    let got_round_in = paint::capsule_in(got_corner, got_side)
+    set_comma_look(false)
+    comma_look_must(got_side == want_side, "round side for touch=\{touch}: expected \{want_side}, got \{got_side}")
+    comma_look_must(got_corner == want_corner, "composer corner for touch=\{touch}: expected \{want_corner}, got \{got_corner}")
+    comma_look_must(got_in == composer_pad, "composer control inset for touch=\{touch}: expected \{composer_pad}, got \{got_in}")
+    comma_look_must(got_round_in == composer_pad, "concentric capsule_in for touch=\{touch}: expected \{composer_pad}, got \{got_round_in}")
+    comma_look_must((got_corner - (got_side / 2.0 + got_in)).abs() < 0.01, "concentric formula failed for touch=\{touch}")
+    t.dispose()
+  }
 }
 
 test "comma look: restrained markdown inline code, Comma link blues, and fast spring ease-out specs" {
