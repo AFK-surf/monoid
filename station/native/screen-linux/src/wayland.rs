@@ -766,6 +766,7 @@ impl WaylandInputDriver {
                 // Virtual keyboard operates on evdev keycodes; ASCII/Unicode text typing is handled
                 // by key events from the client or portal fallback when needed.
             }
+            InputOp::Paste { .. } => {}
         }
     }
 

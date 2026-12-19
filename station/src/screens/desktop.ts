@@ -553,6 +553,7 @@ export class HelperView implements ScreenView {
     this.#input = input;
     this.#gone = gone;
     this.ready = new Promise((resolve, reject) => (this.#settle = { resolve, reject }));
+    this.ready.catch(() => {});
     socket.on("data", (chunk: Buffer) => this.#heard(chunk));
     socket.on("error", () => {
       this.#cut = true;
@@ -621,8 +622,11 @@ export class HelperView implements ScreenView {
           this.#fail("invalid helper info frame");
           return;
         }
-        if (typeof info.error === "string") this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
-        else if (typeof info.width !== "number" || typeof info.height !== "number") {
+        if (typeof info.error === "string") {
+          this.#cut = true;
+          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
+          this.close();
+        } else if (typeof info.width !== "number" || typeof info.height !== "number") {
           this.#fail("invalid helper info dimensions");
           return;
         } else {
@@ -952,6 +956,7 @@ export class HelperView implements ScreenView {
     for (const resolve of this.#waiting.splice(0)) resolve(null);
     this.#audioWait?.(null);
     this.#audioWait = null;
+    this.#settle.reject(new Error("the screen's helper view was closed"));
     this.#gone();
   }
 }

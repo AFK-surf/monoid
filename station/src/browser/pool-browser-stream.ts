@@ -3,10 +3,29 @@ import type { Duplex } from "node:stream";
 import { wall } from "../ops/fibers.ts";
 import type { PoolBrowserLike, PoolBrowserView } from "./pool-browser.ts";
 import type { ScreenInput } from "../screens/source.ts";
-import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, POOL_BROWSER_CLIPBOARD_MOST, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
+import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, type PoolBrowserNav, POOL_BROWSER_CLIPBOARD_MOST, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
 
 const HELD = 2;
 const BUFFER_MOST = 2 * POOL_BROWSER_FRAME_MOST + 8192;
+const PENDING_ACTIONS_MOST = 256;
+
+type CursorWatchView = PoolBrowserView & { watchCursor?: (cb: (shape: string) => void) => () => void };
+type PendingStreamAction =
+  | { t: "input"; input: ScreenInput }
+  | { t: "paste"; text: string }
+  | { t: "resize"; fit: PoolBrowserFit }
+  | { t: "nav"; action: PoolBrowserNav }
+  | { t: "open"; url: string }
+  | { t: "switch"; tabId: string }
+  | { t: "close"; tabId: string };
+
+function isCoalescableMove(item: PendingStreamAction | undefined): item is { t: "input"; input: Extract<ScreenInput, { t: "pointer" }> } {
+  return item?.t === "input" && item.input.t === "pointer" && item.input.kind === "move" && !item.input.relative;
+}
+
+function isHoverMove(item: PendingStreamAction | undefined): boolean {
+  return isCoalescableMove(item) && item.input.buttons === 0;
+}
 
 export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowserLike, allowed: () => boolean, options: { clipboard?: boolean } = {}): Promise<void> {
   const iter = socket[Symbol.asyncIterator]();
@@ -18,7 +37,12 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
   const pendingKeys = new Map<string, Extract<ScreenInput, { t: "key" }>>();
   let pointer: Extract<ScreenInput, { t: "pointer" }> | null = null;
   let done = false;
-  const current: { view: PoolBrowserView | null; wake: (() => void) | null; clipOff: (() => void) | null } = { view: null, wake: null, clipOff: null };
+  const current: {
+    view: PoolBrowserView | null;
+    wake: (() => void) | null;
+    clipOff: (() => void) | null;
+    cursorOff: (() => void) | null;
+  } = { view: null, wake: null, clipOff: null, cursorOff: null };
   let releaseDone = Promise.resolve();
   let active = "";
   let fit: PoolBrowserFit = { width: 1280, height: 900, scale: 1 };
@@ -26,8 +50,11 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
   let previousTabs = "";
   let previousState = "";
   let previousConfig = "";
+  let lastCursorShape = "default";
   let pendingRefresh = false;
   let refreshing: Promise<void> | null = null;
+  const pendingActions: PendingStreamAction[] = [];
+  let drainingActions = false;
 
   function write(kind: number, payload: Buffer): void {
     if (done || socket.destroyed || !allowed()) return;
@@ -57,8 +84,12 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
     current.view = null;
     current.clipOff?.();
     current.clipOff = null;
+    current.cursorOff?.();
+    current.cursorOff = null;
     current.wake?.();
     if (!old) return;
+    // Cancel any in-flight/queued paste immediately so disconnect never sends Ctrl+V while releasing held keys.
+    (old as { cancelPaste?: () => void }).cancelPaste?.();
     const held: ScreenInput[] = [...pendingKeys.values()].map((key) => ({ ...key, kind: "up" }));
     if (pointer && pointer.buttons !== 0) held.push({ ...pointer, kind: "up", buttons: 0 });
     pendingKeys.clear();
@@ -128,8 +159,17 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
         }
         previousConfig = "";
         previousState = "";
+        lastCursorShape = "default";
         json(Kind.config, { width: Math.round(fit.width * fit.scale), height: Math.round(fit.height * fit.scale), dpr: fit.scale });
         json(Kind.cursor, { shape: "default" });
+        const watchable = selected as CursorWatchView;
+        if (typeof watchable.watchCursor === "function") {
+          current.cursorOff = watchable.watchCursor((shape) => {
+            if (current.view !== selected || !shape || shape === lastCursorShape) return;
+            lastCursorShape = shape;
+            json(Kind.cursor, { shape });
+          });
+        }
         void capture(selected).catch(() => end("error"));
       }
       const state = await browser.state(active);
@@ -149,6 +189,104 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
     });
   }
 
+  function enqueueAction(item: PendingStreamAction): void {
+    const tail = pendingActions.at(-1);
+    if (isCoalescableMove(item) && isCoalescableMove(tail) && item.input.buttons === tail.input.buttons) {
+      pendingActions[pendingActions.length - 1] = item;
+      kickActions();
+      return;
+    }
+    if (pendingActions.length >= PENDING_ACTIONS_MOST) {
+      const dropHoverIdx = pendingActions.findIndex((entry) => isHoverMove(entry));
+      if (dropHoverIdx >= 0) {
+        pendingActions.splice(dropHoverIdx, 1);
+      } else if (isHoverMove(item)) {
+        kickActions();
+        return;
+      } else {
+        // Never silently drop key-ups, clicks, drags, text, or control actions on queue overflow: fail closed.
+        end("error");
+        return;
+      }
+    }
+    pendingActions.push(item);
+    kickActions();
+  }
+
+  function kickActions(): void {
+    if (drainingActions || !live()) return;
+    drainingActions = true;
+    void (async () => {
+      try {
+        while (pendingActions.length > 0 && live()) {
+          if (refreshing !== null) await refreshing;
+          if (!live()) break;
+          const item = pendingActions.shift()!;
+          switch (item.t) {
+            case "input": {
+              const view = current.view;
+              if (view === null || browser.tabs().active !== active) break;
+              if (item.input.t === "key") {
+                if (item.input.kind === "down") pendingKeys.set(item.input.code || item.input.key, item.input);
+                else pendingKeys.delete(item.input.code || item.input.key);
+              }
+              if (item.input.t === "pointer") pointer = item.input;
+              await view.input(item.input);
+              if (
+                item.input.t === "pointer" &&
+                item.input.kind === "move" &&
+                typeof (view as CursorWatchView).watchCursor !== "function"
+              ) {
+                void view.cursorShape().then((shape) => {
+                  if (shape && current.view === view) {
+                    lastCursorShape = shape;
+                    json(Kind.cursor, { shape });
+                  }
+                }).catch(() => {});
+              }
+              break;
+            }
+            case "paste": {
+              const view = current.view;
+              if (view === null || browser.tabs().active !== active || item.text === "") break;
+              if (view.paste) await view.paste(item.text);
+              else await view.input({ t: "text", text: item.text });
+              break;
+            }
+            case "resize":
+              if (fit.width !== item.fit.width || fit.height !== item.fit.height || fit.scale !== item.fit.scale) {
+                fit = item.fit;
+                release();
+                refresh();
+              }
+              break;
+            case "nav":
+              await browser.navigate(active, item.action, live);
+              break;
+            case "open":
+              await browser.openTab(item.url, live);
+              break;
+            case "switch":
+              browser.switchTab(item.tabId);
+              break;
+            case "close":
+              if (item.tabId === active && browser.tabs().tabs.some((tab) => tab.id === active && !tab.primary)) {
+                release();
+                await releaseDone;
+              }
+              await browser.closeTab(item.tabId);
+              break;
+          }
+        }
+      } catch {
+        end("error");
+      } finally {
+        drainingActions = false;
+        if (pendingActions.length > 0 && live()) kickActions();
+      }
+    })();
+  }
+
   socket.on("error", () => end());
   const off = browser.watch({ changed: refresh, ended: end });
   refresh();
@@ -161,54 +299,8 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
         current.wake?.();
         continue;
       }
-      await refreshing;
-      if (!live()) break;
-      switch (action.t) {
-        case "input":
-          const view = current.view;
-          if (view === null || browser.tabs().active !== active) break;
-          if (action.input.t === "key") {
-            if (action.input.kind === "down") pendingKeys.set(action.input.code || action.input.key, action.input);
-            else pendingKeys.delete(action.input.code || action.input.key);
-          }
-          if (action.input.t === "pointer") pointer = action.input;
-          await view.input(action.input);
-          if (action.input.t === "pointer" && action.input.kind === "move") {
-            void view.cursorShape().then((shape) => {
-              if (shape && current.view === view) json(Kind.cursor, { shape });
-            }).catch(() => {});
-          }
-          break;
-        case "paste":
-          if (action.text !== "") {
-            if (current.view?.paste) await current.view.paste(action.text);
-            else await current.view?.input({ t: "text", text: action.text });
-          }
-          break;
-        case "resize":
-          if (fit.width !== action.fit.width || fit.height !== action.fit.height || fit.scale !== action.fit.scale) {
-            fit = action.fit;
-            release();
-            refresh();
-          }
-          break;
-        case "nav":
-          await browser.navigate(active, action.action, live);
-          break;
-        case "open":
-          await browser.openTab(action.url, live);
-          break;
-        case "switch":
-          browser.switchTab(action.tabId);
-          break;
-        case "close":
-          if (action.tabId === active && browser.tabs().tabs.some((tab) => tab.id === active && !tab.primary)) {
-            release();
-            await releaseDone;
-          }
-          await browser.closeTab(action.tabId);
-          break;
-      }
+      if (action.t === "paste" && action.text === "") continue;
+      enqueueAction(action);
     }
   } catch { end("error"); }
   finally {

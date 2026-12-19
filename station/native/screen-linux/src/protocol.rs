@@ -15,7 +15,6 @@ pub const IN_BOUNDS: u8 = 8;
 pub const OUT_INFO: u8 = 1;
 pub const OUT_CONFIG: u8 = 2;
 pub const OUT_FRAME: u8 = 3;
-#[allow(dead_code)]
 pub const OUT_EVENT: u8 = 4;
 pub const OUT_CURSOR: u8 = 6;
 pub const OUT_REGION: u8 = 7;

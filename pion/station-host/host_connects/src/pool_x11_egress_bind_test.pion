@@ -42,6 +42,12 @@ test "x11_pool_launch_args transparent egress mode omits --proxy-server and pass
   for i in (sep + 1)..<argv.length() {
     debug_assert(!argv[i].starts_with("--proxy-server"), "Chromium argv must not contain --proxy-server in transparent mode")
     debug_assert(!argv[i].starts_with("--proxy-bypass-list"), "Chromium argv must not contain --proxy-bypass-list in transparent mode")
+    debug_assert(!argv[i].contains("--remote-debugging-port"), "Chromium argv must not contain --remote-debugging-port")
+    debug_assert(!argv[i].contains("--remote-debugging-pipe"), "Chromium argv must not contain --remote-debugging-pipe")
+    debug_assert(!argv[i].contains("--enable-automation"), "Chromium argv must not contain --enable-automation")
+  }
+  for arg in ACCOUNT_CHROME_ARGS {
+    debug_assert(argv.contains(arg), "missing ACCOUNT_CHROME_ARGS entry: " + arg)
   }
 
   // Without callback_port, --callback-port is omitted in transparent mode.
