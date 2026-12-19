@@ -10,7 +10,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   AcpSpec: struct([
     ["command", "String"],
     ["args", vec("String")],
-  ], { doc: "Custom ACP harness command and arguments.", keepNone: true }),
+    ["builtin", opt("String"), { doc: "Station-defined harness ID. Its command, arguments and environment are read-only." }],
+  ], { doc: "ACP harness command and arguments.", keepNone: true }),
   Access: struct([
     ["kind", "AccessKind", { doc: "subscription | opencode-go | anthropic-api | env | api-provider | service" }],
     ["key", "String"],
@@ -125,7 +126,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["service", opt("String")],
     ["runtimes", vec("RuntimeKind")],
     ["access", "Access"],
-    ["acp", opt("AcpSpec"), { doc: "Custom ACP harness command and arguments (when runtime is `acp`)." }],
+    ["acp", opt("AcpSpec"), { doc: "ACP harness command and arguments (when runtime is `acp`)." }],
     ["home", "String"],
     ["homeExists", "bool"],
     ["model", opt("String")],
@@ -530,7 +531,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["key", opt("String"), { doc: "The account's key, where the profile is listed in one." }],
     ["station", opt("ProfileDetailStation")],
     ["profile", opt("ProfileDetailProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
-    ["acp", opt("AcpSpec"), { doc: "Custom ACP harness command and arguments for this profile (when runtime is `acp`)." }],
+    ["acp", opt("AcpSpec"), { doc: "ACP harness command and arguments for this profile (when runtime is `acp`)." }],
     ["apiCredits", opt("ApiCredits"), { doc: "The API credits its subscription's plan includes, to claim on its maker's site: Google AI Pro and Ultra\n(Antigravity CLI), Claude Max and Ultra, ChatGPT Pro (Codex); none on any other plan, nor on another station's copy\nof the profile." }],
     ["account", opt("ProfileDetailAccount")],
     ["cut", opt(vec("String")), { doc: "The profile's lists cut short to keep it within 8 KB, by name (`share.allow`, `share.users`: the stations it may be\nused on are `profilePlaces`' to say; the rest its station's part's, `stationPart`)." }],

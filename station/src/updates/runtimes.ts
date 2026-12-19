@@ -10,17 +10,14 @@ import { wall } from "../ops/fibers.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { type Found as PlatformFound, type NodeBuild, platform } from "../platform/index.ts";
+import { isQoder, QODER } from "../agents/qoder.ts";
 import { RUNTIME_KINDS, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 
 /// The environment commands run in: the station's own (its PATH says where the runtimes are).
 export type Env = Record<string, string | undefined>;
 
-const QODER = {
-  qoder: { name: "Qoder", command: "qodercli", pkg: "@qoder-ai/qodercli" },
-  qodercn: { name: "Qoder CN", command: "qoderclicn", pkg: "@qodercn-ai/qoderclicn" },
-} as const;
 export type Kind = "station" | keyof typeof QODER | Exclude<RuntimeKind, "acp" | "mar">;
-export const isQoder = (kind: string): kind is keyof typeof QODER => Object.hasOwn(QODER, kind);
+export { isQoder };
 export const RUNTIMES: Exclude<Kind, "station">[] = [...RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && runtime !== "mar"), "qoder", "qodercn"];
 export const KINDS: Kind[] = ["station", ...RUNTIMES];
 

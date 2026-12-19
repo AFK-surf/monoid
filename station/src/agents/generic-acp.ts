@@ -119,7 +119,7 @@ export class GenericAcpDriver extends AcpDriver<GenericAcpSession> {
       mcpToken: "", mcpUrl: "", route: "check", signal: AbortSignal.timeout(PROBE_MS),
     }, () => {}, true);
     try {
-      return { ...session.catalog, name: session.agentName ?? basename(profile.acp!.command.replaceAll("\\", "/")) };
+      return { ...session.catalog, name: session.agentName ?? basename(acpSpec(profile.acp)!.command.replaceAll("\\", "/")) };
     } finally {
       await session.dispose();
     }

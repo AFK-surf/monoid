@@ -213,7 +213,8 @@ fn ProfileDoor::edit_profile_with(
   let words = failover_words_for(None,self.data)
   let acp = field(existing,"runtime") == "acp" || field(body_j,"runtime") == "acp"
   let home_manager = ask.viewer.manages() && ask.viewer.home
-  if (base_codec::json_get(body_j,"acp").is_some() || acp) && !home_manager {
+  if edits_builtin_acp(existing, body_j) { return Some(acp_profile_refusal(words,400,"station.profile.acpInvalidCommand")) }
+  if (base_codec::json_get(body_j,"acp").is_some() || field(body_j,"runtime") == "acp" || station_drivers::custom_acp(existing)) && !home_manager {
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
   }
   match base_codec::json_get(body_j,"env") {
@@ -240,7 +241,7 @@ fn ProfileDoor::edit_profile_with(
         Some(Arr(ps)) => {
           for p in ps {
             if field(p,"id") == id {
-              if field(p,"runtime") == "acp" && !home_manager { denied = true; return Err("ACP profile edit refused") }
+              if station_drivers::custom_acp(p) && !home_manager { denied = true; return Err("ACP profile edit refused") }
               if !is_borrowed(p) { return Err("The shared profile changed. Retry the edit") }
               found = true
               next_ps.push(apply_borrowed_pause(p,en))
@@ -364,7 +365,8 @@ fn ProfileDoor::edit_profile_with(
       Some(Arr(ps)) => {
         for p in ps {
           if field(p, "id") == id {
-            if !home_manager && field(p,"runtime") == "acp" {
+            if edits_builtin_acp(p, body_j) { return Err("bad:" + words.tr("station.profile.acpInvalidCommand",[])) }
+            if !home_manager && station_drivers::custom_acp(p) {
               launch_denied = true
               return Err("ACP profile edit refused")
             }
@@ -574,7 +576,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
   let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return Some(said_json(400, "unknown profile " + id)) }
   let home_manager = ask.viewer.manages() && ask.viewer.home
   let words = words_in(w,self.data,machine_lang(ask))
-  if field(existing,"runtime") == "acp" && !home_manager {
+  if station_drivers::custom_acp(existing) && !home_manager {
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
   }
   if is_borrowed(existing) {
@@ -590,7 +592,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
       Some(Arr(ps)) => {
         for p in ps {
           if field(p, "id") == id {
-            if !home_manager && field(p,"runtime") == "acp" {
+            if !home_manager && station_drivers::custom_acp(p) {
               launch_denied = true
               return Err("ACP profile deletion refused")
             }
@@ -658,7 +660,15 @@ fn ProfileDoor::crud_route(
       let is_acp = field(body,"runtime") == "acp" || base_codec::json_get(body,"acp").is_some()
       if is_acp {
         let words = words_in(w,self.data,machine_lang(ask))
-        if !(ask.viewer.manages() && ask.viewer.home) { return Some(Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))) }
+        let spec = prop(body,"acp")
+        if base_codec::json_get(spec,"builtin").is_some() {
+          let edition_only = match spec { Obj(fs) => fs.length() == 1; _ => false }
+          if !edition_only || base_codec::json_get(body,"home").is_some() || station_drivers::custom_acp(body) {
+            return Some(Some(acp_profile_refusal(words,400,"station.profile.acpInvalidCommand")))
+          }
+        } else if !(ask.viewer.manages() && ask.viewer.home) {
+          return Some(Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly")))
+        }
         match station_drivers::acp_profile_problem(body) { Some(key) => return Some(Some(acp_profile_refusal(words,400,key))); None => () }
       }
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }

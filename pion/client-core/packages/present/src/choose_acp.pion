@@ -8,6 +8,8 @@ import "i18n"
 fn qoder_profile_edition(profile : base_codec::Json) -> Option[String] {
   if cj_string(profile, "runtime") != Some("acp") { return None }
   let spec = cj_at(profile, "acp")
+  if cj_string(spec, "builtin") is Some(id) && fm_is_qoder(id) { return Some(id) }
+  // Profiles from the original picker only have the command and args.
   if ch_strings(cj_arr(spec, "args")) != ["--acp"] { return None }
   match cj_string(spec, "command") {
     Some("qodercli") => Some("qoder")

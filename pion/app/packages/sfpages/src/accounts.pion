@@ -2406,6 +2406,8 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
       Option::None => settings::field(p(), "acp")
     }
   }
+  let is_acp = fn() { !profile_copy(p()) && settings::text(p(), "runtime") == "acp" }
+  let can_manage_acp = fn() { settings::flag(o(), "canManageAcp") && acp_spec() is Some(_) && settings::text(acp_spec(), "builtin") == "" }
   let on = [("station", address), ("id", id)]
   let access = fn() { settings::field(p(), "access") }
   let kind = fn() { settings::text(access(), "kind") }
@@ -2675,8 +2677,6 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               }, goes=goes, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          let is_acp = fn() { !profile_copy(p()) && settings::text(p(), "runtime") == "acp" }
-          let can_manage_acp = fn() { settings::flag(o(), "canManageAcp") }
           g.show(at_once=true, is_acp, fn(acp_box) {
             let acp_args_text = fn() -> String {
               let xs = collections::arr_filter_map(settings::items(acp_spec(), "args"), fn(a) {
@@ -2692,7 +2692,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               if cmd == "" { "—" } else { cmd }
             }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
             sf::link_row_node(acp_box, fn() { sf::t("web-pages.profiles.acpArgs") }, fn() { }, note=acp_args_text, goes=false, loc="src/sfpages/accounts.pion@stillfail")
-            acp_box.show(at_once=true, fn() { can_manage_acp() && acp_spec() is Some(_) }, fn(edit_row) {
+            acp_box.show(at_once=true, can_manage_acp, fn(edit_row) {
               sf::link_row_node(edit_row, fn() { if open.acp.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("web-pages.profiles.acpEdit") } }, fn() { open.acp.set(!open.acp.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2705,10 +2705,10 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
-        sec.show(fn() { !profile_copy(p()) && settings::text(p(), "runtime") == "acp" && settings::flag(o(), "canManageAcp") && acp_spec() is Some(_) && open.acp.get() }, fn(c) {
+        sec.show(fn() { is_acp() && can_manage_acp() && open.acp.get() }, fn(c) {
           sf::page_card_node(c, footed=true, fn(k) { acp_editor_node(k, core, address, id, acp_spec, busy, fn() { open.acp.set(false) }) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
-        sec.show(fn() { !profile_copy(p()) && kind() == "env" && (settings::text(p(), "runtime") != "acp" || settings::flag(o(), "canManageAcp")) && open.env.get() }, fn(c) {
+        sec.show(fn() { !profile_copy(p()) && kind() == "env" && (!is_acp() || can_manage_acp()) && open.env.get() }, fn(c) {
           sf::page_card_node(c, footed=true, fn(k) { env_editor_node(k, core, address, id, p, busy) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
         sec.show(at_once=true, fn() { settings::failed_of(core, ["profile.put"], on) is Some(_) }, fn(n) {

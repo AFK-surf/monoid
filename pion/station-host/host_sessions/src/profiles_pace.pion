@@ -38,7 +38,7 @@ let PACE_SPEED_QUARTER_HOURS : Int64 = 8L
 fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, home : String, console_only~ : Bool = false) -> Bool {
   if console_only && !is_pool_borrowed_profile(p) { return false }
   let ws = if viewer.workspace != "" { viewer.workspace } else { home }
-  if field(p,"runtime") == "acp" && (!viewer.home || (ws != "" && ws != home)) { return false }
+  if station_drivers::custom_acp(p) && (!viewer.home || (ws != "" && ws != home)) { return false }
   if ws == "" { return true }
   let share = prop(p, "share")
   if prop(share, "borrowed") is Bool(true) {
@@ -907,6 +907,28 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   }
   let body = match base_codec::json_parse(self.body_raw) { Ok(v) => v; Err(_) => { release_profile_slot(self.box, self.ask, self.reserved); self.ask.answer(400, "application/json", "{\"error\":\"invalid JSON\"}"); return } }
   let access = prop(body, "access")
+  let edition = field(prop(body, "acp"), "builtin")
+  let in_use = fn(profiles : Array[base_codec::Json]) -> Bool {
+    if edition == "" { return false }
+    for p in profiles {
+      if field(p, "runtime") == "acp" && field(prop(p, "acp"), "builtin") == edition { return true }
+    }
+    false
+  }
+  // The same machine login must not gain a second set of workspace permissions.
+  let duplicate = if edition == "" { "" } else { words_in(w,self.data,machine_lang(self.ask)).tr("station.machine.alreadyUsed", []) }
+  if edition != "" {
+    let refused = match open_local_config(w, self.data) {
+      Ok(cfg) if in_use(values(prop(cfg, "profiles"))) => Some((409, duplicate))
+      Err(e) => Some((500, e))
+      _ => None
+    }
+    if refused is Some((status, detail)) {
+      release_profile_slot(self.box, self.ask, self.reserved)
+      self.ask.answer(status, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(detail))])))
+      return
+    }
+  }
   let trial_id = "new-" + station_sys::random_hex(4).unwrap_or(clock_now_ms(w).to_string())
   let trial_home = self.data + "/homes/" + trial_id
   if !station_sys::mkdir_p(trial_home) {
@@ -959,6 +981,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let list : Array[base_codec::Json] = []
     match base_codec::json_get(base_codec::json_obj(fs), "profiles") { Some(Arr(ps)) => { for p in ps { list.push(p) } }; _ => () }
+    if in_use(list) { return Err(duplicate) }
     let id = unique_id_in_profiles(self.data, list, base_id)
     let home = "homes/" + id
     let final_home = self.data + "/" + home
@@ -1003,7 +1026,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
         let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
       }
       release_profile_slot(self.box, self.ask, self.reserved)
-      self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+      self.ask.answer(if duplicate != "" && e == duplicate { 409 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     }
   }
 }

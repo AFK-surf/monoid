@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 import "sql_db"
+import "station_drivers"
 import "station_ops"
 import "station_sys"
 
@@ -16,15 +17,13 @@ let REGISTRY : String = "https://registry.npmjs.org"
 let DEVIN_MANIFEST : String = "https://static.devin.ai/cli/current/manifest.json"
 let CLAUDE_VERSIONS : String = "/.local/share/claude/versions/"
 
-fn is_qoder(kind : String) -> Bool { kind == "qoder" || kind == "qodercn" }
+fn is_qoder(kind : String) -> Bool { station_drivers::qoder_command(kind).is_some() }
 
 fn kind_command(kind : String) -> String {
   match kind {
     "kiro" => "kiro-cli"
     "vibe" => "vibe-acp"
-    "qoder" => "qodercli"
-    "qodercn" => "qoderclicn"
-    _ => kind
+    _ => station_drivers::qoder_command(kind).unwrap_or(kind)
   }
 }
 

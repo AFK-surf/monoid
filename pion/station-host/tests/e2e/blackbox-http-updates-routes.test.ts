@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { KEY, feedOf, nextRelease, programBytes, withDeltas } from "../../../../station/test/release-fakes.ts";
@@ -47,6 +48,15 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
     npm_config_registry: p.origin,
   };
+  const harness = fileURLToPath(new URL("../../../../station/test/fake/generic-acp.mjs", import.meta.url));
+  for (const cli of ["qodercli", "qoderclicn"]) {
+    const script = [
+      "#!/bin/sh", 'if [ "$1" = "--version" ]; then echo 1.1.0; exit 0; fi',
+      '[ "$#" = 1 ] && [ "$1" = "--acp" ] || exit 1',
+      `exec "${process.execPath}" "${harness}" ${cli} same-id http resume named`,
+    ];
+    writeFileSync(join(env.PATH, cli), script.join("\n") + "\n", { mode: 0o755 });
+  }
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
@@ -106,6 +116,37 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       assert.equal(refused.json.errorCode?.key, "station.profile.acpManagersOnly");
     }
     assert.notEqual((await ask(joined, "POST", "/sessions", { runtime: "acp", profile: "custom" })).status, 200);
+
+    assert.equal(joinedOverview.json.qoderProfiles, true);
+    const qoder = { ...acp, acp: { builtin: "qoder" } };
+    assert.equal((await ask(viewer, "POST", "/profiles", qoder)).status, 403);
+    for (const override of [
+      { acp: { builtin: "other" } }, { acp: { builtin: "qoder", command: "unused-harness" } },
+      { acp: { builtin: "qodercn", args: ["--other"] } }, { env: { PATH: "/other" } }, { home: "/other" },
+    ]) {
+      assert.equal((await ask(joined, "POST", "/profiles", { ...qoder, ...override })).status, 400);
+    }
+    for (const [builtin, command] of [["qoder", "qodercli"], ["qodercn", "qoderclicn"]]) {
+      const added = await ask(joined, "POST", "/profiles", { ...qoder, name: builtin, acp: { builtin } });
+      assert.equal(added.status, 200, added.text);
+      const profiles = (await ask(joined, "GET", "/overview")).json.profiles;
+      const profile = profiles.find((p: { name: string }) => p.name === builtin);
+      assert.deepEqual(profile.acp, { builtin, command, args: ["--acp"] });
+      const path = "/profiles/" + profile.id;
+      const session = { runtime: "acp", profile: profile.id, model: "same-model" };
+      assert.equal((await ask(joined, "POST", path + "/check", { byPerson: true })).status, 200);
+      const opened = await ask(joined, "POST", "/sessions", session);
+      assert.equal(opened.status, 200, opened.text);
+      for (const patch of [{ acp: { command: "other" } }, { home: "/other" }, { env: { PATH: "/other" } }, { runtime: "claude" }]) {
+        assert.equal((await ask(joined, "PUT", path, patch)).status, 400);
+      }
+      assert.equal((await ask(admin, "PUT", path, { withheld: ["w2"] })).status, 200);
+      assert.notEqual((await ask(joined, "POST", "/sessions", session)).status, 200);
+      assert.equal((await ask(joined, "POST", "/profiles", { ...qoder, acp: { builtin } })).status, 409);
+      assert.equal((await ask(admin, "POST", "/sessions", session)).status, 200);
+      assert.equal((await ask(joined, "PUT", path, { withheld: [] })).status, 200);
+      assert.equal((await ask(joined, "POST", "/sessions", session)).status, 200);
+    }
 
     // 1. Member and read-only viewer are refused 403 on all /updates/* routes.
     for (const nonMgr of [member, viewer]) {

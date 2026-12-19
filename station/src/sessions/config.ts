@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { afreshAfterCompactions, afreshThreshold } from "../../../shared/cache-policy.ts";
 import { claudeVersionKey } from "../../../shared/shapes/model-key.ts";
 import { contextDefaultOf, CONTEXT_RUNTIMES } from "./context-cap.ts";
+import { customAcp } from "../agents/generic-acp-profile.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
@@ -656,7 +657,7 @@ export const sameModel = (a: string, b: string): boolean => a === b || modelKey(
 /// including home (a null workspace denotes home).
 export const allowedIn = (profile: Profile, ws: string | null, home: string | null): boolean => {
   const at = ws ?? home;
-  if (profile.runtime === "acp" && at !== null && (home === null || at !== home)) return false;
+  if (customAcp(profile) && at !== null && (home === null || at !== home)) return false;
   const share = profile.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
   if (share?.borrowed === true) return at === null || !Array.isArray(share.workspaces) || share.workspaces.includes(at);
   return at === null || !(profile.withheld ?? []).includes(at);
