@@ -133,6 +133,14 @@ fn should_use_x11_pool_browser(w : World, home : String, binary : String) -> Boo
   )
 }
 
+/// Fail-closed gate: when `egress_source_ip` is explicitly requested, refuse to fall back to an unbound CDP browser.
+fn pool_browser_egress_refusal(use_x11 : Bool, egress_source_ip : Option[String]) -> Option[String] {
+  if !use_x11 && egress_source_ip.is_some() {
+    return Some("egress_source_ip requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)")
+  }
+  None
+}
+
 fn x11_pool_u16be_push(out : Array[Byte], v : Int) -> Unit {
   out.push(((v >> 8) & 255).to_byte())
   out.push((v & 255).to_byte())
@@ -163,23 +171,33 @@ fn x11_pool_build_xauth(host : String, display_num : Int, cookie : Bytes) -> Byt
 }
 
 /// Builds Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
-fn x11_pool_chromium_args(profile : String, initial_url : String, width : Int = 1280, height : Int = 900) -> Array[String] {
-  let args = [
-    "--user-data-dir=" + profile,
-    "--proxy-server=@POOL_PROXY_URL@",
-    "--proxy-bypass-list=<-loopback>",
-    "--window-position=0,0",
-    "--window-size=" + width.to_string() + "," + height.to_string(),
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-background-timer-throttling",
-  ]
+/// When `transparent_egress` is true (`pool-netns` transparent veth+SNAT mode), omits `--proxy-server`
+/// and `--proxy-bypass-list` so Chromium connects directly inside its isolated netns without proxy flags.
+fn x11_pool_chromium_args(
+  profile : String,
+  initial_url : String,
+  width : Int = 1280,
+  height : Int = 900,
+  transparent_egress : Bool = false,
+) -> Array[String] {
+  let args = ["--user-data-dir=" + profile]
+  if !transparent_egress {
+    args.push("--proxy-server=@POOL_PROXY_URL@")
+    args.push("--proxy-bypass-list=<-loopback>")
+  }
+  args.push("--window-position=0,0")
+  args.push("--window-size=" + width.to_string() + "," + height.to_string())
+  args.push("--no-first-run")
+  args.push("--no-default-browser-check")
+  args.push("--disable-background-timer-throttling")
   for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
   args.push(initial_url)
   args
 }
 
 /// Builds the full `sudo -n <helper> ... --env DISPLAY=... -- <chromium> ...` argv for launching isolated Chromium.
+/// When `egress_source_ip` is non-empty, passes `--egress-source-ip` (and optional `--egress-dns`) to `pool-netns`
+/// and launches Chromium without `--proxy-server` (transparent veth+SNAT mode).
 fn x11_pool_launch_args(
   helper : String,
   uid : Int64,
@@ -194,7 +212,13 @@ fn x11_pool_launch_args(
   lang : String = "en_US.UTF-8",
   width : Int = 1280,
   height : Int = 900,
+  egress_source_ip : String = "",
+  egress_dns : String = "",
+  callback_port : Int = 0,
 ) -> (String, Array[String]) {
+  let src_ip = egress_source_ip.trim()
+  let dns_ip = egress_dns.trim()
+  let transparent_egress = src_ip != ""
   let args = [
     "-n",
     helper,
@@ -204,12 +228,24 @@ fn x11_pool_launch_args(
     gid.to_string(),
     "--proxy-sock",
     proxy_sock,
-    "--watch-stdin",
-    "--env",
-    "DISPLAY=" + display,
-    "--env",
-    "XAUTHORITY=" + xauthority,
   ]
+  if transparent_egress {
+    args.push("--egress-source-ip")
+    args.push(src_ip)
+    if dns_ip != "" {
+      args.push("--egress-dns")
+      args.push(dns_ip)
+    }
+    if callback_port >= 1024 && callback_port <= 65535 {
+      args.push("--callback-port")
+      args.push(callback_port.to_string())
+    }
+  }
+  args.push("--watch-stdin")
+  args.push("--env")
+  args.push("DISPLAY=" + display)
+  args.push("--env")
+  args.push("XAUTHORITY=" + xauthority)
   if home != "" {
     args.push("--env")
     args.push("HOME=" + home)
@@ -218,7 +254,7 @@ fn x11_pool_launch_args(
   args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
   args.push("--")
   args.push(chromium)
-  for arg in x11_pool_chromium_args(profile, initial_url, width, height) { args.push(arg) }
+  for arg in x11_pool_chromium_args(profile, initial_url, width, height, transparent_egress) { args.push(arg) }
   ("sudo", args)
 }
 
@@ -527,7 +563,7 @@ fn run_pool_x11_in(
   let gid = hc_gid()
   let host_home = env_get(w, "HOME").unwrap_or("")
   let host_lang = env_get(w, "LANG").unwrap_or("en_US.UTF-8")
-  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height)
+  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=ask.egress_source_ip.unwrap_or(""), egress_dns=ask.egress_dns.unwrap_or(""), callback_port=ask.pool_port.unwrap_or(0))
   // Keep pipe_stderr: false because Pion has no background stderr drain thread here (piping without a reader risks a 64 KiB pipe deadlock).
   let chromium_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
     program: launch_prog, args: launch_argv, cwd: run_dir, env: Some(env_list),

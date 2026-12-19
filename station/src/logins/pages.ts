@@ -157,6 +157,9 @@ export class LoginPages {
         const { browser, targetId } = await this.#accounts!.open(home, generation ?? key, url, openOpts ?? {});
         page = { id: targetId, workspace: ws, generation, browser: browser.browser, account: browser };
       } else {
+        if (openOpts?.poolEgress !== undefined) {
+          throw new Error("egress_source_ip requires an isolated account X11 browser; refusing to fall back to the station default browser");
+        }
         const id = openOpts ? await this.#browser.openTab(url, openOpts) : await this.#browser.openTab(url);
         page = { id, workspace: ws, generation, browser: this.#browser, account: null };
       }

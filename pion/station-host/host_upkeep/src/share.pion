@@ -283,6 +283,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let ready : Channel[Bool] = Channel::new(1)
   spawn(s,fn() -> Unit {
     let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
+    pool_egress_publish(data, sharing.pool)
     sharing.seed_initial_rosters()
     sharing.pool_reach()
     sharing.pool_said_role()

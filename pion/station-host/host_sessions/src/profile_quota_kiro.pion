@@ -279,7 +279,7 @@ fn kiro_quota_signed_out(words : host_upkeep::Words, now : Int64) -> base_codec:
 }
 
 fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64, kiro_api_override~ : String = "", kiro_cmd~ : String = "kiro-cli") -> base_codec::Json {
-  let _ = profile
+  let pid = field(profile, "id")
   let _ = kiro_restore_if_idle(home)
   let db_path = home + "/kiro/data/kiro-cli/data.sqlite3"
   let mut auth = match read_kiro_auth_from_db(w, db_path) {
@@ -309,7 +309,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
   let api_base = if kiro_api_override != "" { kiro_api_override } else { env_get(w, "STILLFAIL_KIRO_API").unwrap_or("") }
   let ask = fn(cur : KiroAuth) -> Result[(Int, String, String), String] {
     let url = kiro_quota_url(cur.region, cur.profile_arn, api_base)
-    profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + cur.access_token), ("accept", "application/json")], "", 15000)
+    profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + cur.access_token), ("accept", "application/json")], "", 15000, profile_id=pid)
   }
   match ask(auth) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {

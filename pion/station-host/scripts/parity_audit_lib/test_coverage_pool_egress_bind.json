@@ -1,0 +1,43 @@
+{
+  "track": "Pool-AccountEgress-Bind",
+  "domain": "pool_egress_bind",
+  "files": [
+    {
+      "ts_file": "station/test/pool-egress-bind.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_egress_test.pion",
+          "test": "pool_is_ip_literal accepts strict IPv4/IPv6 and rejects malformed/injection inputs"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_egress_test.pion",
+          "test": "parse_pool_config validates account_egress, egress_strict, and login egress fields"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_egress_test.pion",
+          "test": "pool_egress_for resolves Bind, Refused under egress_strict, and Default; pool_state exposes egress_bind_supported"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_egress_test.pion",
+          "test": "pool_meet intersects account_egress, ORs egress_strict, and clears on non-pool role"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/pool_x11_egress_bind_test.pion",
+          "test": "x11_pool_launch_args transparent egress mode omits --proxy-server and passes --egress-source-ip/--egress-dns"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/pool_x11_egress_bind_test.pion",
+          "test": "pool_browser_egress_refusal fails closed when egress_source_ip is set without X11 backend"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_egress_bind_test.pion",
+          "test": "profile_http_request binds local source_ip=127.0.0.1 and fails closed under egress_strict"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Per-account outbound source_ip/DNS binding (`account_egress`, `egress_strict`, `egress_bind_supported`) and transparent `pool-netns` (`--egress-source-ip`, `--egress-dns`, `--callback-port`) implemented 1:1 across Node and Pion station hosts."
+    }
+  ]
+}

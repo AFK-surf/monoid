@@ -44,6 +44,7 @@ import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
+import { readPoolEgressFrom } from "../ops/agent-env.ts";
 import { log } from "../ops/log.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
@@ -963,7 +964,7 @@ export const AgentsLive = (control: Control) =>
           submitCode: (key, code) => accounts.logins.submitCode(key, code),
           browserAvailable: () => accounts.logins.browserAvailable(),
           browser: (key) => accounts.logins.poolBrowser(key),
-          openBrowser: (key, run) => accounts.logins.openPoolPage(key, run),
+          openBrowser: (key, run, egress) => accounts.logins.openPoolPage(key, run, egress),
           changes: (f) => {
             const offLogins = accounts.logins.changes(f);
             const offAccounts = accounts.onChange(f);
@@ -979,6 +980,7 @@ export const AgentsLive = (control: Control) =>
         },
       });
       hub.setSlotCoordinator(sharing);
+      readPoolEgressFrom(() => sharing?.poolEgressConfig() ?? null);
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
       sharing.start();
       // (the program that reads its skills' files, idle, let go when the station is short of memory)

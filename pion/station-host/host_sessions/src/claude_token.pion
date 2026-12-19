@@ -82,9 +82,9 @@ fn claude_models_with(
   }
 }
 
-fn claude_models(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> (Int, Array[String]) {
+fn claude_models(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "", profile_id~ : String = "") -> (Int, Array[String]) {
   claude_models_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   })
 }
@@ -225,9 +225,9 @@ fn claude_profile_plan_with(
   (sub, tier)
 }
 
-fn claude_profile_live(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> (String, String, String) {
+fn claude_profile_live(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "", profile_id~ : String = "") -> (String, String, String) {
   claude_profile_live_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   })
 }
@@ -328,9 +328,9 @@ fn claude_grove_disable_with(
   }
 }
 
-fn ensure_claude_grove_disabled(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> ClaudeGroveOutcome {
+fn ensure_claude_grove_disabled(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "", profile_id~ : String = "") -> ClaudeGroveOutcome {
   claude_grove_disable_with(anthropic_origin(w), token, claude_version, station_sys::os_name(), fn(m, u, h, b, t) {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   })
 }
@@ -802,7 +802,7 @@ fn installed_claude_version(w : World, stop : host_runtime::CancelToken, home : 
 // A Claude subscription's check (profiles.ts `checkInner`, its Claude subscription's part): signed in as
 // `claude auth status` says, its OAuth token renewed when due, on 401/403 refusal, or on `recheck` (FB-44),
 // and the models Anthropic lists for its token. `{state, detail, models, checkedAt, plan?}`.
-fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data : String, home : String, machine : Bool = false, recheck : Bool = false, claude_version : String = "") -> base_codec::Json {
+fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data : String, home : String, machine : Bool = false, recheck : Bool = false, claude_version : String = "", profile_id~ : String = "") -> base_codec::Json {
   let words = host_upkeep::config_lang(w,data)
   let url = claude_token_url(w)
   let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
@@ -813,9 +813,9 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
     machine,
     recheck,
     fn() -> Option[(Bool, String, String, String)] { claude_auth_status(w, stop, home) },
-    fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver, data=data) },
+    fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver, data=data, profile_id=profile_id) },
     fn() -> String { match disk_json(w, home + "/.credentials.json") { Ok(c) => field(prop(c, "claudeAiOauth"), "accessToken"); Err(_) => "" } },
-    fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, data, tok, claude_version=ver) },
+    fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, data, tok, claude_version=ver, profile_id=profile_id) },
     fn() -> (String, String) {
       match disk_json(w, home + "/.credentials.json") {
         Ok(c) => {
@@ -825,9 +825,9 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
         Err(_) => ("", "")
       }
     },
-    live_profile=Some(fn(tok : String) -> (String, String, String) { claude_profile_live(w, stop, data, tok, claude_version=ver) }),
+    live_profile=Some(fn(tok : String) -> (String, String, String) { claude_profile_live(w, stop, data, tok, claude_version=ver, profile_id=profile_id) }),
     ensure_privacy=fn(tok : String) -> Unit {
-      let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver)
+      let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=profile_id)
       claude_grove_record(grove_key, outcome)
     },
   )

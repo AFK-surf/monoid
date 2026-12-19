@@ -232,7 +232,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       }
     }
     Check(id,home,then,ticket,generation,prev_check_json,rediscover_decision) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
-      let c0 = claude_subscription_check(w,self.stop,self.data,home)
+      let c0 = claude_subscription_check(w,self.stop,self.data,home,profile_id=id)
       match config_profile(w,self.data,id) {
         Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
         None => c0
@@ -262,7 +262,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
     VerifyOutsideRestricted(id,home,machine,login_gen) => {
       let url = claude_token_url(w)
       let ver = installed_claude_version(w,self.stop,home)
-      let (kind,reason) = match claude_oauth_token_detailed(w,self.stop,url,home,machine,"",ver,data=self.data) {
+      let (kind,reason) = match claude_oauth_token_detailed(w,self.stop,url,home,machine,"",ver,data=self.data,profile_id=id) {
         Ok(token) => match claude_probe(w,self.stop,home,token,timeout_ms=OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS) {
           ProbeRestricted(r) => ("restricted",r)
           ProbeTold(_) => ("told","")

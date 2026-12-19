@@ -74,6 +74,8 @@ typedef struct {
   const char *proxy;        // "" or NULL: the environment's (unless direct != 0)
   const char *ca_pem;       // "" or NULL: hn_env_ca's
   const char *connect_to;   // curl's CONNECT_TO "host:port:entry-host:entry-port" ("" or NULL: none)
+  const char *local_addr;   // "" or NULL: default NIC; else bind outbound socket to this IPv4/IPv6 literal
+  const char *dns_server;   // "" or NULL: system DNS; with local_addr, resolve via this DNS server over local_addr
   int wake;                 // -1: none
   int64_t most;             // the most bytes of body taken (more fails the request)
   int (*sink)(void *ctx, const uint8_t *p, size_t n);  // NULL: the body kept in the response; 0 stops it

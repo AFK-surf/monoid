@@ -312,6 +312,8 @@ fn custom_http_client(
     proxy: Option<&str>,
     ca_pem: Option<&str>,
     entry: Option<(String, u16)>,
+    local_addr: Option<std::net::IpAddr>,
+    dns_server: Option<std::net::IpAddr>,
 ) -> Result<reqwest::Client, String> {
     let owned_tls;
     let tls = match ca_pem {
@@ -321,15 +323,203 @@ fn custom_http_client(
         }
         None => default_tls,
     };
+    if local_addr.is_some() && entry.is_some() {
+        return Err("localAddr cannot be combined with cloud entry resolver".into());
+    }
     let mut builder = http_builder(tls, follow);
-    builder = match proxy {
-        Some(proxy_url) => builder.proxy(reqwest::Proxy::all(proxy_url).map_err(http_error)?),
-        None => builder.no_proxy(),
-    };
+    if let Some(ip) = local_addr {
+        if let Some(dns_ip) = dns_server {
+            if ip.is_ipv4() != dns_ip.is_ipv4() {
+                return Err("source_ip and dns_server address families do not match".into());
+            }
+        }
+        builder = builder
+            .local_address(ip)
+            .no_proxy()
+            .dns_resolver(Arc::new(BoundDnsResolver { local_ip: ip, dns_ip: dns_server }));
+    } else {
+        builder = match proxy {
+            Some(proxy_url) => builder.proxy(reqwest::Proxy::all(proxy_url).map_err(http_error)?),
+            None => builder.no_proxy(),
+        };
+    }
     if let Some((host, port)) = entry {
         builder = builder.dns_resolver(Arc::new(EntryResolver { host, port }));
     }
     builder.build().map_err(http_error)
+}
+
+/// DNS resolver for `local_address`-bound HTTP clients.
+/// Enforces address-family match with `local_ip` (preventing hyper/reqwest from silently falling back to an unbound
+/// socket when a target resolves to the opposite IP family). When `dns_ip` is set, sends a single UDP A/AAAA query
+/// to `dns_ip:53` from a socket explicitly bound to `local_ip`, never falling back to system DNS.
+struct BoundDnsResolver {
+    local_ip: std::net::IpAddr,
+    dns_ip: Option<std::net::IpAddr>,
+}
+
+fn encode_bound_dns_query(id: u16, host: &str, qtype: u16) -> Result<Vec<u8>, std::io::Error> {
+    let mut pkt = Vec::with_capacity(64);
+    pkt.extend_from_slice(&id.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // standard query, RD=1
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    pkt.extend_from_slice(&[0u8; 6]);
+    for label in host.trim_end_matches('.').split('.') {
+        let b = label.as_bytes();
+        if b.is_empty() || b.len() > 63 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid DNS hostname"));
+        }
+        pkt.push(b.len() as u8);
+        pkt.extend_from_slice(b);
+    }
+    pkt.push(0);
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // IN
+    Ok(pkt)
+}
+
+fn skip_bound_dns_name(buf: &[u8], mut off: usize) -> Option<usize> {
+    for _ in 0..128 {
+        let len = *buf.get(off)? as usize;
+        if len == 0 {
+            return Some(off + 1);
+        }
+        if (len & 0xc0) == 0xc0 {
+            return (off + 2 <= buf.len()).then_some(off + 2);
+        }
+        off = off.checked_add(1 + len)?;
+    }
+    None
+}
+
+enum BoundDnsParse {
+    Ignore,
+    ErrCode(u16),
+    Addr(std::net::IpAddr),
+}
+
+fn parse_bound_dns_answer(buf: &[u8], expected_id: u16, qtype: u16) -> BoundDnsParse {
+    if buf.len() < 12 || u16::from_be_bytes([buf[0], buf[1]]) != expected_id {
+        return BoundDnsParse::Ignore;
+    }
+    let flags = u16::from_be_bytes([buf[2], buf[3]]);
+    // QR bit (0x8000) must be set for a DNS response.
+    if (flags & 0x8000) == 0 {
+        return BoundDnsParse::Ignore;
+    }
+    let rcode = flags & 0x0f;
+    if rcode != 0 {
+        return BoundDnsParse::ErrCode(rcode);
+    }
+    let qdcount = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+    let ancount = u16::from_be_bytes([buf[6], buf[7]]) as usize;
+    let mut off = 12usize;
+    for _ in 0..qdcount {
+        let Some(next) = skip_bound_dns_name(buf, off) else { return BoundDnsParse::Ignore };
+        let Some(after) = next.checked_add(4) else { return BoundDnsParse::Ignore };
+        if after > buf.len() {
+            return BoundDnsParse::Ignore;
+        }
+        off = after;
+    }
+    for _ in 0..ancount {
+        let Some(next) = skip_bound_dns_name(buf, off) else { return BoundDnsParse::Ignore };
+        off = next;
+        if off + 10 > buf.len() {
+            return BoundDnsParse::Ignore;
+        }
+        let rtype = u16::from_be_bytes([buf[off], buf[off + 1]]);
+        let rdlen = u16::from_be_bytes([buf[off + 8], buf[off + 9]]) as usize;
+        off += 10;
+        if off + rdlen > buf.len() {
+            return BoundDnsParse::Ignore;
+        }
+        if rtype == qtype && qtype == 1 && rdlen == 4 {
+            return BoundDnsParse::Addr(std::net::IpAddr::V4(std::net::Ipv4Addr::new(buf[off], buf[off + 1], buf[off + 2], buf[off + 3])));
+        }
+        if rtype == qtype && qtype == 28 && rdlen == 16 {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&buf[off..off + 16]);
+            return BoundDnsParse::Addr(std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets)));
+        }
+        off += rdlen;
+    }
+    BoundDnsParse::ErrCode(0)
+}
+
+impl reqwest::dns::Resolve for BoundDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let local_ip = self.local_ip;
+        let dns_ip = self.dns_ip;
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+                if ip.is_ipv4() != local_ip.is_ipv4() {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("target IP literal ({ip}) does not match localAddr ({local_ip}) address family"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                return Ok(Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0))) as reqwest::dns::Addrs);
+            }
+            let Some(dns_ip) = dns_ip else {
+                let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((trimmed, 0))
+                    .await?
+                    .filter(|sa| sa.ip().is_ipv4() == local_ip.is_ipv4())
+                    .collect();
+                if addrs.is_empty() {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::AddrNotAvailable,
+                        format!("no address matching localAddr ({local_ip}) family for {trimmed}"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                return Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs);
+            };
+            if local_ip.is_ipv4() != dns_ip.is_ipv4() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "source_ip and dns_server address families do not match",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let qtype: u16 = if local_ip.is_ipv6() { 28 } else { 1 };
+            let mut id_bytes = [0u8; 2];
+            getrandom::fill(&mut id_bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            let id = u16::from_be_bytes(id_bytes);
+            let query = encode_bound_dns_query(id, trimmed, qtype)?;
+            let expected_src = std::net::SocketAddr::new(dns_ip, 53);
+            let sock = tokio::net::UdpSocket::bind(std::net::SocketAddr::new(local_ip, 0)).await?;
+            sock.send_to(&query, expected_src).await?;
+            let mut buf = [0u8; 1500];
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(RESOLVE_WITHIN_MS);
+            loop {
+                let (n, src) = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf))
+                    .await
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "bound DNS lookup timed out"))??;
+                if src != expected_src {
+                    continue;
+                }
+                match parse_bound_dns_answer(&buf[..n], id, qtype) {
+                    BoundDnsParse::Ignore => continue,
+                    BoundDnsParse::ErrCode(0) => {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            "bound DNS returned no matching record",
+                        )) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                    BoundDnsParse::ErrCode(rc) => {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            format!("bound DNS error rcode={rc}"),
+                        )) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                    BoundDnsParse::Addr(ip) => {
+                        return Ok(Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0))) as reqwest::dns::Addrs);
+                    }
+                }
+            }
+        })
+    }
 }
 
 /// Every name resolved to a cloud entry (its host and port): the TCP goes there, while TLS (its server name, the
@@ -1277,8 +1467,16 @@ impl Inner {
         let follow = a.get("redirect").and_then(Value::as_str) == Some("follow");
         let proxy = a.get("proxy").and_then(Value::as_str).filter(|s| !s.is_empty());
         let ca_pem = a.get("caPem").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let local_addr = match a.get("localAddr").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| format!("invalid localAddr: {s}"))?),
+            None => None,
+        };
+        let dns_server = match a.get("dnsServer").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| format!("invalid dnsServer: {s}"))?),
+            None => None,
+        };
         let entry = entry_of(a)?;
-        let client = if proxy.is_none() && ca_pem.is_none() {
+        let client = if proxy.is_none() && ca_pem.is_none() && local_addr.is_none() {
             match entry {
                 None if follow => self.http_follow.lock().unwrap().clone(),
                 None => self.http.lock().unwrap().clone(),
@@ -1295,9 +1493,21 @@ impl Inner {
                 }
             }
         } else {
-            custom_http_client(&self.tls, follow, proxy, ca_pem, entry)?
+            custom_http_client(&self.tls, follow, proxy, ca_pem, entry, local_addr, dns_server)?
         };
-        let mut builder = client.request(method, str_of(a, "url")?);
+        let url_str = str_of(a, "url")?;
+        if let Some(local_ip) = local_addr {
+            let parsed = reqwest::Url::parse(url_str).map_err(err)?;
+            if let Some(host) = parsed.host_str() {
+                let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+                if let Ok(target_ip) = trimmed.parse::<std::net::IpAddr>() {
+                    if target_ip.is_ipv4() != local_ip.is_ipv4() {
+                        return Err(format!("target IP literal ({target_ip}) does not match localAddr ({local_ip}) address family"));
+                    }
+                }
+            }
+        }
+        let mut builder = client.request(method, url_str);
         for pair in a.get("headers").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(k), Some(v)) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) {
                 builder = builder.header(k, v);
@@ -2481,7 +2691,7 @@ not-valid-base64!!!
         assert_eq!(roots.len(), base_len + 1);
 
         let default_tls = tls::tls_config();
-        assert!(custom_http_client(&default_tls, false, Some("http://user:pass@127.0.0.1:8080"), Some(TEST_CA_PEM), None).is_ok());
-        assert!(custom_http_client(&default_tls, true, None, Some(TEST_CA_PEM), None).is_ok());
+        assert!(custom_http_client(&default_tls, false, Some("http://user:pass@127.0.0.1:8080"), Some(TEST_CA_PEM), None, None, None).is_ok());
+        assert!(custom_http_client(&default_tls, true, None, Some(TEST_CA_PEM), None, None, None).is_ok());
     }
 }

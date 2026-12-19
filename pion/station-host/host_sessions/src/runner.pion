@@ -162,7 +162,7 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // (agents/claude.ts `renewer`): locally via Claude Code's OAuth refresh (`LocalOAuth(dir, machine)`), from its
 // lending station via `share.lend` (`Borrowed(profile_id)`), or none (`SetupToken`, read from disk).
 enum ClaudeRenewal {
-  LocalOAuth(String, Bool)
+  LocalOAuth(String, Bool, String)
   Borrowed(String)
   SetupToken
 }
@@ -180,10 +180,10 @@ fn claude_login_renewal(data : String, machine_dir : String, home : String) -> C
       let pid = field(p, "id")
       return if pid == "" { SetupToken } else { Borrowed(pid) }
     }
-    if prop(p, "machine") is Bool(true) { return if machine_dir == "" { SetupToken } else { LocalOAuth(machine_dir, true) } }
+    if prop(p, "machine") is Bool(true) { return if machine_dir == "" { SetupToken } else { LocalOAuth(machine_dir, true, field(p, "id")) } }
     let raw = match station_sys::read_file_strict(home + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => return SetupToken }
     let oauth = match base_codec::json_parse(raw) { Ok(j) => prop(j, "claudeAiOauth"); Err(_) => return SetupToken }
-    return if field(oauth, "refreshToken") != "" { LocalOAuth(home, false) } else { SetupToken }
+    return if field(oauth, "refreshToken") != "" { LocalOAuth(home, false, field(p, "id")) } else { SetupToken }
   }
   SetupToken
 }
@@ -229,9 +229,9 @@ fn claude_renewed_borrowed_token(
 
 // A renewed token for a process of the login in `dir` that was refused `rejected` (None: not renewed), on the runner's
 // own thread, under Claude Code's locks (claude_oauth.pion), stopped with its turn.
-fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, rejected : String) -> Option[String] {
+fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, rejected : String, profile_id~ : String = "") -> Option[String] {
   let version = installed_claude_version(w, stop, if machine { env_get(w, "HOME").unwrap_or(dir) } else { dir })
-  match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data, margin=HANDED_MARGIN_MS) {
+  match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data, margin=HANDED_MARGIN_MS, profile_id=profile_id) {
     Ok(t) => Some(t)
     Err(_) => None
   }
@@ -316,12 +316,12 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
               let refreshed = match claude_login_renewal(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
                 // (the machine's login, or a local subscription's that renews: renewed as Claude Code's own refresh does
                 // it, the token the process was refused named, agents/claude.ts `renewer`)
-                LocalOAuth(dir, machine) => {
+                LocalOAuth(dir, machine, pid) => {
                   let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
                   match oauth {
                     Some(renew) => renew(dir, machine, rejected)
                     None => match w {
-                      Some(world) => claude_renewed_token(world, input.stop, input.data, dir, machine, rejected)
+                      Some(world) => claude_renewed_token(world, input.stop, input.data, dir, machine, rejected, profile_id=pid)
                       None => None
                     }
                   }

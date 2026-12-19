@@ -461,7 +461,7 @@ fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, dea
   run_status_cmd(w, stop, [cmd, "--log-file", devnull, "-p", "/usage", "--output-format", "json"], env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
 }
 
-fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L) -> base_codec::Json {
+fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L, profile_id~ : String = "") -> base_codec::Json {
   if !fs_exists(w, agy_oauth_token_path(home)) {
     let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
     fs.push(("signedOut", base_codec::json_bool(true)))
@@ -470,7 +470,7 @@ fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, h
   match agy_usage_run(w, stop, home, deadline_ms, cmd=cmd) {
     Some((_, stdout, stderr)) => {
       if direct {
-        match agy_direct_read(w, stop, data, home, stdout, stderr, words, now) { Some(q) => return q; None => () }
+        match agy_direct_read(w, stop, data, home, stdout, stderr, words, now, profile_id=profile_id) { Some(q) => return q; None => () }
       }
       agy_quota_of_output(stdout, stderr, words, now, company=agy_company_sign_in(w, home))
     }

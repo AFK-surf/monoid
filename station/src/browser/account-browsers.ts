@@ -61,7 +61,7 @@ export type AccountBrowsersOptions = {
   /// Resolved browser launch settings (`binary`, `headless`), evaluated per start so config changes take effect on the next sign-in.
   browser?: () => { binary?: string; headless?: boolean };
   /// Optional factory override for zero-CDP X11 pool browsers (tests).
-  x11Pool?: (o: { runDir: string; profile: string; chromium: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
+  x11Pool?: (o: { runDir: string; profile: string; chromium: string; egressSourceIp?: string; egressDns?: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
   clock?: Clock.Clock;
   later?: (ms: number, f: () => void) => () => void;
   most?: number;
@@ -227,7 +227,10 @@ export class AccountBrowsers {
           pool &&
           (this.#o.x11Pool !== undefined ||
             (this.#o.chrome === undefined && (await shouldUseX11PoolBrowser(profile, { binary: settings?.binary }))));
-        inst = useX11 ? await this.#startX11(real, profile, given, generation, workspace) : this.#start(real, profile, given, generation, pool, workspace);
+        if (options?.poolEgress !== undefined && !useX11) {
+          throw new Error("egress_source_ip requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)");
+        }
+        inst = useX11 ? await this.#startX11(real, profile, given, generation, workspace, options?.poolEgress) : this.#start(real, profile, given, generation, pool, workspace);
       } finally {
         this.#beginning--;
       }
@@ -304,7 +307,7 @@ export class AccountBrowsers {
   }
 
   /// Zero-CDP X11 + netns pool browser for an account's pool sign-in (no `--remote-debugging-port`).
-  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null): Promise<Instance> {
+  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null, poolEgress?: { sourceIp: string; dnsServer?: string }): Promise<Instance> {
     const seq = ++this.#seq;
     const run = this.#runOf(real);
     const settings = this.#o.browser?.();
@@ -322,6 +325,8 @@ export class AccountBrowsers {
           runDir: run,
           profile,
           chromium,
+          ...(poolEgress?.sourceIp !== undefined ? { egressSourceIp: poolEgress.sourceIp } : {}),
+          ...(poolEgress?.dnsServer !== undefined ? { egressDns: poolEgress.dnsServer } : {}),
           noteRequest: noteCallback,
           dispose: () => { this.#o.screens?.changed?.(); },
         })
@@ -329,6 +334,8 @@ export class AccountBrowsers {
           runDir: run,
           profile,
           chromium,
+          ...(poolEgress?.sourceIp !== undefined ? { egressSourceIp: poolEgress.sourceIp } : {}),
+          ...(poolEgress?.dnsServer !== undefined ? { egressDns: poolEgress.dnsServer } : {}),
           noteRequest: noteCallback,
           now: () => wall.now(),
           used: () => {},

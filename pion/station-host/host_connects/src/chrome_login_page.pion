@@ -267,6 +267,9 @@ pub struct LoginPageAsk {
   /// A local account's own sign-in: opened in its own Chrome on `<home>/.stillfail-browser-profile`
   /// (chrome_account.pion); false: the station's browser (a machine login, a borrowed copy).
   pub own : Bool
+  /// Optional transparent `pool-netns` egress IP/DNS carried on a pool sign-in directive.
+  pub egress_source_ip : Option[String]
+  pub egress_dns : Option[String]
 }
 
 struct ChromeLoginTab {
@@ -363,6 +366,9 @@ fn ChromeHost::sweep_login_tabs(self : ChromeHost, w : World) -> Unit {
 
 fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPageAsk) -> Result[String,String] {
   if ask.own { return self.account_login_page(w,s,ask) }
+  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip) {
+    return Err(refused)
+  }
   self.sweep_login_tabs(w)
   if host_runtime::cancelled(ask.life.stop) { return Err("the sign-in has ended") }
   if valid_http_url(ask.url).is_none() { return Err("the sign-in did not give a browser URL") }

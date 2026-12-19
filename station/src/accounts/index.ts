@@ -42,7 +42,7 @@ import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { pidAlive } from "../ops/group.ts";
 import { sees } from "../store/rows.ts";
 import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
-import { maskValue, startEnv } from "../ops/agent-env.ts";
+import { maskValue, startEnv, withProfileEgress } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -639,25 +639,40 @@ export class Accounts {
     this.machine =
       deps.machine !== undefined ? deps.machine : new MachineLogins(this.env, (runtime, env) => machineUsage(runtime, env, this.urls, undefined, deps.claudeVersion?.() ?? null), undefined, deps.clock);
     this.checkFn =
-      deps.check ?? ((request, lang) => checkProfile({ ...request, services: this.services, env: this.env, machineToken: (env, rejected) => this.machineToken(env, rejected), urls: this.urls, lang, claudeVersion: deps.claudeVersion?.() ?? null }));
+      deps.check ??
+      ((request, lang) => {
+        const pid = typeof request.profile?.id === "string" ? request.profile.id : "";
+        const run = () => checkProfile({ ...request, services: this.services, env: this.env, machineToken: (env, rejected) => this.machineToken(env, rejected), urls: this.urls, lang, claudeVersion: deps.claudeVersion?.() ?? null });
+        return pid !== "" ? withProfileEgress(pid, run) : run();
+      });
     this.quotaFn =
       deps.quota !== undefined
         ? deps.quota
         : (profile) => {
             const codex = deps.codex?.();
-            return checkQuota(profile, this.env, codex ? (p) => codex.rateLimits(p) : undefined, this.urls, stationLang(), deps.claudeVersion?.() ?? null, this.services, deps.data);
+            const pid = typeof profile?.id === "string" ? profile.id : "";
+            const run = () => checkQuota(profile, this.env, codex ? (p) => codex.rateLimits(p) : undefined, this.urls, stationLang(), deps.claudeVersion?.() ?? null, this.services, deps.data);
+            return pid !== "" ? withProfileEgress(pid, run) : run();
           };
     this.probeFn =
       deps.claudeProbe ??
       (async (profile, timeoutMs) => {
-        const { token } = await this.claudeToken(profile);
-        return claudeProbe(this.env, profile.home, token, timeoutMs);
+        const pid = typeof profile?.id === "string" ? profile.id : "";
+        const run = async () => {
+          const { token } = await this.claudeToken(profile);
+          return claudeProbe(this.env, profile.home, token, timeoutMs);
+        };
+        return pid !== "" ? withProfileEgress(pid, run) : run();
       });
     this.resetFn =
       deps.resetQuota !== undefined
         ? deps.resetQuota
         : (profile, key, kind) => {
-            if (profile.runtime === "claude") return this.claudeReset(profile, key, kind);
+            const pid = typeof profile?.id === "string" ? profile.id : "";
+            if (profile.runtime === "claude") {
+              const run = () => this.claudeReset(profile, key, kind);
+              return pid !== "" ? withProfileEgress(pid, run) : run();
+            }
             const codex = deps.codex?.();
             if (!codex) throw new Refusal(503, tr(stationLang(), "station.quota.resetUnsupported"));
             return codex.resetQuota(profile, key);
@@ -1000,7 +1015,9 @@ export class Accounts {
   async claudeToken(profile: Json, rejected?: string, lent = false): Promise<MachineToken> {
     if (profile.machine === true) return this.machineToken(this.env, rejected, lent);
     const home = String(profile.home ?? "");
-    const [token, expiresAt] = await claudeOAuthToken(this.env, joinPath(this.deps.data, home), rejected ?? null, this.urls.claudeToken, stationLang(), HANDED_MARGIN_MS, lent ? this.lendBound() : undefined, this.deps.claudeVersion?.() ?? null);
+    const pid = typeof profile?.id === "string" ? profile.id : "";
+    const run = () => claudeOAuthToken(this.env, joinPath(this.deps.data, home), rejected ?? null, this.urls.claudeToken, stationLang(), HANDED_MARGIN_MS, lent ? this.lendBound() : undefined, this.deps.claudeVersion?.() ?? null);
+    const [token, expiresAt] = await (pid !== "" ? withProfileEgress(pid, run) : run());
     return { token, expiresAt };
   }
 

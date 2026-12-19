@@ -214,6 +214,9 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
   if ask.pool && should_use_x11_pool_browser(w,home,binary) {
     return self.account_pool_x11(w,s,home,profile,binary,ask)
   }
+  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip) {
+    return Err(refused)
+  }
   let headless = chrome_headless(w,config)
   let args = chrome_arguments(profile,headless)
   for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }

@@ -85,7 +85,7 @@ pub struct HandedToken {
 // is renewed as the process runs and when it runs out (0: not said), or why it cannot start, in the station's words.
 // One kept after its renewal was refused is handed as it is and not renewed (agents/claude.ts `open`, `renews =
 // false`): Claude Code is not told the station renews it.
-fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool) -> Result[HandedToken, String] {
+fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, profile_id~ : String = "") -> Result[HandedToken, String] {
   let expiry = fn() -> Int64 {
     match claude_creds_read(w, stop, dir, machine) { Ok(c) => match claude_access(c) { Some((_, at)) => at; None => 0L }; Err(_) => 0L }
   }
@@ -97,7 +97,7 @@ fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : Strin
     Err(_) => ()
   }
   let version = installed_claude_version(w, stop, if machine { env_get(w, "HOME").unwrap_or(dir) } else { dir })
-  match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, "", version, data=data, margin=HANDED_MARGIN_MS) {
+  match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, "", version, data=data, margin=HANDED_MARGIN_MS, profile_id=profile_id) {
     Ok(t) => Ok(HandedToken::{ token: Some(t), renews: true, expires_at: expiry(), attempted: true })
     Err(e) => {
       // (a profile's own: the access token kept handed whatever came of its renewal, agents/claude.ts `open`)
@@ -128,7 +128,7 @@ struct ClaudeHandedJob {
 }
 
 fn ClaudeHandedJob::run(self : ClaudeHandedJob, w : World) -> Unit {
-  let got = claude_handed_token(w, self.stop, self.data, self.dir, self.machine)
+  let got = claude_handed_token(w, self.stop, self.data, self.dir, self.machine, profile_id=self.profile)
   if self.box.send(Request::ClaudeHanded(self.profile, self.generation, got)) { wake() }
 }
 

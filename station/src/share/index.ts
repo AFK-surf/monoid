@@ -78,7 +78,7 @@ import { FollowedTree } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
 import { link } from "../ops/links.ts";
 import { joinPath, portableName } from "../ops/paths.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { profileFetch, withProfileEgress } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
@@ -467,7 +467,17 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
   const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
   const role = next.role === before.role ? next.role : "none";
   const profile_mode: ProfileMode = role !== "pool" && (before.profile_mode === "console_only" || next.profile_mode === "console_only") ? "console_only" : "standard";
-  return { revision: before.revision, role, profile_mode, leases, hosts: hostsOf({ role, profile_mode, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+  const egressStrict = role === "pool" && (before.egress_strict === true || next.egress_strict === true);
+  let accountEgress: PoolKept["account_egress"];
+  if (role === "pool" && before.account_egress !== undefined && next.account_egress !== undefined) {
+    const both: NonNullable<PoolKept["account_egress"]> = {};
+    for (const [pid, b] of Object.entries(before.account_egress)) {
+      const n = next.account_egress[pid];
+      if (n !== undefined && n.source_ip === b.source_ip && n.dns_server === b.dns_server) both[pid] = { ...b };
+    }
+    if (Object.keys(both).length > 0) accountEgress = both;
+  }
+  return { revision: before.revision, role, profile_mode, leases, hosts: hostsOf({ role, profile_mode, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
 }
 
 class TooLarge extends Error {}
@@ -2443,8 +2453,10 @@ export class Sharing {
   /// A short-lived access token of a shared subscription, renewed here when needed. Its login over here, it is checked
   /// again (its borrowers, older ones too, read that in `share.status`) and the borrower told so (LOGIN_OVER).
   private async lend(p: Json, rejected?: string): Promise<Json> {
+    const pid = typeof p?.id === "string" ? p.id : "";
+    const run = () => this.lendOf(p, rejected);
     try {
-      return await this.lendOf(p, rejected);
+      return await (pid !== "" ? withProfileEgress(pid, run) : run());
     } catch (e) {
       if (!overHere(e)) throw e;
       void this.deps.status(p.id, true).catch(() => {});
@@ -3277,7 +3289,7 @@ export class Sharing {
     const home = this.home(profile);
     const grant = this.borrowedSubscription(profile)
       ? { expiresAt: await this.lendCodex(profile), tokens: JSON.parse(await readFile(join(home, "auth.json"), "utf8")).tokens }
-      : await this.lendOf(profile);
+      : await withProfileEgress(profile.id, () => this.lendOf(profile));
     if (!this.poolStands(profile, gen) || typeof grant.tokens?.access_token !== "string" || !(grant.expiresAt > this.time.now())) throw this.notLent(profile);
     await writeMarCodexAccess(home, grant.tokens.access_token);
     if (!this.poolStands(profile, gen)) {
@@ -4878,7 +4890,9 @@ export class Sharing {
       }
     }
     const profileMode: ProfileMode = given.profile_mode ?? "standard";
-    const next: PoolKept = { revision: given.revision, role: given.role, profile_mode: profileMode, leases, hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+    const accountEgress = given.role === "pool" && given.account_egress !== undefined && Object.keys(given.account_egress).length > 0 ? structuredClone(given.account_egress) : undefined;
+    const egressStrict = given.role === "pool" && given.egress_strict === true;
+    const next: PoolKept = { revision: given.revision, role: given.role, profile_mode: profileMode, leases, hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
     let kept = true;
@@ -5118,6 +5132,7 @@ export class Sharing {
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
       profile_mode_supported: true,
+      egress_bind_supported: true,
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,
@@ -5148,6 +5163,15 @@ export class Sharing {
   /// Whether lease `lease` names target `t` itself.
   private poolNamedIn(lease: PoolKept["leases"][number], t: PoolTarget): boolean {
     return lease.targets.some((x) => !isZone(x) && x.workspace === t.workspace && x.station === t.station);
+  }
+
+  /// Current pool egress configuration (role, account_egress, egress_strict) for outbound profile requests.
+  poolEgressConfig(): { role: PoolKept["role"]; account_egress?: PoolKept["account_egress"]; egress_strict?: boolean } {
+    return {
+      role: this.pool.role,
+      ...(this.pool.account_egress !== undefined ? { account_egress: this.pool.account_egress } : {}),
+      ...(this.pool.egress_strict === true ? { egress_strict: true } : {}),
+    };
   }
 
   /// GET /pool/hosts: the pool stations workspace `as` of this station's takes leases from (both sources).
