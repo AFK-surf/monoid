@@ -751,6 +751,7 @@ fn execute_native_chat_handoff_with(
       ("session", sess_j),
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
+      ("modelCommand",base_codec::json_bool(model_thread(job.pending_reply) > 0L)),
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
       ("stationScope", session_stations_wire(kept_to)),
     ])

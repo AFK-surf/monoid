@@ -3,6 +3,7 @@
 // bounce-back (`wasHanded`) abort restoration, and orphan `prepared` verification via `session.handoff.chat.status`.
 import "base_codec"
 import "jscase"
+import "host_shim"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -416,6 +417,8 @@ fn handoff_handle_chat_prepare(
     ("receivedAt", sql_db::int64_to_json(now_ms)),
     ("expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS)),
     ("reason", base_codec::json_str(reason)),
+    ("modelThread",sql_db::int64_to_json(if prop(request,"modelCommand") is Bool(true) { tid_out } else { 0L })),
+    ("modelStation",base_codec::json_str(optional(here_name).unwrap_or(here))),
     ("note", base_codec::json_str(note)),
     ("origin", base_codec::json_obj([
       ("station", base_codec::json_str(peer)),
@@ -622,6 +625,7 @@ fn handoff_chat_activate_db(
     }
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })?
+  model_activated(db,session_key,meta,host_shim::wall_ms())
   enqueue_usage_maintenance()
   Ok(cleared_moved)
 }
