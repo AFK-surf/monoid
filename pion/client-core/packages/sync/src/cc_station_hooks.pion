@@ -413,6 +413,7 @@ fn ClientCore::wire_station_hooks(
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
+    self.advance_arc_over_untracked(st, span)
     self.rows_memo.count_commit(span, rows_complete=false)
     self.rows_memo.invalidate_station(st)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names

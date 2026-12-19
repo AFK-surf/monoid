@@ -150,7 +150,8 @@ pub struct RowsMemo {
   mut row_gen_to : Int64
   row_touched : Map[String, Int64]
   pending_listed : Map[String, base_codec::Json]
-  lru_keys : Array[String]
+  mut lru_keys : Array[String]
+  mut lru_head : Int
   pub mut rows_made : Int
   pub mut rows_reused : Int
   pub mut json_reads : Int
@@ -169,6 +170,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     row_db: None, row_gen_from: -1L, row_gen_to: -1L, row_touched: Map::new(),
     pending_listed: Map::new(),
     lru_keys: [],
+    lru_head: 0,
     rows_made: 0,
     rows_reused: 0,
     json_reads: 0,
@@ -192,18 +194,15 @@ fn memo_put(memo : RowsMemo, key : String, entry : MemoEntry) -> Unit {
   memo.rows.set(key, entry)
   if !existed {
     memo.lru_keys.push(key)
-    while memo.rows.length() > memo_max_entries && memo.lru_keys.length() > 0 {
-      let oldest = memo.lru_keys[0]
-      // Compact front slice (bounded by memo_max_entries)
-      let next_keys : Array[String] = []
-      for i in 1..<memo.lru_keys.length() {
-        next_keys.push(memo.lru_keys[i])
-      }
-      memo.lru_keys.clear()
-      for i in 0..<next_keys.length() {
-        memo.lru_keys.push(next_keys[i])
-      }
-      memo.rows.remove(oldest)
+    while memo.rows.length() > memo_max_entries && memo.lru_head < memo.lru_keys.length() {
+      memo.rows.remove(memo.lru_keys[memo.lru_head])
+      memo.lru_head += 1
+    }
+    if memo.lru_head >= 256 && memo.lru_head * 2 >= memo.lru_keys.length() {
+      let kept : Array[String] = []
+      for i in memo.lru_head..<memo.lru_keys.length() { kept.push(memo.lru_keys[i]) }
+      memo.lru_keys = kept
+      memo.lru_head = 0
     }
   }
 }
@@ -575,18 +574,6 @@ fn station_place(stations : Array[StationBrief], address : String) -> Int {
     }
   }
   -1
-}
-
-fn sort_projected_items(items : Array[ProjectedItem]) -> Unit {
-  for i in 1..<items.length() {
-    let cur = items[i]
-    let mut j = i - 1
-    while j >= 0 && item_before(cur, items[j]) {
-      items[j + 1] = items[j]
-      j -= 1
-    }
-    items[j + 1] = cur
-  }
 }
 
 /// What of `stations`' failures let go (`goneIn`, of each that let some go) a list's body is made with, said after its
@@ -1045,6 +1032,7 @@ pub fn project_chats(
   }
   // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
+  let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
   for item in selected {
     let (wr, apart, idx_fp) = item
     let st_brief = match station_map.get(wr.station) {
@@ -1189,7 +1177,7 @@ pub fn project_chats(
     if !entry.archived && chat_row_matches(entry.row, filter) {
       // (one read apart is counted here, as the stations' counts leave it out)
       if apart {
-        if arc_extra_of(arc_apart, wr.station, wr.id, entry.thread) { extra_shown += 1 }
+        if arc_extra_in(arc_threads, arc_sessions, wr.station, wr.id, entry.thread) { extra_shown += 1 }
         total += 1
         if filter.group_by_project {
           let (asks, toned) = chat_asks(db, wr)
@@ -1338,7 +1326,7 @@ pub fn project_chats(
     }
   }
 
-  sort_projected_items(projected)
+  sort_chat_rows(projected, item_before)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
   if paging.is_none() && window_limit >= 0 && projected.length() > window_limit + extra_shown {
     let kept : Array[ProjectedItem] = []

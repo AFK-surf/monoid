@@ -44,7 +44,7 @@ struct ChatsWindows {
   mut turn : Int
   /// The personal Arc list's rows read apart, as `chat` stands (`arc_folder_rows`, `arc_top_named`).
   arc_folders : store::DbKeyedCache[Array[store::ArcApartRow]]
-  arc_tops : store::DbKeyedCache[Array[store::ArcTopHit]]
+  arc_tops : store::DbKeyedCache[ArcTopCached]
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
