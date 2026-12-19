@@ -320,6 +320,10 @@ impl Os for System {
         crate::pion_status(&self.options.app, &self.options.data)
     }
 
+    fn installed_pion_identity(&self) -> Option<data::PionIdentity> {
+        crate::installed_pion_identity(&self.options.app)
+    }
+
     fn on_pion_breaker_tripped(&mut self, record: &data::EngineCircuitBreakerRecord) {
         self.fallback = BreakerFallback::of(record);
     }

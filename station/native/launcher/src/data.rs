@@ -432,6 +432,16 @@ fn release_build(program: &Path) -> Option<Vec<u8>> {
     std::fs::read(release.join(PION_LAST_GOOD_BUILD)).ok()
 }
 
+/// The version of the release holding `program` (`<app>/BUILD` -> `"0.1.<n>"`), where BUILD holds ASCII digits.
+pub fn release_version(program: &Path) -> Option<String> {
+    let raw = release_build(program)?;
+    let text = std::str::from_utf8(&raw).ok()?.trim();
+    if text.is_empty() || text.len() > 9 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("0.1.{text}"))
+}
+
 /// The kept Pion: none where its meta.json does not read or its binary is not a file.
 pub fn read_pion_last_good(run: &Path) -> Option<PionLastGoodRecord> {
     let dir = run.join(PION_LAST_GOOD_DIR);
