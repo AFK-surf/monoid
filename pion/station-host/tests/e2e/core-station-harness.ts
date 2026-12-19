@@ -399,14 +399,19 @@ export type World = { station: Launched; data: string; id: string; door: Connect
 /// A station of workspace WS with one Claude account and the core of an owner signed in, linked to it over the mesh.
 /// `claude`: what the station's Claude Code is instead of the fake that answers (fault-replica-retire-harness.ts `binOf`).
 /// `hub`: a made-up Monoid Hub the cloud names for the workspace, and the core's env (its Hub timers shortened).
-export async function coreAndStation(coreBin: string, claude?: string, hub?: { hub: Hub; env: Record<string, string> }): Promise<World> {
+/// `refuseKey`: answer this station's Anthropic model probes with a 401 on the local plane.
+export async function coreAndStation(coreBin: string, claude?: string, options?: { hub?: Hub; env?: Record<string, string>; refuseKey?: boolean }): Promise<World> {
   const relay = await relayUp();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const s = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
   // (the station says a build the core still talks to: stationDir's 9400 is under its OLDEST_STATION)
   fs.writeFileSync(path.join(s.app, "BUILD"), `${BUILD.replace(/^0\.1\./, "")}\n`);
   const membership = { workspace: WS, workspace_name: "Probe", name: "probe-station", peers: [{ id: s.id, name: "probe-station", ips: [] }], grant_keys: grantKeys };
-  const p = await plane(() => ({ ...membership, workspaces: [], relay_url: relay, relay_urls: [relay] }));
+  // A turn can trigger another account check. Give every probe the same answer as the initial one.
+  const p = await plane(
+    () => ({ ...membership, workspaces: [], relay_url: relay, relay_urls: [relay] }),
+    (path) => options?.refuseKey && path.startsWith("/v1/models") ? [401, { error: { type: "authentication_error", message: "invalid x-api-key" } }] : null,
+  );
   fs.mkdirSync(path.join(s.data, "mesh"), { recursive: true });
   fs.writeFileSync(path.join(s.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: s.id, origin: p.origin, relay_url: relay, relay_urls: [relay], revocations: [] }));
   const tools = binOf("r-reply");
@@ -414,18 +419,21 @@ export async function coreAndStation(coreBin: string, claude?: string, hub?: { h
     fs.writeFileSync(path.join(tools, "claude"), claude);
     fs.chmodSync(path.join(tools, "claude"), 0o755);
   }
-  const station = await launch(s.data, s.app, { PATH: tools, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" });
+  const station = await launch(s.data, s.app, {
+    ...(options?.refuseKey ? { STILLFAIL_ANTHROPIC_API: p.origin } : {}),
+    PATH: tools, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9",
+  });
   const port = await given("mesh listening", () => station.meshPort(), station.err);
   await given("online at the plane", () => readJson(path.join(s.data, "run", "presence.json"))?.online === true, station.err);
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const door = (await openAdminConn(ep, s.id, `127.0.0.1:${port}`, signMemberJwt(WS, ep.id()))).conn;
-  if (hub) hub.hub.station = s.id;
-  const cloud = await new Cloud(s.id, [`127.0.0.1:${port}`], relay, signMemberJwt, hub?.hub ?? null).listen();
+  if (options?.hub) options.hub.station = s.id;
+  const cloud = await new Cloud(s.id, [`127.0.0.1:${port}`], relay, signMemberJwt, options?.hub ?? null).listen();
   closers.push(() => { void cloud.close(); void ep.close(); });
   const dataDir = fresh("core-data");
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "user-lin", email: "lin@example.com", name: "Lin", picture: "", access: cloud.access, refresh: cloud.refresh, access_expires: 1900000000, session: WS }]));
-  const core = new Core(coreBin, dataDir, cloud.origin, hub?.env ?? {});
+  const core = new Core(coreBin, dataDir, cloud.origin, options?.env ?? {});
   await core.waitFor((m) => m.id === 0 && m.auth);
   const device = await core.call(9001, "client.device", { app: "desktop", build: BUILD });
   assert.ok(!device.error, JSON.stringify(device));

@@ -4,7 +4,6 @@
 // a station whose one account failed its check.
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
-import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,10 +44,12 @@ done
 `;
 
 test("the core makes a new chat on a station whose one account failed its check, and shows why its turn cannot run", { skip: off, timeout: 120_000 }, async () => {
-  const w = await coreAndStation(coreBin, REFUSING);
-  const db = new DatabaseSync(join(w.data, "stillfail.db"), { timeout: 5000 });
-  db.prepare("INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at) VALUES ('p', ?, ?)").run(JSON.stringify({ state: "failed", detail: "Anthropic refused this key (401)", models: null, checkedAt: Date.now() }), Date.now());
-  db.close();
+  const w = await coreAndStation(coreBin, REFUSING, { refuseKey: true });
+  const checked = await ask(w.door, "POST", "/profiles/p/check", {}, { "stillfail-lang": "en" });
+  assert.equal(checked.status, 200, checked.text);
+  const check = checked.json.check ?? checked.json;
+  assert.equal(check.state, "failed", checked.text);
+  assert.equal(check.detail, "Anthropic refused this key (401)", checked.text);
   w.core.send({ id: 11, subscribe: { topic: "chats", scope: WS } });
   await w.core.until(11, (v) => v?.glyph?.online === 1, "the station linked");
   const picked = await w.core.call(20, "newChat.create", { station: w.st, scope: WS, key: "" });
