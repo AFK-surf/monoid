@@ -442,10 +442,13 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
     let old_sid = self.by_ws[ws]
     if !next.contains(old_sid) { removed_ws.push(ws) }
   }
+  let old_nodes : Map[String, String] = Map::new()
+  for sid in self.scopes.keys() { old_nodes.set(sid, self.scopes[sid].nodes.join(",")) }
   self.scopes.clear()
   self.by_ws.clear()
   for sid in next.keys() { self.scopes.set(sid, next[sid]); self.by_ws.set(next[sid].workspace, sid) }
-  self.records_gen += 1L
+  // (no generation moved here: a scope let go is dropped below, one whose stations changed misses by its nodes key, and
+  // the relays' generation floors are applied as the records are read)
   let dropped : Array[String] = []
   for sid in self.records_cache.keys() { if !self.scopes.contains(sid) { dropped.push(sid) } }
   for sid in dropped { self.records_cache.remove(sid) }
@@ -453,9 +456,12 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   for sid in self.scopes.keys() { live_scopes.set(sid, self.scopes[sid].nodes) }
   self.cache.retain_scopes(live_scopes)
   for sid in self.scopes.keys() {
-    if !self.hydrate.enqueue(sid, self.scopes[sid].nodes.join(",")) {
+    let nodes_csv = self.scopes[sid].nodes.join(",")
+    // (a scope kept with the same stations has its announcements in the cache already: read only a new or changed one)
+    if old_nodes.get(sid) == Some(nodes_csv) { continue }
+    if !self.hydrate.enqueue(sid, nodes_csv) {
       match announcements(self.db, sid, self.scopes[sid].nodes) {
-        Ok(recs) => self.cache.hydrate(sid, recs, live_scopes)
+        Ok(recs) => { let _ = self.cache.hydrate(sid, recs, live_scopes) }
         Err(_) => ()
       }
     }
@@ -477,6 +483,5 @@ fn MeshDir::drain_hydrated(self : MeshDir) -> Unit {
 fn MeshDir::on_hydrated(self : MeshDir, sid : String, recs : Array[SignedRecord]) -> Unit {
   let live_scopes : Map[String, Array[String]] = Map::new()
   for k in self.scopes.keys() { live_scopes.set(k, self.scopes[k].nodes) }
-  self.cache.hydrate(sid, recs, live_scopes)
-  self.records_gen += 1L
+  if self.cache.hydrate(sid, recs, live_scopes) { self.records_gen += 1L }
 }

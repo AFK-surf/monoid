@@ -263,8 +263,10 @@ fn AnnouncementCache::retain_scopes(self : AnnouncementCache, live_scopes : Map[
 }
 
 /// Hydrates cache from persisted records without overwriting a newer live announcement or repopulating removed scopes.
-fn AnnouncementCache::hydrate(self : AnnouncementCache, sid : String, records : Array[SignedRecord], live_scopes : Map[String, Array[String]]) -> Unit {
-  let allowed = match live_scopes.get(sid) { Some(xs) => xs; None => return }
+/// Whether it took any revision newer than the one kept.
+fn AnnouncementCache::hydrate(self : AnnouncementCache, sid : String, records : Array[SignedRecord], live_scopes : Map[String, Array[String]]) -> Bool {
+  let allowed = match live_scopes.get(sid) { Some(xs) => xs; None => return false }
+  let mut took = false
   for r in records {
     match announcement_of(r, sid, allowed) {
       Ok(a) => {
@@ -272,11 +274,13 @@ fn AnnouncementCache::hydrate(self : AnnouncementCache, sid : String, records : 
         let cur_rev = match self.entries.get(k) { Some(e) => e.0; None => 0L }
         if a.revision > cur_rev {
           self.entries.set(k, (a.revision, r, base_codec::json_stringify(a.descriptor)))
+          took = true
         }
       }
       Err(_) => ()
     }
   }
+  took
 }
 
 fn announcement_cache_sync_row(cache : AnnouncementCache, sid : String, node : String, row : Map[String, base_codec::Json]) -> Bool {
