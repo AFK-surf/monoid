@@ -1034,8 +1034,8 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
     _ if solid_panel =>
     solid_panel_surface(p)
     .radius(.Is(r), loc="src/controls/popover_shell_node.pion@ui")
-    // Text fades in separately. Keep the background solid as it grows over the chat.
-    .alpha(.By(fn() { if look().alpha > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/popover_shell_node.pion@ui")
+    // Fade the solid panel and its contents together with look().alpha so fade_out_together closes smoothly.
+    .alpha(.By(fn() { look().alpha }), loc="src/controls/popover_shell_node.pion@ui")
     .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/popover_shell_node.pion@ui")
     |> ignore
     Some(pm) =>

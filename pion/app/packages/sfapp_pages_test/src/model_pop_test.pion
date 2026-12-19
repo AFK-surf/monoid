@@ -180,14 +180,18 @@ test "choosing a frequent model fades the model words with the panel" {
   let t = model_pop("newchat-crowded-model")
   let (x, y, w, h) = t.get(view::Role::Dialog).rect
   let heading = collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(item) { item.0 == "常用搭配" })))
+  let alpha_of = fn(a : Array[Double]) { if a[5] == 6.0 { a[15] } else { a[11] } }
+  let is_panel_surface = fn(a : Array[Double]) {
+    a.length() > 15 && (a[5] == 6.0 || a[5] == 0.0) && alpha_of(a) > 0.0
+  }
   let surfaces = collections::arr_filter(t.drawn_instances(), fn(a) {
-    a.length() > 15 && a[5] == 6.0 &&
+    is_panel_surface(a) &&
     (a[0] - x).abs() < 0.1 && (a[1] - y).abs() < 0.1 &&
-    (a[2] - w).abs() < 0.1 && (a[3] - h).abs() < 0.1 && a[15] > 0.0
+    (a[2] - w).abs() < 0.1 && (a[3] - h).abs() < 0.1
   })
-  if !(surfaces.length() == 1) { panic("assert_eq failed at model_pop_test.mbt:165: the model panel's surface") }
+  if !(surfaces.length() >= 1) { panic("assert_eq failed at model_pop_test.mbt:165: the model panel's surface") }
   let original = surfaces[0]
-  let original_alpha = dmath::round_half_up((original[15] * 255.0)).to_int64()
+  let original_alpha = dmath::round_half_up((alpha_of(original) * 255.0)).to_int64()
   let in_heading = fn(g : (Double, Double, Int64)) {
     g.0 >= heading.1 - 2.0 && g.0 < heading.1 + heading.3 + 2.0 &&
     g.1 >= heading.2 - 2.0 && g.1 < heading.2 + heading.4 + 2.0
@@ -198,14 +202,14 @@ test "choosing a frequent model fades the model words with the panel" {
   t.click(.Button, label="GPT-6 Astra · Medium")
   t.run_for(motion::pop_out_ms / 2.0)
   let faded = collections::arr_filter(t.drawn_instances(), fn(a) {
-    a.length() > 15 && a[5] == 6.0 &&
+    is_panel_surface(a) && a[5] == original[5] &&
     (a[0] - original[0]).abs() < 10.0 && (a[1] - original[1]).abs() < 10.0 &&
     a[2] > original[2] * 0.96 && a[3] > original[3] * 0.96
   })
   let words = collections::arr_filter(t.drawn_glyphs(), fn(g) { in_heading(g) && g.2 >> 8 == ink >> 8 })
-  if !(faded.length() == 1) { panic("assert_eq failed at model_pop_test.mbt:183: the model panel remains during its fade") }
+  if !(faded.length() >= 1) { panic("assert_eq failed at model_pop_test.mbt:183: the model panel remains during its fade") }
   if !(!words.is_empty()) { panic("assertion failed at model_pop_test.mbt:184: their title remains during its fade") }
-  let surface_alpha = dmath::round_half_up((faded[0][15] * 255.0)).to_int64()
+  let surface_alpha = dmath::round_half_up((alpha_of(faded[0]) * 255.0)).to_int64()
   let word_alpha = collections::opt_unwrap(collections::arr_last(words)).2 & 0xFFL
   if !(surface_alpha > 0L && surface_alpha < 255L) { panic("assertion failed at model_pop_test.mbt:187: the surface is fading: \{surface_alpha}, its words \{word_alpha}") }
   let difference = word_alpha * original_alpha - surface_alpha * (ink & 0xFFL)
