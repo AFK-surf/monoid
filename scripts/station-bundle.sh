@@ -215,7 +215,19 @@ printf '%s\n' "$build" > "$app/BUILD"
 # (its local door for an app beside it, pion/station-host/host_main/src/local_door.pion: an app carries only one that has it)
 echo 1 > "$app/APP_DOOR"
 printf '%s000\n' "$(git -C "$root" show -s --format=%ct HEAD)" > "$app/BUILT_AT"
-[ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe >&2
+# On Windows, sign every bundled PE binary (.exe, .dll, .node) with Authenticode via Azure Artifact Signing
+# (.github/sign-station-win.sh) when $STILLFAIL_SIGN_WIN_STATION is set. Fail closed on error so an enabled
+# signing configuration never silently ships unsigned Windows binaries.
+if [ -n "$win" ] && [ -n "${STILLFAIL_SIGN_WIN_STATION:-}" ]; then
+  win_pe_list=$(find "$app" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.node' \) | LC_ALL=C sort)
+  [ -n "$win_pe_list" ] || { echo "station-bundle.sh: no Windows PE binaries found under $app to sign" >&2; exit 1; }
+  # shellcheck disable=SC2086 # paths under $app contain no whitespace
+  sh "$root/.github/sign-station-win.sh" $win_pe_list >&2
+fi
+win_signed_flag=""
+if [ -n "${STILLFAIL_SIGN_WIN_STATION:-}" ] && [ -z "${STILLFAIL_SIGN_WIN_RECORD:-}" ]; then win_signed_flag="--signed"; fi
+# shellcheck disable=SC2086 # optional --signed flag
+[ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe $win_signed_flag >&2
 # What a release must hold for the station to serve its agents, and the TypeScript station it must not hold any more: a
 # station/dist left by `build:node` (tests of that station) would bring it back.
 for rel in NODE_VERSION station/colab-sandbox.mjs station/browser-run.mjs "station/stillfail-station-pion$x"; do

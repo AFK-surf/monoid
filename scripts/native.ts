@@ -2516,12 +2516,13 @@ async function main(argv: string[]) {
   useTree = ["fetch-many", "files", "status", "missing", "ensure", "prebuild", "store-sync"].includes(cmd ?? "") || (cmd === "run" && args.indexOf("--") > 1);
   switch (cmd) {
     case "key": { const [p, t] = pair(args); console.log(key(p, t)); return; }
-    // A Windows release's programs (scripts/station-bundle.sh): check-win DIR TARGET [--redist NAME]…
+    // A Windows release's programs (scripts/station-bundle.sh): check-win DIR TARGET [--redist NAME]… [--signed]
     case "check-win": {
       const [dir, t, ...more] = args;
-      if (!dir || !t || !WIN(t as Target)) throw new Error("usage: native.ts check-win <dir> <win32-x64|win32-arm64> [--redist <file name>]…");
+      if (!dir || !t || !WIN(t as Target)) throw new Error("usage: native.ts check-win <dir> <win32-x64|win32-arm64> [--redist <file name>]… [--signed]");
       const redist = more.flatMap((a, i) => (more[i - 1] === "--redist" ? [a] : []));
-      for (const line of checkWinPrograms(resolve(dir), t as Target, redist)) console.log(line);
+      const requireSigned = more.includes("--signed");
+      for (const line of checkWinPrograms(resolve(dir), t as Target, redist, requireSigned)) console.log(line);
       return;
     }
     case "path": { const [p, t] = pair(args); console.log(await get(p, t)); return; }
@@ -2850,7 +2851,8 @@ async function main(argv: string[]) {
 /// among its imports: a clean Windows has the UCRT, not those. Throws naming each that is not; else says each.
 /// `redist`: the file names allowed the redistributable all the same (a release's agent-desktop.exe, its upstream's MSVC
 /// build: every Windows station has carried it so).
-export function checkWinPrograms(dir: string, t: Target, redist: string[] = []): string[] {
+/// `requireSigned`: fail if any PE program lacks an embedded Authenticode certificate table (IMAGE_DIRECTORY_ENTRY_SECURITY).
+export function checkWinPrograms(dir: string, t: Target, redist: string[] = [], requireSigned = false): string[] {
   const want = t === "win32-arm64" ? 0xaa64 : t === "win32-x64" ? 0x8664 : fail(`no Windows machine for ${t}`);
   const said: string[] = [], bad: string[] = [];
   const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -2860,22 +2862,25 @@ export function checkWinPrograms(dir: string, t: Target, redist: string[] = []):
     const pe = peOf(readFileSync(f));
     if (!pe) { bad.push(`${rel}: not a PE program`); continue; }
     const needs = pe.imports.filter((i) => /^(msvcp|vcruntime)\d*(_\w+)?\.dll$/i.test(i));
-    said.push(`${rel}: machine 0x${pe.machine.toString(16).toUpperCase()}, ${pe.imports.length} DLLs imported`);
+    said.push(`${rel}: machine 0x${pe.machine.toString(16).toUpperCase()}, ${pe.imports.length} DLLs imported, ${pe.signed ? "signed" : "unsigned"}`);
     if (pe.machine !== want) bad.push(`${rel}: machine 0x${pe.machine.toString(16)}, not ${t}'s 0x${want.toString(16)}`);
     if (needs.length && !redist.includes(basename(f))) bad.push(`${rel}: needs the Visual C++ redistributable (${needs.join(", ")})`);
+    if (requireSigned && !pe.signed) bad.push(`${rel}: missing Authenticode signature`);
   }
   if (said.length === 0) bad.push("no .exe or .dll in it");
   if (bad.length) throw new Error(`${t}'s programs: ${bad.join("; ")}`);
   return said;
 }
-/// A PE file's machine and the DLLs its import table names (null when it is no PE file).
-export function peOf(b: Buffer): { machine: number; imports: string[] } | null {
+/// A PE file's machine, imported DLL names, and whether it carries a valid-bounds Authenticode certificate table
+/// (null when it is no PE file).
+export function peOf(b: Buffer): { machine: number; imports: string[]; signed: boolean } | null {
   if (b.length < 64 || b.readUInt16LE(0) !== 0x5a4d) return null;
   const pe = b.readUInt32LE(0x3c);
   if (pe + 24 > b.length || b.readUInt32LE(pe) !== 0x4550) return null;
   const machine = b.readUInt16LE(pe + 4), sections = b.readUInt16LE(pe + 6), optSize = b.readUInt16LE(pe + 20);
   const opt = pe + 24, magic = b.readUInt16LE(opt);
-  // (the data directories after the optional header's fixed part: PE32+'s at 112, PE32's at 96; the import table second)
+  // (the data directories after the optional header's fixed part: PE32+'s at 112, PE32's at 96; import table = index 1,
+  // security / Authenticode certificate table = index 4, whose VirtualAddress field is a raw file offset per PE/COFF spec)
   const dirs = opt + (magic === 0x20b ? 112 : 96);
   const sectionAt = opt + optSize;
   const toOffset = (rva: number): number | null => {
@@ -2897,7 +2902,13 @@ export function peOf(b: Buffer): { machine: number; imports: string[] } | null {
     const end = b.indexOf(0, o);
     imports.push(b.toString("latin1", o, end < 0 ? b.length : end));
   }
-  return { machine, imports };
+  const numDirs = opt + (magic === 0x20b ? 108 : 92) + 4 <= sectionAt ? b.readUInt32LE(opt + (magic === 0x20b ? 108 : 92)) : 0;
+  let signed = false;
+  if (numDirs > 4 && dirs + 40 <= sectionAt && dirs + 40 <= b.length) {
+    const secOff = b.readUInt32LE(dirs + 32), secSize = b.readUInt32LE(dirs + 36);
+    signed = secOff >= 64 && secSize >= 8 && secOff + secSize <= b.length;
+  }
+  return { machine, imports, signed };
 }
 
 /// What `missing` asks of the release: each flag's defaults (--windows, --mac, --linux) and each part named, in that
