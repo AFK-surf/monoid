@@ -981,12 +981,13 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       _ => ()
     }
-    match db.all("SELECT name, CASE WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END ELSE sql END FROM sqlite_master WHERE name IN ('station','station_drop_overview_profiles','station_ins_overview_profiles','station_upd_overview_profiles','station_overview_profiles','station_profile','station_profile_pid','station_overview_field','station_drop_overview_fields','station_ins_overview_fields','station_upd_overview_fields','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop')") {
+    match db.all("SELECT name, CASE WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END ELSE sql END FROM sqlite_master WHERE name IN ('station','station_drop_overview_profiles','station_ins_overview_profiles','station_upd_overview_profiles','station_overview_profiles','station_profile','station_profile_pid','station_overview_field','station_drop_overview_fields','station_ins_overview_fields','station_upd_overview_fields','chat_opened_delta','chat_drop_opened_delta','chat_opened_delta_del','chat_opened_delta_ins','chat_opened_delta_upd','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop')") {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
         for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
         verify_overview_profiles(db, defs)
         verify_overview_fields(db, defs)
+        verify_chat_opened_delta(db, defs)
         let _ = entry_span_open(db, defs, false)
       }
       _ => ()
