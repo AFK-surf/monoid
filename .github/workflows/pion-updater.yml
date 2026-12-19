@@ -186,6 +186,12 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 175 ))" >> "$GITHUB_ENV"
 
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |

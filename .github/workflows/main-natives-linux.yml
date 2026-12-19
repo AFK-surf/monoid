@@ -545,6 +545,12 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:
@@ -631,6 +637,12 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:
@@ -676,6 +688,12 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:
@@ -779,6 +797,12 @@ jobs:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:

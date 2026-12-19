@@ -2931,6 +2931,168 @@ test("every Add-MpPreference in the workflows goes on when Defender is unavailab
   assert.ok(n >= 10, `${n} Add-MpPreference`);
 });
 
+function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> {
+  const lines = text.split("\n");
+  const out: Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> = [];
+  let inJobs = false;
+  let cur: { name: string; lines: string[] } | null = null;
+  for (const line of lines) {
+    if (/^jobs:\s*$/.test(line)) {
+      inJobs = true;
+      continue;
+    }
+    if (inJobs && /^\S/.test(line)) {
+      if (cur) { out.push(finalize(cur)); cur = null; }
+      inJobs = false;
+    }
+    if (!inJobs) continue;
+    const m = /^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line);
+    if (m) {
+      if (cur) out.push(finalize(cur));
+      cur = { name: m[1]!, lines: [] };
+      continue;
+    }
+    if (cur) cur.lines.push(line);
+  }
+  if (cur) out.push(finalize(cur));
+  return out;
+
+  function finalize(raw: { name: string; lines: string[] }) {
+    let runsOn = "";
+    const stratLines: string[] = [];
+    const steps: string[] = [];
+    let inStrat = false;
+    let inSteps = false;
+    let curStep: string[] | null = null;
+    for (const ln of raw.lines) {
+      const rm = /^    runs-on:\s*(.+?)\s*$/.exec(ln);
+      if (rm) runsOn = rm[1]!;
+      if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { inStrat = true; inSteps = false; continue; }
+      if (/^    steps:\s*(?:#.*)?$/.test(ln)) {
+        inStrat = false;
+        inSteps = true;
+        continue;
+      }
+      if (/^    [A-Za-z0-9_-]+:/.test(ln)) {
+        inStrat = false;
+        if (inSteps) {
+          if (curStep) { steps.push(curStep.join("\n")); curStep = null; }
+          inSteps = false;
+        }
+      }
+      if (inStrat) stratLines.push(ln);
+      if (inSteps) {
+        if (/^      - /.test(ln)) {
+          if (curStep) steps.push(curStep.join("\n"));
+          curStep = [ln];
+        } else if (curStep) {
+          curStep.push(ln);
+        }
+      }
+    }
+    if (curStep) steps.push(curStep.join("\n"));
+    return { name: raw.name, runsOn, strategy: stratLines.join("\n"), steps };
+  }
+}
+
+test("every macOS job disables Spotlight only on GitHub-hosted runners and marks RUNNER_TEMP before checkout", () => {
+  const dir = join(root, ".github/workflows");
+  let macJobs = 0;
+  for (const f of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort()) {
+    const jobs = parseWorkflowJobs(readFileSync(join(dir, f), "utf8"));
+    for (const j of jobs) {
+      if (!j.runsOn) continue;
+      const r = j.runsOn.toLowerCase();
+      const isMac = r.includes("macos") || r.includes("xcode") || r.includes("mac_runner") || r.includes("natives_mac");
+      if (!isMac) continue;
+      macJobs++;
+      const spotIdx = j.steps.findIndex((s) => s.includes("mdutil -a -i off"));
+      assert.notEqual(spotIdx, -1, `${f}::${j.name} missing Spotlight disable step`);
+      const spot = j.steps[spotIdx]!;
+      assert.match(
+        spot,
+        /if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = "github-hosted" \]; then\s+sudo mdutil -a -i off >\/dev\/null 2>&1 \|\| true\s+fi/,
+        `${f}::${j.name} must guard sudo mdutil with RUNNER_ENVIRONMENT == github-hosted`,
+      );
+      assert.match(
+        spot,
+        /touch "\$RUNNER_TEMP\/\.metadata_never_index" 2>\/dev\/null \|\| true/,
+        `${f}::${j.name} must mark $RUNNER_TEMP/.metadata_never_index`,
+      );
+      if (r.includes("ubuntu")) {
+        assert.match(spot, /if:\s*runner\.os == 'macOS'/, `${f}::${j.name} mixed-OS job must guard Spotlight step with runner.os == 'macOS'`);
+      }
+      const checkoutIdx = j.steps.findIndex((s) => /uses:\s*actions\/checkout@/.test(s));
+      if (checkoutIdx !== -1) {
+        assert.ok(spotIdx < checkoutIdx, `${f}::${j.name} must disable Spotlight before actions/checkout`);
+      }
+    }
+  }
+  assert.ok(macJobs >= 36, `expected >= 36 macOS jobs, saw ${macJobs}`);
+});
+
+test("every Windows build/test job guards Defender changes on github-hosted and newly added steps bound pwsh to 12000ms", () => {
+  const dir = join(root, ".github/workflows");
+  // Pure windows-11-arm jobs where Tamper Protection keeps real-time monitoring on while pwsh + Defender WMI
+  // spend ~20-45 s (longer than or rivaling the job itself; see pipeline.yml's windows-11-arm comments).
+  const winArm64Allowlist = new Set([
+    "pion-updater.yml::windows-arm64",
+    "pion-launcher.yml::windows-arm64",
+    "pion-runner.yml::windows-arm64",
+    "pipeline.yml::station-win-arm64",
+    "pipeline.yml::station-win-arm64-tests",
+    "pipeline.yml::station-win-arm64-installer",
+  ]);
+  // Jobs where Windows x64 Defender exclusions + real-time disable were added with bounded non-blocking 12000ms pwsh.
+  const boundedRequired = new Set([
+    "pion-launcher.yml::windows-x64",
+    "pion-runner.yml::windows-x64",
+    "pipeline.yml::windows-natives",
+    "prebuild.yml::build",
+  ]);
+  // Tamper Protection keeps real-time monitoring on; installer test only needs path exclusions.
+  const exclusionsOnly = new Set(["preview.yml::windows-arm64-setup"]);
+
+  let winJobs = 0;
+  for (const f of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort()) {
+    const jobs = parseWorkflowJobs(readFileSync(join(dir, f), "utf8"));
+    for (const j of jobs) {
+      if (!j.runsOn) continue;
+      const r = j.runsOn.toLowerCase();
+      const s = j.strategy.toLowerCase();
+      const id = `${f}::${j.name}`;
+      const isWin = r.includes("windows") || (s.includes("windows") && r.includes("matrix")) || id === "prebuild.yml::build";
+      if (!isWin) continue;
+      if (winArm64Allowlist.has(id)) continue;
+      winJobs++;
+      const defIdx = j.steps.findIndex((st) => st.includes("Add-MpPreference"));
+      assert.notEqual(defIdx, -1, `${id} missing Windows Defender step`);
+      const step = j.steps[defIdx]!;
+      const hasStepIf = /if:[^\n]*runner\.environment == 'github-hosted'/.test(step);
+      const hasScriptGuard = /if \(\$env:RUNNER_ENVIRONMENT -eq 'github-hosted'\)/.test(step);
+      assert.ok(hasStepIf || hasScriptGuard, `${id} must guard Defender mutations on github-hosted`);
+      if (id === "pipeline.yml::windows-natives") {
+        assert.match(step, /if:\s*runner\.environment == 'github-hosted' && runner\.arch != 'ARM64'/, `${id} must skip Defender pwsh on windows-11-arm`);
+      }
+      if (id === "prebuild.yml::build") {
+        assert.match(step, /if:\s*runner\.os == 'Windows' && runner\.arch != 'ARM64' && runner\.environment == 'github-hosted'/, `${id} must guard on Windows x64 + github-hosted`);
+      }
+      if (!exclusionsOnly.has(id)) {
+        assert.match(step, /Set-MpPreference -DisableRealtimeMonitoring \$true -ErrorAction Stop/, `${id} must disable Defender real-time monitoring`);
+      }
+      if (boundedRequired.has(id)) {
+        assert.match(step, /AsyncWaitHandle\.WaitOne\(12000\)/, `${id} must bound Defender pwsh step to 12000ms`);
+        assert.match(step, /\$ps\.BeginStop\(\$null,\s*\$null\)/, `${id} must stop timed-out Defender runspace non-blockingly`);
+      }
+      const checkoutIdx = j.steps.findIndex((st) => /uses:\s*actions\/checkout@/.test(st));
+      if (checkoutIdx !== -1) {
+        assert.ok(defIdx < checkoutIdx, `${id} must configure Defender before actions/checkout`);
+      }
+    }
+  }
+  assert.ok(winJobs >= 17, `expected >= 17 Windows jobs, saw ${winJobs}`);
+});
+
 test("pipeline.yml plan gives a lone mesh the same dedicated job as a split build", { skip: process.platform === "win32" }, (t) => {
   const run = nativesStep(t);
   for (const event of ["pull_request", "merge_group"]) {
