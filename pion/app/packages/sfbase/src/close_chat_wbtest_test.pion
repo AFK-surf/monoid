@@ -1,0 +1,16 @@
+///|
+test "close a renamed chat by station and session, keeping the root and other chats" {
+  reset()
+  let r = ChatRef::{ station: "ws/a", session: "s1", title: "First", station_name: "A" }
+  app.nav.push(.Chat(r))
+  if close_page(.Chat(ChatRef::{ ..r, station: "ws/b" })) || close_page(.Chat(ChatRef::{ ..r, session: "s2" })) {
+    panic("closed a different chat")
+  }
+  app.nav.push(.Settings)
+  if !close_page(.Chat(ChatRef::{ ..r, title: "Renamed", station_name: "B" })) || app.nav.pages() != [.Home] {
+    panic("the renamed chat or its covering page stayed open")
+  }
+  app.nav.replace(.Chat(r))
+  if close_page(.Chat(r)) { panic("closed the root") }
+  reset()
+}

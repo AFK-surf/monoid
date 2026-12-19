@@ -288,40 +288,48 @@ fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
 }
 
 ///|
-/// The chat into the archive: on to the chat below it in the list (or above, at the end), so
-/// the keys go on working, the list if none (beside 待处理, on to its next: attention_advance); said at once, or why
-/// not.
-fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
-  guard !sfbase::chat_moving_refused(src, r) else { return }
+/// Leave only the chat that was archived. A detached window can share another chat's stack.
+fn leave_archived_chat(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, beside_attention : Bool) -> Unit {
   let here = fn() {
     match sfbase::app.nav.top() {
       .Chat(t) => t.station == r.station && t.session == r.session
       _ => false
     }
   }
+  guard here() else { return }
+  if beside_attention {
+    attention_advance(src, w, r)
+  }
+  if here() { neighbour(src, w, 1) }
+  if here() { neighbour(src, w, -1) }
+  guard here() else { return }
+  // The workspace mark can still point to this chat when the wide frame next draws Home.
+  wide.landed.set(w.id)
+  sfbase::close_page(.Chat(r)) |> ignore
+  if here() {
+    (sfbase::shell.v.home)()
+    // Home pops to the root. A chat at the root must itself give way.
+    if here() { sfbase::replace_page(sfbase::app.nav.top(), .Home) |> ignore }
+  }
+}
+
+///|
+/// The chat into the archive: on to the chat below it in the list (or above, at the end), so
+/// the keys go on working, the list if none (beside 待处理, on to its next: attention_advance); said at once, or why
+/// not.
+fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
   // (archived beside the inbox: let go of there too once it is, kept read again as it is undone where it was: read
   // before the list goes on from it)
-  let from_inbox = side_place() == "attention" && sfbase::inbox_on(src)
+  let beside_attention = side_place() == "attention"
+  let from_inbox = beside_attention && sfbase::inbox_on(src)
   let row = if from_inbox { attention_row_of(src, w, r) } else { Option::None }
   let was_kept = match row {
     Some(i) => attention_read_kept(i)
     Option::None => false
   }
   let (archived, undone) = attention_archive_kept(src, r.station, r.session, from_inbox, was_kept)
-  if here() {
-    if side_place() == "attention" {
-      attention_advance(src, w, r)
-    } else {
-      neighbour(src, w, 1)
-      if here() {
-        neighbour(src, w, -1)
-      }
-      if here() {
-        sfbase::close_page(.Chat(r)) |> ignore
-        wide.landed.set("")
-      }
-    }
-  }
+  leave_archived_chat(src, w, r, beside_attention)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {
     Some(th) => p.set("thread", codec::Json::Number(th, Option::None))

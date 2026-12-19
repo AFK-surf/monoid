@@ -201,7 +201,8 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     .Chat(r) => r
     _ => return
   }
-  if side_place() == "archive" {
+  let place = side_place()
+  if place == "archive" {
     let rows : Array[core_bus::TypedArchiveItem] = []
     for day in archive_side.last_days.1 { rows.extend(day.items.to_array()) }
     let mut at : Option[Int] = Option::None
@@ -217,7 +218,7 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     }
     return
   }
-  if side_place() != "chats" {
+  if place != "chats" && place != "mine" && place != "watching" && place != "hidden" {
     return
   }
   let rows : Array[sfbase::ChatItem] = []
