@@ -133,13 +133,19 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
         g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.pion@ui") })
         style_node(g, fn() { panel_search_ground().then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
         if comma_look_set.untracked() {
-          // A panel supplies its own elevation and uses the raised ground at night.
+          // Rest as a quiet borderless well inside sheets and popovers; elevate with hairline on hover/focus.
           comma_ui::search_field_decorate(
             g,
             shadow=false,
             radius=fn() { if in_small_panel_node(g) { comma_menu_row_corner } else { comma_control_corner } },
-            edge_color=fn() { let p = theme().p; if hot() { p.line_strong } else { p.line } },
-          ).ground(.By(fn() { theme().p.raised })) |> ignore
+            edge_color=fn() { if hot() { theme().p.line_strong } else { 0L } },
+          ).ground(.By(fn() {
+            if hot() {
+              theme().p.raised
+            } else {
+              alpha(theme().p.text, if theme().dark { 0.08 } else { 0.045 })
+            }
+          })) |> ignore
         } else {
           g.ground(.By(fn() {
             let t = ui::tree_theme()
