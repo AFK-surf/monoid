@@ -20,6 +20,7 @@ fn csh_chat_db(dir : String) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
   let _ = db.exec(
     "CREATE TABLE IF NOT EXISTS letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n));" +
@@ -46,20 +47,23 @@ fn csh_chat_seed_native(db : sql_db::Db, dir : String, key : String, ws : String
     "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'chat',1000,NULL)",
     [sql_db::int64_to_json(tid), base_codec::json_str(key)],
   )
-  for i in 1..<(msg_count + 1) {
-    let _ = db.run(
-      "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
-      [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("hello " + i.to_string()), base_codec::json_int(1000 + i)],
-    )
-  }
-  let _ = db.run(
-    "INSERT OR IGNORE INTO reads(viewer, thread, n, at) VALUES('lin@example.com',?1,?2,2000)",
-    [sql_db::int64_to_json(tid), base_codec::json_int(msg_count)],
-  )
-  let _ = db.run(
-    "INSERT OR IGNORE INTO pins(viewer, session, at, folder) VALUES('lin@example.com',?1,2000,'blue')",
-    [base_codec::json_str(key)],
-  )
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..<(msg_count + 1) {
+      let _ = t.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+        [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("hello " + i.to_string()), base_codec::json_int(1000 + i)],
+      )?
+    }
+    let _ = t.run(
+      "INSERT OR IGNORE INTO reads(viewer, thread, n, at) VALUES('lin@example.com',?1,?2,2000)",
+      [sql_db::int64_to_json(tid), base_codec::json_int(msg_count)],
+    )?
+    let _ = t.run(
+      "INSERT OR IGNORE INTO pins(viewer, session, at, folder) VALUES('lin@example.com',?1,2000,'blue')",
+      [base_codec::json_str(key)],
+    )?
+    Ok(())
+  })
   tid
 }
 

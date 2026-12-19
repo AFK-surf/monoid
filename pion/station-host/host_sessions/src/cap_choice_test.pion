@@ -13,8 +13,9 @@ fn cap_example(borrowed~ : String = "", limit~ : Int = 1, alias~ : Bool = false)
   let cfg = "{\"profiles\":[" + extra +
   "{" + (if borrowed == "cc" { share } else { "" }) + "\"id\":\"cc\",\"name\":\"A\",\"runtime\":\"claude\",\"home\":\"cc\",\"models\":[\"opus\"],\"maxConcurrentSessions\":" + limit.to_string() + ",\"newAccountProtection\":true,\"access\":{\"kind\":\"subscription\"}}," +
   "{" + (if borrowed == "cc2" { share } else { "" }) + "\"id\":\"cc2\",\"name\":\"B\",\"runtime\":\"claude\",\"home\":\"cc2\",\"models\":[\"opus\"],\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}"
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 420, false), "write config")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(v) => v; Err(e) => panic(e.message) }
+  let _ = store.db.exec("PRAGMA synchronous = OFF;")
   debug_assert(store.db.exec(
     "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES('chat','ember','chat','claude','cc',0,'opus','/w','tok',1,1,'W1','rs');" +
     "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','C','100.1','chat',1);" +

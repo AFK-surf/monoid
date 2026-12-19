@@ -20,6 +20,7 @@ fn csh_test_db(dir : String) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
   db
 }
@@ -65,7 +66,7 @@ fn csh_write_config(dir : String, with_account : Bool) -> Unit {
     ]),
   ])
   let cfg = base_codec::json_obj([("profiles", profiles), ("connects", connects)])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes()), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes(), 420, false), "write config")
 }
 
 fn csh_seed_session(db : sql_db::Db, key : String, connect : String, surface : String, channel : String, thread_ts : String, pinned : Int, msg_count : Int) -> Unit {
@@ -88,12 +89,15 @@ fn csh_seed_session(db : sql_db::Db, key : String, connect : String, surface : S
     "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,1000,NULL)",
     [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect)],
   )
-  for i in 1..<(msg_count + 1) {
-    let _ = db.run(
-      "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
-      [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("msg " + i.to_string()), base_codec::json_int(1000 + i)],
-    )
-  }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..<(msg_count + 1) {
+      let _ = t.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+        [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("msg " + i.to_string()), base_codec::json_int(1000 + i)],
+      )?
+    }
+    Ok(())
+  })
 }
 
 fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(String, String)], now_ms : Int64) -> CrossStationHandoffJob {

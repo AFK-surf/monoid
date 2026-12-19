@@ -55,6 +55,7 @@ fn ot_store(dir : String) -> sql_db::Db {
   readops_usage::clear_outflow_threads_cache()
   readops_usage::set_outflow_threads_cache_off(false)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   ot_ok(station_store::init_schema(db, 1), "init")
   match read_indexes(db) { Ok(_) => (); Err(e) => panic("read indexes: " + e) }
   match builders_index::outflow_install(db) { Ok(_) => (); Err(_) => panic("outflow install") }

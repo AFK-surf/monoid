@@ -41,6 +41,8 @@ fn wc_new(prefix : String, cache : IndexDbWriteCache) -> Wc {
   let twin_path = dir + "/twin.db"
   let db = match comma_open_index_db(path, 5000) { Ok(d) => d; Err(e) => panic(e) }
   let twin = match comma_open_index_db(twin_path, 5000) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = twin.exec("PRAGMA synchronous = OFF;")
   let counts : Map[String, Int] = Map::new()
   wc_watch(db, counts)
   Wc::{ db, twin, path, twin_path, dir, cache, counts }

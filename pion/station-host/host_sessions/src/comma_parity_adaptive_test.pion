@@ -225,6 +225,8 @@ test "comma-adaptive-page: concurrent write on second connection during encoding
   let path = root + "/index.db"
   let db = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let other = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = other.exec("PRAGMA synchronous = OFF;")
   let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let other_index = match RevIndex::open(other, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let big = ad_repeat("x", 16384)
@@ -268,6 +270,8 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
   let path = root + "/index.db"
   let db = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let other = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = other.exec("PRAGMA synchronous = OFF;")
   let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let other_index = match RevIndex::open(other, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let big = ad_repeat("x", 16384)
@@ -339,6 +343,7 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
   let root2 = scratch("comma-adaptive-locked")
   let path2 = root2 + "/index.db"
   let init2 = match sql_db::Db::create(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = init2.exec("PRAGMA synchronous = OFF;")
   let idx_init = match RevIndex::open(init2, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let seed2 : Array[(String, String, String)] = []
   for i in 1..=32 {
@@ -446,6 +451,7 @@ test "comma-adaptive-page: custom encoder 200-call count, mid-encoding lock at t
   let root3 = scratch("comma-adaptive-midlock-13")
   let path3 = root3 + "/index.db"
   let init3 = match sql_db::Db::create(path3, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = init3.exec("PRAGMA synchronous = OFF;")
   let idx_init3 = match RevIndex::open(init3, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let seed3 : Array[(String, String, String)] = []
   for i in 1..=32 {

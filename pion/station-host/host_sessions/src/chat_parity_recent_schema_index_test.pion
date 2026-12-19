@@ -90,7 +90,7 @@ fn br_open_file_db(path : String, init : Bool) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
-  br_exec(db, "PRAGMA journal_mode = WAL;")
+  br_exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;")
   if init {
     debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
     debug_assert(station_store::install_said_state_index(db).is_ok(), "said_state")

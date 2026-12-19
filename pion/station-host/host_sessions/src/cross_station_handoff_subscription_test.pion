@@ -13,7 +13,7 @@ import "station_sys"
 fn hs_dir(tag : String) -> String {
   let dir = station_sys::tmpdir() + "/hs-sub-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir temp")
-  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\",\"name\":\"Station 1\"}".to_bytes(), 384), "write cloud.json")
+  debug_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\",\"name\":\"Station 1\"}".to_bytes(), 384, false), "write cloud.json")
   dir
 }
 
@@ -27,11 +27,12 @@ fn hs_config(dir : String, two_subs : Bool, with_or : Bool) -> Unit {
     profs.push("{\"id\":\"or\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"homes/or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"models\":[\"opus\"]}")
   }
   let cfg = "{\"profiles\":[" + profs.join(",") + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
 }
 
 fn hs_store(dir : String) -> station_store::Store {
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let _ = store.db.exec("PRAGMA synchronous = OFF;")
   debug_assert(sched_policy_ensure(store.db).is_ok(), "policies table")
   let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
   let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
