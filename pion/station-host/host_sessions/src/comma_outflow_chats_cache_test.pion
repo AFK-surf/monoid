@@ -3,6 +3,7 @@ import "host_native"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
+import "sqlite_ffi"
 import "station_jobs"
 import "station_ops"
 import "station_store"
@@ -53,6 +54,24 @@ fn occ_store(dir : String) -> sql_db::Db {
   }
   writer
 }
+
+// `sql` written by another process (a connection of no `sql_db::Db`: as a handover's other station or a tool writes).
+fn occ_external(dir : String, sql : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(dir + "/stillfail.db", sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec(sql).is_ok(), sql)
+  let _ = raw.close()
+}
+
+// How many times `db` ran a statement whose text has `part` since `mark`.
+fn occ_ran(db : sql_db::Db, mark : sql_db::MeterMark, part : String) -> Int {
+  let (ran, whole) = db.ran_since(mark)
+  debug_assert(whole, "the meter told all of it")
+  let mut n = 0
+  for r in ran { if r.text.contains(part) { n += r.calls } }
+  n
+}
+
+fn occ_data_versions(db : sql_db::Db, mark : sql_db::MeterMark) -> Int { occ_ran(db, mark, "data_version") }
 
 struct OccFills {
   mut n : Int
@@ -304,7 +323,7 @@ test "comma-capabilities: statuses the actor read answer as the store read cold,
   occ_rm(with_db)
 }
 
-test "comma-outflow-chats-cache: unrelated commits share the original 15 second window" (w : World) {
+test "comma-outflow-chats-cache: unrelated commits share the 15 second window, and past it only another process's commit reads again" (w : World) {
   station_sys::set_world(w)
   let dir = occ_dir("ttl")
   let writer = occ_store(dir)
@@ -332,8 +351,20 @@ test "comma-outflow-chats-cache: unrelated commits share the original 15 second 
     debug_assert(got == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + dt), "same bytes")
   }
   debug_assert(read(14999L) == initial && fills.n == 2, "still within the window")
-  debug_assert(read(15000L) == initial && fills.n == 3, "expired without another write")
-  debug_assert(read(60000L) == initial && fills.n == 3, "unchanged version has no expiry")
+  // (past it, this process's commits to tables no answer reads move nothing the file's stamp tells: nothing read again,
+  // no data_version looked at)
+  let mark = reads.meter_mark()
+  debug_assert(read(15000L) == initial && fills.n == 2, "past the window, no other process wrote: kept")
+  occ_run(writer, writes[0].replace("'j'", "'j2'"))
+  debug_assert(read(60000L) == initial && fills.n == 2, "nor past it again")
+  debug_assert(occ_data_versions(reads, mark) == 0, "no data_version looked at")
+  debug_assert(read(60000L) == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + 60000L), "same bytes")
+  // (another process's chat written: read again as the window checked at +60 s is past)
+  occ_external(dir, "UPDATE threads SET title='Outside 3' WHERE id=3")
+  debug_assert(read(74999L) == initial && fills.n == 2, "within the window it was checked in")
+  let outside = read(75000L)
+  debug_assert(fills.n == 3 && outside.contains("Outside 3"), "another process's write past the window: read again: " + outside)
+  debug_assert(outside == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + 75000L), "as read straight")
   reads.close()
   writer.close()
   occ_rm(dir)
