@@ -56,7 +56,7 @@ test "dismissals go with the first batch on still.fail's plane alone, alone too 
   }
   let d = base_codec::json_obj([("to", base_codec::json_arr([base_codec::json_str("ada@x.com")])), ("session", base_codec::json_str("k")), ("at", sql_db::int64_to_json(7L))])
   let posts : Array[base_codec::Json] = []
-  let send = fn(_ : String, _ : String, body : base_codec::Json) -> Result[Unit, String] {
+  let send = fn(_ : base_codec::Json, _ : String, _ : String, body : base_codec::Json) -> Result[Unit, String] {
     posts.push(body)
     Ok(())
   }

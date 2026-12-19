@@ -324,7 +324,7 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js pion/org-console/web/org_bridge.mjs bin/stillfail bin/stillfail.ps1"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js pion/org-console/web/org_bridge.mjs bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -425,8 +425,9 @@ if part ts; then
   if touches '^web/ui/src/palette\.ts$|^scripts/tokens\.ts$'; then
     step "colours: each ink on its grounds" node scripts/tokens.ts --check
   fi
-  # The service worker is made from its source and invar's SFDELTA1 decoder (scripts/build-sw.mjs), never edited.
-  if touches '^web/(src/sw\.js$|vendor/|public/sw\.js$)|^scripts/build-sw\.mjs$'; then
+  # The service worker is made from its source, invar's SFDELTA1 decoder and the push words' renderer with what it imports
+  # (scripts/build-sw.mjs), never edited.
+  if touches '^web/(src/(sw\.js|push-notice\.ts)$|vendor/|public/sw\.js$)|^scripts/build-sw\.mjs$|^shared/plain\.ts$|^client/i18n/brand\.ts$'; then
     step "the service worker as build-sw.mjs makes it" node scripts/build-sw.mjs --check
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
@@ -897,6 +898,10 @@ if part ts; then
   # pion/client-core/scripts/gen-pion-shapes.mjs).
   if touches '^shared/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from the shared schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
+  fi
+  # A push's words said on a device, tested by the client core from the vectors the web's worker is held to too.
+  if touches '^client/i18n/push-notice-vectors\.json$|^pion/client-core/scripts/gen-push-vectors\.mjs$|^pion/client-core/packages/views/src/push_notice_vectors_test\.pion$'; then
+    step "pion client core push words test from the shared vectors" node pion/client-core/scripts/gen-push-vectors.mjs --check
   fi
   # A formula's glyphs (math_font_gen.pion, MathJax's TeX font as the core lays it out) are each an outline the UIs hold
   # (pion/client-core/scripts/gen-math-font.mjs --check), or the app draws the formula as its source.

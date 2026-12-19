@@ -55,6 +55,9 @@ pub struct ProviderSpec {
   pub feedback : Bool
   pub pages : Bool
   pub tools : Bool
+  /// Its notify takes a notice's `noticeCode` (the station's own words as a code, said in each device's language): still.fail
+  /// cloud does; Comma's validator is not ours to read, so a notice goes to it without one (Node `ProviderSpec.noticeCodes`).
+  pub notice_codes : Bool
   pub control_plane : Bool
   pub mcp_tag : String
 }
@@ -82,6 +85,7 @@ pub fn stillfail_spec() -> ProviderSpec {
     feedback: true,
     pages: true,
     tools: false,
+    notice_codes: true,
     control_plane: false,
     mcp_tag: "",
   }
@@ -106,6 +110,7 @@ pub fn comma_spec() -> ProviderSpec {
     feedback: false,
     pages: false,
     tools: true,
+    notice_codes: false,
     control_plane: true,
     mcp_tag: "comma-station-mcp-v1",
   }

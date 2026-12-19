@@ -521,3 +521,48 @@ test("selfhost static web does not fall back to SPA index.html on transient buil
   assert.equal(legacy.status, 200);
   assert.equal(legacy.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });
+
+test("the words a push is said in (/push-words/<lang>.json) are answered no-cache, a missing file is a 404 and never the app's page, and an old host does not redirect them", async () => {
+  const withWords = (request: Request): Response => {
+    const path = new URL(request.url).pathname;
+    if (path === "/push-words/en.json") return new Response('{"cloud.notice.block":"Needs you · {text}"}', { headers: { "content-type": "application/json", "cache-control": "public, max-age=0, must-revalidate" } });
+    return files(request);
+  };
+  const aliased = { ...env, PUBLIC_ORIGIN_ALIASES: "https://old.example" };
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN, "https://old.example"]) {
+    const found = await serveWeb(new Request(`${origin}/push-words/en.json`), aliased, withWords);
+    assert.equal(found.status, 200, origin);
+    assert.equal(found.headers.get("cache-control"), "no-cache", origin);
+    assert.match(found.headers.get("content-type") ?? "", /^application\/json/, origin);
+    assert.equal((await found.json() as Record<string, string>)["cloud.notice.block"], "Needs you · {text}", origin);
+    // (the single-page fallback answers a file that is not there with the app's page: a 404 here, on the test channel
+    // too, which never runs the page through its HTMLRewriter)
+    const missing = await serveWeb(new Request(`${origin}/push-words/ko.json`), aliased, withWords);
+    assert.equal(missing.status, 404, origin);
+    assert.equal(missing.headers.get("cache-control"), "no-store", origin);
+    assert.equal(missing.headers.get("x-robots-tag"), origin === env.BETA_ORIGIN ? "noindex, nofollow" : null, origin);
+    assert.doesNotMatch(await missing.text(), /<title>/, origin);
+  }
+  // a conditional request for the file there is is answered 304, revalidated again next time, never a 404
+  const revalidated = (request: Request): Response => {
+    const path = new URL(request.url).pathname;
+    if (path === "/push-words/en.json" && request.headers.get("if-none-match") === '"w1"') return new Response(null, { status: 304, headers: { etag: '"w1"', "cache-control": "public, max-age=0, must-revalidate" } });
+    if (path === "/push-words/gone.json") return new Response("nope", { status: 404, headers: { "content-type": "text/plain" } });
+    return withWords(request);
+  };
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN, "https://old.example"]) {
+    const beta = origin === env.BETA_ORIGIN;
+    const same = await serveWeb(new Request(`${origin}/push-words/en.json`, { headers: { "if-none-match": '"w1"' } }), aliased, revalidated);
+    assert.equal(same.status, 304, origin);
+    assert.equal(same.headers.get("cache-control"), "no-cache", origin);
+    assert.equal(same.headers.get("etag"), '"w1"', origin);
+    assert.equal(same.headers.get("x-robots-tag"), beta ? "noindex, nofollow" : null, origin);
+    // (a file that is not there, in a form that needs no page rewriting: a 404 kept nowhere, hidden from search on the test channel)
+    const gone = await serveWeb(new Request(`${origin}/push-words/gone.json`), aliased, revalidated);
+    assert.equal(gone.status, 404, origin);
+    assert.equal(gone.headers.get("cache-control"), "no-store", origin);
+    assert.equal(gone.headers.get("x-robots-tag"), beta ? "noindex, nofollow" : null, origin);
+  }
+  // other pages of an old host still move
+  assert.equal((await serveWeb(new Request("https://old.example/chats"), aliased, withWords)).status, 302);
+});

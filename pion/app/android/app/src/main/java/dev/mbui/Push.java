@@ -298,13 +298,15 @@ final class Push {
             }
             try {
                 String title = data.get("title");
-                JSONObject said = shown(core, data.get("workspace"), data.get("kind"), title, at, receivedAt, coreAcquireMs);
+                JSONObject said = shown(core, data.get("workspace"), data.get("kind"), title, data.get("noticeCode"), at, receivedAt, coreAcquireMs);
                 boolean show = said.optBoolean("show");
                 Host.log("push: " + tag + (show ? " shown" : " not shown"));
                 if (!show) return;
                 String seq = data.get("seq");
                 if (said.opt("title") instanceof String) title = said.optString("title");
                 String body = data.get("body");
+                // (the station's own words in the app's language, where the core could say them; else the cloud's text)
+                if (said.opt("body") instanceof String && !said.optString("body").isEmpty()) body = said.optString("body");
                 // (the channel named as the app names it, in the app's language: push.texts)
                 Notices.show(this, channelName(this), tag, title == null ? "" : title, body == null ? "" : body,
                         url + "\n" + (seq == null ? "" : seq));
@@ -327,16 +329,17 @@ final class Push {
         }
 
         /**
-         * The core's say ({@code show}, and the {@code title} to show), or (it not answering) shown unless the app is
-         * in front, which shows its own.
+         * The core's say ({@code show}, the {@code title} to show and, for a station's own notice whose code the core
+         * can say, the {@code body}), or (it not answering) shown unless the app is in front, which shows its own.
          */
-        private static JSONObject shown(boolean core, String workspace, String kind, String title, long at, long receivedAt, long coreAcquireMs) {
+        private static JSONObject shown(boolean core, String workspace, String kind, String title, String noticeCode, long at, long receivedAt, long coreAcquireMs) {
             if (core) {
                 JSONObject p = new JSONObject();
                 try {
                     if (workspace != null) p.put("workspace", workspace);
                     if (kind != null) p.put("kind", kind);
                     if (title != null) p.put("title", title);
+                    if (noticeCode != null && !noticeCode.isEmpty()) p.put("noticeCode", noticeCode);
                     if (at >= 0L) p.put("at", at);
                     if (receivedAt > 0L) p.put("received_at", receivedAt);
                     if (coreAcquireMs >= 0L) p.put("core_acquire_ms", coreAcquireMs);

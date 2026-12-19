@@ -13,6 +13,7 @@ import { wall } from "../../src/ops/fibers.ts";
 import { STATION_AUTHOR } from "../../src/store/rows.ts";
 import { ASKER_BEFORE } from "../../src/store/card-kinds.ts";
 import { type Notice } from "../../src/read/notices.ts";
+import { forPush, type NoticeCode } from "../../src/ops/notice-code.ts";
 
 export * from "../../src/read/notices.ts";
 export { MAX_MENTION_NOTICES, memberMentionsIn } from "../../src/read/mentions.ts";
@@ -58,7 +59,7 @@ function emailsOf(s: Store, creator: string | null, said: string[], sessions: st
 /// A notice of a chat: its name and whom to tell, each looked up alone. As lists have the chat, its every message was
 /// counted besides (unread, for no one): many pages of a chat of many messages, 3 to 16 s each time on a station short of
 /// memory (2026-11-02), every telling after it waiting.
-function notice(s: Store, thread: number, seq: number | null, session: string, kind: string, by: string, text: string, except: string | null, only: string | null = null, mentioned: string[] = [], onlyMentioned = false): Notice | null {
+function notice(s: Store, thread: number, seq: number | null, session: string, kind: string, by: string, text: string, except: string | null, only: string | null = null, mentioned: string[] = [], onlyMentioned = false, noticeCode?: NoticeCode): Notice | null {
   const t = store.getThread(s, thread);
   if (t === null) return null;
   const recipients = onlyMentioned
@@ -86,7 +87,7 @@ function notice(s: Store, thread: number, seq: number | null, session: string, k
   if (to.length === 0) return null;
   // Our own chats use their given title or the untitled label, never the first message (core's chatTitle rule).
   const first = t.surface === STILLFAIL_SURFACE ? null : store.firstText(s, thread);
-  return { to, kind, session, thread, seq, title: titleOf(t, first, null), by, text: [...text].slice(0, TEXT).join(""), at: wall.now() };
+  return { to, kind, session, thread, seq, title: titleOf(t, first, null), by, text: [...text].slice(0, TEXT).join(""), ...(noticeCode ? { noticeCode } : {}), at: wall.now() };
 }
 
 /// Whoever started a chat, by their address (null: no one the workspace knows).
@@ -160,7 +161,7 @@ export function saidNotices(s: Store, id: number, entries: EntryRow[], since: nu
   });
   const wrong = fresh.filter((e) => e.authorKind === STATION_AUTHOR).flatMap((e) => {
     const what = e.text === null ? null : wentWrong(e.text);
-    return what === null ? [] : [{ n: e.n, what }];
+    return what === null ? [] : [{ n: e.n, what, code: forPush(e.noticeCode) }];
   }).at(-1);
   const agentMentions = fresh.filter((e) => e.authorKind === "agent").flatMap((e) => {
     const mentioned = e.text === null ? [] : memberMentionsIn(e.text);
@@ -190,7 +191,7 @@ export function saidNotices(s: Store, id: number, entries: EntryRow[], since: nu
   }
   const starter = starterOf(thread.createdBy);
   if (wrong !== undefined && starter !== null) {
-    const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter);
+    const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter, [], false, wrong.code);
     if (n !== null) out.push(n);
   }
   for (const { entry, mentioned } of agentMentions) {

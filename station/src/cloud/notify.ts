@@ -6,12 +6,13 @@
 // sent is dropped; an older cloud (404) has no pushes.
 import { Clock, Effect, Exit, FiberSet, Scope } from "effect";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, forPush } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import type { Readers } from "../read/pool.ts";
 import type { Notice } from "../read/notices.ts";
 import type { Store } from "../store/store.ts";
 import type { Cloud } from "./state.ts";
-import { splitNotifyBatches } from "./plane.ts";
+import { packNotifyPosts, splitNotifyBatches } from "./plane.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { STATION_AUTHOR } from "../store/rows.ts";
 
@@ -38,6 +39,7 @@ export function isRetryableNotifyError(error: unknown): boolean {
   if (
     lower.includes("this station is not in ") ||
     lower.includes("not in still.fail cloud") ||
+    lower.includes("enrollment changed") ||
     lower.includes("removed") ||
     lower.includes("no identity key") ||
     lower.includes("cancelled")
@@ -144,6 +146,14 @@ export class ProfileLoginCooldown {
 /// the station whose login it is).
 export type ProfileLoginNotice = { workspaces: string[]; profileId: string; profile: string; runtimeTitle: string; stationName: string; at: number; restricted?: boolean };
 
+/// The control plane and enrollment a post is made for: a station enrolled elsewhere before it goes sends it nowhere.
+type Enrollment = { provider: string; origin: string; station: string; workspace: string };
+function sameEnrollment(a: Enrollment | null, b: Enrollment | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.provider === b.provider && a.origin === b.origin && a.station === b.station && a.workspace === b.workspace;
+}
+type QueuedPost = { notices: Notice[]; ws: string | undefined; dismiss: Dismiss[] | undefined; home: string | null; enrollment: Enrollment | null };
+
 export class Notifier {
   private since: number;
   /// Each session's last turn noticed (when it ended), so one turn is noticed once.
@@ -160,7 +170,8 @@ export class Notifier {
   /// A batch is being gathered (its wait is running).
   private gathering = false;
   /// Per-workspace FIFO delivery queues (bounded to `MAX_WS_QUEUE`, dropping oldest on overflow) and active drain set.
-  private wsQueues = new Map<string, { notices: Notice[]; ws: string | undefined; dismiss: Dismiss[] | undefined; home: string | null }[]>();
+  /// An item is one post: one retry unit, one record of what was told, and bound to the enrollment it was made under.
+  private wsQueues = new Map<string, QueuedPost[]>();
   private wsDraining = new Set<string>();
   /// Runs an effect as a fiber of the notifier's (the wait while a batch gathers): they end at `close`.
   private run: (effect: Effect.Effect<void>) => Promise<void>;
@@ -289,7 +300,11 @@ export class Notifier {
     if (ends === null) return n;
     const minutes = Math.ceil((ends - this.now()) / 60_000);
     if (minutes <= 0) return n;
-    return { ...n, text: tr(stationLang(), "station.notice.loginWithin", { text: n.text, minutes: String(minutes) }) };
+    const said = { text: n.text, minutes: String(minutes) };
+    // (`noticeCode` after `text`, before `at`: the order a notice is written in)
+    const { at, ...head } = n;
+    const noticeCode = forPush(code("station.notice.loginWithin", said));
+    return { ...head, text: tr(stationLang(), "station.notice.loginWithin", said), ...(noticeCode ? { noticeCode } : {}), at };
   }
 
   /// Enqueues a manager-only push notice when sessions automatically fall back to a pay-as-you-go profile.
@@ -319,6 +334,8 @@ export class Notifier {
   /// (those the station is in), each not told of it within PROFILE_LOGIN_COOLDOWN_MS (`cooldown`). How many were.
   notifyProfileLogin(info: ProfileLoginNotice, cooldown: ProfileLoginCooldown): number {
     const notices: Notice[] = [];
+    const said = { profile: info.profile, runtime: info.runtimeTitle, station: info.stationName };
+    const noticeCode = forPush(code(info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", said));
     for (const ws of new Set(info.workspaces)) {
       if (this.cloud.membership(ws) === null || !cooldown.take(ws, info.profileId, info.at)) continue;
       notices.push({
@@ -330,7 +347,8 @@ export class Notifier {
         seq: null,
         title: info.stationName,
         by: info.runtimeTitle,
-        text: tr(stationLang(), info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", { profile: info.profile, runtime: info.runtimeTitle, station: info.stationName }),
+        text: tr(stationLang(), info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", said),
+        ...(noticeCode ? { noticeCode } : {}),
         at: info.at,
         ws,
       });
@@ -383,26 +401,29 @@ export class Notifier {
         if (!by.has(of)) by.set(of, []);
       }
     }
+    const enrollment = this.enrollment();
+    const stillfail = this.cloud.provider() === "stillfail";
     for (const [ws, notices] of by) {
       const dismiss = dismissBy.get(ws);
-      const chunks = splitNotifyBatches(notices);
-      if (chunks.length === 0) {
-        if (!dismiss?.length) continue;
-        chunks.push([]);
-      }
+      // A post is a body of at most 256 KiB (`noticeCode`s and dismissals counted): the unit retried and told of.
+      const posts = stillfail
+        ? packNotifyPosts(notices, ws, dismiss ?? [])
+        : splitNotifyBatches(notices.map(({ noticeCode: _, ...rest }) => rest)).map((b) => ({ notices: b, dismiss: [] as Dismiss[] }));
+      if (posts.length === 0) continue;
       const wsKey = ws ?? "";
       let q = this.wsQueues.get(wsKey);
       if (!q) {
         q = [];
         this.wsQueues.set(wsKey, q);
       }
-      for (let i = 0; i < chunks.length; i++) {
+      for (const post of posts) {
         if (q.length >= MAX_WS_QUEUE) {
           const dropped = q.shift()!;
           const next = q[0]!;
-          if (dropped.dismiss?.length) next.dismiss = [...dropped.dismiss, ...(next.dismiss ?? [])].slice(-MAX_BATCH);
+          // (only into a post of the same workspace and enrollment: an old one's dismissals never go to a new plane)
+          if (dropped.dismiss?.length && dropped.ws === next.ws && dropped.home === next.home && sameEnrollment(dropped.enrollment, next.enrollment)) next.dismiss = [...dropped.dismiss, ...(next.dismiss ?? [])].slice(-MAX_BATCH);
         }
-        q.push({ notices: chunks[i]!, ws, dismiss: i === 0 ? dismiss : undefined, home });
+        q.push({ notices: post.notices, ws, dismiss: post.dismiss.length > 0 ? post.dismiss : undefined, home, enrollment });
       }
       if (!this.wsDraining.has(wsKey)) {
         this.wsDraining.add(wsKey);
@@ -416,12 +437,22 @@ export class Notifier {
     return Effect.gen(function* () {
       while (true) {
         const q = self.wsQueues.get(wsKey);
-        const next = q?.shift();
+        let next = q?.shift();
         if (!next) {
           self.wsQueues.delete(wsKey);
           return;
         }
-        yield* self.deliverBatch(next.notices, next.ws, next.dismiss, next.home);
+        // (dismissals a full queue carried over may make this post too big: it goes as several, in order)
+        if (next.dismiss?.length && next.enrollment?.provider === "stillfail") {
+          const posts = packNotifyPosts(next.notices, next.ws, next.dismiss);
+          if (posts.length > 1) {
+            const { ws, home, enrollment } = next;
+            const mk = (p: (typeof posts)[number]): QueuedPost => ({ notices: p.notices, ws, dismiss: p.dismiss.length > 0 ? p.dismiss : undefined, home, enrollment });
+            q!.unshift(...posts.slice(1).map(mk));
+            next = mk(posts[0]!);
+          }
+        }
+        yield* self.deliverBatch(next);
       }
     }).pipe(
       Effect.ensuring(
@@ -434,10 +465,28 @@ export class Notifier {
     );
   }
 
-  private deliverBatch(notices: Notice[], ws: string | undefined, dismiss: Dismiss[] | undefined, home: string | null): Effect.Effect<void> {
+  /// The enrollment a post made now is bound to (none while the station is in no workspace).
+  private enrollment(): Enrollment | null {
+    const s = this.cloud.state;
+    if (s === null) return null;
+    return { provider: this.cloud.provider(), origin: s.origin, station: s.station, workspace: s.workspace };
+  }
+
+  /// Whether the station is still where `was` made a post for: never a post, nor a retry of one, to another plane.
+  private stillEnrolled(was: Enrollment | null): boolean {
+    if (was === null) return true;
+    const s = this.cloud.state;
+    return s !== null && s.removed_at == null && this.cloud.provider() === was.provider && s.origin === was.origin && s.station === was.station && s.workspace === was.workspace;
+  }
+
+  private deliverBatch({ notices, ws, dismiss, home, enrollment }: QueuedPost): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
       for (let attempt = 0; ; attempt++) {
+        if (!self.stillEnrolled(enrollment)) {
+          log.warn("notify", "notices dropped", { n: notices.length, error: "enrollment changed during notify" });
+          return;
+        }
         const outcome = yield* Effect.result(Effect.tryPromise({
           try: () => self.post(notices, ws, dismiss),
           catch: (error) => error,
