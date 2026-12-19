@@ -1204,7 +1204,7 @@ fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Uni
     }
     match rt {
       "claude" => {
-        let (token, expires) = claude_auth(w, home_of(self.data, p))
+        let (token, expires) = claude_login(w, self.data, p)
         if token != "" && expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < CLAUDE_LEND_MS { let _ = self.renew_once(w, id) }
       }
       "codex" => {

@@ -379,3 +379,22 @@ test "share refusals carry their code, and words no key names stay words alone" 
   let served = share_why(share_json("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"portato\"}}"))
   debug_assert(match served { Some((_, ServedStays)) => true; _ => false },"a served source says ServedStays")
 }
+
+test "the machine's Claude login is read from the user's own ~/.claude, any other profile's from its home" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-machine-claude-" + clock_monotonic_us().to_string()
+  let data = root + "/data"
+  let user = root + "/user"
+  debug_assert(station_sys::mkdir_p(data + "/homes/own") && station_sys::mkdir_p(user + "/.claude"), "mkdir the homes")
+  let creds = fn(token : String) -> String { "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\",\"refreshToken\":\"r\",\"expiresAt\":1900000000000}}" }
+  debug_assert(station_sys::write_file_atomic(user + "/.claude/.credentials.json", creds("the-users-own").to_bytes()), "write the user's own login")
+  debug_assert(station_sys::write_file_atomic(data + "/homes/own/.credentials.json", creds("a-profiles").to_bytes()), "write a profile's login")
+  // (a machine profile's home holds Claude Code's settings and transcripts, never its login)
+  let machine = share_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"home\":\"homes/machine-claude\",\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(claude_login_dir(data, machine, user) == user + "/.claude", "the machine's login is the user's own")
+  debug_assert(claude_auth(None, claude_login_dir(data, machine, user)) == ("the-users-own", 1900000000000L), "read where it is kept")
+  debug_assert(claude_auth(None, home_of(data, machine)) == ("", 0L), "its profile's home holds none")
+  let own = share_json("{\"id\":\"own\",\"runtime\":\"claude\",\"home\":\"homes/own\",\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(claude_login_dir(data, own, user) == data + "/homes/own", "another profile's login is in its home")
+  debug_assert(claude_login(None, data, own) == ("a-profiles", 1900000000000L), "read from its home")
+}
