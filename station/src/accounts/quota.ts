@@ -30,7 +30,7 @@ import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./clau
 import { unanswered } from "../ops/unanswered.ts";
 import { agyQuota } from "./agy-quota.ts";
 import { kiroQuota } from "./kiro-quota.ts";
-import { vibeQuota } from "./vibe-quota.ts";
+import { vibeKeyProfile, vibeQuota } from "./vibe-quota.ts";
 import { copilotToken } from "../agents/copilot.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
 import { ultraOf } from "./ultra.ts";
@@ -427,7 +427,7 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "command-code") {
         return await commandCodeQuota(urls.commandCode, key, lang);
       }
-      if (provider === "mistral") return await vibeQuota(profile, urls, lang);
+      if (provider === "mistral" && vibeKeyProfile(profile)) return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
     if (kind === "env") return quota("unsupported", [], tr(lang, "station.quota.envUnsupported"));

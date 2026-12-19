@@ -610,7 +610,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         }
       })
     }
-    if provider == "mistral" { return vibe_quota_probe(w, stop, data, home, profile, words, now) }
+    if provider == "mistral" && vibe_key_profile(profile) { return vibe_quota_probe(w, stop, data, home, profile, words, now) }
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
 

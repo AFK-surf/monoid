@@ -327,18 +327,35 @@ test "parity(accounts-quota): Mistral Vibe budget, its sign-in's headers and wha
   debug_assert(vibe_renew_says_signed_out("the Mistral Vibe sign-in's renewal was refused: invalid_grant") && vibe_renew_says_signed_out("no refresh token") && !vibe_renew_says_signed_out("OIDC discovery failed (503)"), "renew words")
 
   let ok_body = base_codec::json_stringify(body)
-  let with_plan = base_codec::json_stringify(vibe_quota_answered(200, ok_body, true, words, now, fn() -> String { " INDIVIDUAL " }))
+  let with_plan = base_codec::json_stringify(vibe_quota_answered(200, ok_body, true, false, words, now, fn() -> String { " INDIVIDUAL " }))
   debug_assert(with_plan.contains("\"state\":\"ok\"") && with_plan.ends_with(",\"plan\":\"Pro\"}"), with_plan)
   debug_assert(vibe_plan_title("MAX") == "Max" && vibe_plan_title("edu") == "Student" && vibe_plan_title(" ENTERPRISE ") == "ENTERPRISE", "plan titles")
   let mut asked_plan = false
-  let forbidden = base_codec::json_stringify(vibe_quota_answered(403, "{}", false, words, now, fn() -> String { asked_plan = true; "" }))
+  let forbidden = base_codec::json_stringify(vibe_quota_answered(403, "{}", false, false, words, now, fn() -> String { asked_plan = true; "" }))
   debug_assert(forbidden.contains("\"state\":\"unsupported\"") && !asked_plan, forbidden)
-  debug_assert(base_codec::json_stringify(vibe_quota_answered(404, "{}", false, words, now, fn() -> String { "" })).contains("\"state\":\"unsupported\""), "404: none")
-  let expired = base_codec::json_stringify(vibe_quota_answered(401, "{}", true, words, now, fn() -> String { "" }))
+  debug_assert(base_codec::json_stringify(vibe_quota_answered(404, "{}", false, false, words, now, fn() -> String { "" })).contains("\"state\":\"unsupported\""), "404: none")
+  let expired = base_codec::json_stringify(vibe_quota_answered(401, "{}", true, false, words, now, fn() -> String { "" }))
   debug_assert(expired.contains("\"state\":\"unavailable\"") && expired.contains("\"signedOut\":true"), expired)
-  let key401 = base_codec::json_stringify(vibe_quota_answered(401, "{}", false, words, now, fn() -> String { "" }))
+  let key401 = base_codec::json_stringify(vibe_quota_answered(401, "{}", false, false, words, now, fn() -> String { "" }))
   debug_assert(key401.contains("\"state\":\"unavailable\"") && !key401.contains("signedOut"), key401)
-  debug_assert(base_codec::json_stringify(vibe_quota_answered(503, "{}", true, words, now, fn() -> String { "" })).contains("\"unanswered\":true"), "5xx: no answer")
+  debug_assert(base_codec::json_stringify(vibe_quota_answered(503, "{}", true, false, words, now, fn() -> String { "" })).contains("\"unanswered\":true"), "5xx: no answer")
+  // A connection refused while renewing is no answer, never a sign-in refused.
+  debug_assert(!vibe_renew_says_signed_out("OIDC discovery failed: connect ECONNREFUSED 127.0.0.1:1") && !vibe_renew_says_signed_out("connection refused") && vibe_renew_says_signed_out("the Mistral Vibe sign-in has nothing to renew it with"), "whole words only")
+  // A key with nothing to show keeps its words; a lent copy refused (401) answers nothing.
+  let pay = words.tr("station.quota.payAsYouGo", [])
+  for st in [403, 404] {
+    let k = base_codec::json_stringify(vibe_quota_answered(st, "{}", false, false, words, now, fn() -> String { "" }))
+    debug_assert(k.contains("\"state\":\"unsupported\"") && k.contains(pay), k)
+  }
+  let k_none = base_codec::json_stringify(vibe_quota_answered(200, "{\"api_budget\":{}}", false, false, words, now, fn() -> String { "" }))
+  debug_assert(k_none.contains(pay), k_none)
+  let s_none = base_codec::json_stringify(vibe_quota_answered(200, "{\"api_budget\":{}}", true, false, words, now, fn() -> String { "" }))
+  debug_assert(s_none.contains("\"detail\":null"), s_none)
+  let lent401 = base_codec::json_stringify(vibe_quota_answered(401, "{}", true, true, words, now, fn() -> String { "" }))
+  debug_assert(lent401.contains("\"unanswered\":true") && !lent401.contains("signedOut"), lent401)
+  // A Mistral key shows the Vibe Code budget only where the profile runs Mistral Vibe.
+  let vk = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runtimes", base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str("vibe")]))])
+  debug_assert(vibe_key_profile(vk) && !vibe_key_profile(base_codec::json_obj([("runtime", base_codec::json_str("claude"))])), "vibe key profile")
 }
 
 test "parity(accounts-quota): a borrowed Mistral Vibe copy never renews its lent sign-in" (w : World) {
@@ -362,4 +379,19 @@ test "parity(accounts-quota): a borrowed Mistral Vibe copy never renews its lent
   let own = base_codec::json_obj([("id", base_codec::json_str("vibe-own")), ("runtime", base_codec::json_str("vibe")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
   let q2 = base_codec::json_stringify(vibe_quota_probe(w, host_runtime::CancelToken::new(), root, home, own, words, now))
   debug_assert(q2.contains("\"signedOut\":true"), q2)
+  // A lent copy with no sign-in file, or a bundle with no id_token: no answer, never signed out.
+  let gone = base_codec::json_stringify(vibe_quota_probe(w, host_runtime::CancelToken::new(), root, root + "/homes/none", lent, words, now))
+  debug_assert(gone.contains("\"unanswered\":true") && !gone.contains("signedOut"), gone)
+  let later = (now / 1000L + 3600L).to_string()
+  let no_id = "{\"version\":1,\"access_token\":\"acc\",\"refresh_token\":null,\"expires_at\":" + later + "}"
+  let file2 = base_codec::json_stringify(base_codec::json_obj([("version", base_codec::json_int(1)), ("entries", base_codec::json_obj([("cli-oidc:v1:tokens", base_codec::json_str(no_id))]))]))
+  debug_assert(station_sys::write_file_atomic(home + "/vibe/home/oidc_tokens.json", file2.to_bytes()), "write tokens")
+  let no_id_q = base_codec::json_stringify(vibe_quota_probe(w, host_runtime::CancelToken::new(), root, home, lent, words, now))
+  debug_assert(no_id_q.contains("\"unanswered\":true") && !no_id_q.contains("signedOut"), no_id_q)
+  // The host's own sign-in run out whose renewal cannot reach its issuer (connection refused): no answer, not signed out.
+  let reach = "{\"version\":1,\"issuer\":\"http://127.0.0.1:1\",\"client_id\":\"cid\",\"access_token\":\"acc\",\"refresh_token\":\"rt\",\"id_token\":\"id\",\"expires_at\":" + secs + ",\"id_token_expires_at\":" + secs + "}"
+  let file3 = base_codec::json_stringify(base_codec::json_obj([("version", base_codec::json_int(1)), ("entries", base_codec::json_obj([("cli-oidc:v1:tokens", base_codec::json_str(reach))]))]))
+  debug_assert(station_sys::write_file_atomic(home + "/vibe/home/oidc_tokens.json", file3.to_bytes()), "write tokens")
+  let q3 = base_codec::json_stringify(vibe_quota_probe(w, host_runtime::CancelToken::new(), root, home, own, words, now))
+  debug_assert(q3.contains("\"unanswered\":true") && !q3.contains("signedOut"), q3)
 }

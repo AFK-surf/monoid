@@ -15,7 +15,6 @@ import type { Profile } from "../sessions/config.ts";
 import type { ProfileQuota, QuotaWindow, QuotaWindowKind, Urls } from "./profiles.ts";
 import { at, percent, refused } from "./quota.ts";
 import { formatKiroCredit } from "./kiro-quota.ts";
-import { unanswered } from "../ops/unanswered.ts";
 
 type Json = any;
 
@@ -105,10 +104,10 @@ export function parseVibeBudget(body: Json): ProfileQuota {
 const signedOut = (lang: Lang): ProfileQuota => ({ state: "unavailable", windows: [], detail: tr(lang, "station.quota.signInExpired"), checkedAt: 0, signedOut: true });
 const noAnswer = (lang: Lang): ProfileQuota => ({ state: "unavailable", windows: [], detail: tr(lang, "station.quota.unreachable"), checkedAt: 0, unanswered: true });
 
-/// Whether `vibeRenew`'s failure says the sign-in itself is over (refused, or nothing to renew it with).
+/// Whether `vibeRenew`'s failure says the sign-in itself is over, in its own whole words (as share/index.ts and
+/// fb44_revoked.pion read them): its renewal refused, or nothing to renew it with. A connection refused is not one.
 export function vibeRenewSaysSignedOut(message: string): boolean {
-  const low = message.toLowerCase();
-  return low.includes("refused") || low.includes("no refresh token") || low.includes("nothing to renew");
+  return /\brenewal was refused\b|no refresh token|has nothing to renew it with/i.test(message);
 }
 
 /// The headers a sign-in's bundle asks with (vibe's `oidc_headers`), or null where it has no `id_token`.
@@ -124,24 +123,33 @@ export function vibeOidcHeaders(tokens: Json): Record<string, string> | null {
 
 export type VibeQuotaOpts = { fetch?: typeof profileFetch; now?: () => number; renew?: (home: string) => Promise<void> };
 
-/// A Mistral Vibe profile's allowance: a Mistral sign-in's (`subscription`) or a Mistral API key's. Never throws for
-/// what the provider says; a request that went unanswered is `unanswered`.
+/// Whether a Mistral key's profile runs Mistral Vibe, whose Vibe Code budget is the allowance it shows.
+export function vibeKeyProfile(profile: Profile): boolean {
+  return profile.runtime === "vibe" || (Array.isArray(profile.runtimes) && profile.runtimes.includes("vibe"));
+}
+
+/// A Mistral Vibe profile's allowance: a Mistral sign-in's (`subscription`) or a Mistral API key's. Never throws: what
+/// went unanswered is `unanswered`. A copy borrowed from another station holds no refresh token and never renews (its
+/// host does, and lends again); its allowance comes with its host's check (Accounts.askQuota), and asked here it reads
+/// with the lent id_token while that is good, answering nothing (the reading before standing) for what it cannot read.
 export async function vibeQuota(profile: Profile, urls: Urls, lang: Lang = stationLang(), opts: VibeQuotaOpts = {}): Promise<ProfileQuota> {
   const fetchFn = opts.fetch ?? profileFetch;
   const now = opts.now ?? (() => wall.now());
   const renew = opts.renew ?? ((home: string) => vibeRenew(home, { fetch: fetchFn, now }));
   const base = mistralApi(urls);
   const access = (profile.access ?? {}) as Json;
+  const subscription = access.kind === "subscription";
+  const lent = isObject(profile.share) && (profile.share as Json).borrowed === true;
+  // (a lent copy's sign-in is its host's to say over: nothing known here)
+  const out = (): ProfileQuota => (lent ? noAnswer(lang) : signedOut(lang));
+  const none = (): ProfileQuota => ({ state: "unsupported", windows: [], detail: subscription ? null : tr(lang, "station.quota.payAsYouGo"), checkedAt: 0 });
   let headers: Record<string, string>;
-  if (access.kind === "subscription") {
+  if (subscription) {
     const read = async () => vibeTokensIn(await readFile(vibeTokensFile(profile.home), "utf8").catch(() => ""));
     let tokens = await read();
-    if (!tokens) return signedOut(lang);
+    if (!tokens) return out();
     const until = vibeLeaseUntil(tokens);
-    // A copy borrowed from another station holds no refresh token: it never renews (its host does, and lends again).
-    // Its allowance comes with its host's check (Accounts.askQuota); asked here, it reads with the lent id_token while
-    // that is good, and otherwise answers nothing, leaving the reading before.
-    if (isObject(profile.share) && (profile.share as Json).borrowed === true) {
+    if (lent) {
       if (until <= now()) return noAnswer(lang);
     } else if (until - now() < VIBE_QUOTA_RENEW_LEAD_MS) {
       try {
@@ -154,26 +162,24 @@ export async function vibeQuota(profile: Profile, urls: Urls, lang: Lang = stati
       }
     }
     const oidc = vibeOidcHeaders(tokens);
-    if (oidc === null) return signedOut(lang);
+    if (oidc === null) return out();
     headers = oidc;
   } else {
     const key = String(access.key ?? "").trim();
-    if (key === "") return { state: "unsupported", windows: [], detail: null, checkedAt: 0 };
+    if (key === "") return none();
     headers = { authorization: `Bearer ${key}`, accept: "application/json" };
   }
   let response: Response;
   try {
     response = await fetchFn(`${base}/v1/billing/budget`, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch (e) {
-    if (unanswered(e)) return noAnswer(lang);
-    throw e;
+  } catch {
+    return noAnswer(lang);
   }
-  if (response.status === 403 || response.status === 404) return { state: "unsupported", windows: [], detail: null, checkedAt: 0 };
-  if (response.status === 401 && access.kind === "subscription") return signedOut(lang);
+  if (response.status === 403 || response.status === 404) return none();
+  if (response.status === 401 && subscription) return out();
   if (!response.ok) return refused("Mistral ", response, lang);
-  const body = await response.json().catch(() => null);
-  const q = parseVibeBudget(body);
-  if (q.state !== "ok") return q;
+  const q = parseVibeBudget(await response.json().catch(() => null));
+  if (q.state !== "ok") return none();
   // (the plan's name, where the provider says it; nothing is lost without it)
   try {
     const sub = await fetchFn(`${base}/v1/billing/subscription`, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });

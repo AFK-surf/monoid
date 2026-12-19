@@ -14,6 +14,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { testClock } from "./hub-fakes.ts";
 import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-quota.ts";
+import { vibeQuota } from "../src/accounts/vibe-quota.ts";
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
 import { URLS } from "../src/accounts/profiles.ts";
@@ -2237,6 +2238,28 @@ describe("what each window is and whose, beside its label for cores from before"
     const runOut = await check(lent);
     assert.deepEqual([runOut.state, runOut.unanswered, runOut.signedOut], ["unavailable", true, undefined]);
     assert.deepEqual(p.asked, []);
+    // A lent copy with no sign-in file, with a bundle of no id_token, or refused (401): no answer, never signed out.
+    const lentNone = { ...lent, home: temp("vibe-lent-none") };
+    assert.deepEqual([(await check(lentNone)).unanswered, (await check(lentNone)).signedOut], [true, undefined]);
+    writeFileSync(join(vhome, "oidc_tokens.json"), JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ access_token: "acc", refresh_token: null, expires_at: nowSec + 3600 }) } }));
+    assert.deepEqual([(await check(lent)).unanswered, (await check(lent)).signedOut], [true, undefined]);
+    signIn("id-lent", nowSec + 600);
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    assert.deepEqual([(await check(lent)).unanswered, (await check(lent)).signedOut], [true, undefined]);
+    budgetAnswer = () => ({ status: 200, body: budget });
+    // A renewal that could not reach its issuer (connection refused) is no answer, never a sign-in refused; one its
+    // issuer refused is signed out.
+    signIn("id-old", nowSec - 60);
+    for (const said of ["OIDC discovery failed: connect ECONNREFUSED 127.0.0.1:1", "connection refused"]) {
+      const q = await vibeQuota(sub, urls, "en", { renew: async () => { throw new Error(said); } });
+      assert.deepEqual([q.unanswered, q.signedOut], [true, undefined], said);
+    }
+    const refusedRenewal = await vibeQuota(sub, urls, "en", { renew: async () => { throw new Error("the Mistral Vibe sign-in's renewal was refused: invalid_grant"); } });
+    assert.equal(refusedRenewal.signedOut, true);
+    // A request that failed in any way is no answer.
+    signIn("id-1", nowSec + 600);
+    const thrown = await vibeQuota(sub, urls, "en", { fetch: (async () => { throw new TypeError("boom"); }) as any });
+    assert.deepEqual([thrown.state, thrown.unanswered], ["unavailable", true]);
 
     // The provider refusing the sign-in (401): signed out; no budget kept for it: nothing to show.
     budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
@@ -2253,9 +2276,17 @@ describe("what each window is and whose, beside its label for cores from before"
     budgetAnswer = (auth) => (auth === "Bearer mk-1" ? { status: 200, body: budget } : { status: 401, body: {} });
     assert.equal((await check(key)).state, "ok");
     budgetAnswer = () => ({ status: 403, body: { message: "missing see_org_inference_usage" } });
-    assert.deepEqual(await check(key), { state: "unsupported", windows: [], detail: null, checkedAt: 0 });
+    const pay = tr("en", "station.quota.payAsYouGo");
+    assert.deepEqual(await check(key), { state: "unsupported", windows: [], detail: pay, checkedAt: 0 });
     budgetAnswer = () => ({ status: 404, body: {} });
-    assert.equal((await check(key)).state, "unsupported");
+    assert.deepEqual([(await check(key)).state, (await check(key)).detail], ["unsupported", pay]);
+    budgetAnswer = () => ({ status: 200, body: { api_budget: {} } });
+    assert.deepEqual([(await check(key)).state, (await check(key)).detail], ["unsupported", pay]);
+    assert.deepEqual([(await check({ ...key, access: { ...key.access, key: "" } })).detail], [pay]);
+    // A Mistral key of a profile not running Mistral Vibe: paid as used, its budget never asked.
+    p.asked.length = 0;
+    assert.deepEqual([(await check({ ...key, runtime: "claude", runtimes: ["claude"] })).detail], [pay]);
+    assert.deepEqual(p.asked, []);
     budgetAnswer = () => ({ status: 401, body: {} });
     assert.equal((await check(key)).state, "unavailable");
   });

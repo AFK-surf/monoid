@@ -96,10 +96,21 @@ pub fn parse_vibe_budget(body : base_codec::Json, now : Int64) -> base_codec::Js
   base_codec::json_obj(fs)
 }
 
-/// Whether `vibe_oauth_renew`'s failure says the sign-in itself is over (`vibe-quota.ts` `vibeRenewSaysSignedOut`).
+/// Whether `vibe_oauth_renew`'s failure says the sign-in itself is over, in its own whole words (as fb44_revoked.pion
+/// and share/index.ts read them): its renewal refused, or nothing to renew it with. A connection refused is not one.
 pub fn vibe_renew_says_signed_out(message : String) -> Bool {
   let low = station_common::ascii_lower(message)
-  low.contains("refused") || low.contains("no refresh token") || low.contains("nothing to renew")
+  low.contains("renewal was refused") || low.contains("no refresh token") || low.contains("has nothing to renew it with")
+}
+
+/// Whether a Mistral key's profile runs Mistral Vibe, whose Vibe Code budget is the allowance it shows
+/// (`vibe-quota.ts` `vibeKeyProfile`).
+pub fn vibe_key_profile(profile : base_codec::Json) -> Bool {
+  if field(profile, "runtime") == "vibe" { return true }
+  match prop(profile, "runtimes") {
+    Arr(rs) => { for r in rs { if r is Str("vibe") { return true } } ; false }
+    _ => false
+  }
 }
 
 /// The headers a sign-in's bundle asks with (vibe's `oidc_headers`), none where it has no `id_token`.
@@ -121,31 +132,44 @@ fn vibe_quota_signed_out(words : host_upkeep::Words, now : Int64) -> base_codec:
   base_codec::json_obj(fs)
 }
 
+/// A key's allowance where there is none to show (`vibe-quota.ts` `none`): a sign-in's says nothing, a key's that it
+/// is paid as used.
+fn vibe_quota_none(subscription : Bool, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  base_codec::json_obj(make_quota("unsupported", [], if subscription { None } else { Some(words.tr("station.quota.payAsYouGo", [])) }, now))
+}
+
+/// A sign-in not good (`vibe-quota.ts` `out`): signed out, but a lent copy's is its host's to say, nothing known here.
+fn vibe_quota_out(lent : Bool, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  if lent { quota_unanswered(words.tr("station.quota.unreachable", []), now) } else { vibe_quota_signed_out(words, now) }
+}
+
 /// What a budget answer says (`vibe-quota.ts` `vibeQuota` after its request), the plan asked with `plan_of` once a
-/// budget is there.
-pub fn vibe_quota_answered(st : Int, body : String, subscription : Bool, words : host_upkeep::Words, now : Int64, plan_of : () -> String) -> base_codec::Json {
-  if st == 403 || st == 404 { return base_codec::json_obj(make_quota("unsupported", [], None, now)) }
-  if st == 401 && subscription { return vibe_quota_signed_out(words, now) }
+/// budget is there. `lent`: a copy borrowed from another station.
+pub fn vibe_quota_answered(st : Int, body : String, subscription : Bool, lent : Bool, words : host_upkeep::Words, now : Int64, plan_of : () -> String) -> base_codec::Json {
+  if st == 403 || st == 404 { return vibe_quota_none(subscription, words, now) }
+  if st == 401 && subscription { return vibe_quota_out(lent, words, now) }
   if st < 200 || st >= 300 { return quota_refused_saying("Mistral ", st, body, words, now) }
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let q = parse_vibe_budget(parsed, now)
-  if !(field(q, "state") == "ok") { return q }
+  if !(field(q, "state") == "ok") { return vibe_quota_none(subscription, words, now) }
   let plan = vibe_plan_title(plan_of())
   if plan == "" { return q }
   match q { Obj(fs) => { fs.push(("plan", base_codec::json_str(plan))); base_codec::json_obj(fs) }; _ => q }
 }
 
+/// A Mistral Vibe profile's allowance (`vibe-quota.ts` `vibeQuota`). A copy borrowed from another station holds no
+/// refresh token and never renews (its host does, and lends again); its allowance comes with its host's check, and
+/// asked here it reads with the lent id_token while that is good, answering nothing for what it cannot read.
 fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let access = prop(profile, "access")
   let subscription = field(access, "kind") == "subscription"
+  let lent = is_borrowed(profile)
   let base = mistral_api_origin(env_get(w, "STILLFAIL_MISTRAL_API").unwrap_or(""))
   let headers = if subscription {
     let file = home + "/vibe/home/oidc_tokens.json"
-    let mut tokens = match vibe_read_oidc_tokens(w, file) { Some(t) => t; None => return vibe_quota_signed_out(words, now) }
+    let mut tokens = match vibe_read_oidc_tokens(w, file) { Some(t) => t; None => return vibe_quota_out(lent, words, now) }
     let until = host_upkeep::vibe_lease_until(tokens)
-    // (a copy borrowed from another station holds no refresh token: it never renews, its host does and lends again;
-    // its allowance comes with its host's check, and asked here it reads with the lent id_token while that is good)
-    if is_borrowed(profile) {
+    if lent {
       if until <= now { return quota_unanswered(words.tr("station.quota.unreachable", []), now) }
     } else if until - now < VIBE_QUOTA_RENEW_LEAD_MS {
       let why = vibe_oauth_renew(w, stop, data, home)
@@ -156,14 +180,14 @@ fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
         if until <= clock_now_ms(w) { return quota_unanswered(words.tr("station.quota.unreachable", []), now) }
       }
     }
-    match vibe_oidc_headers(tokens) { Some(hs) => hs; None => return vibe_quota_signed_out(words, now) }
+    match vibe_oidc_headers(tokens) { Some(hs) => hs; None => return vibe_quota_out(lent, words, now) }
   } else {
     let key = field(access, "key").trim()
-    if key == "" { return base_codec::json_obj(make_quota("unsupported", [], None, now)) }
+    if key == "" { return vibe_quota_none(false, words, now) }
     [("authorization", "Bearer " + key), ("accept", "application/json")]
   }
   match profile_http_request(w, stop, data, "GET", base + "/v1/billing/budget", headers, "", 15000) {
-    Ok((st, body, _)) => vibe_quota_answered(st, body, subscription, words, now, fn() -> String {
+    Ok((st, body, _)) => vibe_quota_answered(st, body, subscription, lent, words, now, fn() -> String {
       match profile_http_request(w, stop, data, "GET", base + "/v1/billing/subscription", headers, "", 15000) {
         Ok((s2, b2, _)) if s2 >= 200 && s2 < 300 => match base_codec::json_parse(b2) { Ok(j) => field(j, "plan_name"); Err(_) => "" }
         _ => ""
