@@ -44,6 +44,7 @@ pub fn preset_one_view(
   project : Option[String],
   lang : String,
   folder : Option[String],
+  title : Option[String] = None,
 ) -> base_codec::Json {
   let name_of = fn(address : String) -> String {
     match names.get(address) {
@@ -87,7 +88,7 @@ pub fn preset_one_view(
   }
   // (`presetMeta`'s summary and maker: a row's runtime and first folder are the list's, not the page's)
   let meta : Array[(String, base_codec::Json)] = []
-  preset_meta(meta, r, names, lang)
+  preset_meta(meta, r, names, lang, title~)
   for p in meta {
     if p.0 == "summary" || p.0 == "maker" {
       fields.push(p)

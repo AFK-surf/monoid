@@ -32,11 +32,23 @@ fn ClientCore::chat_list_models(self : ClientCore, rows : Array[base_codec::Json
     positions.push(i)
   }
   if keys.is_empty() { return rows }
+  self.apply_chat_models(rows, positions, store::chat_model_profiles(self.db, keys), lang)
+}
+
+fn ClientCore::chat_row_models(self : ClientCore, row : base_codec::Json, raw : base_codec::Json) -> base_codec::Json {
+  if !views::row_needs_model_profile(row) { return row }
+  let station = present::hw_s(row, "station")
+  if !self.can_read_station_key(station, "chats:" + station) { return row }
+  let items = store::chat_row_model_profiles(self.db, station, present::cj_arr(raw, "agents"))
+  self.apply_chat_models([row], [0], items, self.lang)[0]
+}
+
+fn ClientCore::apply_chat_models(self : ClientCore, rows : Array[base_codec::Json], positions : Array[Int], items : Array[(Int, Int, base_codec::Json)], lang : String) -> Array[base_codec::Json] {
   let profiles : Map[String, (String) -> base_codec::Json] = Map::new()
-  for item in store::chat_model_profiles(self.db, keys) {
+  for item in items {
     let (k, index, raw) = item
-    let station = keys[k].0
     let i = positions[k]
+    let station = present::hw_s(rows[i], "station")
     let agents = present::cj_arr(rows[i], "agents")
     if index < 0 || index >= agents.length() { continue }
     let agent = agents[index]
