@@ -501,12 +501,8 @@ pub fn usage_workload(
   let sees_any_session = viewer_ws_opt is Some(_) || allow_null_ws
 
   if eff_as_of > from_ms && sees_any_session {
-    let has_tw_meta = match db.has_schema("table", "turn_workload_meta") {
-      Ok(b) => b
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    let has_tw_ended = match db.has_schema("table", "turn_workload_ended") {
-      Ok(b) => b
+    let (has_tw_meta, has_tw_ended) = match db.has_schemas([("table", "turn_workload_meta"), ("table", "turn_workload_ended")]) {
+      Ok(got) => (got[0], got[1])
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
     let mut tw_ready = false
@@ -719,12 +715,8 @@ pub fn usage_workload(
   }
 
   if eff_as_of > from_ms {
-    let has_wl_meta = match db.has_schema("table", "job_workload_meta") {
-      Ok(b) => b
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    let has_wl_ended = match db.has_schema("table", "job_workload_ended") {
-      Ok(b) => b
+    let (has_wl_meta, has_wl_ended) = match db.has_schemas([("table", "job_workload_meta"), ("table", "job_workload_ended")]) {
+      Ok(got) => (got[0], got[1])
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
     let mut wl_ready = false
@@ -761,12 +753,8 @@ pub fn usage_workload(
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
     } else {
-      let has_meta = match db.has_schema("table", "job_ended_time_meta") {
-        Ok(b) => b
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-      let has_by_time = match db.has_schema("table", "job_ended_by_time") {
-        Ok(b) => b
+      let (has_meta, has_by_time) = match db.has_schemas([("table", "job_ended_time_meta"), ("table", "job_ended_by_time")]) {
+        Ok(got) => (got[0], got[1])
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
       let job_vis_2 = wl_bind_job_vis(ended_params, viewer_ws_opt, allow_null_ws, viewer_home, remote_pfx_valid, remote_pfx)

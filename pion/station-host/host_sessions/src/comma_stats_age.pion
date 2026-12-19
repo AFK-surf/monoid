@@ -132,9 +132,8 @@ fn stats_age_is_installed(db : sql_db::Db) -> Result[Bool, String] {
 }
 
 fn stats_age_has_scope(db : sql_db::Db) -> Result[Bool, String] {
-  if !ix(db.has_schema("index", "comma_stats_age_station"))? { return Ok(false) }
-  if !ix(db.has_schema("table", "comma_stats_age_station_gen"))? { return Ok(false) }
-  ix(db.has_schema("trigger", "comma_stats_age_dirty_station"))
+  let got = ix(db.has_schemas([("index", "comma_stats_age_station"), ("table", "comma_stats_age_station_gen"), ("trigger", "comma_stats_age_dirty_station")]))?
+  Ok(got[0] && got[1] && got[2])
 }
 
 fn install_stats_age(db : sql_db::Db) -> Result[Unit, String] {
