@@ -1022,6 +1022,19 @@ fn handle_turn_ended_failover_with(
   if error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
+  if fail_kind is TurnFailKind::Overloaded {
+    let prev = owner.failover.overloaded_retries.get(key).unwrap_or(0)
+    if prev < 2 {
+      let next = prev + 1
+      let secs = if next == 1 { 15L } else { 30L }
+      owner.failover.overloaded_retries.set(key, next)
+      owner.borrow.release_slot(key)
+      let tag = if error_msg != "" { "overloaded: " + error_msg } else { "overloaded: server_overloaded" }
+      return schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, tag)
+    }
+    let _ = owner.failover.overloaded_retries.remove(key)
+    return false
+  }
   // (a provider's 5xx says nothing of the model: it counts against the account's circuit, circuit_breaker.pion)
   if upstream_failed(fail_kind, error_msg) { return false }
   let reason = match fail_kind {

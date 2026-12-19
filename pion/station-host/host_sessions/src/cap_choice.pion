@@ -12,6 +12,7 @@ struct CapChoice {
   mut target : String
   mut account : String
   failed : Map[String, Bool]
+  silent_unavailable : Bool
 }
 
 // A machine import has a transcript before any local turn. It sets the id directly
@@ -88,14 +89,38 @@ fn cap_action_code(code : Option[String]) -> Bool {
 
 // Recover the pause without posting again. A legacy notice can wait but cannot
 // authorize a switch. Only a new reply after recovery can jump that queue.
+fn cap_choice_unavailable_after(db : sql_db::Db, thread : Int64, after_n : Int64) -> Bool {
+  if thread <= 0L || after_n <= 0L { return false }
+  match db.all(
+    "SELECT notice FROM entries WHERE thread=?1 AND n>?2 AND author_kind='station' AND notice IS NOT NULL ORDER BY n DESC LIMIT 20",
+    [sql_db::int64_to_json(thread), sql_db::int64_to_json(after_n)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        match base_codec::json_parse(text_column(r, "notice")) {
+          Ok(j) => if station_ops::notice_key(j) == Some("station.notice.accountCapChoiceUnavailable") { return true }
+          Err(_) => ()
+        }
+      }
+      false
+    }
+    Err(_) => false
+  }
+}
+
 fn cap_restored_pause(db : sql_db::Db, key : String, profile : String, r : Map[String, base_codec::Json]) -> CapPausedInfo {
   let code = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => j; _ => base_codec::json_null() }
   let args = prop(code, "args")
   let notice = station_ops::notice_key(code)
-  let offered = cap_choice_code(notice)
+  let choice_offered = cap_choice_code(notice)
+  let about_thread = int_column(r, "about_thread")
+  let about_n = int_column(r, "about_n")
+  let wanted = choice_offered && cap_choice_unavailable_after(db, about_thread, about_n)
+  let offered = choice_offered && !wanted
   CapPausedInfo::{
     profile_id: profile, profile_name: field(args, "profile"), newest: if offered { "" } else { cap_latest_person_msg(db, key) },
     turn: text_column(r, "id"), offered, choice: None,
+    switch_wanted: if wanted { Some((about_thread, about_n)) } else { None },
     active: json_int(prop(args, "active")).unwrap_or(0L).to_int(), cap: json_int(prop(args, "cap")).unwrap_or(0L).to_int(),
     protection: notice == Some("station.notice.accountCapProtectionChoice") || notice == Some("station.notice.accountCapProtectionPaused"),
   }
@@ -112,7 +137,7 @@ fn cap_choice_current(
   if text_column(r, "profile") != profile || text_column(r, "outcome") != "failed" || text_column(r, "detail") != "other: session_cap" || int_column(r, "about_thread") != choice.thread || int_column(r, "about_n") != choice.seq { return None }
   if !cap_offered(r) || !has_pending_delivery(db, key, Some(owner.notices)) || !cap_has_context(db, row, key, profile) { return None }
   match info {
-    Some(i) => if i.turn == turn && i.profile_id == profile && i.offered { Some(i) } else { None }
+    Some(i) => if i.turn == turn && i.profile_id == profile && (i.offered || i.switch_wanted == Some((choice.thread, choice.seq))) { Some(i) } else { None }
     None => Some(cap_restored_pause(db, key, profile, r))
   }
 }
@@ -120,20 +145,24 @@ fn cap_choice_current(
 fn request_cap_choice(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, thread : Int64, seq : Int64) -> Bool {
   let queue = owner.failover.cap_queue
   let prior = queue.get(key)
-  let choice = CapChoice::{ thread, seq, target: "", account: "", failed: Map::new() }
+  let choice = CapChoice::{ thread, seq, target: "", account: "", failed: Map::new(), silent_unavailable: false }
   let info = match cap_choice_current(db, owner, row, key, prior, choice) { Some(i) => i; None => return false }
   if info.choice.is_some() || (prior.is_none() && !queue.enqueue(key, info)) { return false }
   info.choice = Some(choice)
   true
 }
 
-fn cap_choice_unavailable(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, key : String, info : CapPausedInfo, thread : Int64, now : Int64) -> Unit {
+fn cap_choice_unavailable(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, key : String, info : CapPausedInfo, choice : CapChoice, now : Int64) -> Unit {
+  info.switch_wanted = Some((choice.thread, choice.seq))
+  info.offered = false
   info.choice = None
   owner.borrow.release_slot(key)
+  if choice.silent_unavailable { return }
+  info.newest = cap_latest_person_msg(db, key)
   let code = "station.notice.accountCapChoiceUnavailable"
   let text = cap_words_from_cfg(cfg).tr(code, [])
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let entry = t.first("SELECT author_kind,notice FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(thread)])?
+    let entry = t.first("SELECT author_kind,notice FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(choice.thread)])?
     if let Some(last) = entry {
       if text_column(last, "author_kind") == "station" {
         if let Ok(notice) = base_codec::json_parse(text_column(last, "notice")) {
@@ -178,6 +207,7 @@ fn apply_cap_choice(
 ) -> Option[String] {
   if cap_choice_current(db, owner, row, key, Some(info), choice).is_none() {
     info.choice = None
+    info.switch_wanted = None
     owner.borrow.release_slot(key)
     return None
   }
@@ -191,7 +221,10 @@ fn apply_cap_choice(
       if choice.target == "" { choice.target = next; choice.account = account }
       if choice.account == account {
         match cap_target_ready(w, owner, row, key, rt, profile, now) {
-          SlotWaiting => return None
+          SlotWaiting => {
+            if info.choice.is_none() { info.choice = Some(choice) }
+            return None
+          }
           SlotRefused => ()
           SlotGranted => {
             match commit_account_switch_tx(db, owner, key, info.profile_id, next, now) {
@@ -213,6 +246,6 @@ fn apply_cap_choice(
     choice.target = ""
     owner.borrow.release_slot(key)
   }
-  cap_choice_unavailable(db, owner, cfg, key, info, choice.thread, now)
+  cap_choice_unavailable(db, owner, cfg, key, info, choice, now)
   None
 }

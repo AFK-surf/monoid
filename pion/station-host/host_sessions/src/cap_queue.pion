@@ -17,10 +17,11 @@ struct CapPausedInfo {
   active : Int
   cap : Int
   protection : Bool
-  newest : String
+  mut newest : String
   turn : String
-  offered : Bool
+  mut offered : Bool
   mut choice : Option[CapChoice]
+  mut switch_wanted : Option[(Int64, Int64)]
 }
 
 struct CapQueueState {
@@ -456,7 +457,16 @@ fn cap_check_and_enqueue(
     return Some(prof_id)
   }
   let returning = cap_has_context(db, row, key, prof_id)
-  if !pinned && !returning && !(prof.borrowed && queued.is_some()) {
+  if let Some(info) = queued {
+    if !pinned && info.choice.is_none() {
+      if let Some((th, sq)) = info.switch_wanted {
+        let retry_choice = CapChoice::{ thread: th, seq: sq, target: "", account: "", failed: Map::new(), silent_unavailable: true }
+        let result = apply_cap_choice(w_opt, db, owner, cfg, home, row, key, rt, info, retry_choice, now_ms)
+        if result.is_some() || info.choice.is_some() { return result }
+      }
+    }
+  }
+  if !pinned && !returning {
     let listed = parse_session_profiles(row)
     match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, only_paid=true, new_chat=cap_first_turn(db, key)) {
       Ok(next_p) if next_p.id != prof_id => {
@@ -497,7 +507,7 @@ fn cap_check_and_enqueue(
     let protected = match prop(answer, "protection") { Bool(v) => v; _ => protection }
     let info = CapPausedInfo::{
       profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { "" } else { cap_latest_person_msg(db, key) },
-      turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None,
+      turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
     if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info) is Ok(true) {
       // (its notice's thread is told as the station's words are: `say_station_said`)

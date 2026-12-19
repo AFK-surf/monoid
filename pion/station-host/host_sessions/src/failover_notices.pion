@@ -359,6 +359,7 @@ fn after_session_configured_with(
     }
     return
   }
+  let _ = owner.failover.overloaded_retries.remove(key)
   let ran_anew = run_shown_changed(eff.before, eff.after)
   let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile
   let context_changed = eff.before.context != eff.after.context
@@ -451,6 +452,7 @@ fn after_session_configured_with(
     cancel_waiting(owner, key)
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)
+    let _ = owner.failover.overloaded_retries.remove(key)
     match on_deliver { Some(f) => f(key); None => () }
     return
   }
@@ -467,6 +469,7 @@ fn after_session_configured_with(
   cancel_waiting(owner, key)
   net_forget(owner, key)
   let _ = owner.failover.refill_failures.remove(key)
+  let _ = owner.failover.overloaded_retries.remove(key)
 }
 
 fn after_session_configured(
