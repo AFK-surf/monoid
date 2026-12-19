@@ -47,6 +47,7 @@ on:
       # what the client core's sync links: a workspace's plugins' registry
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
+      - "pion/plugin_sdk/examples/sched_model_router/manifest.json"
       # (their workspaces' manifests, and what the web build fetches ghostty-vt.wasm with: native.ts and its Node)
       - "pion/plugin_registry/pion.toml"
       - "pion/plugin_registry/pion.lock"
@@ -2261,7 +2262,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
+          # The scheduler tests load both SDK examples' manifests alongside their Wasm fixtures.
           sparse-checkout: &pion-ui-pion-rules-sched-paths |
             .github
             pion/app/TOOLCHAIN
@@ -2273,6 +2274,7 @@ jobs:
             pion/sched
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
+            pion/plugin_sdk/examples/sched_model_router
             scripts/pion-fetch-retry.sh
         id: checkout
         timeout-minutes: 1
@@ -2282,7 +2284,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
+          # The scheduler tests load both SDK examples' manifests alongside their Wasm fixtures.
           sparse-checkout: *pion-ui-pion-rules-sched-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1

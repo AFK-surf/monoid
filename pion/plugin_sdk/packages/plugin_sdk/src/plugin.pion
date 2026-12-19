@@ -116,6 +116,7 @@ pub fn ScoreDelta::zero() -> ScoreDelta {
 
 /// Pure schedule hooks: no effects, no clock, no randomness.
 pub struct SchedPlugin {
+  pub decide : Option[(SchedDecideRequest) -> SchedDecision]
   pub filter : Option[(SchedRequest) -> Array[Bool]]
   pub score : Option[(SchedRequest) -> Array[ScoreDelta]]
 }
@@ -353,6 +354,7 @@ fn sched_candidates(req : proto::Json) -> Option[Array[Candidate]] {
 }
 
 fn run_sched(h : SchedPlugin, op : Int, req : proto::Json) -> proto::InvokeResult {
+  if op == proto::OP_SCHED_DECIDE { return run_decide(h, req) }
   match sched_answer(h, op, req) {
     Ok(SchedAnswer::Keep(keep)) => {
       let out : Array[proto::Json] = []
@@ -410,6 +412,7 @@ fn sched_answer(h : SchedPlugin, op : Int, req : proto::Json) -> Result[SchedAns
 
 /// A schedule answer's text, written straight from the verdicts (the same bytes `result_text` gives their `Json`).
 fn sched_answer_text(h : SchedPlugin, op : Int, req : proto::Json) -> String {
+  if op == proto::OP_SCHED_DECIDE { return proto::result_text(run_decide(h, req)) }
   match sched_answer(h, op, req) {
     Ok(SchedAnswer::Keep(keep)) => {
       let sb = StringBuilder::new()

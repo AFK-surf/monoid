@@ -25,6 +25,7 @@
 pub let OP_ASYNC_COMPLETE : Int = 0x00FF
 pub let OP_SCHED_FILTER : Int = 0x0101
 pub let OP_SCHED_SCORE : Int = 0x0102
+pub let OP_SCHED_DECIDE : Int = 0x0103
 pub let OP_UI_INIT : Int = 0x0201
 pub let OP_UI_EVENT : Int = 0x0202
 pub let OP_UI_RPC_REPLY : Int = 0x0203
@@ -63,7 +64,7 @@ pub fn op_class(op : Int) -> OpClass {
     return OpClass::Async
   }
   let hi = op >> 8
-  if hi == 1 && (op == OP_SCHED_FILTER || op == OP_SCHED_SCORE) {
+  if hi == 1 && (op == OP_SCHED_FILTER || op == OP_SCHED_SCORE || op == OP_SCHED_DECIDE) {
     OpClass::Sched
   } else if hi == 2 && op >= OP_UI_INIT && op <= OP_UI_RPC_REPLY {
     OpClass::Ui

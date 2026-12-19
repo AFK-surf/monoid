@@ -130,7 +130,9 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/sched/vectors/conformance.json",
             "pion/sched/packages/sched_plugin/src/runtime.pion",
             "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+            "pion/plugin_sdk/examples/sched_model_router/manifest.json",
             "pion/plugin_sdk/examples/sched_vn_affinity/src/lib.pion",
+            "pion/plugin_sdk/examples/sched_model_router/src/lib.pion",
             "pion/plugin_sdk/pion.toml",
             "pion/plugin_sdk/pion.lock",
         ):

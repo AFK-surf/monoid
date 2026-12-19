@@ -1,6 +1,6 @@
 # Working in `pion/sched` (for agents)
 
-Monoid's scheduling core: one pure, deterministic decision (`chat_placement`, `turn_account_route`, `compute_task`)
+Monoid's scheduling core: one pure, deterministic decision (`chat_placement`, `turn_account_route`, `compute_task`, `session_handoff`)
 over a `SchedulingPolicy` v1, the world and a request, with a white-box `DecisionTrace`. `packages/sched_core` is the
 single source of truth every consumer (the Node and Pion stations, the client core, Monoid Hub, a Gleam port) calls or
 matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sdk`, on `pion/wasm_vm`) as its
@@ -22,26 +22,33 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   a call, `SCHED_MAX_FUEL_PER_DECISION` each plugin's own in a decision, its start charged too; no host setting), and
   float ops answer canonical NaNs: the same input gives the same bytes on every end and CPU, alone or beside other
   plugins.
-- Hooks are asked once a batch (a tier's pairs, each target and account said once); a pair is a real
+- After rule matching, use `rule.scheduler` before `defaultScheduler`. The value `default` selects the built-in
+  scheduler. Ask only that scheduler's `decide` hook. Validate its action and station and account IDs before use.
+  Put the selected candidate in `decision.candidates` for station admission. Only `session_handoff` accepts a plugin queue.
+  A pass or fault resumes the matched rule with built-in tiers if empty, except
+  that `onSchedulerFault: "reject"` rejects faults, including a missing scheduler. A handoff excludes the current
+  station and `excludedTargets`. Omit default bindings from normalized policies to preserve existing hashes.
+- The matched rule's `plugins` list holds at most 64 IDs and limits filter and score only. An empty list disables both. An absent list
+  allows all granted hooks. Keep the list on the decision context and its batches, never on a shared runtime.
+- Filter and score hooks are asked once a batch (a tier's pairs, each target and account said once); a pair is a real
   `(target, account)` or a compute task's or `stationOnly` chat's `(target, none)`, and the account is always the pair's own, never what a
   target's fields say. A target or account is told apart by its place in the world, never its id. One too deep or
   too large to hand over is left out of the request (its pairs get no opinion), never the whole batch. Each decision
   starts every plugin from a clean instance, so no state of a plugin reaches another decision.
-- Every plugin failure is fail-open: running out of fuel, a trap, an answer that is not the protocol's shape (a
+- Filter and score failures are fail-open: running out of fuel, a trap, an answer that is not the protocol's shape (a
   non-integer, non-finite or oversized number, the wrong count, a pending or error status) is no opinion (the
   filter keeps, the scorer adds nothing) plus a `HookFault`, and the decision goes on as without it. So a plugin
   filter is a soft constraint: what must hold (data residency, a hard placement rule) goes in the policy's
   constraints, never only in a plugin. A plugin is restarted after any fault and stops being asked for the rest of a
   decision after three faults, once its fuel for the decision is spent or when it cannot be started again; nothing of
   that carries into the next decision. Plugins run in bytewise id order (`str_cmp`, the
-  tie-break of every ranking). With no plugin a decision's bytes are `decide_json`'s.
+  tie-break of every ranking). With no plugin or binding a decision's bytes are `decide_json`'s.
 - `vectors/plugin_conformance.json` holds decisions made with plugins: each case runs twice on the same plugins and
   both must be the same bytes (CI runs it on amd64 and arm64 too and compares), and `scripts/plugin_cli_parity.py`
   holds the CLI to it.
   `--update` follows the rules of the core vectors above. The test plugins in `packages/sched_plugin/testdata` are
-  written by `gen_plugins.py` there (never edited by hand; `--check` holds them); `sched_vn_affinity.wasm` is the build
-  of `pion/plugin_sdk/examples/sched_vn_affinity` whose hash its manifest commits, `legacy_vn_affinity.*` its
-  protocol 1 build, kept only to be refused.
+  written by `gen_plugins.py` there (never edited by hand; `--check` holds them); `sched_vn_affinity.wasm`
+  and `sched_model_router.wasm` come from their SDK examples. Keep `legacy_vn_affinity.*` for protocol 1 refusal tests.
 - Constraints are the bounded CEL subset of `packages/sched_core/src/expr.pion` (length, node, depth and step bounds; no loops or
   recursion an expression can drive). Never add a construct that can run unbounded, and keep `validate_policy_json`
   refusing what it cannot check statically.

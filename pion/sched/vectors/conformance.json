@@ -11238,7 +11238,7 @@
       ],
       "expect": {
         "ok": false,
-        "error": "unknown request kind 'teleport' (chat_placement, turn_account_route, compute_task)"
+        "error": "unknown request kind 'teleport' (chat_placement, turn_account_route, compute_task, session_handoff)"
       }
     },
     {
@@ -38290,6 +38290,689 @@
             "penalty": 100
           },
           "accountPolicies": []
+        }
+      }
+    },
+    {
+      "name": "handoff-excludes-current",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "handoff"
+        },
+        {
+          "path": "decision.selected.targetId",
+          "eq": "edge-b"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "handoff",
+          "selected": {
+            "targetId": "edge-b",
+            "accountId": "b",
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-excludes-previous",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          },
+          "excludedTargets": [
+            "edge-b"
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-missing-fallback",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.sched_model_router"
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "handoff"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "handoff",
+          "selected": {
+            "targetId": "edge-b",
+            "accountId": "b",
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            },
+            {
+              "name": "default-wake",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-missing-reject",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.sched_model_router",
+          "onSchedulerFault": "reject"
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "scheduler_fault"
+        },
+        {
+          "path": "trace.schedulerPlugin",
+          "eq": "example.sched_model_router"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "scheduler_fault"
+        },
+        "trace": {
+          "matchedRuleId": "builtin:session_handoff",
+          "mode": "enforce",
+          "evaluatedTiers": [],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null,
+          "schedulerPlugin": "example.sched_model_router"
+        }
+      }
+    },
+    {
+      "name": "handoff-rule-default",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.sched_model_router",
+          "onSchedulerFault": "reject",
+          "rules": [
+            {
+              "id": "local",
+              "scheduler": "default",
+              "plugins": []
+            }
+          ]
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "handoff"
+        },
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "local"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "handoff",
+          "selected": {
+            "targetId": "edge-b",
+            "accountId": "b",
+            "tier": "default",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "score": 235
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "local",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "default",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "edge-b",
+              "accountId": "b",
+              "tier": "default",
+              "totalScore": 235,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "handoff-rule-override",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "defaultScheduler": "example.other",
+          "onSchedulerFault": "reject",
+          "rules": [
+            {
+              "id": "local",
+              "scheduler": "example.sched_model_router"
+            }
+          ]
+        },
+        "request": {
+          "kind": "session_handoff",
+          "runtime": "claude",
+          "model": "x",
+          "stationId": "edge-a",
+          "currentAccountId": "a",
+          "event": "turn",
+          "session": {
+            "id": "s"
+          }
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "edge-a",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            },
+            {
+              "id": "edge-b",
+              "labels": {
+                "pool": "claude-pool"
+              },
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "a",
+              "runtime": "claude",
+              "hostStationId": "edge-a",
+              "models": [
+                "x"
+              ],
+              "health": {}
+            },
+            {
+              "id": "b",
+              "runtime": "claude",
+              "hostStationId": "edge-b",
+              "models": [
+                "x"
+              ]
+            }
+          ]
+        },
+        "nowMs": 1
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "trace.schedulerPlugin",
+          "eq": "example.sched_model_router"
+        },
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "local"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "scheduler_fault"
+        },
+        "trace": {
+          "matchedRuleId": "local",
+          "mode": "enforce",
+          "evaluatedTiers": [],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null,
+          "schedulerPlugin": "example.sched_model_router"
         }
       }
     }

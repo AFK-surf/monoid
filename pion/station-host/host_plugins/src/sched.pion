@@ -5,9 +5,10 @@
 // instance's memory go when it is done (`done`). What is compiled is kept (`CompiledSchedCache`, read-only, by the
 // module's and the manifest's SHA-256, `SCHED_CACHE_MOST` of them): a module is read, checked (`load_entry`) and
 // compiled once while it stays the one a reckoning finds usable and `lstat` says its file is unchanged, never again
-// for each decision; whether it may run is asked of every reckoning all the same. A plugin that fails to load, compile or start is left out and every fault
-// it makes as it runs is no opinion (`sched_plugin`): the decision goes on as without it, at worst `decide_json`'s
-// own bytes. A module that fails as it loads while it is still the one installed and usable here is recorded as a trap
+// for each decision; whether it may run is asked of every reckoning all the same.
+// Skip plugins that fail to load. Filter and score failures give no opinion. For a missing or faulty
+// scheduler, sched_core applies the workspace's onSchedulerFault policy.
+// A module that fails as it loads while it is still the one installed and usable here is recorded as a trap
 // through the box (`install.pion`), and so is a plugin faulting as it runs (a trap, its fuel spent, an answer not the
 // protocol's: its first fault a decision, one trap) in a decision the station makes of the stations as they are and acts
 // on (`keep_faults`: a `station_task` placed, a connect's chat begun; host_sessions `scheduling_door.pion`

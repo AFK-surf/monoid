@@ -93,7 +93,7 @@ fn alpha(major : Int64, pre : Int64) -> SurfaceApiSupport {
 /// `views.message_card`, `views.settings_panel`). `sched` is `SCHED_PROTOCOL`.
 pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
-    "sched" => [ga(SCHED_PROTOCOL, 0L)]
+    "sched" => [ga(SCHED_PROTOCOL, 1L)]
     "tools" | "hooks" => [ga(1L, 0L)]
     "views.sidebar_applet" | "views.main_page" | "connect" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
     _ => []

@@ -6,7 +6,7 @@
   "summary": "Turns speech into text as it is spoken with the Gemini Live API's input transcription.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "provider.stt": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "637bf82fc6c0aaa4cb1216cebadb723976af52e533b6057a6dd86cbd561d6491", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "4dc016a906a6651eb82dff1facc0b07dd27758d628f1a7f3bbc9b61b85109370", "profile": "core1+bulk+signext" },
   "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
   "capabilities": {
     "ws": { "outbound": ["wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"], "allowPrivateIp": false },
