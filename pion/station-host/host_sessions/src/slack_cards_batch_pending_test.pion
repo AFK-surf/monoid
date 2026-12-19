@@ -96,7 +96,7 @@ test "slack-cards-batch-pending: 20 followed cards over 10 threads are read in 1
     debug_assert(answered.has(id.to_string() + ".2") == (i <= 3), "card " + id.to_string() + ".2 ended only when closed")
   }
   debug_assert(pool.held.load() == 13, "13 ended cards changed once each, got " + pool.held.load().to_string())
-  debug_assert(!shown.dv_deferred && shown.delay(10L) == -1L, "the look settles")
+  debug_assert(!shown.retry_pending && shown.dv_deferred && shown.delay(10L) == CARDS_EXT_DV_POLL_MS - 10L, "the look settles with 15s external tail check for open cards")
   db.close()
 }
 

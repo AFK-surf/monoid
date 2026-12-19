@@ -211,6 +211,28 @@ pub fn rig_adds_cache_gen() -> Option[Int] {
   if !rig_adds_committing() && rig_adds_write_gen() == g0 { Some(g0) } else { None }
 }
 
+// Slack/Telegram card visibility (`host_sessions` `slack_cards.pion`, `telegram_shown.pion`) reads only `entries`,
+// `deliveries`, `closed_cards`, `pending_cards`, and `threads` (`id`, `surface`). Every trigger that writes
+// `pending_cards` lives on `entries`, `deliveries`, or `closed_cards`. A commit of this process that may change them
+// moves the generation twice: once before SQLite commits it (`SHARED_PENDING_CARDS_COMMITTING` held up while it
+// commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
+let SHARED_PENDING_CARDS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_PENDING_CARDS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn pending_cards_write_gen() -> Int { SHARED_PENDING_CARDS_GEN.load() }
+
+/// Whether a commit of this process that may change pending cards visibility is under way.
+pub fn pending_cards_committing() -> Bool { SHARED_PENDING_CARDS_COMMITTING.load() > 0 }
+
+/// Whether a write naming `tbl` alone can change Slack/Telegram card visibility (`pending_cards_write_gen`).
+fn pending_cards_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "entries" | "deliveries" | "closed_cards" | "pending_cards" => true
+    "threads" => update_touches_any(sql, ANSWERS_THREADS_COLUMNS)
+    _ => false
+  }
+}
+
 // Absent job ids kept by `RemoteJobsEndsDesk` (`host_sessions/src/remote_jobs_ends.pion`) only become invalid when a
 // row is inserted into `jobs` (or `job_ends`) or its `id`/rowid changes; `DELETE` and status `UPDATE`s never make an
 // absent id present. A commit that may add a job id holds `SHARED_JOBS_ADDED_COMMITTING` while SQLite commits and
@@ -1108,6 +1130,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
   tell_jobs_added([JobAddedTouch::All])
   tell_opened_view([OpenedViewTouch::All], true)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
@@ -1238,13 +1261,14 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
   self.end_answers_commit()
   self.end_thread_project_commit()
   self.end_rig_adds_commit()
+  self.end_pending_cards_commit()
   self.end_jobs_added_commit()
   self.end_outflow_commit()
   self.end_usage_15m_commit()
@@ -1316,6 +1340,24 @@ fn Db::end_rig_adds_commit(self : Db) -> Unit {
     let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
     let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(-1)
     self.committing_rig_adds = false
+  }
+}
+
+/// Before SQLite commits what may change pending cards visibility: its generation moved and held as committing.
+fn Db::begin_pending_cards_commit(self : Db) -> Unit {
+  if !self.committing_pending_cards {
+    self.committing_pending_cards = true
+    let _ = SHARED_PENDING_CARDS_COMMITTING.fetch_add(1)
+    let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_pending_cards_commit(self : Db) -> Unit {
+  if self.committing_pending_cards {
+    let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
+    let _ = SHARED_PENDING_CARDS_COMMITTING.fetch_add(-1)
+    self.committing_pending_cards = false
   }
 }
 
@@ -1600,6 +1642,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_rig_adds_write = false
     if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
   }
+  if self.pending_pending_cards_write {
+    self.pending_pending_cards_write = false
+    if !self.committing_pending_cards { let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1) }
+  }
   self.publish_jobs_added()
   self.publish_opened_view()
   if self.pending_usage_15m_hist_write {
@@ -1623,6 +1669,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_write = true
   self.pending_thread_project_write = true
   self.pending_rig_adds_write = true
+  self.pending_pending_cards_write = true
   self.pending_jobs_added_write = true
   self.pending_jobs_added_all = true
   self.pending_jobs_added_ids.clear()
@@ -1667,6 +1714,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if thread_project_write_touches(tbl, sql) { self.pending_thread_project_write = true }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
+      if pending_cards_write_touches(tbl, sql) { self.pending_pending_cards_write = true }
       if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
       if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
