@@ -278,6 +278,7 @@ fn main() -> Unit {
     "mouse" => ui::set_pointing(Some(ui::Pointing::Mouse))
     _ => ()
   }
+  chat_images.set_budget(sfbase::chat_images_default_budget(ui::platform()))
   // INVAR_CORE_TRACE=1: the app's conversation with its core kept on the log (CORETRACE …), for a Tester to give
   // again (src/core/replay.mbt). Only on a local cloud (STILLFAIL_APP_CLOUD on this machine: its made-up account): what a real
   // account's core says (its tokens, a vault's values) is never put on a log.
