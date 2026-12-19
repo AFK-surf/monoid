@@ -334,6 +334,39 @@ test("org-console reads org_console's src, not the generated words.pion nor demo
   }
 });
 
+test("pion-tui reads each package's src, not words_gen.pion, demo_data.pion, app_core's demo.pion nor the demo package", () => {
+  const dir = mkdtempSync(join(tmpdir(), "i18n-words-tui-"));
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  const pk = "pion/tui/packages/";
+  try {
+    mkdirSync(join(dir, "scripts"));
+    write(`${pk}surfaces/src/a.pion`, 'let s = "界面"\n');
+    write(`${pk}tui_words/src/words_gen.pion`, 'let w = "生成"\n');
+    write(`${pk}workbench/src/demo_data.pion`, 'let d = "演示"\n');
+    write(`${pk}app_core/src/demo.pion`, 'let d = "样例"\n');
+    write(`${pk}surfaces/src/a_test.pion`, 'let t = "测试"\n');
+    write(`${pk}tui_host/test/t.pion`, 'let t = "测试"\n');
+    write(`${pk}demo/src/main.pion`, 'let m = "宽度"\n');
+    // (only tui_words' own words_gen.pion is left out, not a file of the same name in another package)
+    write(`${pk}surfaces/src/words_gen.pion`, 'let x = "同名"\n');
+    write(TARGETS["pion-tui"]!.list, TARGETS["pion-tui"]!.header);
+    const found = run(["--target", "pion-tui"], dir);
+    assert.equal(found.code, 1);
+    const said = [...found.stderr.matchAll(/^\s*(\S+\.pion): (".*")$/gm)].map((m) => `${m[1]}: ${m[2]}`).sort();
+    assert.deepEqual(said, [`${pk}surfaces/src/a.pion: "界面"`, `${pk}surfaces/src/words_gen.pion: "同名"`].sort());
+    assert.match(found.stderr, /scripts\/pion-tui-words\.allow/);
+    write(`${pk}surfaces/src/a.pion`, 'let s = tr("tui.ui.x")\n');
+    rmSync(join(dir, `${pk}surfaces/src/words_gen.pion`));
+    assert.equal(run(["--target", "pion-tui"], dir).code, 0);
+    assert.equal(readFileSync(join(dir, TARGETS["pion-tui"]!.list), "utf8"), TARGETS["pion-tui"]!.header);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a broken packed table is read, so the tables' shape and gen-carried's cannot part unseen", () => {
   const head = (n: string) => `let ${n} : String =`;
   const source = [head("ja_packed"), '"日\\u{1e}" +', "let x = 1", ""].join("\n");
@@ -404,6 +437,7 @@ test("each target reads its own files to its own list: --init, an empty list, --
     write("pion/app/packages/sfpages/src/p.pion", "let p = 1\n");
     write("pion/ui/packages/sf/src/u.pion", "let u = 1\n");
     write("pion/org-console/packages/org_console/src/shell.pion", "let c = 1\n");
+    write("pion/tui/packages/surfaces/src/a.pion", "let t = 1\n");
 
     // A target's list missing fails cleanly; --init names one list.
     assert.equal(run(["--target", "shared"], dir).code, 1);
@@ -419,6 +453,8 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.equal(run(["--target", "pion-ui", "--init"], dir).code, 0);
     assert.equal(run(["--target", "org-console", "--init"], dir).code, 0);
     assert.equal(read("scripts/org-console-words.allow"), TARGETS["org-console"]!.header, "the console's list is empty: its words are in the catalog");
+    assert.equal(run(["--target", "pion-tui", "--init"], dir).code, 0);
+    assert.equal(read("scripts/pion-tui-words.allow"), TARGETS["pion-tui"]!.header, "the TUI's list is empty: its words are in the catalog");
     assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "丙"', 'shared/c.ts: "甲"', 'shared/sh.ts: "己"']);
     assert.deepEqual(listOf(read("scripts/station-words.allow")), ['station/src/s.ts: "乙"']);
     // An empty list is its header alone: no line after it.

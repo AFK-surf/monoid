@@ -5,6 +5,7 @@ import "codec"
 import "collections"
 import "tty"
 import "tui_host"
+import "tui_words"
 
 struct Subscription {
   owner : Int
@@ -101,7 +102,7 @@ fn wire_error(value : codec::Json) -> String {
   if let codec::Json::Object(fields) = value {
     if let Some(codec::Json::String(text)) = collections::ordered_map_get_mapkey(fields, "message") { return text }
   }
-  "Request failed. Check the connection and try again."
+  tui_words::tr("tui.ui.error.requestFailed")
 }
 
 fn Host::auth_result(self : Host, reply : Result[codec::Json, codec::Json]) -> Unit {
@@ -151,7 +152,7 @@ fn Host::dispatch(self : Host) -> Unit {
       app_core::HostEffect::CancelStream(owner, ticket) => self.cancel_streams(owner, ticket)
       app_core::HostEffect::Edit(owner, ticket, text) => self.edit(owner, ticket, text)
       app_core::HostEffect::OpenLink(url) =>
-      self.open_link_with_notice(url, "远程/无界面环境无法自动打开浏览器，已尝试复制链接（OSC 52）。")
+      self.open_link_with_notice(url, tui_words::tr("tui.ui.notice.linkCopiedRemote"))
       app_core::HostEffect::Clipboard(text) => {
         let _ = self.copy_clipboard(text)
       }
@@ -178,7 +179,7 @@ fn Host::dispatch(self : Host) -> Unit {
           match reply {
             Ok(url) => {
               self.app.workbench.auth_link(url, tui_host::auth_fd() >= 0)
-              self.open_link_with_notice(url, "SSH/无界面环境已尝试复制授权链接（OSC 52），可直接点击/复制下方链接或按 Ctrl+T 纯文本查看。")
+              self.open_link_with_notice(url, tui_words::tr("tui.ui.notice.authLinkCopied"))
             }
             Err(error) => self.app.workbench.status(wire_error(error))
           }
@@ -213,7 +214,7 @@ fn Host::copy_clipboard(self : Host, text : String) -> Bool {
     self.write("\x1b]52;c;" + base64::encode(text.to_bytes()) + "\x1b\\")
     true
   } else {
-    self.app.workbench.status("Clipboard text is too large. Use the external editor to copy it.")
+    self.app.workbench.status(tui_words::tr("tui.ui.status.clipboardTooLarge"))
     false
   }
 }
@@ -221,7 +222,7 @@ fn Host::copy_clipboard(self : Host, text : String) -> Bool {
 fn Host::plain_auth_prompt(self : Host, url : String) -> Unit {
   if !(url.starts_with("https://") || url.starts_with("http://")) { return }
   for i in 0..<url.length() { if url.code_unit_at(i) <= 32 || url.code_unit_at(i) >= 127 { return } }
-  let text = "\n登录 Monoid（纯文本模式，可连续拖选完整链接）\n\n" + url + "\n\n粘贴浏览器回调地址（留空回车返回界面）："
+  let text = tui_words::fill("tui.ui.auth.plainPrompt", [("url", url)])
   let pasted = self.prompt(text).trim()
   if pasted != "" {
     tui_host::complete_auth_callback(pasted, fn(result) { self.auth_result(result) })

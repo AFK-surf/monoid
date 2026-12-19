@@ -1,6 +1,7 @@
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
 import "unicode_linebreak"
 import "unicode_segment"
 import "unicode_width"
@@ -115,7 +116,7 @@ fn utf16_units(words : String) -> Int {
 pub fn Document::render(self : Document, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, numbered : Bool, help : String, light : Bool = false) -> Unit {
   let title = if self.path == "" { self.title } else { self.title + "  /  " + self.path }
   let guide = match self.jump_text {
-    Some(value) => "Line " + value + "▏"
+    Some(value) => tui_words::fill("tui.ui.doc.jumpPrompt", [("number", value)]) + "▏"
     None => if self.editing_search { "/" + self.query + "▏" } else { help }
   }
   let body = panel(buf, area, title, guide, light=light)
@@ -215,7 +216,7 @@ pub struct FilePeek {
 }
 
 pub fn FilePeek::new(station : String, session : String, path : String, line : Int, graphics : Graphics = Graphics::Text) -> FilePeek {
-  let doc = Document::new("File peek")
+  let doc = Document::new("")
   doc.path = path
   FilePeek::{ station, session, path, line: max(0, line), doc, generation: 0, metadata: codec::Json::Null, graphics, picture: None }
 }
@@ -276,17 +277,31 @@ pub fn FilePeek::handle(self : FilePeek, event : input::Event, height : Int) -> 
   self.doc.handle(event, height)
 }
 
+fn kind_words(kind : String) -> String {
+  match kind {
+    "image" => tui_words::tr("tui.ui.doc.kindImage")
+    "text" => tui_words::tr("tui.ui.doc.kindText")
+    _ => kind
+  }
+}
+
 pub fn FilePeek::render(self : FilePeek, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   if self.picture is Some(view) { view.render(buf, area, light=light); return }
   let head = clipped(buf, area)
+  self.doc.title = tui_words::tr("tui.ui.doc.peekTitle")
   if self.doc.content == "" {
-    let body = panel(buf, head, "File peek  /  " + self.path, ": line   y copy path   Esc back", light=light)
+    let help = footer([tui_words::tr("tui.ui.hint.docLine"), tui_words::tr("tui.ui.hint.docCopyPath"), tui_words::tr("tui.ui.hint.back")], head.w)
+    let body = panel(buf, head, tui_words::tr("tui.ui.doc.peekTitle") + "  /  " + self.path, help, light=light)
     let kind = field(self.metadata, "kind")
-    row(buf, body, 0, if kind == "" { "Waiting for station" } else { kind + "  " + words(get(self.metadata, "size")) + " bytes" }, muted, light=light)
-    if kind == "image" { row(buf, body, 1, "Enter to load the image preview", heading, light=light) }
+    row(buf, body, 0, if kind == "" { tui_words::tr("tui.ui.doc.waiting") } else { tui_words::fill("tui.ui.doc.sizeLine", [("kind", kind_words(kind)), ("size", words(get(self.metadata, "size")))]) }, muted, light=light)
+    if kind == "image" { row(buf, body, 1, tui_words::tr("tui.ui.doc.loadImage"), heading, light=light) }
     return
   }
-  self.doc.render(buf, head, true, ": line   / search   n/N next/previous   y path   Y text", light=light)
+  let help = footer([
+    tui_words::tr("tui.ui.hint.docLine"), tui_words::tr("tui.ui.hint.search"), tui_words::tr("tui.ui.hint.docNextPrev"),
+    tui_words::tr("tui.ui.hint.docCopyPath"), tui_words::tr("tui.ui.hint.docCopyText"), tui_words::tr("tui.ui.hint.back"),
+  ], head.w)
+  self.doc.render(buf, head, true, help, light=light)
 }
 
 /// A MemoryDoc's edit is versioned by the station's baseHash.

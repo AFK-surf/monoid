@@ -750,8 +750,8 @@ if part ts; then
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
   # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages,
-  # pion/ui/packages or pion/org-console/packages beyond its list
-  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,org-console}-words.allow), which only falls; a person's words go through the
+  # pion/ui/packages, pion/org-console/packages or pion/tui/packages beyond its list
+  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,org-console,pion-tui}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
   # (what each list is held against, set whatever is touched: every step below reads it)
   case "$mode" in
@@ -805,6 +805,17 @@ if part ts; then
   fi
   if touches '^client/i18n/catalog/[^/]+/org\.json$|^pion/org-console/'; then
     step "org console words.pion is what the catalog generates" python3 pion/org-console/scripts/words.py --check
+  fi
+  if touches '^pion/tui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-tui-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion tui words: no Chinese literal in pion/tui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-tui $words_args
+  fi
+  if touches '^client/i18n/catalog/[^/]+/tui\.json$|^pion/tui/'; then
+    step "TUI words_gen.pion is what the catalog generates" node pion/tui/scripts/gen-words.mjs --check
+  fi
+  if [ $tests_ran = 0 ] && touches '^pion/tui/scripts/gen-words\.mjs$|^test/tui-words\.test\.ts$'; then
+    prep root deps .
+    step "TUI words generator's own test" after root node --test test/tui-words.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .

@@ -1,4 +1,6 @@
 import "codec"
+import "parity_manifest"
+import "tui_words"
 import "cellbuf"
 import "input"
 
@@ -136,64 +138,7 @@ pub struct SettingsContext {
 enum SettingsPrototype { List; Form; Doc }
 
 pub fn Route::title(self : Route) -> String {
-  match self {
-    Route::Home => "Settings"
-    Route::Me => "Account"
-    Route::Appearance => "Terminal appearance"
-    Route::Experimental => "Experimental features"
-    Route::Tags => "Tags"
-    Route::Fonts => "Terminal fonts"
-    Route::Workspace => "Workspace"
-    Route::Security => "Safe mode and trusted devices"
-    Route::SecurityOpen => "Set up safe mode"
-    Route::Vault => "Vault"
-    Route::Stations => "Stations"
-    Route::StationsOverview => "Station fleet"
-    Route::Hub => "Monoid Hub"
-    Route::Scheduling => "Scheduling policy"
-    Route::Station(_) => "Station"
-    Route::Profiles(_) => "Model accounts"
-    Route::ProfilesOverview => "Account pools"
-    Route::ProfilesManage(_) => "Manage profiles"
-    Route::Profile(_, _) => "Model profile"
-    Route::Connects(_) => "Connects"
-    Route::Connect(_, _) => "Connect"
-    Route::Memories => "Station memory"
-    Route::McpServers => "MCP servers"
-    Route::Memory(_) => "Memory and skills"
-    Route::MemoryDoc(_, _, _) => "Memory document"
-    Route::Usage => "Workspace usage"
-    Route::Archive => "Archived chats"
-    Route::AdbShare(_) => "Share device debugging"
-    Route::Plugins => "Plugins"
-    Route::Plugin(_) => "Plugin"
-    Route::WorkspacePluginView(_, _) => "Plugin view"
-    Route::NewProfile(_) => "Add a model account"
-    Route::ProfileAccount(_) => "Account across stations"
-    Route::VaultItems => "Vault items"
-    Route::VaultItem(_, _) => "Vault item"
-    Route::VaultGrants => "Current grants"
-    Route::Progress => "Progress reminders"
-    Route::BarSettings => "Graphical navigation bars"
-    Route::KeptFiles => "Files on this device"
-    Route::KeptChat(_, _) => "Kept chat"
-    Route::Changelog => "Changelog"
-    Route::About => "About Monoid"
-    Route::Shortcuts => "Terminal shortcuts"
-    Route::LocalStation => "Local station"
-    Route::General => "General"
-    Route::Network => "Network"
-    Route::Notifications => "Terminal notifications"
-    Route::Permissions => "Operating system permissions"
-    Route::Archiving => "Archiving"
-    Route::StationArchiving(_) => "Station archiving"
-    Route::Backup => "Backups"
-    Route::StationBackup(_) => "Station backups"
-    Route::StationMove(_) => "Move station data"
-    Route::UsagePrices(_) => "Model prices"
-    Route::Jobs => "Background jobs"
-    Route::Presets => "Presets"
-  }
+  tui_words::tr(parity_manifest::title_key(parity_manifest::Surface::Route, self.name()))
 }
 
 fn Route::prototype(self : Route) -> SettingsPrototype {
@@ -473,6 +418,9 @@ pub fn Settings::answered(self : Settings, call : String, value : codec::Json, f
 }
 
 fn Settings::rebuild(self : Settings) -> Unit {
+  // the titles are words too: a language change runs this, so say them again
+  self.doc.title = self.route.title()
+  self.form.title = if self.agent_env { tui_words::tr("tui.ui.settings.router.agentEnvironment") } else { self.route.title() }
   if self.agent_env { self.rebuild_form(); return }
   match self.prototype {
     SettingsPrototype::List => self.rebuild_list()
@@ -559,7 +507,7 @@ pub fn Settings::handle(self : Settings, event : input::Event, cols : Int, rows 
   if self.route is Route::Station(_) && self.list.current() is Some(choice) && choice.id == "agent-env" &&
   (code == 13) && mod == 0 {
     self.agent_env = true
-    self.form.title = "Agent environment"
+    self.form.title = tui_words::tr("tui.ui.settings.router.agentEnvironment")
     self.rebuild_form()
     return self.open()
   }
@@ -630,7 +578,8 @@ pub fn Settings::editor_saved(self : Settings, token : String, edited : String) 
 pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   if self.route is Route::Security {
     if self.remove_device != "" && self.list.current() is Some(item) {
-      let body = panel(buf, area, "Remove a trusted device", "y remove   any other key cancel", light=light)
+      let help = footer([tui_words::tr("tui.ui.hint.settingsRemove"), tui_words::tr("tui.ui.hint.settingsCancelAny")], area.w)
+      let body = panel(buf, area, tui_words::tr("tui.ui.settings.router.removeDevice"), help, light=light)
       row(buf, body, 0, item.label, danger, light=light)
       return
     }
@@ -638,9 +587,10 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
     let state = field(pair, "state")
     if state == "code" || state == "wrong" || state == "finding" || state == "checking" {
       let typing = state == "code" || state == "wrong"
-      let body = panel(buf, area, "Pair a trusted device", if typing { "Enter approve   Esc cancel" } else { "Esc cancel" }, light=light)
-      let message = if typing { "Type the six-digit code shown on a trusted device." }
-      else if state == "finding" { "Looking for your trusted devices…" }
+      let help = footer(if typing { [tui_words::tr("tui.ui.hint.settingsApprove"), tui_words::tr("tui.ui.hint.cancel")] } else { [tui_words::tr("tui.ui.hint.cancel")] }, area.w)
+      let body = panel(buf, area, tui_words::tr("tui.ui.settings.router.pairDevice"), help, light=light)
+      let message = if typing { tui_words::tr("tui.ui.settings.router.typeCode") }
+      else if state == "finding" { tui_words::tr("tui.ui.settings.router.findingDevices") }
       else { first(pair, ["checkingText", "state"]) }
       row(buf, body, 0, message, heading, light=light)
       row(buf, body, 1, first(pair, ["error", "untilText"]), muted, light=light)
@@ -648,10 +598,15 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
       return
     }
   }
-  if self.agent_env { self.form.render(buf, area, light=light); return }
+  if self.agent_env {
+    self.form.title = tui_words::tr("tui.ui.settings.router.agentEnvironment")
+    self.form.render(buf, area, light=light)
+    return
+  }
   if self.route is Route::VaultItem(_, _) && (self.plain_pending || !(self.plain is codec::Json::Null)) {
-    let body = panel(buf, area, self.route.title(), "↑↓ field   y copy and close   Esc close", light=light)
-    if self.plain_pending { row(buf, body, 0, "Waiting for approval…", muted, light=light); return }
+    let help = footer([tui_words::tr("tui.ui.hint.settingsField"), tui_words::tr("tui.ui.hint.settingsCopyClose"), tui_words::tr("tui.ui.hint.close")], area.w)
+    let body = panel(buf, area, self.route.title(), help, light=light)
+    if self.plain_pending { row(buf, body, 0, tui_words::tr("tui.ui.settings.router.waitingApproval"), muted, light=light); return }
     let cells = array(self.plain)
     for i in 0..<min(body.h, cells.length()) {
       let value = field(cells[i], "value")
@@ -661,17 +616,19 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
   }
   match self.prototype {
     SettingsPrototype::List => self.list.render(
-      buf, area, self.route.title(), if self.route is Route::VaultItem(_, _) { "o authorize item access   Esc back" }
+      buf, area, self.route.title(), if self.route is Route::VaultItem(_, _) {
+        footer([tui_words::tr("tui.ui.hint.settingsAuthorize"), tui_words::tr("tui.ui.hint.back")], area.w)
+      }
       else if self.failure != "" { self.failure }
       else if self.route is Route::Security && self.list.current() is Some(item) && self.removable_device(item.id) != "" {
-        "↑↓ select   x remove device   Esc back"
-      } else { "↑↓ select   Enter open   Esc back" }, "Waiting for data", light=light,
+        footer([tui_words::tr("tui.ui.hint.settingsSelect"), tui_words::tr("tui.ui.hint.settingsRemoveDevice"), tui_words::tr("tui.ui.hint.back")], area.w)
+      } else { footer([tui_words::tr("tui.ui.hint.settingsSelect"), tui_words::tr("tui.ui.hint.open"), tui_words::tr("tui.ui.hint.back")], area.w) }, tui_words::tr("tui.ui.settings.router.waitingData"), light=light,
     )
     SettingsPrototype::Form => self.form.render(buf, area, light=light)
     SettingsPrototype::Doc => self.doc.render(buf, area, self.route is Route::MemoryDoc(_, _, _),
       if self.route is Route::MemoryDoc(_, _, _) && self.edit_version != "" && !self.ctx.read_only {
-        "↑↓ scroll   / search   Ctrl+E edit   Esc back"
-      } else { "↑↓ scroll   / search   Esc back" }, light=light)
+        footer([tui_words::tr("tui.ui.hint.settingsScroll"), tui_words::tr("tui.ui.hint.search"), tui_words::tr("tui.ui.hint.settingsEdit"), tui_words::tr("tui.ui.hint.back")], area.w)
+      } else { footer([tui_words::tr("tui.ui.hint.settingsScroll"), tui_words::tr("tui.ui.hint.search"), tui_words::tr("tui.ui.hint.back")], area.w) }, light=light)
   }
 }
 
