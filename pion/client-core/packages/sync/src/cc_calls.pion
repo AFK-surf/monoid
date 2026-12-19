@@ -7,14 +7,15 @@ import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
-pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   match req {
     protocol::CoreRequest::Call(id, call_name, params, bytes) => {
       // A synchronously dispatched call (e.g. find) can read another chat.
       let deps = self.chat_page_reads.deps
       let outer = deps.reading
       deps.reading = None
-      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged, defer_marks_push)
+      let defer_push = if call_name == "prefs.set" || call_name == "keys.set" { defer_prefs_push } else { defer_marks_push }
+      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged, defer_push)
       deps.reading = outer
       answer
     }
@@ -341,8 +342,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "auth.complete" => self.call_auth_complete(req, id, params)
     "auth.cancel" => self.call_auth_cancel(req, id)
     "prefs.get" => self.call_prefs_get(req, id)
-    "prefs.set" => self.call_prefs_set(req, id, params)
-    "keys.set" => self.call_keys_set(id, params)
+    "prefs.set" => self.call_prefs_set(req, id, params, defer_prefs_push=defer_marks_push)
+    "keys.set" => self.call_keys_set(id, params, defer_prefs_push=defer_marks_push)
     "client.device" => self.call_client_device(req, id, params)
     "notify.permission" => self.call_notify_permission(req, id, params)
     "notify.set" => self.call_notify_set(req, id, params)
