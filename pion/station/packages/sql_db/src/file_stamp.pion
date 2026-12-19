@@ -307,12 +307,6 @@ pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ex
   unchanged
 }
 
-/// Whether `sql` begins a transaction (`BEGIN ...` or top-level `SAVEPOINT ...`), case-insensitive.
-fn is_begin_or_savepoint_word(sql : String) -> Bool {
-  let (w0, _) = tg_next_word(sql, 0)
-  w0 == "begin" || w0 == "savepoint"
-}
-
 /// Whether `sql` mentions `TEMP`, `TEMPORARY`, or `ATTACH` outside string literals, indicating
 /// this connection may subsequently write to non-main tables whose `total_changes()` cannot
 /// prove a main-file commit.

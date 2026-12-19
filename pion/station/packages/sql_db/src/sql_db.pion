@@ -97,6 +97,12 @@ fn is_tx_word(sql : String) -> Bool {
   false
 }
 
+/// Whether `sql` begins a transaction (`BEGIN ...` or top-level `SAVEPOINT ...`), case-insensitive.
+fn is_begin_or_savepoint_word(sql : String) -> Bool {
+  let (w0, _) = tg_next_word(sql, 0)
+  w0 == "begin" || w0 == "savepoint"
+}
+
 struct KeptStmt {
   stmt : sqlite_ffi::Stmt
   /// The SQL it was prepared from (its key in `Kept`) and its slot in `Kept`'s recency list.
