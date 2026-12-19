@@ -216,7 +216,7 @@ pub fn read_linked_meta_bounded(db : sql::Sql, stations : Array[String], targets
 /// a list let go of.
 pub fn put_linked_meta_in_burst(b : sql::Burst, station : String, req_id : String, m : ChatLinkedMeta) -> sql::SqlResult[Int] {
   b.run_typed(
-    "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    "INSERT INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (station, req_id) DO UPDATE SET found = excluded.found, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, json = excluded.json, fetched_at = excluded.fetched_at, provisional = excluded.provisional WHERE chat_linked_meta.found IS NOT excluded.found OR chat_linked_meta.archived IS NOT excluded.archived OR chat_linked_meta.id IS NOT excluded.id OR chat_linked_meta.title IS NOT excluded.title OR chat_linked_meta.thread IS NOT excluded.thread OR chat_linked_meta.archived_mark IS NOT excluded.archived_mark OR chat_linked_meta.json IS NOT excluded.json OR chat_linked_meta.fetched_at IS NOT excluded.fetched_at OR chat_linked_meta.provisional IS NOT excluded.provisional",
     [
       sql::SqlParam::Text(station), sql::SqlParam::Text(req_id), sql::SqlParam::Int(if m.found { 1 } else { 0 }), sql::SqlParam::Int(if m.archived { 1 } else { 0 }),
       sql::SqlParam::Text(m.id),
