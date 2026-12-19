@@ -24,8 +24,17 @@ export const rules = { ...runtime };
 /// The stations' own cryptography, a signature's check kept by what it checked (a world checks the same ones again and
 /// again; Ed25519 says the same of the same bytes).
 const checked = new Map<string, boolean>();
+const hashed = new Map<string, string>();
 export const crypto = {
-  sha256Hex: (s: string) => createHash("sha256").update(s).digest("hex"),
+  sha256Hex: (s: string) => {
+    let h = hashed.get(s);
+    if (h === undefined) {
+      if (hashed.size >= 4096) hashed.clear();
+      h = createHash("sha256").update(s).digest("hex");
+      hashed.set(s, h);
+    }
+    return h;
+  },
   sigValid: (sig: any, hash: string, origins: string[], rp: string, passkey: boolean) => {
     const id = `${JSON.stringify(sig)}|${hash}|${origins.join(",")}|${rp}|${passkey}`;
     let ok = checked.get(id);
@@ -140,6 +149,9 @@ function keepers4(o: Out, w: World4, at: string, r: Rng, offered: Body[] = []) {
   // (changed after committed: a body whose hash no entry holds, and a body naming another workspace)
   const changed = made.filter((b) => b.kind === "member").slice(0, 3).map((b) => ({ ...b, role: b.role === "owner" ? "admin" : "owner" }));
   const candidates = [...made, ...changed, ...made.filter((b) => b.ws === WS).slice(0, 2).map((b) => ({ ...b, ws: WS2 }))];
+  const candidateHashes = candidates.map((b) => {
+    try { return bodyHash(b); } catch { return ""; }
+  });
   for (const h of w.holders) {
     const where = `${at}, ${h.name}`;
     // each log's chain, and what it says
@@ -159,22 +171,30 @@ function keepers4(o: Out, w: World4, at: string, r: Rng, offered: Body[] = []) {
     }
     // bodies: taken or refused, and why
     const pins = w.pinsOf(h);
-    const stored = h.stored().filter((e) => e.kind === "ws");
-    for (const b of candidates) {
+    const commitsByH = new Map<string, { genesis: string; chain: Entry[] }[]>();
+    for (const e of h.stored()) {
+      if (e.kind !== "ws") continue;
+      const eh = hashOf(e);
+      const list = commitsByH.get(e.body.h);
+      const item = { genesis: w.logOf.get(eh)!, chain: w.chainTo(eh) };
+      if (list === undefined) commitsByH.set(e.body.h, [item]);
+      else list.push(item);
+    }
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const b = candidates[ci]!;
+      const hb = candidateHashes[ci]!;
       o.more.bodies++;
       const want = w.bodyRefusal(h, b);
-      let hb = "";
-      try {
-        hb = bodyHash(b);
-      } catch {}
-      const commits = stored.filter((e) => e.body.h === hb).map((e) => ({ genesis: w.logOf.get(hashOf(e))!, chain: w.chainTo(hashOf(e)) }));
+      const commits = commitsByH.get(hb) ?? [];
       const got = rules.body_refusal_js(typeof b.ws === "string" && pins.has(b.ws) ? b.ws : "\u0000", b, commits, crypto) as string | null;
       if (want !== null) o.more.refused[want] = (o.more.refused[want] ?? 0) + 1;
       if (got !== want) o.differ.push(`${where}: body ${hb.slice(0, 8)} (${b.kind}): the rules ${got ?? "take it"}, the model ${want ?? "takes it"}`);
     }
     // each workspace it keeps: in force, lacking, the list, the state
-    const chains = () => shuffled([...h.logs.values()].map((k: Keeper<any>) => k.active.map((x) => k.store.get(x)!)), r);
-    const kept = () => shuffled([...w.keptOf(h).values()], r);
+    const logChains = [...h.logs.values()].map((k: Keeper<any>) => k.active.map((x) => k.store.get(x)!));
+    const chains = () => shuffled(logChains, r);
+    const keptBodies = [...w.keptOf(h).values()];
+    const kept = () => shuffled(keptBodies, r);
     for (const [ws, root] of pins) {
       if (!root) continue;
       const here = `${where}, ${ws === WS ? "W1" : "W2"}`;
@@ -223,7 +243,7 @@ function keepers4(o: Out, w: World4, at: string, r: Rng, offered: Body[] = []) {
           else if (theirs !== null) say(`why ${st.kind} #${st.hash.slice(0, 6)} has no effect`, st.why ?? "", theirs);
         }
       }
-      sameState(o, here, w, h, ws, root, chains(), kept(), moved);
+      sameState(o, here, w, h, ws, root, chains(), kept(), moved, got.settings === null);
       takenOut(o, here, w, h, ws, chains(), kept(), f.stmts, list);
     }
     oldChain(o, where, w, h, r);
@@ -264,43 +284,46 @@ function takenOut(o: Out, here: string, w: World4, h: Holder, ws: string, chains
 }
 
 /// The state (D4) at `h` for `ws`, field for field, by the keeper's clock.
-function sameState(o: Out, here: string, w: World4, h: Holder, ws: string, root: string, chains: Entry[][], kept: Body[], moved: Entry[] | null) {
+function sameState(o: Out, here: string, w: World4, h: Holder, ws: string, root: string, chains: Entry[][], kept: Body[], moved: Entry[] | null, noSettings: boolean) {
   o.more.states++;
   const want = w.d4(h, ws);
   const now = w.clock(h);
   const got = (moved === null ? rules.state4_js(ws, root, chains, kept, now, crypto) : rules.state4_moved_js(ws, moved, chains, kept, now, crypto)) as any;
   if ("error" in got) return void o.differ.push(`${here}: the rules' state: ${got.error}`);
-  if (want === "off") o.more.off++;
-  if (typeof want === "string") {
-    const as = got.on === "no root" ? "no root" : got.on === "off" ? "off" : got.on;
-    if (as !== want) o.differ.push(`${here}: state: the rules ${as}, the model ${want}`);
-    if (want === "off" && !got.state.disabled) o.differ.push(`${here}: off, and the rules' state is not disabled`);
-    return;
-  }
-  if (want.on === "not on") o.more.notOn++;
-  const s = got.state;
-  const r = listOf(ws, root, moved)(chains, kept, []);
-  if (moved !== null) o.more.carried++;
-  // (D6: where the root's log says neither `open` nor `off`, the chain as it moved says the settings)
-  const settings = r.settings === null && moved === null ? "-" : canonical({ origins: s.origins, rp_id: s.rp_id, cloud_keys: s.cloud_keys });
-  const devs = (sub: string, kind: string) => s.devices.map(([, d]: [string, any]) => d).filter((d: any) => d.sub === sub && d.kind === kind);
-  const members = new Map<string, D4Member>((s.members as [string, any][]).map(([sub, m]) => [sub, {
-    role: m.role, email: m.email === "" ? "-" : m.email, lock: new Map(s.persons as [string, string][]).get(sub) ?? "none",
-    apps: devs(sub, "app").map((d: any) => d.sign_key).sort(), webs: devs(sub, "web").map((d: any) => d.id).sort(),
-  }]));
-  const mine: D4 = { on: got.on, settings, members, stations: (s.stations as [string, any][]).map(([k]) => k).sort() };
-  const diff = d4Diff(mine, want);
-  if (diff.length > 0) o.differ.push(`${here}: state differs in ${diff.join(", ")}: the rules ${d4Said(mine)}; the model ${d4Said(want)}`);
-  if (s.disabled !== false || s.genesis !== root || s.passkeys.length > 0 || s.gateways.length > 0) o.differ.push(`${here}: the state's own fields: disabled ${s.disabled}, genesis ${s.genesis.slice(0, 8)}`);
-  // Admission on it as on a folded chain (`admit`, by the device's id as an older client connects): each device of a
-  // member lets that member in with their role; under another's name, no one.
-  for (const [id, d] of s.devices as [string, any][]) {
-    o.more.admitted++;
-    const role = new Map(s.members as [string, any][]).get(d.sub)?.role;
-    const mine = rules.admit_one_js(got.rules, { sub: d.sub, endpoint: id }, now, crypto) as any;
-    if (mine.device !== id || mine.role !== role) o.differ.push(`${here}: ${d.sub}'s ${d.kind} device ${id.slice(0, 8)} is not let in on the state: ${JSON.stringify(mine)}`);
-    const other = rules.admit_one_js(got.rules, { sub: `${d.sub}-not`, endpoint: id }, now, crypto) as any;
-    if (!("refusal" in other)) o.differ.push(`${here}: ${d.sub}'s device ${id.slice(0, 8)} lets in another`);
+  try {
+    if (want === "off") o.more.off++;
+    if (typeof want === "string") {
+      const as = got.on === "no root" ? "no root" : got.on === "off" ? "off" : got.on;
+      if (as !== want) o.differ.push(`${here}: state: the rules ${as}, the model ${want}`);
+      if (want === "off" && !got.state.disabled) o.differ.push(`${here}: off, and the rules' state is not disabled`);
+      return;
+    }
+    if (want.on === "not on") o.more.notOn++;
+    const s = got.state;
+    if (moved !== null) o.more.carried++;
+    // (D6: where the root's log says neither `open` nor `off`, the chain as it moved says the settings)
+    const settings = noSettings && moved === null ? "-" : canonical({ origins: s.origins, rp_id: s.rp_id, cloud_keys: s.cloud_keys });
+    const devs = (sub: string, kind: string) => s.devices.map(([, d]: [string, any]) => d).filter((d: any) => d.sub === sub && d.kind === kind);
+    const members = new Map<string, D4Member>((s.members as [string, any][]).map(([sub, m]) => [sub, {
+      role: m.role, email: m.email === "" ? "-" : m.email, lock: new Map(s.persons as [string, string][]).get(sub) ?? "none",
+      apps: devs(sub, "app").map((d: any) => d.sign_key).sort(), webs: devs(sub, "web").map((d: any) => d.id).sort(),
+    }]));
+    const mine: D4 = { on: got.on, settings, members, stations: (s.stations as [string, any][]).map(([k]) => k).sort() };
+    const diff = d4Diff(mine, want);
+    if (diff.length > 0) o.differ.push(`${here}: state differs in ${diff.join(", ")}: the rules ${d4Said(mine)}; the model ${d4Said(want)}`);
+    if (s.disabled !== false || s.genesis !== root || s.passkeys.length > 0 || s.gateways.length > 0) o.differ.push(`${here}: the state's own fields: disabled ${s.disabled}, genesis ${s.genesis.slice(0, 8)}`);
+    // Admission on it as on a folded chain (`admit`, by the device's id as an older client connects): each device of a
+    // member lets that member in with their role; under another's name, no one.
+    for (const [id, d] of s.devices as [string, any][]) {
+      o.more.admitted++;
+      const role = new Map(s.members as [string, any][]).get(d.sub)?.role;
+      const mine = rules.admit_one_js(got.rules, { sub: d.sub, endpoint: id }, now, crypto) as any;
+      if (mine.device !== id || mine.role !== role) o.differ.push(`${here}: ${d.sub}'s ${d.kind} device ${id.slice(0, 8)} is not let in on the state: ${JSON.stringify(mine)}`);
+      const other = rules.admit_one_js(got.rules, { sub: `${d.sub}-not`, endpoint: id }, now, crypto) as any;
+      if (!("refusal" in other)) o.differ.push(`${here}: ${d.sub}'s device ${id.slice(0, 8)} lets in another`);
+    }
+  } finally {
+    if (got.rules != null) rules.releaseLockHandle(got.rules);
   }
 }
 
@@ -317,6 +340,7 @@ function oldChain(o: Out, where: string, w: World4, h: Holder, r: Rng) {
   const chain = k.active.map((x) => k.store.get(x)!);
   const folded = rules.fold_held_js(chain, null, crypto) as any;
   if ("error" in folded) return void o.differ.push(`${where}: the rules' fold refuses the old chain (${folded.error})`);
+  if (folded.rules != null) rules.releaseLockHandle(folded.rules);
   const root = w.x.reading === "B" ? (k.active.map((y) => rs.moved.get(y)).find((x) => x !== undefined) ?? null) : null;
   if ((folded.state.moved ?? null) !== root) o.differ.push(`${where}: the old chain moved to ${folded.state.moved ?? "none"} by the rules, ${root ?? "none"} by the model`);
   if (root === null || w.x.reading !== "B") return;
@@ -327,7 +351,10 @@ function oldChain(o: Out, where: string, w: World4, h: Holder, r: Rng) {
   const after = signed({ v: 1, ws: last.ws, seq: last.seq + 1, prev: hashOf(last), at: last.at + 1, kind: "station.remove", body: { key: stationKeys3[0].hex } }, spec("alice's app").signer);
   const more = rules.fold_held_js([...chain, after], null, crypto) as any;
   if ("error" in more) o.more.afterMoved++;
-  else o.differ.push(`${where}: the rules take an entry after the moved`);
+  else {
+    if (more.rules != null) rules.releaseLockHandle(more.rules);
+    o.differ.push(`${where}: the rules take an entry after the moved`);
+  }
 }
 
 /// The fourth round's options a drawn world is made with, by its seed: as it is; one body held back for good (M1); a
@@ -377,25 +404,30 @@ function misshapen(o: Out, seed: number, r: Rng) {
 }
 
 /// The fourth round's scripted worlds (M2, M5, the revoked key's web device and off, M6, M7 with each of its rows, M8, M9),
-/// `from` to `to` each, compared at every point they name.
-export function scriptedWorlds(from: number, to: number): Out {
+/// `from` to `to` each, compared at every point they name. Optional `part` splits each seed across workers (`0`: all
+/// scenarios except M8; `1`: M8) with zero change to what is checked.
+export function scriptedWorlds(from: number, to: number, part?: 0 | 1): Out {
   const o = fresh();
-  const r = new Rng(from ^ 0x7e59);
+  const r = new Rng(from ^ (part === 1 ? 0x7e5a : 0x7e59));
   look4.at = (w, where, offered) => keepers4(o, w, where, r, offered ?? []);
   try {
     for (let seed = from; seed <= to; seed++) {
-      m2(seed);
-      if (seed === from) for (const skew of [0, 300, 3600]) m5Clock(seed, skew, false);
-      for (const kind of ["web", "off"] as const) for (const parent of ["same", "any"] as const) revoked(seed, kind, parent);
-      m6(seed);
-      for (const m of [{}, { away: true }, { attack: "same" as const }, { attack: "any" as const }]) m7(seed, m);
-      for (const m of [{}, { away: true }, { self: true }, ...(["removed", "circle", "honest", "self"] as const).map((rival) => ({ rival }))]) m8(seed, m);
-      m9(seed);
-      misshapen(o, seed, r);
-      // (one whose device says no signer: listed, signing nothing, its web page let in)
-      const u = unsigned(seed);
-      if (!u.listed || u.apps !== 0 || u.webs !== 1) o.differ.push(`a member whose device says no signer, seed ${seed}: ${JSON.stringify(u)}`);
-      o.worlds += 1;
+      if (part === undefined || part === 0) {
+        m2(seed);
+        if (seed === from) for (const skew of [0, 300, 3600]) m5Clock(seed, skew, false);
+        for (const kind of ["web", "off"] as const) for (const parent of ["same", "any"] as const) revoked(seed, kind, parent);
+        m6(seed);
+        for (const m of [{}, { away: true }, { attack: "same" as const }, { attack: "any" as const }]) m7(seed, m);
+        m9(seed);
+        misshapen(o, seed, r);
+        // (one whose device says no signer: listed, signing nothing, its web page let in)
+        const u = unsigned(seed);
+        if (!u.listed || u.apps !== 0 || u.webs !== 1) o.differ.push(`a member whose device says no signer, seed ${seed}: ${JSON.stringify(u)}`);
+        o.worlds += 1;
+      }
+      if (part === undefined || part === 1) {
+        for (const m of [{}, { away: true }, { self: true }, ...(["removed", "circle", "honest", "self"] as const).map((rival) => ({ rival }))]) m8(seed, m);
+      }
     }
   } finally {
     look4.at = null;
@@ -406,10 +438,10 @@ export function scriptedWorlds(from: number, to: number): Out {
 export type Job =
   | { t: "lock"; v: Variant; family: Family; from: number; to: number; steps: number }
   | { t: "person"; v: V3v; family: Family; from: number; to: number; steps: number }
-  | { t: "scripted"; from: number; to: number };
+  | { t: "scripted"; from: number; to: number; part?: 0 | 1 };
 
 export const runJob = (j: Job): Out =>
-  j.t === "lock" ? lockWorlds(j.v, j.family, j.from, j.to, j.steps) : j.t === "person" ? personWorlds(j.v, j.family, j.from, j.to, j.steps) : scriptedWorlds(j.from, j.to);
+  j.t === "lock" ? lockWorlds(j.v, j.family, j.from, j.to, j.steps) : j.t === "person" ? personWorlds(j.v, j.family, j.from, j.to, j.steps) : scriptedWorlds(j.from, j.to, j.part);
 
 if (!isMainThread && (workerData as { rulesFork?: boolean } | null)?.rulesFork === true) {
   parentPort!.on("message", (m: { id: number; job: Job }) => {

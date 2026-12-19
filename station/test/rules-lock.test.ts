@@ -3,16 +3,66 @@
 // following the head or not), every prefix folds to the same state or is refused with the same words, and each device
 // is let in or turned away the same. The cryptography is the stations' own on both sides.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { test } from "node:test";
-import { type Entry, type LockState, admit as stationAdmit, endpointBytes, endpointProof, entryHash, fold as stationFold, signedBytes, sigValid, validKeyId } from "../../shared/lock.ts";
+import { createHash, createPublicKey, verify as nodeVerify } from "node:crypto";
+import { after, test } from "node:test";
+import { type Entry, type LockState, type Verify, admit as stationAdmit, endpointBytes, endpointProof, entryHash, fold as stationFold, signedBytes, sigValid, validKeyId, verifyWith } from "../../shared/lock.ts";
 import { WS, bases, genesisOf, nextOf, people, rng, spare } from "./lock-chains.ts";
 import { admit, fold } from "./lock-oracle.ts";
 import * as rules from "../../shared/rules-runtime.ts";
 
+// Memoize deterministic signature verification & SHA-256 across repeated prefix folds (same pattern as lock-world-sim.ts
+// and rules-fork-check.ts: each prefix re-verifies every earlier entry's identical bytes).
+const checkedVerify = new Map<string, boolean>();
+const keptPubKeys = new Map<string, ReturnType<typeof createPublicKey>>();
+const keptVerify: Verify = (alg, key, signature, message) => {
+  const id = `${alg} ${key.toString("base64")} ${signature.toString("base64")} ${message.toString("base64")}`;
+  const known = checkedVerify.get(id);
+  if (known !== undefined) return known;
+  const k = `${alg === "Ed25519" ? "e" : "p"}${key.toString("base64")}`;
+  let pub = keptPubKeys.get(k);
+  if (pub === undefined) {
+    pub = alg === "Ed25519"
+      ? createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key.toString("base64url") }, format: "jwk" })
+      : createPublicKey({ key: { kty: "EC", crv: "P-256", x: key.subarray(1, 33).toString("base64url"), y: key.subarray(33).toString("base64url") }, format: "jwk" });
+    if (keptPubKeys.size >= 10_000) keptPubKeys.clear();
+    keptPubKeys.set(k, pub);
+  }
+  let ok: boolean;
+  try {
+    ok = alg === "Ed25519" ? nodeVerify(null, message, pub, signature) : nodeVerify("sha256", message, { key: pub, dsaEncoding: alg === "ES256-der" ? "der" : "ieee-p1363" }, signature);
+  } catch {
+    ok = false;
+  }
+  if (checkedVerify.size >= 500_000) checkedVerify.clear();
+  checkedVerify.set(id, ok);
+  return ok;
+};
+verifyWith(keptVerify);
+after(() => verifyWith(null));
+
+const hashed = new Map<string, string>();
+const checkedSig = new Map<string, boolean>();
 const crypto = {
-  sha256Hex: (s: string) => createHash("sha256").update(s).digest("hex"),
-  sigValid, validKeyId, endpointProof,
+  sha256Hex: (s: string) => {
+    let h = hashed.get(s);
+    if (h === undefined) {
+      if (hashed.size > 100_000) hashed.clear();
+      h = createHash("sha256").update(s).digest("hex");
+      hashed.set(s, h);
+    }
+    return h;
+  },
+  sigValid: (sig: any, hash: string, origins: string[], rp: string, passkey: boolean) => {
+    const id = `${JSON.stringify(sig)}|${hash}|${origins.join(",")}|${rp}|${passkey}`;
+    let ok = checkedSig.get(id);
+    if (ok === undefined) {
+      if (checkedSig.size > 300_000) checkedSig.clear();
+      ok = sigValid(sig, hash, origins, rp, passkey);
+      checkedSig.set(id, ok);
+    }
+    return ok;
+  },
+  validKeyId, endpointProof,
 };
 
 /// The TypeScript state in the Pion wire format (maps as [key, value] pairs in their order).
@@ -46,17 +96,18 @@ test("the Pion lock rules fold every prefix of random chains as the TypeScript d
     for (let i = 1; i <= 30; i++) {
       const next = nextOf(r, kept.at(-1)!, i);
       const tried = [...kept, next];
+      let got!: ReturnType<typeof tsFold>;
       for (const now of [null, 1000 + 20 * 60]) {
         let t = performance.now();
         const ts = tsFold(tried, now);
         tsMs += performance.now() - t;
+        if (now === null) got = ts;
         t = performance.now();
         const pion = JSON.parse(JSON.stringify(rules.fold_js(tried, now, crypto)));
         pionMs += performance.now() - t;
         assert.deepEqual(pion, ts, `seed ${seed}, entry ${i} (${next.kind}), now ${now}`);
         assert.deepEqual(tsFold(tried, now, stationFold), ts, `station: seed ${seed}, entry ${i} (${next.kind}), now ${now}`);
       }
-      const got = tsFold(tried, null);
       if ("state" in got) {
         kept.push(next);
         folded++;
