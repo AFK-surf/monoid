@@ -82,6 +82,8 @@ int64_t stq_strict(void);
 // The meter off (a benchmark's baseline alone).
 void stq_set_meter_off(int32_t off);
 int32_t stq_meter_off(void);
+// Pages written by this connection, negative on error or counter overflow.
+int64_t stq_cache_writes(int64_t db);
 // The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
 int64_t stq_cache_misses(int64_t db);
 // The bytes SQLite's allocator holds now and the most it has held (`reset` != 0 sets the most to now), the whole

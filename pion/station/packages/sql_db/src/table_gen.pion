@@ -335,6 +335,102 @@ pub fn profile_status_write_gen() -> Int { SHARED_PROFILE_STATUS_GEN.load() }
 
 /// Whether a commit of this process that may change `profile_status` is under way.
 pub fn profile_status_committing() -> Bool { SHARED_PROFILE_STATUS_COMMITTING.load() > 0 }
+pub enum ProfileStatusTouch {
+  All
+  Profile(String)
+}
+
+let PROFILE_STATUS_MOST : Int = 64
+
+struct ProfileStatusRing {
+  mut seq : Int
+  mut dropped : Int
+  told : Array[(Int, String)]
+}
+
+let PROFILE_STATUS_RING : Mutex[ProfileStatusRing] = Mutex::new(ProfileStatusRing::{ seq: 0, dropped: 0, told: [] })
+
+pub fn profile_status_told_seq() -> Int {
+  let mut seq = 0
+  PROFILE_STATUS_RING.with_lock(fn(r) { seq = r.seq })
+  seq
+}
+
+pub fn profile_status_touched_since(since_seq : Int) -> Option[Array[ProfileStatusTouch]] {
+  let mut out : Option[Array[ProfileStatusTouch]] = None
+  PROFILE_STATUS_RING.with_lock(fn(r) {
+    if since_seq < r.dropped || since_seq > r.seq { return }
+    let touches : Array[ProfileStatusTouch] = []
+    for item in r.told {
+      if item.0 > since_seq { touches.push(ProfileStatusTouch::Profile(schema_own_str(item.1))) }
+    }
+    out = Some(touches)
+  })
+  out
+}
+
+// An unknown write discards the entire prefix, including its own sequence.
+fn tell_profile_status(touches : Array[ProfileStatusTouch], bump : Bool) -> Unit {
+  PROFILE_STATUS_RING.with_lock(fn(r) {
+    r.seq += 1
+    for touch in touches {
+      match touch {
+        ProfileStatusTouch::All => {
+          r.told.clear()
+          r.dropped = r.seq
+          break
+        }
+        ProfileStatusTouch::Profile(id) => {
+          r.told.push((r.seq, schema_own_str(id)))
+          if r.told.length() > PROFILE_STATUS_MOST {
+            let old = r.told.remove(0)
+            r.dropped = old.0
+          }
+        }
+      }
+    }
+    if bump { let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1) }
+  })
+}
+
+pub fn Db::profile_status_cache_gens(self : Db) -> Option[(Int, Int)] {
+  if self.closed || !self.autocommit() { return None }
+  capture_profile_status_gens()
+}
+
+fn capture_profile_status_gens() -> Option[(Int, Int)] {
+  if profile_status_committing() { return None }
+  let g = profile_status_write_gen()
+  let seq = profile_status_told_seq()
+  if profile_status_committing() || profile_status_write_gen() != g { None } else { Some((g, seq)) }
+}
+
+fn Db::note_profile_status(self : Db, touch : ProfileStatusTouch) -> Unit {
+  self.pending_profile_status_write = true
+  let pending = self.pending_profile_status_touches
+  if pending.length() > 0 && pending[0] is ProfileStatusTouch::All { return }
+  if pending.length() >= PROFILE_STATUS_MOST || touch is ProfileStatusTouch::All {
+    pending.clear()
+    pending.push(ProfileStatusTouch::All)
+  } else {
+    pending.push(touch)
+  }
+}
+
+fn is_profile_status_profile_sql(sql : String) -> Bool {
+  if sql.contains("--") || sql.contains("/*") { return false }
+  let forbidden : ImmArray[String] = ["profile", "rowid", "_rowid_", "oid"]
+  let (word, end) = tg_next_word(sql, 0)
+  match word {
+    "delete" => is_plain_delete_sql(sql, "profile_status")
+    "update" => is_plain_update_without(sql, "profile_status", forbidden)
+    "insert" | "replace" => {
+      let plain = if word == "replace" { "insert" + sql.slice(end, sql.length()) } else { sql }
+      is_plain_upsert_sql(plain, "profile_status", ["replace", "ignore"], ["profile"], forbidden)
+    }
+    _ => false
+  }
+}
 
 // Slack/Telegram card visibility (`host_sessions` `slack_cards.pion`, `telegram_shown.pion`) reads only `entries`,
 // `deliveries`, `closed_cards`, `pending_cards`, and `threads` (`id`, `surface`). Every trigger that writes
@@ -1463,7 +1559,7 @@ fn bump_all_shared_writes() -> Unit {
   tell_projects_live([ProjectsLiveTouch::All], true)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
-  let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1)
+  tell_profile_status([ProfileStatusTouch::All], true)
   let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
   tell_jobs_added([JobAddedTouch::All])
   tell_opened_view([OpenedViewTouch::All], true)
@@ -1599,6 +1695,7 @@ fn Db::flush_shared_writes(self : Db) -> Unit {
 }
 
 fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
+  if !succeeded && self.pending_profile_status_write { self.note_profile_status(ProfileStatusTouch::All) }
   if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
@@ -2156,7 +2253,8 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
   }
   if self.pending_profile_status_write {
     self.pending_profile_status_write = false
-    if !self.committing_profile_status { let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1) }
+    tell_profile_status(self.pending_profile_status_touches, !self.committing_profile_status)
+    self.pending_profile_status_touches.clear()
   }
   if self.pending_pending_cards_write {
     self.pending_pending_cards_write = false
@@ -2187,7 +2285,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_touches.clear()
   self.pending_thread_project_write = true
   self.pending_rig_adds_write = true
-  self.pending_profile_status_write = true
+  self.note_profile_status(ProfileStatusTouch::All)
   self.pending_pending_cards_write = true
   self.pending_jobs_added_write = true
   self.pending_jobs_added_all = true
@@ -2239,7 +2337,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
         self.pending_thread_project_write = true
       }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
-      if tbl == "profile_status" { self.pending_profile_status_write = true }
+      if tbl == "profile_status" { self.note_profile_status(self.profile_status_touch) }
       if pending_cards_write_touches(tbl, sql) { self.pending_pending_cards_write = true }
       if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
       if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }

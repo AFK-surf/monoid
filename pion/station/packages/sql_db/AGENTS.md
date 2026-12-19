@@ -34,6 +34,10 @@
   Only `mesh_announcements`, `rig_adds`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
+- Overlapping commits keep the external token only when the file counter advances exactly once per tracked
+  transaction that wrote pages and changed rows. Never count a same-value update from row counts alone.
+  Use `run_profile_status_profile` only when every affected row names its supplied profile. A reader patching
+  from `profile_status_touched_since` must check both generations and the external token again after reading.
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
   grown, a call's timing) goes through `Db::run_usage_monotonic`, and a session made goes through

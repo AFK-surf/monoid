@@ -423,7 +423,7 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if !reads_only {
     let untracked = self.note_file_write_sql(sql)
     if self.raw.autocommit() {
-      self.begin_file_commit(self.raw.total_changes(), untracked)
+      self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
     } else {
       self.tx_had_write = true
       if untracked {
@@ -439,11 +439,12 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   } else if is_tx_word(sql) {
     if self.raw.autocommit() && is_begin_or_savepoint_word(sql) {
       self.tx_before_tc = self.raw.total_changes()
+      self.tx_before_cw = self.raw.cache_writes()
       self.tx_had_write = false
       self.tx_untracked_write = false
     } else if !self.raw.autocommit() && is_commit_word(sql) {
       if self.tx_had_write {
-        self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
+        self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)
       }
     } else if !self.raw.autocommit() && !is_tx_control_sql(sql) {
       self.tx_had_write = true

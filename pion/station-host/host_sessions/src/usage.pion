@@ -77,7 +77,7 @@ fn keep_usage_at(db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key :
     account_summary_due()
     let ts = sql_db::int64_to_json(at)
     let hh = sql_db::int64_to_json(at/3600000L)
-    let _ = t.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[pid,base_codec::json_str(q.to_json()),ts])?
+    let _ = t.run_profile_status_profile("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[pid,base_codec::json_str(q.to_json()),ts], id)?
     let wins : Array[base_codec::Json] = []
     for window in q.windows { wins.push(window.to_json_value()) }
     let wins_json = base_codec::json_stringify(base_codec::json_arr(wins))

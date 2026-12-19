@@ -607,7 +607,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     Ok(true)
   }) {
     Ok(_) => {
-      let _ = db.run("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
+      let _ = db.run_profile_status_profile("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)], id)
       if db.run("DELETE FROM profile_quota_hours WHERE profile=?1", [base_codec::json_str(id)]) is Ok(_) {
         pace_read_note_quota_delete(self.data, id)
       }

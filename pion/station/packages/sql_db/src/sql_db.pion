@@ -317,6 +317,8 @@ pub struct Db {
   mut read_snap_thread_project_gen : Option[Int]
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
+  pending_profile_status_touches : Array[ProfileStatusTouch]
+  mut profile_status_touch : ProfileStatusTouch
   mut pending_profile_status_write : Bool
   mut committing_profile_status : Bool
   mut pending_pending_cards_write : Bool
@@ -373,17 +375,13 @@ pub struct Db {
   mut in_read_snapshot : Bool
   mut read_snap_ext_token : Option[(String, Int)]
   mut tx_before_tc : Int64
+  mut tx_before_cw : Int64
   mut tx_had_write : Bool
   mut tx_untracked_write : Bool
   mut file_commit_active : Bool
   mut file_commit_key : String
-  mut file_commit_sole : Bool
-  mut file_commit_pre_has : Bool
-  mut file_commit_pre_w0 : Int64
-  mut file_commit_pre_w1 : Int64
-  mut file_commit_pre_w2 : Int64
-  mut file_commit_pre_w3 : Int64
   mut file_commit_before_tc : Int64
+  mut file_commit_before_cw : Int64
   mut file_commit_untracked : Bool
 }
 
@@ -855,6 +853,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_profile_status_touches: [],
+    profile_status_touch: ProfileStatusTouch::All,
     pending_profile_status_write: false,
     committing_profile_status: false,
     pending_pending_cards_write: false,
@@ -890,17 +890,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     in_read_snapshot: false,
     read_snap_ext_token: None,
     tx_before_tc: 0L,
+    tx_before_cw: 0L,
     tx_had_write: false,
     tx_untracked_write: false,
     file_commit_active: false,
     file_commit_key: "",
-    file_commit_sole: false,
-    file_commit_pre_has: false,
-    file_commit_pre_w0: 0L,
-    file_commit_pre_w1: 0L,
-    file_commit_pre_w2: 0L,
-    file_commit_pre_w3: 0L,
     file_commit_before_tc: 0L,
+    file_commit_before_cw: 0L,
     file_commit_untracked: false,
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
@@ -1001,6 +997,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_profile_status_touches: [],
+    profile_status_touch: ProfileStatusTouch::All,
     pending_profile_status_write: false,
     committing_profile_status: false,
     pending_pending_cards_write: false,
@@ -1036,17 +1034,13 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     in_read_snapshot: false,
     read_snap_ext_token: None,
     tx_before_tc: 0L,
+    tx_before_cw: 0L,
     tx_had_write: false,
     tx_untracked_write: false,
     file_commit_active: false,
     file_commit_key: "",
-    file_commit_sole: false,
-    file_commit_pre_has: false,
-    file_commit_pre_w0: 0L,
-    file_commit_pre_w1: 0L,
-    file_commit_pre_w2: 0L,
-    file_commit_pre_w3: 0L,
     file_commit_before_tc: 0L,
+    file_commit_before_cw: 0L,
     file_commit_untracked: false,
   }
 }
@@ -1424,11 +1418,12 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   // (what may change the opened chats view held as committing while SQLite commits it: schema_after_exec lets go)
   if was_auto && is_begin_or_savepoint_word(sql) {
     self.tx_before_tc = self.raw.total_changes()
+    self.tx_before_cw = self.raw.cache_writes()
     self.tx_had_write = false
     self.tx_untracked_write = false
   } else if !is_tx_control_sql(sql) && was_auto {
     let untracked = self.note_file_write_sql(sql)
-    self.begin_file_commit(self.raw.total_changes(), untracked)
+    self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
     let touches = match sql_write_target_table(sql) {
       Some(tbl) => opened_view_write_touches(tbl, sql)
       None => true
@@ -1486,7 +1481,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if ranged { self.begin_usage_range_commit() }
   } else if !was_auto && is_commit_word(sql) {
     if self.tx_had_write {
-      self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
+      self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)
     }
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.pending_projects_live_write { self.begin_projects_live_commit() }
@@ -1805,6 +1800,16 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 
 /// Execute a non-query statement with parameters; returns number of changed rows.
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
+  self.run_with_profile_touch(sql, params, ProfileStatusTouch::All)
+}
+
+/// Only for statements whose rows and triggers all name this one profile.
+pub fn Db::run_profile_status_profile(self : Db, sql : String, params : Array[base_codec::Json], profile : String) -> Result[Int, SqlError] {
+  if !is_profile_status_profile_sql(sql) { return self.run(sql, params) }
+  self.run_with_profile_touch(sql, params, ProfileStatusTouch::Profile(profile))
+}
+
+fn Db::run_with_profile_touch(self : Db, sql : String, params : Array[base_codec::Json], touch : ProfileStatusTouch) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
   let ms0 = self.meter_start()
   let t0 = self.timing_t0(ms0)
@@ -1820,7 +1825,9 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
       return Err(e)
     }
   }
+  self.profile_status_touch = touch
   self.schema_note(sql, kept.reads_only)
+  self.profile_status_touch = ProfileStatusTouch::All
   let rc = kept.stmt.step()
   let obs_vm = self.meter_done(kept, ms0, rc)
   let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
