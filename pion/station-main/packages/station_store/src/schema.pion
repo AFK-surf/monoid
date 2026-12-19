@@ -72,7 +72,9 @@ pub fn system_card_sql(col : String) -> String {
   col +
   ", '$.password') = 'object' OR json_type(" +
   col +
-  ", '$.plugin') = 'object', 0) END)"
+  ", '$.plugin') = 'object' OR json_type(" +
+  col +
+  ", '$.enroll') = 'object', 0) END)"
 }
 
 pub fn headed_from(text : String) -> (String, Option[String]) {
@@ -852,7 +854,7 @@ fn add_derived_state_tables(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql
     for name in ["pending_system_cards_post", "pending_cards_post"] {
       match t.sqlite_master_sql("trigger", name) {
         Ok(Some(sql)) =>
-        if !station_common::str_contains(sql, "'$.plugin'") {
+        if !station_common::str_contains(sql, "'$.plugin'") || !station_common::str_contains(sql, "'$.enroll'") {
           return Ok(false)
         }
         Ok(None) => return Ok(false)

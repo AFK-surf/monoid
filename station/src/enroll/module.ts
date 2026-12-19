@@ -1,0 +1,95 @@
+// In-chat station enrollment as a part of the station (parts.ts).
+import { Effect, Layer } from "effect";
+import type { Route } from "../api/admin.ts";
+import { type Answer, type Request, error, json } from "../api/request.ts";
+import { code } from "../ops/notice-code.ts";
+import { wall } from "../ops/fibers.ts";
+import { Parts, Store } from "../services.ts";
+import { Agents } from "../sessions/agents.ts";
+import type { Json } from "../store/store.ts";
+import { type EnrollGrant, EnrollRequests, Refused, pendingSaid } from "./requests.ts";
+import { enrollTools } from "./tool.ts";
+
+const BODY_MAX = 64 * 1024;
+
+export const EnrollLive = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const { hub, cardOutcomes, cloud } = yield* Agents;
+    const parts = yield* Parts;
+
+    const requests = new EnrollRequests({
+      db: store.db,
+      cardOutcomes,
+      hub: hub as any,
+      now: () => wall.now(),
+    });
+    yield* Effect.addFinalizer(() => Effect.promise(() => requests.close()));
+
+    const workspaceOf = (session: string): string => {
+      const row = store.getSession(session);
+      if (!row) throw new Error("unknown session");
+      const ws = row.ws ?? cloud.home();
+      if (ws === null) throw new Refused("this station is in no workspace");
+      return ws;
+    };
+
+    parts.tools(enrollTools({
+      ask: async (session, name, mode, reason, person, signal) => {
+        if (store.openerOf(session)?.led === true) {
+          throw new Refused("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to call station_enroll instead");
+        }
+        const ws = workspaceOf(session);
+        const r = await requests.ask(session, ws, name, mode, reason, person, signal);
+        return pendingSaid(r);
+      },
+      cancel: (session, id) => requests.cancel(session, id),
+    }));
+
+    const parseBody = (r: Request): Json => {
+      try {
+        const parsed = JSON.parse(r.body.toString("utf8") || "{}");
+        return parsed !== null && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+
+    const strOpt = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v : undefined);
+
+    const routes: Route[] = [{
+      method: "POST",
+      pattern: /^\/enroll\/requests\/([^/]+)\/decide$/,
+      handle: async (r, [id]): Promise<Answer> => {
+        if (r.body.length > BODY_MAX) return error(413, "too large");
+        const op = parseBody(r);
+        const allow = op.allow === true;
+        const grant: EnrollGrant | undefined = allow
+          ? {
+              name: strOpt(op.name),
+              token: strOpt(op.token),
+              expiresAt: strOpt(op.expiresAt),
+              command: strOpt(op.command),
+              install: strOpt(op.install),
+              installWindows: strOpt(op.installWindows),
+              installDocker: strOpt(op.installDocker),
+              lock: op.lock === true,
+            }
+          : undefined;
+        const res = requests.decide(id!, r.viewer.workspace, r.viewer, allow, grant);
+        if (!res.ok) return error(res.status, res.message, code(res.code));
+        return json(200, JSON.stringify({
+          request: {
+            id: res.request.id,
+            status: res.request.status,
+            by: res.request.by,
+            mode: res.request.mode,
+            name: res.request.name,
+          },
+        }));
+      },
+    }];
+
+    parts.routes(routes);
+  }),
+);

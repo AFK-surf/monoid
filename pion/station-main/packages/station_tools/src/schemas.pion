@@ -925,6 +925,22 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "station_enroll",
+      "Ask a workspace member via an in-chat approval card to mint a one-time enrollment token for adding a new station (full station: owner/admin; tasks-only rig: any non-viewer). Non-blocking: approval sends you the one-time install commands in a notice (never persisted on the station). Pass cancel with a pending request id to withdraw it.",
+      s_obj(
+        [
+          ("name", s_str("Proposed name for the new station (up to 64 characters).")),
+          ("mode", s_str_enum(["full", "tasks"], "Station mode: 'full' for a workspace station (default), 'tasks' for a personal tasks-only station.")),
+          ("reason", s_str("Why you are adding this station, shown on the approval card (up to 400 characters).")),
+          ("person", s_str("Optional email of the member who should decide (defaults to the chat starter for tasks-only; any owner/admin for full).")),
+          ("cancel", s_str("Pending request id (en_…) to withdraw instead of opening a new request.")),
+        ],
+        [],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "station_use",
       "Ask to use a tasks-only station (station_list says mode: \"tasks\"). Whole or 免批准 stations need no asking. A card goes to its owner to approve for a time or refuse; you are told when decided (only a grant counts, not a yes in the chat). Once granted, use it by name until the grant ends: what this chat runs there is stopped then. See skill stillfail-jobs.", // non-ui: tool schema for agents
       s_obj(

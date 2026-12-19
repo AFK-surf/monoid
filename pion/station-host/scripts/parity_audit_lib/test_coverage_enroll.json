@@ -1,0 +1,20 @@
+{
+  "track": "Station-Enroll",
+  "part": "ENROLL",
+  "range": "enroll-requests.test.ts",
+  "files": [
+    {
+      "ts_file": "station/test/enroll-requests.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/enroll_requests_test.pion",
+          "test": "enroll_requests: ask, approve (zero token in DB), RBAC, cancel, expire, and withdraw"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Covers station_enroll ask, approve with zero token persisted to SQLite, full-mode owner/admin RBAC, tasks-mode person binding and viewer refusal, deny, cancel, 24h expiry, and session-archive withdrawal."
+    }
+  ]
+}

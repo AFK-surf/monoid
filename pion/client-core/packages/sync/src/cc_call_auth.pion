@@ -277,7 +277,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
         return call_target(false, None)
       }
     }
-    "chat.send" | "chat.create" | "chat.retry" | "chat.discard" | "decision.answer" | "decision.reply" | "station.upload" | "station.upload.part" | "drive.upload.part" =>
+    "chat.send" | "chat.create" | "chat.retry" | "chat.discard" | "decision.answer" | "decision.reply" | "station.upload" | "station.upload.part" | "drive.upload.part" | "station.decideEnroll" =>
     return call_target(true, ca_station_ws(params))
     "chat.xshare" | "chat.xshareAdd" =>
     return call_target(true, match ca_str(params, "workspace") { Some(w) => Some(w); None => ca_station_ws(params) })

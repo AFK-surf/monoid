@@ -252,6 +252,16 @@ for is finished), hand it back with `done: true`: its port here closes and, for 
 chat and you are no longer told how it comes and goes. Hand it back only once the whole of that is done: one grant covers its time,
 so do not give it back between steps nor ask for it again for each use.
 
+## Installing a new station
+
+To install still.fail on another computer without sending people to Settings → Station → Add, call
+`station_enroll {name, reason}` (with `mode: "full"` for a workspace station, or `mode: "tasks"` for a personal
+tasks-only rig; `person` optionally names the approving member). It posts an approval card in this chat — end your turn
+with `need_human`. When approved in the still.fail app (workspace owner/admin for `full`; the rig's owner for `tasks`),
+the app mints a one-time enrollment token and wakes you with the ready-to-run install commands (macOS/Linux, Windows,
+Docker). Run the matching command on the target machine (e.g. over SSH), never store or commit the token, and withdraw an
+unneeded pending card with `station_enroll {cancel: "<id>"}`.
+
 ## Station rescue (out-of-band recovery)
 
 `station_rescue` reaches another station's independent `stillfail-rescue` daemon over `stillfail/rescue/1`. Use it **only** when that station's primary channel (`station_list {station}` / `station_task`) is unreachable, crashed, or wedged; normal remote work always uses `station_task` so commands stay tracked and scoped to this chat's directory.

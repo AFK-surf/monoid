@@ -1,0 +1,547 @@
+// In-chat station enrollment approval requests (`station_enroll` tool and `POST /enroll/requests/:id/decide`).
+// Mirrors station/src/enroll/{requests,tool,module}.ts:
+// - `enroll_requests` holds only metadata (id, ws, session, name, mode, reason, person, status, by, thread, card_ts,
+//   at, decided_at). Enrollment tokens and install commands are NEVER stored in SQLite or in card JSON.
+// - Once approved in the still.fail app (which mints the one-time token via the cloud API), the route settles the row,
+//   closes the card, queues the `"enroll"` card outcome (`{ status, by }`), and delivers the install commands to the
+//   asking session purely via the in-memory station notice queue (`tell_agent`).
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let ENROLL_NAME_MAX : Int = 64
+let ENROLL_REASON_MAX : Int = 400
+let ENROLL_TTL_SECS : Int64 = 86400L
+
+let ENROLL_SCHEMA_SQL : String =
+  "CREATE TABLE IF NOT EXISTS enroll_requests (" +
+  " id TEXT PRIMARY KEY," +
+  " ws TEXT NOT NULL," +
+  " session TEXT NOT NULL," +
+  " name TEXT NOT NULL," +
+  " mode TEXT NOT NULL," +
+  " reason TEXT NOT NULL," +
+  " person TEXT NOT NULL DEFAULT ''," +
+  " status TEXT NOT NULL," +
+  " by TEXT NOT NULL DEFAULT ''," +
+  " thread INTEGER," +
+  " card_ts TEXT," +
+  " at INTEGER NOT NULL," +
+  " decided_at INTEGER" +
+  ");" +
+  "CREATE INDEX IF NOT EXISTS enroll_requests_by_session ON enroll_requests (session, status);" +
+  "CREATE INDEX IF NOT EXISTS enroll_requests_by_status_at ON enroll_requests (status, at);"
+
+fn ensure_enroll_schema(db : sql_db::Db) -> Result[Unit, String] {
+  match db.exec(ENROLL_SCHEMA_SQL) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+struct EnrollRow {
+  id : String
+  ws : String
+  session : String
+  name : String
+  mode : String
+  reason : String
+  person : String
+  status : String
+  by : String
+  thread : Int64
+  card_ts : String
+  at : Int64
+  decided_at : Int64
+}
+
+fn enroll_row_of(r : Map[String, base_codec::Json]) -> EnrollRow {
+  EnrollRow::{
+    id: text_column(r, "id"),
+    ws: text_column(r, "ws"),
+    session: text_column(r, "session"),
+    name: text_column(r, "name"),
+    mode: text_column(r, "mode"),
+    reason: text_column(r, "reason"),
+    person: text_column(r, "person"),
+    status: text_column(r, "status"),
+    by: text_column(r, "by"),
+    thread: int_column(r, "thread"),
+    card_ts: text_column(r, "card_ts"),
+    at: int_column(r, "at"),
+    decided_at: int_column(r, "decided_at"),
+  }
+}
+
+fn enroll_get_row(db : sql_db::Db, id : String) -> Result[Option[EnrollRow], sql_db::SqlError] {
+  match db.first(
+    "SELECT id, ws, session, name, mode, reason, person, status, by, COALESCE(thread, 0) AS thread, COALESCE(card_ts, '') AS card_ts, at, COALESCE(decided_at, 0) AS decided_at FROM enroll_requests WHERE id = ?1 LIMIT 1",
+    [base_codec::json_str(id)],
+  )? {
+    Some(r) => Ok(Some(enroll_row_of(r)))
+    None => Ok(None)
+  }
+}
+
+/// Where an enrollment request stands for `system_cards.pion`: `(status, at_secs)`.
+fn enroll_standing(db : sql_db::Db, id : String) -> Result[Option[(String, Int64)], sql_db::SqlError] {
+  match db.first("SELECT status, at FROM enroll_requests WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)])? {
+    Some(r) => Ok(Some((text_column(r, "status"), int_column(r, "at"))))
+    None => Ok(None)
+  }
+}
+
+fn enroll_is_led_session(db : sql_db::Db, session : String) -> Bool {
+  match db.first("SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => int_column(r, "led") == 1L
+    _ => false
+  }
+}
+
+fn enroll_session_starter(db : sql_db::Db, session : String) -> String {
+  match db.first("SELECT COALESCE(created_by, '') AS created_by FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => text_column(r, "created_by").trim()
+    _ => ""
+  }
+}
+
+fn enroll_card_json(id : String, ws : String, name : String, mode : String, reason : String, person : String) -> base_codec::Json {
+  let inner : Array[(String, base_codec::Json)] = [
+    ("request", base_codec::json_str(id)),
+    ("ws", base_codec::json_str(ws)),
+    ("name", base_codec::json_str(name)),
+    ("mode", base_codec::json_str(mode)),
+    ("reason", base_codec::json_str(reason)),
+  ]
+  if person != "" {
+    inner.push(("person", base_codec::json_str(person)))
+  }
+  base_codec::json_obj([
+    ("type", base_codec::json_str("enroll")),
+    ("enroll", base_codec::json_obj(inner)),
+  ])
+}
+
+struct EnrollSettled {
+  row : EnrollRow
+  status : String
+  by : String
+  closed_n : Int64
+}
+
+fn enroll_settle_in_tx(db : sql_db::Db, id : String, status : String, by : String, now_ms : Int64) -> Result[Option[EnrollSettled], sql_db::SqlError] {
+  let decided_secs = now_ms / 1000L
+  db.tx(fn(t : sql_db::Db) -> Result[Option[EnrollSettled], sql_db::SqlError] {
+    let changed = t.run(
+      "UPDATE enroll_requests SET status = ?2, by = ?3, decided_at = ?4 WHERE id = ?1 AND status = 'pending'",
+      [
+        base_codec::json_str(id),
+        base_codec::json_str(status),
+        base_codec::json_str(by),
+        base_codec::json_int64(decided_secs),
+      ],
+    )?
+    if changed != 1 {
+      return Ok(None)
+    }
+    let row = match enroll_get_row(t, id)? {
+      Some(r) => r
+      None => return Ok(None)
+    }
+    let mut closed_n = 0L
+    if row.thread > 0L && row.card_ts != "" {
+      match t.first(
+        "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+        [base_codec::json_int64(row.thread), base_codec::json_str(row.card_ts)],
+      )? {
+        Some(er) => {
+          let cn = int_column(er, "n")
+          let viewer = if by != "" { by } else { row.session }
+          let _ = t.run(
+            "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+            [
+              base_codec::json_int64(row.thread),
+              base_codec::json_int64(cn),
+              base_codec::json_str(viewer),
+              base_codec::json_int64(now_ms),
+            ],
+          )?
+          closed_n = cn
+        }
+        None => ()
+      }
+      let out_fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status))]
+      if by != "" {
+        out_fields.push(("by", base_codec::json_str(by)))
+      }
+      station_store::install_card_outbox(t)?
+      let _ = station_store::enqueue_card_outcome(
+        t,
+        row.thread,
+        row.card_ts,
+        row.session,
+        "enroll",
+        true,
+        base_codec::json_stringify(base_codec::json_obj(out_fields)),
+      )?
+    }
+    Ok(Some(EnrollSettled::{ row, status, by, closed_n }))
+  })
+}
+
+fn enroll_card_closed(box : host_runtime::Mailbox[Request], thread : Int64, closed_n : Int64) -> Unit {
+  if closed_n > 0L {
+    thread_told(Some(box), thread, [], closed=Some(closed_n))
+  }
+  if box.try_send(Request::ReplaySiteSignins) {
+    wake()
+  }
+}
+
+fn enroll_approved_notice(row : EnrollRow, by : String, command : String, windows : String, docker : String, token : String) -> String {
+  let mode_label = if row.mode == "tasks" { "tasks-only station" } else { "full station" }
+  let lines : Array[String] = [
+    by + " approved your station enrollment request " + row.id + " for \"" + row.name + "\" (" + mode_label + ").",
+    "The one-time enrollment token is ready (expires in ~15 minutes, single-use, not persisted on this station):",
+  ]
+  if command != "" {
+    lines.push("macOS / Linux:\n" + command)
+  }
+  if windows != "" {
+    lines.push("Windows (PowerShell):\n" + windows)
+  }
+  if docker != "" {
+    lines.push("Docker:\n" + docker)
+  }
+  if token != "" {
+    lines.push("Token (if running `stillfail enroll` directly):\n" + token)
+  }
+  lines.push("Run the appropriate command on the target machine (e.g. over SSH). Do not paste the token into chat messages or commit it anywhere. Once enrolled, verify the new station appears in `station_list`.")
+  if row.mode == "full" {
+    lines.push("Note: new stations start in safe mode until a workspace owner/admin disables safe mode in the app if full access is needed.")
+  }
+  lines.join("\n\n")
+}
+
+fn enroll_ask(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  session : String,
+  ws : String,
+  name_raw : String,
+  mode_raw : String,
+  reason_raw : String,
+  person_raw : String,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  ensure_enroll_schema(db)?
+  if ws == "" {
+    return Err("this station is not enrolled in a workspace")
+  }
+  if enroll_is_led_session(db, session) {
+    return Err("led sub-chats cannot request station enrollment directly; ask your leader chat to request it")
+  }
+  let name = name_raw.trim()
+  if name == "" || name.length() > ENROLL_NAME_MAX {
+    return Err("name is required (1-" + ENROLL_NAME_MAX.to_string() + " characters)")
+  }
+  let mode = if mode_raw == "" { "full" } else { mode_raw }
+  if mode != "full" && mode != "tasks" {
+    return Err("mode must be 'full' or 'tasks'")
+  }
+  let reason = reason_raw.trim()
+  if reason == "" || reason.length() > ENROLL_REASON_MAX {
+    return Err("reason is required (1-" + ENROLL_REASON_MAX.to_string() + " characters)")
+  }
+  let person = if person_raw.trim() != "" {
+    person_raw.trim()
+  } else if mode == "tasks" {
+    enroll_session_starter(db, session)
+  } else {
+    ""
+  }
+  let id = "en_" + station_sys::random_hex(12)?
+  let card = enroll_card_json(id, ws, name, mode, reason, person)
+  let card_str = base_codec::json_stringify(card)
+  let words = host_upkeep::config_lang(w, owner.data)
+  let key = if mode == "tasks" { "station.enroll.ask.tasks" } else { "station.enroll.ask.full" }
+  let text = words.tr(key, [("name", name), ("reason", reason)])
+  let at_secs = now_ms / 1000L
+
+  let opened = db.tx_err(
+    fn(t : sql_db::Db) -> Result[(Int64, Int64, String), String] {
+      let thread = match t.first(
+        "SELECT t.id AS id FROM thread_sessions m JOIN threads t ON t.id = m.thread JOIN sessions s ON s.key = m.session WHERE m.session = ?1 AND m.left_at IS NULL AND s.archived_at IS NULL ORDER BY CASE WHEN t.surface = 'chat' THEN 0 ELSE 1 END, m.joined_at DESC, t.id DESC LIMIT 1",
+        [base_codec::json_str(session)],
+      ) {
+        Ok(Some(r)) => int_column(r, "id")
+        Ok(None) => return Err("this chat is archived or has no active thread to post the approval card in")
+        Err(e) => return Err(e.message)
+      }
+      let msg = station_store::NewMessage::{
+        thread,
+        ts: None,
+        author_kind: "agent",
+        author: session,
+        agent_identity: None,
+        text: Some(text),
+        attachments: None,
+        quotes: None,
+        declared: None,
+        client: None,
+        card: Some(card_str),
+        options: None,
+        proposal: None,
+        at: now_ms,
+      }
+      let (n, _) = match station_store::insert_message_in_tx(t, msg) {
+        Ok(pair) => pair
+        Err(e) => return Err(e.message)
+      }
+      let ts = station_store::format_message_ts(now_ms, n)
+      match t.run(
+        "INSERT INTO enroll_requests (id, ws, session, name, mode, reason, person, status, by, thread, card_ts, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', '', ?8, ?9, ?10)",
+        [
+          base_codec::json_str(id),
+          base_codec::json_str(ws),
+          base_codec::json_str(session),
+          base_codec::json_str(name),
+          base_codec::json_str(mode),
+          base_codec::json_str(reason),
+          base_codec::json_str(person),
+          base_codec::json_int64(thread),
+          base_codec::json_str(ts),
+          base_codec::json_int64(at_secs),
+        ],
+      ) {
+        Ok(_) => Ok((thread, n, ts))
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )?
+
+  let (thread, n, ts) = opened
+  thread_told(Some(owner.box), thread, [card_thread_entry(thread, n, ts, session, text, card, now_ms)])
+
+  let out : Array[(String, base_codec::Json)] = [
+    ("request", base_codec::json_str(id)),
+    ("status", base_codec::json_str("pending")),
+    ("name", base_codec::json_str(name)),
+    ("mode", base_codec::json_str(mode)),
+    ("reason", base_codec::json_str(reason)),
+  ]
+  if person != "" {
+    out.push(("person", base_codec::json_str(person)))
+  }
+  out.push(("hint", base_codec::json_str("Approval card posted. End your turn with kind=need_human so the member can approve in the still.fail app; once approved you will be woken with the one-time install commands.")))
+  Ok(base_codec::json_obj(out))
+}
+
+fn enroll_cancel(db : sql_db::Db, owner : TurnOwner, session : String, id : String, now_ms : Int64) -> Result[base_codec::Json, String] {
+  ensure_enroll_schema(db)?
+  let row = match enroll_get_row(db, id) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err("no such enrollment request")
+    Err(e) => return Err(e.message)
+  }
+  if row.session != session {
+    return Err("enrollment request does not belong to this chat")
+  }
+  if row.status != "pending" {
+    return Err("enrollment request is already " + row.status)
+  }
+  match enroll_settle_in_tx(db, id, "withdrawn", "", now_ms) {
+    Ok(Some(s)) => {
+      enroll_card_closed(owner.box, s.row.thread, s.closed_n)
+      Ok(base_codec::json_obj([
+        ("request", base_codec::json_str(id)),
+        ("status", base_codec::json_str("withdrawn")),
+      ]))
+    }
+    Ok(None) => Err("enrollment request is no longer pending")
+    Err(e) => Err(e.message)
+  }
+}
+
+fn enroll_decide(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  viewer : host_mesh::Viewer,
+  allow : Bool,
+  command : String,
+  windows : String,
+  docker : String,
+  token : String,
+  now_ms : Int64,
+) -> Result[base_codec::Json, (Int, String, String)] {
+  if ensure_enroll_schema(db).is_err() {
+    return Err((500, "", "enrollment store unavailable"))
+  }
+  let row = match enroll_get_row(db, id) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err((404, "station.refused.enroll.gone", "no such enrollment request"))
+    Err(e) => return Err((500, "", e.message))
+  }
+  if row.ws != viewer.workspace {
+    return Err((404, "station.refused.enroll.gone", "no such enrollment request"))
+  }
+  if row.mode == "full" && !viewer.manages() {
+    return Err((403, "station.refused.enroll.managersOnly", "only workspace owners and admins can approve or deny full station enrollment"))
+  }
+  if viewer.read_only() {
+    return Err((403, "station.refused.enroll.viewersCannot", "workspace viewers cannot approve or deny station enrollment"))
+  }
+  if row.status != "pending" {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("ok", base_codec::json_bool(true)),
+      ("id", base_codec::json_str(id)),
+      ("status", base_codec::json_str(row.status)),
+      ("already", base_codec::json_bool(true)),
+    ]
+    if row.by != "" {
+      fields.push(("by", base_codec::json_str(row.by)))
+    }
+    return Ok(base_codec::json_obj(fields))
+  }
+  let cmd = command.trim()
+  let win = windows.trim()
+  let doc = docker.trim()
+  let tok = token.trim()
+  if allow && cmd == "" && win == "" && doc == "" && tok == "" {
+    return Err((400, "", "approved enrollment must include at least one install command or token"))
+  }
+  let next_status = if allow { "approved" } else { "denied" }
+  match enroll_settle_in_tx(db, id, next_status, viewer.email, now_ms) {
+    Ok(Some(s)) => {
+      enroll_card_closed(owner.box, s.row.thread, s.closed_n)
+      let notice = if allow {
+        enroll_approved_notice(s.row, viewer.email, cmd, win, doc, tok)
+      } else {
+        viewer.email + " denied your station enrollment request " + s.row.id + " for \"" + s.row.name + "\". Do not ask again unless they ask you to."
+      }
+      let _ = tell_agent(db, owner, s.row.session, notice)
+      Ok(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("id", base_codec::json_str(id)),
+        ("status", base_codec::json_str(next_status)),
+        ("by", base_codec::json_str(viewer.email)),
+      ]))
+    }
+    Ok(None) => {
+      let cur = match enroll_get_row(db, id) { Ok(Some(r)) => r; _ => row }
+      let fields : Array[(String, base_codec::Json)] = [
+        ("ok", base_codec::json_bool(true)),
+        ("id", base_codec::json_str(id)),
+        ("status", base_codec::json_str(cur.status)),
+        ("already", base_codec::json_bool(true)),
+      ]
+      if cur.by != "" {
+        fields.push(("by", base_codec::json_str(cur.by)))
+      }
+      Ok(base_codec::json_obj(fields))
+    }
+    Err(e) => Err((500, "", e.message))
+  }
+}
+
+/// Expire a single pending enrollment request whose day ended (called by `system_cards_clock.pion`).
+fn enroll_expire_due(db : sql_db::Db, box : host_runtime::Mailbox[Request], notify : (String, String) -> Unit, id : String, now_ms : Int64) -> Bool {
+  let row = match enroll_get_row(db, id) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  if row.status != "pending" || now_ms < (row.at + ENROLL_TTL_SECS) * 1000L {
+    return false
+  }
+  match enroll_settle_in_tx(db, id, "expired", "", now_ms) {
+    Ok(Some(s)) => {
+      enroll_card_closed(box, s.row.thread, s.closed_n)
+      notify(s.row.session, "Your station enrollment request " + s.row.id + " for \"" + s.row.name + "\" expired: nobody answered its card within 24 hours. Ask again only if it is still needed.")
+      true
+    }
+    _ => false
+  }
+}
+
+/// Withdraw all pending enrollment requests for a session being archived or deleted.
+fn enroll_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request], session : String, now_ms : Int64) -> Unit {
+  if ensure_enroll_schema(db).is_err() { return }
+  let rows = match db.all(
+    "SELECT id FROM enroll_requests WHERE session = ?1 AND status = 'pending'",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return
+  }
+  for r in rows {
+    let id = text_column(r, "id")
+    if id == "" { continue }
+    match enroll_settle_in_tx(db, id, "withdrawn", "", now_ms) {
+      Ok(Some(s)) => enroll_card_closed(box, s.row.thread, s.closed_n)
+      _ => ()
+    }
+  }
+}
+
+/// Member HTTP route: `POST /enroll/requests/:id/decide`.
+fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  match (ask.method, parts.length()) {
+    ("POST", 4) if parts[0] == "enroll" && parts[1] == "requests" && parts[3] == "decide" => {
+      let id = parts[2]
+      if id == "" {
+        return Some(said(400, "missing enrollment request id"))
+      }
+      let doc = match base_codec::json_parse(ask.body) {
+        Ok(o) => match o { Obj(_) => o; _ => return Some(said(400, "invalid JSON body")) }
+        Err(_) => return Some(said(400, "invalid JSON body"))
+      }
+      let allow = match base_codec::json_get(doc, "allow") {
+        Some(Bool(b)) => b
+        _ => return Some(said(400, "allow (boolean) is required"))
+      }
+      let command = field(doc, "command")
+      let windows = field(doc, "windows")
+      let docker = field(doc, "docker")
+      let token = field(doc, "token")
+      match enroll_decide(db, owner, id, ask.viewer, allow, command, windows, docker, token, clock_now_ms(w)) {
+        Ok(res) => Some(reply(200, base_codec::json_stringify(res)))
+        Err((status, code, msg)) => if code != "" { Some(coded(status, msg, code)) } else { Some(said(status, msg)) }
+      }
+    }
+    _ => None
+  }
+}
+
+/// MCP tool handler for `station_enroll`.
+fn enroll_mcp_tool(w : World, db : sql_db::Db, owner : TurnOwner, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let now_ms = clock_now_ms(w)
+  let cancel_id = field(args, "cancel").trim()
+  if cancel_id != "" {
+    return match enroll_cancel(db, owner, session, cancel_id, now_ms) {
+      Ok(res) => text_result(base_codec::json_stringify(res), false)
+      Err(why) => text_result(why, true)
+    }
+  }
+  let ws = match workspace {
+    Some(s) if s != "" => s
+    _ => home_workspace(w, owner.data).unwrap_or("")
+  }
+  let name = field(args, "name")
+  let mode = field(args, "mode")
+  let reason = field(args, "reason")
+  let person = field(args, "person")
+  match enroll_ask(w, db, owner, session, ws, name, mode, reason, person, now_ms) {
+    Ok(res) => text_result(base_codec::json_stringify(res), false)
+    Err(why) => text_result(why, true)
+  }
+}

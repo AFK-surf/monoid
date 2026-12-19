@@ -91,7 +91,7 @@ pub fn quick_options(card : base_codec::Json) -> Option[Quick] {
   if j_str(card, "type") != "options" || j_bool(card, "multiple") || system_card_kind(card) is Some(_) {
     return None
   }
-  for ask in ["vault", "password", "signin", "adb", "rig", "plugin"] {
+  for ask in ["vault", "password", "signin", "adb", "rig", "plugin", "enroll"] {
     if is_obj_at(card, ask) {
       return None
     }
@@ -141,7 +141,7 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
   if j_str(card, "type") == "login" {
     return true
   }
-  for ask in ["vault", "adb", "rig", "signin", "password", "plugin"] {
+  for ask in ["vault", "adb", "rig", "signin", "password", "plugin", "enroll"] {
     if is_obj_at(card, ask) {
       return true
     }

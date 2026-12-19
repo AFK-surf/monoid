@@ -1,0 +1,500 @@
+// In-chat approval requests for enrolling a new station in the workspace (`station_enroll`).
+// An agent asks with `station_enroll { name, mode?, reason, person? }`, a system card asks a member in the app,
+// and on approval the person's device mints a one-time enrollment token via still.fail cloud (pinning the workspace
+// lock head in safe mode, or the personal rig lock for tasks-only stations) and posts the resulting commands to
+// `POST /enroll/requests/:id/decide`. This station persists NO token or install command in SQLite or in the card:
+// it only settles the card's outcome and hands the one-time install commands to the requesting agent via `notify`.
+import type { DatabaseSync } from "node:sqlite";
+import type { Clock } from "effect";
+import { UNDECIDED } from "../agents/instructions.ts";
+import { Fibers } from "../ops/fibers.ts";
+import { CodedRefusal } from "../ops/notice-code.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
+import { postCard, type CardHub } from "../sessions/card-place.ts";
+import type { Hub } from "../sessions/hub.ts";
+import { INTERNAL_CONNECT } from "../sessions/internal.ts";
+import { ensureConversationChat } from "../sessions/lifecycle.ts";
+import { starterOf } from "../sessions/starter.ts";
+import type { PartCards } from "../sessions/system-cards.ts";
+import type { CardOutcomeSaver } from "../store/card-outbox.ts";
+import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+
+export type EnrollMode = "full" | "tasks";
+export type EnrollStatus = "pending" | "approved" | "denied" | "expired" | "withdrawn";
+
+export type EnrollRequest = {
+  id: string;
+  ws: string;
+  session: string;
+  name: string;
+  mode: EnrollMode;
+  reason: string;
+  person: string;
+  status: EnrollStatus;
+  by: string;
+  thread: number | null;
+  cardTs: string | null;
+  at: number;
+  decidedAt: number | null;
+};
+
+export type EnrollGrant = {
+  name?: string;
+  token?: string;
+  expiresAt?: string;
+  command?: string;
+  install?: string;
+  installWindows?: string;
+  installDocker?: string;
+  lock?: boolean;
+};
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS enroll_requests (
+  id TEXT PRIMARY KEY,
+  ws TEXT NOT NULL,
+  session TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  person TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  by TEXT NOT NULL DEFAULT '',
+  thread INTEGER,
+  card_ts TEXT,
+  at INTEGER NOT NULL,
+  decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS enroll_requests_by_session ON enroll_requests (session, status);
+CREATE INDEX IF NOT EXISTS enroll_requests_by_status_at ON enroll_requests (status, at);`;
+
+const PENDING_SECS = 86400;
+const DUE_PAGE = 64;
+const DUE_RETRY_MS = 60_000;
+const NAME_MAX = 64;
+const REASON_MAX = 400;
+
+export class Refused extends CodedRefusal {}
+
+type Row = {
+  id: string;
+  ws: string;
+  session: string;
+  name: string;
+  mode: string;
+  reason: string;
+  person: string;
+  status: string;
+  by: string;
+  thread: number | null;
+  card_ts: string | null;
+  at: number;
+  decided_at: number | null;
+};
+
+const toReq = (row: Row): EnrollRequest => ({
+  id: row.id,
+  ws: row.ws,
+  session: row.session,
+  name: row.name,
+  mode: row.mode === "tasks" ? "tasks" : "full",
+  reason: row.reason,
+  person: row.person,
+  status: row.status as EnrollStatus,
+  by: row.by,
+  thread: row.thread,
+  cardTs: row.card_ts,
+  at: Number(row.at),
+  decidedAt: row.decided_at === null ? null : Number(row.decided_at),
+});
+
+export type EnrollDeps = {
+  db: DatabaseSync;
+  cardOutcomes?: CardOutcomeSaver;
+  hub: CardHub & {
+    internal?: unknown;
+    nextTs?: () => string;
+    store: CardHub["store"] & {
+      getSession(key: string): { archivedAt?: number | null; createdBy?: string | null; ws: string | null } | null;
+      starter(session: string): string | null;
+      latestThread(session: string): SessionThread | null;
+      latestThreadIfReady?(session: string): SessionThread | null | undefined;
+      sessionThreadById(session: string, thread: number): SessionThread | null;
+      homeChat?(session: string): { id: number; hiddenAt?: number | null } | null;
+      manuallyArchived?(thread: number): boolean;
+      joinThread?(thread: number, session: string, connect: string): void;
+      withdrawCard(agent: string, thread: number, ts: string): boolean;
+      restateCard(agent: string, thread: number, ts: string, card: (was: any) => any): boolean;
+      subscribe(f: (c: { type: string; key?: string; id?: number; ws?: string | null }) => void): void;
+    };
+    prepareLatestThreads?: ((sessions: readonly string[], signal?: AbortSignal) => Promise<void>) | null;
+    chat(connect: string): { post(where: { channel: string; threadTs: string }, text: string, files: string[]): Promise<string> };
+    shared(thread: number, n: number, session: string, text: string): void;
+    notify(session: string, text: string): void;
+    memberEmailOf?(session: string): string | null;
+    clock?: Clock.Clock;
+    systemCards?: PartCards;
+  };
+  now(): number;
+  id?(): string;
+};
+
+const cleanName = (raw: string): string => {
+  const s = raw.trim();
+  if (s === "") throw new Refused("name is required (proposed station name)");
+  if (s.length > NAME_MAX) throw new Refused(`name is too long (at most ${NAME_MAX} characters)`);
+  if (/[\r\n\0-\x1f\x7f]/.test(s)) throw new Refused("name must not contain control characters or newlines");
+  return s;
+};
+
+const cleanReason = (raw: string): string => {
+  const s = raw.trim();
+  if (s === "") throw new Refused("reason is required (say why this station is being added)");
+  if (s.length > REASON_MAX) throw new Refused(`reason is too long (at most ${REASON_MAX} characters)`);
+  return s;
+};
+
+const cleanMode = (raw: unknown): EnrollMode => {
+  if (raw === undefined || raw === null || raw === "" || raw === "full") return "full";
+  if (raw === "tasks") return "tasks";
+  throw new Refused('mode must be "full" or "tasks"');
+};
+
+export function approvedNotice(r: EnrollRequest, grant: EnrollGrant): string {
+  const stationName = (grant.name ?? "").trim() || r.name;
+  const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
+  const by = r.by ? ` by ${r.by}` : "";
+  const lines: string[] = [
+    `Station enrollment request ${r.id} for ${kind} "${stationName}" was approved${by}.`,
+  ];
+  if (grant.expiresAt) lines.push(`One-time token expires at: ${grant.expiresAt}`);
+  if (grant.install) lines.push(`Linux / macOS one-liner:\n${grant.install}`);
+  if (grant.installWindows) lines.push(`Windows (PowerShell) one-liner:\n${grant.installWindows}`);
+  if (grant.installDocker) lines.push(`Docker command:\n${grant.installDocker}`);
+  if (grant.command) lines.push(`Existing CLI enroll command:\n${grant.command}`);
+  lines.push("Run the appropriate command on the target machine (e.g. via SSH or a remote shell). Never paste the enrollment token or full command into chat messages.");
+  if (grant.lock) {
+    lines.push("Note: this workspace is in safe mode; the command includes the workspace lock head pin. After installation, verify with station_list that the new station appears online and protected (or ask an owner/admin to admit it in Settings -> Security if needed).");
+  } else {
+    lines.push("After installation completes, verify with station_list that the new station is online in this workspace.");
+  }
+  return lines.join("\n\n");
+}
+
+export function deniedNotice(r: EnrollRequest): string {
+  const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
+  const by = r.by ? ` by ${r.by}` : "";
+  return `Station enrollment request ${r.id} for ${kind} "${r.name}" was denied${by}.`;
+}
+
+export function expiredNotice(r: EnrollRequest): string {
+  const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
+  return `Station enrollment request ${r.id} for ${kind} "${r.name}" expired after 24 hours without a decision. Ask again with station_enroll if it is still needed.`;
+}
+
+export function pendingSaid(r: EnrollRequest): string {
+  const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
+  const who = r.mode === "full" ? "a workspace owner or admin" : (r.person || "the member");
+  return `Station enrollment request ${r.id} for ${kind} "${r.name}" waits for ${who} to approve it on the card in your chat. ${UNDECIDED} To withdraw it, call station_enroll with cancel: "${r.id}".`;
+}
+
+export class EnrollRequests {
+  readonly #d: EnrollDeps;
+  readonly #fibers: Fibers | null;
+  #due: { at: number; cancel: () => void } | null = null;
+  #sweeping = false;
+
+  constructor(d: EnrollDeps) {
+    this.#d = d;
+    d.db.exec(SCHEMA);
+    d.hub.store.subscribe((c) => {
+      if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#gone(c.key)) {
+        for (const r of this.#pendingOf(c.key)) {
+          this.#settle(r, "withdrawn", "", false);
+        }
+      }
+    });
+    this.#fibers = d.hub.clock === undefined ? null : new Fibers("enroll requests", d.hub.clock);
+    d.hub.systemCards?.holds("enroll", (card) => {
+      const r = this.get(card.request.id);
+      return r !== null && r.status === "pending";
+    });
+    if (d.hub.systemCards) d.hub.systemCards.onStart(() => this.#letGo());
+    else this.#arm();
+  }
+
+  async close(): Promise<void> {
+    this.#due = null;
+    await this.#fibers?.close();
+  }
+
+  #secs(): number {
+    return Math.floor(this.#d.now() / 1000);
+  }
+
+  #gone(session: string): boolean {
+    const row = this.#d.hub.store.getSession(session);
+    return row === null || row.archivedAt != null;
+  }
+
+  #save(r: EnrollRequest): void {
+    this.#d.db
+      .prepare(
+        `INSERT INTO enroll_requests (id, ws, session, name, mode, reason, person, status, by, thread, card_ts, at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET status = excluded.status, by = excluded.by, thread = excluded.thread, card_ts = excluded.card_ts, decided_at = excluded.decided_at`,
+      )
+      .run(r.id, r.ws, r.session, r.name, r.mode, r.reason, r.person, r.status, r.by, r.thread, r.cardTs, r.at, r.decidedAt);
+  }
+
+  get(id: string): EnrollRequest | null {
+    const row = this.#d.db.prepare("SELECT * FROM enroll_requests WHERE id = ?").get(id) as Row | undefined;
+    return row === undefined ? null : toReq(row);
+  }
+
+  #pendingOf(session: string): EnrollRequest[] {
+    const rows = this.#d.db.prepare("SELECT * FROM enroll_requests WHERE session = ? AND status = 'pending'").all(session) as Row[];
+    return rows.map(toReq);
+  }
+
+  #arm(retry = 0): void {
+    if (this.#fibers === null || this.#sweeping || this.#d.hub.systemCards?.started === false) return;
+    const row = this.#d.db.prepare("SELECT at FROM enroll_requests WHERE status = 'pending' ORDER BY at LIMIT 1").get() as { at: number } | undefined;
+    const at = row === undefined ? null : Math.max((Number(row.at) + PENDING_SECS) * 1000, this.#d.now() + retry);
+    if (this.#due !== null && this.#due.at === at) return;
+    this.#due?.cancel();
+    this.#due = null;
+    if (at === null) return;
+    const cancel = this.#fibers.after(at - this.#d.now(), () => {
+      this.#due = null;
+      this.#letGo();
+    });
+    this.#due = { at, cancel };
+  }
+
+  #letGo(): void {
+    let failed = false;
+    this.#sweeping = true;
+    try {
+      for (;;) {
+        const rows = this.#d.db
+          .prepare("SELECT * FROM enroll_requests WHERE status = 'pending' AND at <= ? ORDER BY at LIMIT ?")
+          .all(this.#secs() - PENDING_SECS, DUE_PAGE) as Row[];
+        let gone = 0;
+        for (const row of rows) {
+          try {
+            const r = toReq(row);
+            this.#settle(r, "expired", "", true);
+            gone++;
+          } catch {
+            failed = true;
+          }
+        }
+        if (rows.length < DUE_PAGE || gone === 0) break;
+      }
+    } finally {
+      this.#sweeping = false;
+    }
+    this.#arm(failed ? DUE_RETRY_MS : 0);
+  }
+
+  #live(r: EnrollRequest): boolean {
+    if (r.status !== "pending") return false;
+    if (this.#secs() - r.at >= PENDING_SECS) {
+      this.#settle(r, "expired", "", true);
+      return false;
+    }
+    return true;
+  }
+
+  async ask(
+    session: string,
+    ws: string,
+    rawName: string,
+    rawMode: unknown,
+    rawReason: string,
+    rawPerson: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<EnrollRequest> {
+    signal?.throwIfAborted();
+    if (this.#gone(session)) throw new Refused("this chat is archived or gone");
+    const name = cleanName(rawName);
+    const mode = cleanMode(rawMode);
+    const reason = cleanReason(rawReason);
+
+    for (const existing of this.#pendingOf(session)) {
+      if (existing.name.toLowerCase() === name.toLowerCase() && existing.mode === mode && this.#live(existing)) {
+        return existing;
+      }
+    }
+
+    const person = (rawPerson?.trim() || starterOf(this.#d.hub, session) || "").toLowerCase();
+
+    let thread: SessionThread | null;
+    const prepare = this.#d.hub.prepareLatestThreads;
+    const ready = this.#d.hub.store.latestThreadIfReady;
+    if (prepare && ready) {
+      if (ready.call(this.#d.hub.store, session) === undefined) {
+        await prepare([session], signal);
+        signal?.throwIfAborted();
+        if (this.#gone(session)) throw new Refused("this chat is archived or gone");
+        return this.ask(session, ws, rawName, rawMode, rawReason, rawPerson, signal);
+      }
+      thread = ready.call(this.#d.hub.store, session) ?? null;
+    } else {
+      thread = this.#d.hub.store.latestThread(session);
+    }
+    if (thread === null) throw new Refused("this session has no chat to ask in");
+
+    const r: EnrollRequest = {
+      id: this.#d.id?.() ?? `se_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      ws,
+      session,
+      name,
+      mode,
+      reason,
+      person,
+      status: "pending",
+      by: "",
+      thread: null,
+      cardTs: null,
+      at: this.#secs(),
+      decidedAt: null,
+    };
+    this.#save(r);
+    this.#arm();
+
+    const posted = await this.#post(session, thread, r, signal);
+    if (posted.ts !== null) {
+      const current = this.get(r.id);
+      if (current !== null && current.status === "pending") {
+        current.thread = posted.thread;
+        current.cardTs = posted.ts;
+        this.#save(current);
+        r.thread = posted.thread;
+        r.cardTs = posted.ts;
+      }
+    }
+    return this.get(r.id) ?? r;
+  }
+
+  cancel(session: string, id: string): string {
+    const r = this.get(id);
+    if (r === null || r.session !== session) throw new Refused(`no such station enrollment request ${id}`);
+    if (r.status !== "pending") return `Station enrollment request ${r.id} is already ${r.status}.`;
+    this.#settle(r, "withdrawn", "", false);
+    return `Withdrew station enrollment request ${r.id} for "${r.name}".`;
+  }
+
+  decide(
+    id: string,
+    workspace: string,
+    viewer: { sub: string; email?: string; role: string },
+    allow: boolean,
+    grant?: EnrollGrant,
+  ): { ok: true; request: EnrollRequest } | { ok: false; status: number; message: string; code: string } {
+    const r = this.get(id);
+    if (r === null || r.ws !== workspace || !this.#live(r)) {
+      return { ok: false, status: 422, message: "no such station enrollment request", code: "station.refused.enroll.gone" };
+    }
+    if (viewer.role === "viewer") {
+      return { ok: false, status: 403, message: "viewers cannot approve adding a station", code: "station.refused.enroll.viewersCannot" };
+    }
+    if (r.mode === "full" && viewer.role !== "owner" && viewer.role !== "admin") {
+      return { ok: false, status: 403, message: "only workspace owners and admins can approve adding a full station", code: "station.refused.enroll.managersOnly" };
+    }
+    if (this.#gone(r.session)) {
+      this.#settle(r, "withdrawn", "", false);
+      return { ok: false, status: 422, message: "this chat is archived", code: "station.refused.enroll.gone" };
+    }
+    const by = (viewer.email || viewer.sub || "").trim();
+    if (!allow) {
+      this.#settle(r, "denied", by, true);
+      return { ok: true, request: this.get(r.id) ?? r };
+    }
+    const hasCred = Boolean((grant?.token ?? "").trim() || (grant?.install ?? "").trim() || (grant?.command ?? "").trim());
+    if (!hasCred) {
+      return { ok: false, status: 422, message: "approved enrollment requires token or install command", code: "station.refused.enroll.gone" };
+    }
+    this.#settle(r, "approved", by, true, grant);
+    return { ok: true, request: this.get(r.id) ?? r };
+  }
+
+  #appCardThread(session: string, decider: string | undefined): SessionThread | null {
+    const hub = this.#d.hub;
+    if (!hub.internal) return null;
+    const row = hub.store.getSession(session);
+    if (row === null || row.archivedAt != null) return null;
+    const creator = row.createdBy || decider?.trim().toLowerCase() || "";
+    const home = ensureConversationChat(hub as unknown as Hub, session, creator, null);
+    if (home.hiddenAt != null || hub.store.manuallyArchived?.(home.id)) return null;
+    const joined = hub.store.sessionThreadById(session, home.id);
+    if (joined !== null) return joined;
+    hub.store.joinThread?.(home.id, session, INTERNAL_CONNECT);
+    return { connect: INTERNAL_CONNECT, thread: home };
+  }
+
+  async #post(session: string, thread: SessionThread, r: EnrollRequest, signal?: AbortSignal): Promise<{ thread: number; ts: string | null }> {
+    const lang = stationLang();
+    const text = tr(lang, r.mode === "tasks" ? "station.enroll.ask.tasks" : "station.enroll.ask.full", {
+      name: r.name,
+      reason: r.reason,
+    });
+    const card: Record<string, unknown> = {
+      type: "options",
+      options: [],
+      ...(r.person ? { assignee: r.person } : {}),
+      enroll: {
+        request: r.id,
+        ws: r.ws,
+        name: r.name,
+        mode: r.mode,
+        reason: r.reason,
+        ...(r.person ? { person: r.person } : {}),
+      },
+    };
+    if (thread.thread.surface === STILLFAIL_SURFACE) {
+      const ts = await postCard(this.#d.hub, session, thread, text, card, null, undefined, signal);
+      return { thread: thread.thread.id, ts };
+    }
+    await postCard(this.#d.hub, session, thread, text, null, null, undefined, signal);
+    if (this.get(r.id)?.status !== "pending") return { thread: thread.thread.id, ts: null };
+    const appThread = this.#appCardThread(session, r.person);
+    if (appThread === null) return { thread: thread.thread.id, ts: null };
+    const ts = await postCard(this.#d.hub, session, appThread, text, card, null, undefined, signal);
+    return { thread: appThread.thread.id, ts };
+  }
+
+  #settle(r: EnrollRequest, status: EnrollStatus, by: string, notify: boolean, grant?: EnrollGrant): void {
+    if (r.status !== "pending") return;
+    r.status = status;
+    r.by = by;
+    r.decidedAt = this.#secs();
+    const outcome: Record<string, unknown> = {
+      status,
+      ...(by ? { by } : {}),
+    };
+    if (r.thread !== null && r.cardTs !== null && this.#d.cardOutcomes) {
+      this.#d.cardOutcomes.save({ thread: r.thread, ts: r.cardTs, agent: r.session, field: "enroll", close: true, outcome }, () => this.#save(r));
+    } else {
+      this.#save(r);
+      if (r.thread !== null && r.cardTs !== null) {
+        this.#d.hub.store.withdrawCard(r.session, r.thread, r.cardTs);
+        this.#d.hub.store.restateCard(r.session, r.thread, r.cardTs, (card) => ({ ...card, enroll: { ...card?.enroll, outcome } }));
+      }
+    }
+    if (notify && !this.#d.hub.systemCards?.quiet) {
+      try {
+        const msg =
+          status === "approved" && grant !== undefined
+            ? approvedNotice(r, grant)
+            : status === "denied"
+              ? deniedNotice(r)
+              : expiredNotice(r);
+        this.#d.hub.notify(r.session, msg);
+      } catch {
+        // Session gone.
+      }
+    }
+    this.#arm();
+  }
+}

@@ -9,6 +9,7 @@ import { feishuTools } from "../src/feishu/tool.ts";
 import { loginTools } from "../src/logins/tool.ts";
 import { gitIdentityTools } from "../src/git-identity/module.ts";
 import { rigTools } from "../src/rigs/tool.ts";
+import { enrollTools } from "../src/enroll/tool.ts";
 import { searchTools } from "../src/search/tool.ts";
 import { chatTools } from "../src/tools/chat.ts";
 import { computerTools } from "../src/tools/computer.ts";
@@ -56,6 +57,7 @@ export function stationTools(): Tool[] {
     ...versionTools(none),
     ...moveTools(none),
     ...rigTools(none),
+    ...enrollTools(none),
     ...searchTools(none),
     ...vaultTools(none, () => null, none),
     ...passwordTools(none, () => null),

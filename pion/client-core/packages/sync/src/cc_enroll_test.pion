@@ -1,0 +1,95 @@
+// Tests for `station.decideEnroll`: deny (unsigned), approve full (cloud `/enrollments` + station decide),
+// role refusal for non-managers on full mode, and approve tasks (reusing `rig_add_k` + station decide).
+
+import "base_codec"
+import "effect"
+import "i18n"
+
+test "station.decideEnroll deny posts allow:false to station without hitting cloud" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, _) = rg_core(rt, "enr-deny", lw_seed(241), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"e_deny1\",\"allow\":false,\"mode\":\"full\",\"name\":\"gpu-box\"}"
+  rg_must(lw_call(core, 1, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 0, "deny must not call cloud")
+  rg_must(h.asked.length() == 0, "deny must not prompt lock")
+  let line = rg_answer(st, "POST /enroll/requests/e_deny1/decide ", 200, "{\"ok\":true,\"status\":\"denied\"}")
+  rg_must(line.contains("\"allow\":false"), "body carries allow:false: " + line)
+  rg_must(rg_str(rg_at(rg_frame(core, 1), "ok"), "status") == "denied", "ok status denied")
+}
+
+test "station.decideEnroll approve full mints workspace enrollment and forwards commands to station" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _h, _) = rg_core(rt, "enr-full", lw_seed(242), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"e_full1\",\"allow\":true,\"mode\":\"full\",\"name\":\"gpu-box\"}"
+  rg_must(lw_call(core, 2, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  rg_must(cloud.asked.length() == 1, "one cloud enrollment call")
+  rg_must(cloud.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/enrollments"), "cloud path: " + cloud.asked[0])
+  cloud.answer(
+    rt,
+    0,
+    Ok(
+      rg_json(
+        "{\"token\":\"tok_one\",\"install\":\"curl -fsSL https://still.fail/install.sh | sh -s -- tok_one\",\"installWindows\":\"irm https://still.fail/install.ps1 | iex\",\"installDocker\":\"docker run tok_one\",\"command\":\"stillfail enroll tok_one\"}",
+      ),
+    ),
+  )
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  let line = rg_answer(st, "POST /enroll/requests/e_full1/decide ", 200, "{\"ok\":true,\"status\":\"approved\"}")
+  rg_must(line.contains("\"allow\":true"), "body carries allow:true")
+  rg_must(line.contains("curl -fsSL https://still.fail/install.sh | sh -s -- tok_one"), "body carries install command: " + line)
+  rg_must(line.contains("\"windows\":\"irm https://still.fail/install.ps1 | iex"), "body carries windows: " + line)
+  rg_must(line.contains("\"docker\":\"docker run tok_one"), "body carries docker: " + line)
+  rg_must(line.contains("\"token\":\"tok_one\""), "body carries token")
+  rg_must(rg_str(rg_at(rg_frame(core, 2), "ok"), "status") == "approved", "ok status approved")
+}
+
+test "station.decideEnroll approve tasks uses rig_add_k and appends rig root before forwarding" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _h, g) = rg_core(rt, "enr-tasks", lw_seed(243), st)
+  let cloud = ro_cloud(core)
+  let addr = LW_WS + "/" + LW_ST
+  let p = "{\"station\":\"" + addr + "\",\"request\":\"e_tasks1\",\"allow\":true,\"mode\":\"tasks\",\"name\":\"my-rig\"}"
+  rg_must(lw_call(core, 3, "station.decideEnroll", p).is_none(), "async")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(cloud.asked.length() == 1, "one rig enrollment cloud call")
+  rg_must(cloud.asked[0].contains("POST /v1/workspaces/" + LW_WS + "/rigs/enrollments"), "rig cloud path: " + cloud.asked[0])
+  cloud.answer(
+    rt,
+    0,
+    Ok(
+      rg_json(
+        "{\"token\":\"tok_rig\",\"install\":\"curl -fsSL https://still.fail/install.sh | sh -s -- tok_rig\",\"command\":\"stillfail enroll tok_rig\"}",
+      ),
+    ),
+  )
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  let root = lw_hash(g)
+  let line = rg_answer(st, "POST /enroll/requests/e_tasks1/decide ", 200, "{\"ok\":true,\"status\":\"approved\"}")
+  rg_must(line.contains("\"allow\":true"), "body carries allow:true")
+  rg_must(line.contains("rig:" + root), "tasks command pins personal rig root: " + line)
+  rg_must(rg_str(rg_at(rg_frame(core, 3), "ok"), "status") == "approved", "ok status approved")
+}
+
+test "station.decideEnroll validates required params" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "enr-bad", lw_seed(244), st)
+  let (c1, _) = ro_now(core, 10, "station.decideEnroll", "{\"request\":\"e_1\",\"allow\":false}")
+  rg_must(c1 == "invalid_params", "missing station: " + c1)
+  let (c2, _) = ro_now(core, 11, "station.decideEnroll", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"e_1\",\"allow\":true,\"mode\":\"full\"}")
+  rg_must(c2 == "invalid_params", "missing name on allow: " + c2)
+  let (c3, _) = ro_now(core, 12, "station.decideEnroll", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"e_1\",\"allow\":true,\"mode\":\"bogus\",\"name\":\"x\"}")
+  rg_must(c3 == "bad_params", "bad mode: " + c3)
+}

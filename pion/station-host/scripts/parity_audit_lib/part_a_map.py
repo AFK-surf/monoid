@@ -196,6 +196,16 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
         ],
         "reason": "Windows administrator elevation state machine, PowerShell scripts, overview.elevation, and PUT /elevation route.",
     },
+    "enroll": {
+        "counterparts": [
+            "pion/station-host/host_sessions/src/enroll_requests.pion",
+            "pion/station-host/host_sessions/src/members.pion",
+            "pion/station-host/host_sessions/src/mcp.pion",
+            "pion/station-main/packages/station_tools/src/schemas.pion",
+            "pion/station-main/packages/station_tools/src/dispatch.pion",
+        ],
+        "reason": "In-chat station enrollment approval cards (station_enroll MCP tool, POST /enroll/requests/:id/decide, RBAC, 24h expiry, session-archive withdrawal, zero-token DB persistence) implemented in host_sessions and station_tools.",
+    },
     "feedback": {
         "counterparts": [
             "pion/station-host/host_sessions/src/feedback.pion",

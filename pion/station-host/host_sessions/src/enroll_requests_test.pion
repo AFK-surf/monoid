@@ -1,0 +1,161 @@
+// Unit tests for in-chat station enrollment approval requests (`enroll_requests.pion`).
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+fn enroll_test_setup(w : World) -> (sql_db::Db, TurnOwner, String) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  debug_assert(ensure_enroll_schema(db).is_ok(), "ensure_enroll_schema")
+  let ok = db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES (10, 'chat', 'CHAT', '1000.1', 'Install box', 'alice@example.com', 1000);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES ('CHAT/1000.1', 'chat', 'thread', 'claude', 'p1', '/tmp/w', 'ws-1', 'tok-1', 'alice@example.com', 1000, 1000);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (10, 'CHAT/1000.1', 'chat', 1000);",
+  )
+  debug_assert(ok.is_ok(), "seed thread & session")
+  let owner = wt_test_owner("/tmp/nonexistent-enroll-test")
+  (db, owner, "CHAT/1000.1")
+}
+
+fn enroll_viewer(role : String, email : String, ws : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    sub: email,
+    email: email,
+    name: email,
+    workspace: ws,
+    role: role,
+    home: true,
+    managed_by_org: false,
+    device: "",
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+test "enroll_requests: ask, approve (zero token in DB), RBAC, cancel, expire, and withdraw" (w : World) {
+  let (db, owner, session) = enroll_test_setup(w)
+  let now = 1700000000000L
+
+  // 1. Ask full station enrollment
+  let asked = match enroll_ask(w, db, owner, session, "ws-1", "gpu-box", "full", "Need CUDA GPU for training", "", now) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask failed: " + e)
+  }
+  let req_id = field(asked, "request")
+  debug_assert(req_id.starts_with("en_"), "request id prefix en_")
+  debug_assert(field(asked, "status") == "pending", "pending status")
+
+  // Card is in entries and tracked by system_cards
+  match db.first("SELECT card FROM entries WHERE thread = 10 ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      let c = match base_codec::json_parse(text_column(r, "card")) { Ok(v) => v; Err(_) => panic("bad card json") }
+      match card_request(c) {
+        Some(cr) => debug_assert(cr.kind == "enroll" && cr.id == req_id, "card_request recognizes enroll card")
+        None => panic("card_request returned None for enroll card")
+      }
+    }
+    _ => panic("card entry missing")
+  }
+
+  // 2. RBAC: regular member cannot approve full station
+  let member = enroll_viewer("member", "bob@example.com", "ws-1")
+  match enroll_decide(db, owner, req_id, member, true, "curl https://still.fail/install.sh | sh -s -- --token SECRET_TOKEN", "", "", "", now + 1000L) {
+    Err((403, code, _)) => debug_assert(code == "station.refused.enroll.managersOnly", "member refused managersOnly")
+    _ => panic("expected 403 managersOnly")
+  }
+
+  // 3. RBAC: wrong workspace gets 404
+  let other_owner = enroll_viewer("owner", "alice@example.com", "ws-other")
+  match enroll_decide(db, owner, req_id, other_owner, true, "curl cmd", "", "", "", now + 1000L) {
+    Err((404, code, _)) => debug_assert(code == "station.refused.enroll.gone", "cross-ws refused 404")
+    _ => panic("expected 404 cross-ws")
+  }
+
+  // 4. Approve by owner with secret token — delivered in-memory only, NEVER persisted to SQLite
+  let admin = enroll_viewer("owner", "alice@example.com", "ws-1")
+  let secret = "sfe_SUPER_SECRET_ONE_TIME_TOKEN_999"
+  let dec = match enroll_decide(db, owner, req_id, admin, true, "curl -fsSL https://still.fail/install.sh | sh -s -- --token " + secret, "irm https://still.fail/install.ps1 | iex", "", secret, now + 2000L) {
+    Ok(j) => j
+    Err((_, _, e)) => panic("enroll_decide approve failed: " + e)
+  }
+  debug_assert(field(dec, "status") == "approved", "approved status")
+
+  // In-memory notice contains the secret install command
+  let notes = owner.notices.pending.get(session).unwrap_or([])
+  debug_assert(notes.length() == 1, "one in-memory notice queued")
+  debug_assert(notes[0].text.contains(secret), "in-memory notice carries one-time token")
+
+  // Zero persistence check: neither enroll_requests nor entries nor card_outcome_outbox contains the token
+  match db.first("SELECT COUNT(*) AS n FROM entries WHERE COALESCE(text, '') LIKE ?1 OR COALESCE(card, '') LIKE ?1", [base_codec::json_str("%" + secret + "%")]) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "entries has zero token bytes")
+    _ => panic("entries query failed")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM card_outbox WHERE outcome LIKE ?1", [base_codec::json_str("%" + secret + "%")]) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "card_outbox has zero token bytes")
+    _ => panic("outbox query failed")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM card_outbox WHERE field = 'enroll'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 1L, "enroll card outcome queued")
+    _ => panic("outbox field query failed")
+  }
+
+  // 5. Idempotent second decide returns already=true
+  let dec2 = match enroll_decide(db, owner, req_id, admin, false, "", "", "", "", now + 3000L) {
+    Ok(j) => j
+    Err((_, _, e)) => panic("idempotent decide failed: " + e)
+  }
+  debug_assert(field(dec2, "status") == "approved", "still approved on second decide")
+
+  // 6. Tasks mode: member can deny, viewer cannot
+  let asked_tasks = match enroll_ask(w, db, owner, session, "ws-1", "my-rig", "tasks", "Personal Mac mini", "", now + 4000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask tasks failed: " + e)
+  }
+  let req2 = field(asked_tasks, "request")
+  debug_assert(field(asked_tasks, "person") == "alice@example.com", "tasks defaults person to starter")
+  let viewer = enroll_viewer("viewer", "carol@example.com", "ws-1")
+  match enroll_decide(db, owner, req2, viewer, false, "", "", "", "", now + 5000L) {
+    Err((403, code, _)) => debug_assert(code == "station.refused.enroll.viewersCannot", "viewer refused")
+    _ => panic("expected 403 viewer")
+  }
+  debug_assert(enroll_decide(db, owner, req2, member, false, "", "", "", "", now + 6000L).is_ok(), "member can deny tasks mode")
+
+  // 7. Cancel pending request
+  let asked3 = match enroll_ask(w, db, owner, session, "ws-1", "tmp-box", "full", "Temporary", "", now + 7000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask 3 failed: " + e)
+  }
+  let req3 = field(asked3, "request")
+  let canc = match enroll_cancel(db, owner, session, req3, now + 8000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_cancel failed: " + e)
+  }
+  debug_assert(field(canc, "status") == "withdrawn", "cancelled status withdrawn")
+
+  // 8. Expiry after 24h via enroll_expire_due
+  let asked4 = match enroll_ask(w, db, owner, session, "ws-1", "exp-box", "full", "Will expire", "", now + 9000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask 4 failed: " + e)
+  }
+  let req4 = field(asked4, "request")
+  let expired_notes : Array[String] = []
+  let notify_fn = fn(_s : String, t : String) -> Unit { expired_notes.push(t) }
+  debug_assert(!enroll_expire_due(db, owner.box, notify_fn, req4, now + 10000L), "not expired yet")
+  debug_assert(enroll_expire_due(db, owner.box, notify_fn, req4, now + 9000L + 86401000L), "expired after 24h")
+  debug_assert(expired_notes.length() == 1, "expiry notice delivered")
+
+  // 9. Withdraw all pending on session archive
+  let asked5 = match enroll_ask(w, db, owner, session, "ws-1", "arch-box", "full", "Session archives", "", now + 11000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask 5 failed: " + e)
+  }
+  let req5 = field(asked5, "request")
+  enroll_withdraw_session(db, owner.box, session, now + 12000L)
+  match enroll_standing(db, req5) {
+    Ok(Some((st, _))) => debug_assert(st == "withdrawn", "withdrawn on session archive")
+    _ => panic("missing req5 standing")
+  }
+
+  db.close()
+}

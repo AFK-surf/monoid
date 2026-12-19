@@ -15,7 +15,7 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
     Some(v) => return Some("vault " + v)
     None => ()
   }
-  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig "), ("pluginAsk", "request", "plugin ")] {
+  for pair in [("passwordAsk", "request", "password "), ("signinAsk", "id", "signin "), ("phoneAsk", "request", "phone "), ("rigAsk", "request", "rig "), ("pluginAsk", "request", "plugin "), ("enrollAsk", "request", "enroll ")] {
     match base_codec::json_get(s, pair.0) {
       Some(base_codec::Json::Obj(_)) => {
         let ask = base_codec::json_get(s, pair.0).unwrap_or(base_codec::Json::Null)
@@ -27,7 +27,7 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
   None
 }
 
-let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"]
+let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "enrollAsk"]
 
 let SYSTEM_ASKS : Array[(String, String, String, String)] = [
   ("vault", "vaultAsk", "request", "vault:"),
@@ -36,6 +36,7 @@ let SYSTEM_ASKS : Array[(String, String, String, String)] = [
   ("password", "passwordAsk", "request", "password:"),
   ("signin", "signinAsk", "id", "signin:"),
   ("plugin", "pluginAsk", "request", "plugin:"),
+  ("enroll", "enrollAsk", "request", "enroll:"),
 ]
 
 fn card_ask_key(card : base_codec::Json) -> Option[String] {
@@ -94,7 +95,8 @@ fn is_shown_system_card(s : base_codec::Json) -> Bool {
   j_is_obj(base_codec::json_get(s, "signinAsk")) ||
   j_is_obj(base_codec::json_get(s, "phoneAsk")) ||
   j_is_obj(base_codec::json_get(s, "rigAsk")) ||
-  j_is_obj(base_codec::json_get(s, "pluginAsk"))
+  j_is_obj(base_codec::json_get(s, "pluginAsk")) ||
+  j_is_obj(base_codec::json_get(s, "enrollAsk"))
 }
 
 /// Parses a quoted reply to a multi-select options card against `options` (in card order), 1:1 with `decisions.ts`
