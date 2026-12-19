@@ -385,7 +385,7 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   // 1. P2-3(a): probed_early_exit with expired/missing ticket clears in_flight_quota and answers waiter.
   let p1 = host_mesh::PlaneInbox::new()
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b1", "{}", p1), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b1", "{}", p1), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", 999L, gen1, true, gen1, false, 2000L).is_some(), "expired ticket exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p1).is_some(), "P2-3(a): expired ticket settles waiter")
 
@@ -393,7 +393,7 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   let p2 = host_mesh::PlaneInbox::new()
   let (t2, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b2", "{}", p2), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b2", "{}", p2), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", t2, gen1, true, "gen-v2", false, 2000L).is_some(), "login changed exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p2).is_some(), "P2-3(b): login-changed settles waiter")
 
@@ -402,7 +402,7 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   write_restricted_quota_status(db, "st", "restricted", 1000L)
   let (t3, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b3", "{}", p3), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b3", "{}", p3), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", t3, gen1, true, gen1, false, 2000L).is_some(), "restricted exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p3).is_some(), "P2-3(c): restricted settles waiter")
 
@@ -410,20 +410,20 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
   let p4 = host_mesh::PlaneInbox::new()
   let (t4, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b4", "{}", p4), deadline_ms: Some(99999L), for_recheck: false })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b4", "{}", p4), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })
   debug_assert(door.probed_early_exit(db, "st", t4, gen1, false, "", false, 2000L).is_some(), "deleted profile exits early")
   debug_assert(!gate.in_flight_quota.contains("st") && ssr_take_answer(p4).is_some(), "P2-3(d): deleted profile settles waiter")
 
   // 5. P2-2: Checked with deleted profile (`home == ""`) and stale login generation both settle lent-health recheck waiters.
   let p5 = host_mesh::PlaneInbox::new()
   let (tc1, _) = door.tokens.begin_check("st")
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b5", "{}", p5), deadline_ms: None, for_recheck: true })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b5", "{}", p5), deadline_ms: None, for_recheck: true, for_outside_verify: false })
   debug_assert(door.checked_stale_or_missing(db, "st", tc1, "", false, 2000L).is_some(), "deleted profile exits early")
   debug_assert(ssr_take_answer(p5).is_some(), "P2-2(a): Checked deleted profile settles waiter")
 
   let p6 = host_mesh::PlaneInbox::new()
   let (tc2, _) = door.tokens.begin_check("st")
-  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b6", "{}", p6), deadline_ms: None, for_recheck: true })
+  gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b6", "{}", p6), deadline_ms: None, for_recheck: true, for_outside_verify: false })
   debug_assert(door.checked_stale_or_missing(db, "st", tc2, dir + "/homes/st", true, 2000L).is_some(), "stale generation exits early")
   debug_assert(ssr_take_answer(p6).is_some(), "P2-2(b): Checked stale login generation settles waiter")
 

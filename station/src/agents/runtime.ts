@@ -208,6 +208,26 @@ export function accountRestricted(text: string): boolean {
   const lower = text.toLowerCase();
   return ACCOUNT_RESTRICTED.some((s) => lower.includes(s));
 }
+/// Explicit account- or organization-level restriction/suspension phrases checked in host self-verification probes
+/// and non-2xx `/api/oauth/profile` responses (kept narrow so normal errors like `oauth_scope_insufficient` never match).
+const ACCOUNT_SUSPENDED = [
+  "organization has been disabled",
+  "account is on hold",
+  "account on hold",
+  "account has been disabled",
+  "account is disabled",
+  "account is suspended",
+  "account has been suspended",
+  "account has been deactivated",
+  "account is banned",
+  "account has been banned",
+  "account has been terminated",
+];
+export function providerAccountRestricted(text: string): boolean {
+  if (accountRestricted(text)) return true;
+  const lower = text.toLowerCase();
+  return ACCOUNT_SUSPENDED.some((s) => lower.includes(s));
+}
 /// What its messages (any runtime's) say when it is the account: signed out, a key refused, not allowed, or restricted.
 const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", "bearer token", "invalid_token", "invalid_grant", "token expired", "expired token", "expiredtoken", ...ACCOUNT_RESTRICTED];
 /// What they say when the provider turns away where the request comes from, whoever asks: its region. Only what says

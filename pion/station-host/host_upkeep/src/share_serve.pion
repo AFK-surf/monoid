@@ -141,8 +141,13 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     // (the plane asked again first: nothing is lent on its word from before)
     "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))
     // What the host knows of the account (its check and allowance), routed async to sessions actor (share_status.pion).
-    // (an account pool's target never marks the pool's account for every target: index.ts `answerProfile`)
-    "share.status" => self.serve_status(p,req,jtrue(request,"recheck"),if req.outside { "" } else { jstr(request,"restricted") })
+    // (an account pool's target never marks the pool's account for every target: instead it triggers host self-verification)
+    "share.status" => {
+      let raw_restricted = jstr(request, "restricted")
+      let restricted = if req.outside { "" } else { raw_restricted }
+      let verify_restricted = req.outside && raw_restricted.trim() != "" && (station_drivers::account_restricted(raw_restricted) || station_drivers::quota_blocked_words(raw_restricted))
+      self.serve_status(p, req, jtrue(request, "recheck") || verify_restricted, restricted, verify_restricted=verify_restricted)
+    }
     "share.quotaReset" => match self.handle_quota_reset(w,id,p,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     _ => req.answer(Err("unknown share request " + method))
   }

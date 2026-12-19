@@ -21,7 +21,7 @@ import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
-import { runtimeLabel } from "../agents/runtime.ts";
+import { providerAccountRestricted, runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
@@ -58,6 +58,8 @@ export type ProfileCheck = {
   fusion?: DevinFusion;
   /// When a time-limited subscription grant (such as Google AI Ultra's 7-day third-party OAuth) must be signed in again.
   reauthAt?: number;
+  /// Transient signal from `/api/oauth/profile` non-2xx restriction body; consumed and stripped by `Accounts.check`.
+  restricted?: string;
   checkedAt: number;
 };
 
@@ -479,6 +481,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     const detail = [t("station.profile.signedIn"), typeof status.email === "string" ? status.email : "", plan ?? ""].filter((s) => s !== "");
     const result = check("ok", detail.join(t("station.list.comma")), models);
     if (plan !== null) result.plan = plan;
+    if (typeof liveProfile?.restricted === "string" && liveProfile.restricted !== "") result.restricted = liveProfile.restricted;
     return result;
   }
   if (o.kind === "subscription" && o.runtime === "codex") {
@@ -741,15 +744,53 @@ export function claudeProfilePlan(body: Json): { subscription?: string; tier?: s
   return { subscription, tier };
 }
 
-/// Live plan metadata from Anthropic's `/api/oauth/profile` (best-effort; returns null on 401/403 e.g. setup-token or error).
-export async function claudeProfile(urls: Urls, token: string, version: string | null = null): Promise<{ subscription?: string; tier?: string } | null> {
+/// Extracts a provider account-restriction message from a non-2xx `/api/oauth/profile` body (ignoring setup-token
+/// scope errors like `oauth_scope_insufficient` / `scope requirement`). Parses JSON within 4096 chars first so error
+/// payloads longer than 500 chars still extract a clean message before falling back to a 500-char plain-text slice.
+export function claudeProfileRestricted(body: string): string | null {
+  const jsonWindow = body.slice(0, 4096);
+  const rawSample = body.slice(0, 500);
+  const sampleLower = jsonWindow.toLowerCase();
+  if (sampleLower.includes("oauth_scope_insufficient") || sampleLower.includes("scope requirement")) return null;
+  let extracted = "";
+  try {
+    const parsed = JSON.parse(jsonWindow);
+    const err = parsed?.error;
+    const candidates = [
+      typeof err?.message === "string" ? err.message : "",
+      typeof err === "string" ? err : "",
+      typeof parsed?.detail === "string" ? parsed.detail : "",
+      typeof parsed?.message === "string" ? parsed.message : "",
+    ];
+    for (const c of candidates) {
+      if (c.trim() !== "") {
+        extracted = c;
+        break;
+      }
+    }
+  } catch {
+    // plain text body
+  }
+  const target = extracted !== "" ? extracted : rawSample;
+  if (!providerAccountRestricted(target)) return null;
+  const cleaned = target.replace(/^\s*API Error:\s*/i, "").replace(/\s+/g, " ").trim();
+  const capped = [...cleaned].slice(0, 200).join("");
+  return capped !== "" ? capped : null;
+}
+
+/// Live plan metadata from Anthropic's `/api/oauth/profile` (best-effort; returns `{ restricted }` when a non-2xx body
+/// explicitly reports an account restriction, or null on setup-token 403 / other errors).
+export async function claudeProfile(urls: Urls, token: string, version: string | null = null): Promise<{ subscription?: string; tier?: string; restricted?: string } | null> {
   try {
     const response = await get(`${urls.anthropic}/api/oauth/profile`, {
       authorization: `Bearer ${token}`,
       "anthropic-beta": "oauth-2025-04-20",
       ...claudeUserAgent(version),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const restricted = claudeProfileRestricted(await response.text().catch(() => ""));
+      return restricted !== null ? { restricted } : null;
+    }
     return claudeProfilePlan(await response.json());
   } catch {
     return null;
