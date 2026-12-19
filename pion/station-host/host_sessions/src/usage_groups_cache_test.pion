@@ -58,28 +58,33 @@ fn ugc_store(w : World, tag : String) -> sql_db::Db {
   readops_local::set_usage_groups_cache_off(false)
   let dir = lw_temp_dir(w, tag)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   debug_assert(counter_schema(db, 1000L).is_ok(), "counter schema")
-  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("sw"), base_codec::json_str("W")]), "sw")
-  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("sh"), base_codec::json_null()]), "sh")
-  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("so"), base_codec::json_str("O")]), "so")
-  let sessions = ["sw", "sh", "so"]
-  let models = ["claude-opus-5-5", "claude-sonnet-5-5", ""]
-  for d in 0..<32 {
-    if d % 9 == 5 { continue }
-    let count = if d.to_int64() == UGC_TODAY { 3 } else { 7 }
-    for i in 0..<count {
-      let n = d * 7 + i
-      // Every 3 hours and 17 minutes from midnight UTC, the last ones of a day past the next midnight east of it.
-      // (today's from 10:00 UTC on: the same local day east and west of it)
-      let at = if d.to_int64() == UGC_TODAY {
-        UGC_D0_MS + d.to_int64() * UGC_DAY_MS + 36000000L + i.to_int64() * 3600000L
-      } else {
-        UGC_D0_MS + d.to_int64() * UGC_DAY_MS + i.to_int64() * 11820000L + (n % 5).to_int64() * 61L
+  let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ugc_ok(t.run(UGC_SESSION_SQL, [base_codec::json_str("sw"), base_codec::json_str("W")]), "sw")
+    ugc_ok(t.run(UGC_SESSION_SQL, [base_codec::json_str("sh"), base_codec::json_null()]), "sh")
+    ugc_ok(t.run(UGC_SESSION_SQL, [base_codec::json_str("so"), base_codec::json_str("O")]), "so")
+    let sessions = ["sw", "sh", "so"]
+    let models = ["claude-opus-5-5", "claude-sonnet-5-5", ""]
+    for d in 0..<32 {
+      if d % 9 == 5 { continue }
+      let count = if d.to_int64() == UGC_TODAY { 3 } else { 7 }
+      for i in 0..<count {
+        let n = d * 7 + i
+        // Every 3 hours and 17 minutes from midnight UTC, the last ones of a day past the next midnight east of it.
+        // (today's from 10:00 UTC on: the same local day east and west of it)
+        let at = if d.to_int64() == UGC_TODAY {
+          UGC_D0_MS + d.to_int64() * UGC_DAY_MS + 36000000L + i.to_int64() * 3600000L
+        } else {
+          UGC_D0_MS + d.to_int64() * UGC_DAY_MS + i.to_int64() * 11820000L + (n % 5).to_int64() * 61L
+        }
+        ugc_call(t, "c" + n.to_string(), at, sessions[n % 3], models[(n / 3) % 3], n)
       }
-      ugc_call(db, "c" + n.to_string(), at, sessions[n % 3], models[(n / 3) % 3], n)
     }
-  }
+    Ok(())
+  })
+  debug_assert(seeded.is_ok(), "ugc_store seed")
   db
 }
 

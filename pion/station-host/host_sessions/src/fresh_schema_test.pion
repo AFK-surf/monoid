@@ -20,7 +20,10 @@ fn fsp_assert(cond : Bool, msg : String) -> Unit {
 fn fsp_open(tag : String) -> (sql_db::Db, String) {
   let path = station_sys::tmpdir() + "/stillfail-fresh-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000") + ".db"
   match sql_db::Db::create(path) {
-    Ok(db) => (db, path)
+    Ok(db) => {
+      let _ = db.exec("PRAGMA synchronous = OFF;")
+      (db, path)
+    }
     Err(e) => panic("open " + path + ": " + e.message)
   }
 }
@@ -501,9 +504,12 @@ test "fresh schema: template pool is bounded at 16 entries and closes evicted ha
   station_sys::set_world(w)
   let base_ms = 1796955100000L
   for i in 0..<20 {
-    let (db, path) = fsp_open("cap-" + i.to_string())
+    let db = match sql_db::Db::create(":memory:") {
+      Ok(d) => d
+      Err(e) => panic("open cap-" + i.to_string() + ": " + e.message)
+    }
     let _ = fsp_init(db, base_ms + i.to_int64())
-    fsp_close(db, path)
+    db.close()
   }
   let kept = station_store::fresh_schema_kept_count()
   fsp_assert(kept > 0 && kept <= 16, "template pool bounded at 16, got " + kept.to_string())

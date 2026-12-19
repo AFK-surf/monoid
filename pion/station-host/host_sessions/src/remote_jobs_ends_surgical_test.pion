@@ -15,14 +15,18 @@ let RJS_NOW : Int64 = 1800000000000L
 // `n` ended jobs of `session`, each with one notice, ended `age_days` ago, in one transaction.
 fn rjs_fill(rig : RjcRig, ids : Array[String], session : String, age_days : Int64) -> Unit {
   let ended = RJS_NOW - age_days * RJS_DAY
+  let arr : Array[base_codec::Json] = []
+  for id in ids { arr.push(base_codec::json_str(id)) }
+  let ids_json = base_codec::json_stringify(base_codec::json_arr(arr))
   match rig.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for id in ids {
-      let _ = t.run(
-        "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES(?1,?2,?3,'exited','n','','',100,?4,'')",
-        [base_codec::json_str(id), base_codec::json_str("tok-" + id), base_codec::json_str(session), sql_db::int64_to_json(ended)],
-      )?
-      station_store::add_job_notice_in_tx(t, id, ended, "done " + id)?
-    }
+    let _ = t.run(
+      "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) SELECT value, 'tok-' || value, ?2, 'exited', 'n', '', '', 100, ?3, '' FROM json_each(?1)",
+      [base_codec::json_str(ids_json), base_codec::json_str(session), sql_db::int64_to_json(ended)],
+    )?
+    let _ = t.run(
+      "INSERT INTO job_notices (job_id, at, text) SELECT value, ?2, 'done ' || value FROM json_each(?1)",
+      [base_codec::json_str(ids_json), sql_db::int64_to_json(ended)],
+    )?
     Ok(())
   }) {
     Ok(_) => ()

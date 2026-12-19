@@ -28,7 +28,7 @@ fn sched_scratch(name : String) -> String {
 fn sched_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
 
 fn sched_db() -> sql_db::Db {
-  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   db
 }

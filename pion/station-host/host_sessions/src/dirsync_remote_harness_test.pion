@@ -120,13 +120,13 @@ fn ds_rm_rf(path : String) -> Unit {
 fn ds_write(path : String, text : String) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, text.to_bytes()), "ds_write: " + path)
+  ds_must(station_sys::write_file_mode(path, text.to_bytes(), 420, false), "ds_write: " + path)
 }
 
 fn ds_write_bytes(path : String, data : Bytes) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, data), "ds_write_bytes: " + path)
+  ds_must(station_sys::write_file_mode(path, data, 420, false), "ds_write_bytes: " + path)
 }
 
 fn ds_read(path : String) -> Option[String] {

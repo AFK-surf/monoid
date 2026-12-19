@@ -46,6 +46,7 @@ fn ovl_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
 fn ovl_bare_db(w : World, tag : String) -> sql_db::Db {
   let dir = lw_temp_dir(w, tag)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   match db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, title TEXT, archived_at INTEGER, conv TEXT);CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child));CREATE INDEX opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);") {
     Ok(_) => ()
     Err(e) => panic("bare schema: " + e.message)
@@ -56,6 +57,7 @@ fn ovl_bare_db(w : World, tag : String) -> sql_db::Db {
 fn ovl_full_db(w : World, tag : String) -> sql_db::Db {
   let dir = lw_temp_dir(w, tag)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   db
 }
@@ -78,45 +80,49 @@ fn ovl_session(db : sql_db::Db, bare : Bool, key : String, title : base_codec::J
 /// Every kind of link once under one of the parents in turn: 6 kinds × 3 titles × 3 opener titles × 3 led × 6 states.
 /// Returns the children asked of by key (each local one, a remote one's key too).
 fn ovl_fill(db : sql_db::Db, bare : Bool) -> Array[String] {
-  ovl_session(db, bare, "p-live", base_codec::json_str("Parent live"), false)
-  ovl_session(db, bare, "p-arch", base_codec::json_str("Parent archived"), true)
   let children : Array[String] = []
-  let mut n = 0
-  for kind in OVL_KINDS {
-    for title in OVL_TITLES {
-      for opener in OVL_TITLES {
-        for led in [0, 1, -1] {
-          for state in OVL_STATES {
-            let child = "c-" + kind + "-" + n.to_string()
-            let (parent_station, parent) = OVL_PARENTS[n % OVL_PARENTS.length()]
-            let child_station = if kind == "remote" || kind == "remote_shadow" { "st-r" } else { "" }
-            if kind == "live" || kind == "remote_shadow" {
-              ovl_session(db, bare, child, base_codec::json_str("Session " + child), false)
-            } else if kind == "archived" {
-              ovl_session(db, bare, child, base_codec::json_str("Session " + child), true)
-            } else if kind == "untitled" {
-              ovl_session(db, bare, child, base_codec::json_null(), false)
+  let filled = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ovl_session(t, bare, "p-live", base_codec::json_str("Parent live"), false)
+    ovl_session(t, bare, "p-arch", base_codec::json_str("Parent archived"), true)
+    let mut n = 0
+    for kind in OVL_KINDS {
+      for title in OVL_TITLES {
+        for opener in OVL_TITLES {
+          for led in [0, 1, -1] {
+            for state in OVL_STATES {
+              let child = "c-" + kind + "-" + n.to_string()
+              let (parent_station, parent) = OVL_PARENTS[n % OVL_PARENTS.length()]
+              let child_station = if kind == "remote" || kind == "remote_shadow" { "st-r" } else { "" }
+              if kind == "live" || kind == "remote_shadow" {
+                ovl_session(t, bare, child, base_codec::json_str("Session " + child), false)
+              } else if kind == "archived" {
+                ovl_session(t, bare, child, base_codec::json_str("Session " + child), true)
+              } else if kind == "untitled" {
+                ovl_session(t, bare, child, base_codec::json_null(), false)
+              }
+              let led_v = if led < 0 { base_codec::json_null() } else { base_codec::json_int(led) }
+              // Times collide in fours so the (created_at, rowid) order is what tells them apart.
+              ovl_ok(
+                t.run(
+                  "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                  [
+                    base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
+                    base_codec::json_str(parent), base_codec::json_str("k:" + child), ovl_text(title, "Link " + child),
+                    ovl_text(state, state), base_codec::json_int(5000 - n / 4), ovl_text(opener, "From " + parent), led_v,
+                  ],
+                ),
+                "link " + child,
+              )
+              children.push(child)
+              n += 1
             }
-            let led_v = if led < 0 { base_codec::json_null() } else { base_codec::json_int(led) }
-            // Times collide in fours so the (created_at, rowid) order is what tells them apart.
-            ovl_ok(
-              db.run(
-                "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                [
-                  base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
-                  base_codec::json_str(parent), base_codec::json_str("k:" + child), ovl_text(title, "Link " + child),
-                  ovl_text(state, state), base_codec::json_int(5000 - n / 4), ovl_text(opener, "From " + parent), led_v,
-                ],
-              ),
-              "link " + child,
-            )
-            children.push(child)
-            n += 1
           }
         }
       }
     }
-  }
+    Ok(())
+  })
+  debug_assert(filled.is_ok(), "ovl_fill tx")
   children
 }
 

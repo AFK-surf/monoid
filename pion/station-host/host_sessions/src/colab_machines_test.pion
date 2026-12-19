@@ -49,7 +49,7 @@ fn machines_dir(prefix : String) -> String {
 }
 
 fn machines_write(path : String, text : String) -> Unit {
-  debug_assert(station_sys::write_file_atomic(path, text.to_bytes(), 384), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, text.to_bytes(), 384, false), "write " + path)
 }
 
 fn machines_record(vm : String, endpoint : String) -> String {

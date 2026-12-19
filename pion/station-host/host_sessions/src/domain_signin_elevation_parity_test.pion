@@ -14,6 +14,7 @@ test "domain(signin-outcome-outbox): reissued card queues on replacement, rolls 
   let db_path = dir + "/stillfail.db"
 
   let db1 = match sql_db::Db::create(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db1.exec("PRAGMA synchronous = OFF;")
   co_ok(db1.exec(
     "CREATE TABLE entries(thread INTEGER,n INTEGER,ts TEXT,kind TEXT,author_kind TEXT,author TEXT,text TEXT,card TEXT,at INTEGER,target INTEGER,PRIMARY KEY(thread,n));" +
     "CREATE TABLE closed_cards(thread INTEGER,n INTEGER,viewer TEXT,at INTEGER,PRIMARY KEY(thread,n,viewer));" +
@@ -94,6 +95,7 @@ test "domain(signin-save-index & builder): 5000-row same-status rowid seek and 1
   let db_path = dir + "/stillfail.db"
 
   let db = match sql_db::Db::create(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   co_ok(db.exec(SIGNIN_ASK_FIXTURE), "create signin_asks")
   // Seed 5000 target + 5000 other rows in a single transaction
   co_ok(db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -144,6 +146,7 @@ test "domain(signin-save-index & builder): 5000-row same-status rowid seek and 1
 
   // Interrupted builder resume across restart on a 130-row session with persisted signin_save_pending
   let db2 = match sql_db::Db::create(dir + "/builder.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db2.exec("PRAGMA synchronous = OFF;")
   co_ok(db2.exec(
     SIGNIN_ASK_FIXTURE +
     "CREATE TABLE entries(thread INTEGER,n INTEGER,ts TEXT,kind TEXT,author_kind TEXT,author TEXT,text TEXT,card TEXT,at INTEGER,target INTEGER,PRIMARY KEY(thread,n));" +

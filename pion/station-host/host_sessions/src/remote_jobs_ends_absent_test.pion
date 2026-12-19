@@ -192,15 +192,11 @@ test "remote_jobs_ends scale: 20000 ended jobs stay cached without clear cliff a
   let ids : Array[String] = []
   for i in 0..<total { ids.push("js-" + i.to_string()) }
   match rig.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<total {
-      let id = ids[i]
-      let _ = t.run_job_insert(
-        "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES(?1,?2,'s1','exited','n','','',100,500,'')",
-        [base_codec::json_str(id), base_codec::json_str("tok-" + id)],
-        id,
-      )?
-    }
-    Ok(())
+    t.exec(
+      "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<" + (total - 1).to_string() + ") " +
+      "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) " +
+      "SELECT 'js-'||i, 'tok-js-'||i, 's1', 'exited', 'n', '', '', 100, 500, '' FROM seq;",
+    )
   }) {
     Ok(_) => ()
     Err(e) => panic("fill 20k: " + e.message)

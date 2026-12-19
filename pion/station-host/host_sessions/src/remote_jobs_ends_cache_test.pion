@@ -56,6 +56,7 @@ fn rjc_rig(name : String, full : Bool = true) -> RjcRig {
     Ok(d) => d
     Err(e) => panic("create db: " + e.message)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   // (full: the store as a station opens it, `job_ends` and `job_workload_ended` included; else the core tables alone)
   let made = if full {
     match station_store::init_schema(db) { Ok(_) => None; Err(e) => Some(e.message) }

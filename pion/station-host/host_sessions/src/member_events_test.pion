@@ -11,10 +11,15 @@ import "station_sys"
 fn events_db(dir : String) -> sql_db::Db {
   let st = match station_store::Store::open(dir + "/s.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
-  ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL),('there','chat','c2','claude','cc','/w/t','t2',1,1,'w2')", []).is_ok(), "seed sessions")
-  ds_must(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1),(2,'chat','CHAT','2','there',1)", []).is_ok(), "seed threads")
-  ds_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','chat',1),(2,'there','chat',1)", []).is_ok(), "seed thread_sessions")
-  ds_must(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','there','j','true','/w','tj','running',1,'/tmp/j.log')", []).is_ok(), "seed jobs")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  ds_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL),('there','chat','c2','claude','cc','/w/t','t2',1,1,'w2');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','home',1),(2,'chat','CHAT','2','there',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'home','chat',1),(2,'there','chat',1);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','there','j','true','/w','tj','running',1,'/tmp/j.log');",
+    )
+  }).is_ok(), "seed events_db")
   db
 }
 
