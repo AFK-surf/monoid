@@ -263,3 +263,10 @@ test "inbound: the Telegram names book is read for a Telegram connect alone" (w 
   debug_assert(person_name_in("c1", "555", data, None).is_none(), "another kind's connect never reads the names file")
   debug_assert(person_name_in("c1", "555", data, None, telegram=true) == Some("Alice"), "a Telegram connect's person by the book")
 }
+
+test "inbound: client-switch line matches Node format with and without reachable station" {
+  let plain = inbound_client_switch_xml("CHAT/1.0", "desktop 0.1.16413 (Windows)", "android 0.1.16416", "")
+  debug_assert(plain == "<client-switch thread=\"CHAT/1.0\" from=\"desktop 0.1.16413 (Windows)\" to=\"android 0.1.16416\">The sender switched from desktop 0.1.16413 (Windows) to android 0.1.16416.</client-switch>", plain)
+  let with_station = inbound_client_switch_xml("CHAT/1.0", "android 0.1.16416", "desktop 0.1.16413 (Windows)", "Windows")
+  debug_assert(with_station == "<client-switch thread=\"CHAT/1.0\" from=\"android 0.1.16416\" to=\"desktop 0.1.16413 (Windows)\">The sender switched from android 0.1.16416 to desktop 0.1.16413 (Windows). Reachable station: Windows.</client-switch>", with_station)
+}

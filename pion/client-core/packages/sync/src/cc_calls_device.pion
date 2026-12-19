@@ -430,6 +430,16 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   let b_suffix = if build.length() == 0 { "" } else { " " + build }
   let sent_from = if app == "web" {
     "web" + b_suffix + " (" + (if phone { "phone" } else { "pc" }) + ")"
+  } else if app == "desktop" {
+    let detail = if os_s.length() > 0 && machine.length() > 0 {
+      os_s + "; " + machine
+    } else if os_s.length() > 0 {
+      os_s
+    } else {
+      machine
+    }
+    let raw = if detail.length() > 0 { app + b_suffix + " (" + detail + ")" } else { app + b_suffix }
+    if raw.length() > 80 { raw.slice(0, 79) + ")" } else { raw }
   } else {
     app + b_suffix
   }

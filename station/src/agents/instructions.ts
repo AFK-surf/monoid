@@ -509,6 +509,12 @@ const via = (surface: string) => (surface === STILLFAIL_SURFACE ? "web" : surfac
 /// The still.fail app a message was sent from, as an attribute; nothing for one that did not say.
 const clientAttr = (m: MessageRow) => (m.client !== null && m.client !== undefined ? ` client="${escapeAttr(m.client)}"` : "");
 
+/// Note emitted when a person's message comes from a different client than the previous message in the same thread.
+export function clientSwitchLine(address: string, prevClient: string, nextClient: string, station?: string | null): string {
+  const reach = station ? ` Reachable station: ${station}.` : "";
+  return `<client-switch thread="${escapeAttr(address)}" from="${escapeAttr(prevClient)}" to="${escapeAttr(nextClient)}">The sender switched from ${prevClient} to ${nextClient}.${reach}</client-switch>`;
+}
+
 /// Slack and app message IDs are seconds since the epoch; Comma's and a group's are sequence numbers, and Feishu's, WeChat's and Telegram's are opaque.
 /// For the latter only the time the station recorded the message is known (which can be later than it was sent).
 function timeAttr(m: MessageRow, surface: string): string {
@@ -521,9 +527,10 @@ function timeAttr(m: MessageRow, surface: string): string {
 
 /// Messages handed to a session, each with its source and sender, and a hint where a thread is new to it.
 /// `posts`: the agent's first post in a message's thread made after it (by ts), said as its `before`.
-export function formatInbound(messages: PendingMessage[], newThreads: Set<number>, names: Map<string, string>, selves: Map<string, string>, posts: Map<PendingMessage, string> = new Map(), cards: Map<PendingMessage, { ended: Pick<MessageRow, "author" | "ts">; current: Pick<MessageRow, "ts"> | null; special: string | null }> = new Map(), selfKey = "", deferred: Map<string, InboundFile[]> = new Map(), handles: Map<string, string> = new Map()): string {
+export function formatInbound(messages: PendingMessage[], newThreads: Set<number>, names: Map<string, string>, selves: Map<string, string>, posts: Map<PendingMessage, string> = new Map(), cards: Map<PendingMessage, { ended: Pick<MessageRow, "author" | "ts">; current: Pick<MessageRow, "ts"> | null; special: string | null }> = new Map(), selfKey = "", deferred: Map<string, InboundFile[]> = new Map(), handles: Map<string, string> = new Map(), prevClients: Map<number, string> = new Map(), stationsByClient: (client: string) => string | null = () => null): string {
   const lines: string[] = [];
   const hinted = new Set<number>();
+  const lastClient = new Map<number, string>(prevClients);
   for (const p of messages) {
     const m = p.message;
     const address = threadAddress(p.channel, p.threadTs);
@@ -542,6 +549,13 @@ export function formatInbound(messages: PendingMessage[], newThreads: Set<number
     const post = posts.get(p);
     const sentBefore = post !== undefined ? ` before="${escapeAttr(post)}"` : "";
     const unfetched = deferred.get(`${m.thread}:${m.n}`) ?? [];
+    if (!agent && typeof m.client === "string" && m.client !== "") {
+      const prev = lastClient.get(m.thread);
+      if (prev !== undefined && prev !== "" && prev !== m.client) {
+        lines.push(clientSwitchLine(address, prev, m.client, stationsByClient(m.client)));
+      }
+      lastClient.set(m.thread, m.client);
+    }
     lines.push(`<message via="${via(p.surface)}" connect="${escapeAttr(p.connect)}"${you} thread="${address}"${timeAttr(m, p.surface)} from="${escapeAttr(from)}"${botAttr}${clientAttr(m)} ts="${m.ts}"${sentBefore}>\n${messageForAgent(m, unfetched, address)}\n</message>`);
     const change = cards.get(p);
     if (change !== undefined) {
