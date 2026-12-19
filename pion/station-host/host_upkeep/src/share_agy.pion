@@ -11,7 +11,7 @@ import "station_drivers"
 // borrower asks again as a process opens with 40 minutes left (station_drivers AGY_LENT_RENEW_MS), so what is lent
 // lasts longer than that.
 
-let AGY_LEND_MS : Int64 = 3000000L
+pub let AGY_LEND_MS : Int64 = 3000000L
 let AGY_MIN_MS : Int64 = 2520000L
 // A borrower goes on with the sign-in lent before while its host is not reached, if it lasts this long still (`agy`
 // refuses one with under 5 minutes; a turn begun on it has the rest).
@@ -22,13 +22,31 @@ let AGY_RENEW_MS : Int = 22000
 // What of the station's environment `agy` is not given (agents/agy.ts SCRUBBED).
 let AGY_SCRUBBED : Array[String] = ["GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_GENAI_USE_VERTEXAI","GOOGLE_APPLICATION_CREDENTIALS","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_LOCATION","AGY_ADC_AUTH","AGY_ACCOUNT","STILLFAIL_REPO_RULES","STILLFAIL_AGY_STATE_DIR"]
 
-fn agy_token_file(home : String) -> String { home + "/agy/.gemini/antigravity-cli/antigravity-oauth-token" }
+pub fn agy_token_file(home : String) -> String { home + "/agy/.gemini/antigravity-cli/antigravity-oauth-token" }
 
 fn agy_account_file(home : String) -> String { home + "/agy/account.json" }
 
 // When a sign-in's access token runs out (agy.ts `agyExpiryIn`): 0 when it cannot be read.
-fn agy_expiry(auth : base_codec::Json) -> Int64 {
+pub fn agy_expiry(auth : base_codec::Json) -> Int64 {
   match js_json::js_parse_iso(jstr(jget(auth,"token"),"expiry")) { Some(ms) => ms.to_int64(); None => 0L }
+}
+
+/// Reads a profile's Antigravity CLI token file and returns `(raw_access_token, stripped_token_file_json, expires_at_ms)`,
+/// strictly stripping `refresh_token` so refresh credentials never leave the station.
+pub fn agy_read_stripped_token(home : String) -> Result[(String, String, Int64), String] {
+  let raw = match station_sys::read_file_strict(agy_token_file(home)) {
+    Ok(b) => b.to_string()
+    Err(_) => return Err("cannot read agy token file")
+  }
+  let auth = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => return Err("invalid agy token json")
+  }
+  let access = jstr(jget(auth, "token"), "access_token")
+  if access == "" { return Err("no agy access token") }
+  let expires = agy_expiry(auth)
+  let stripped = agy_lent_file(agy_lent(auth, expires))
+  Ok((access, stripped, expires))
 }
 
 fn agy_auth(w : Option[World], home : String) -> (base_codec::Json,Int64) {
@@ -80,7 +98,7 @@ fn agy_pool_lent(auth : base_codec::Json, expires : Int64) -> base_codec::Json {
 
 // A lent sign-in as a borrower keeps it (agy.ts `agyLentFile`): the access token its host lent, no refresh token (so
 // `agy` never renews it here), with what else the host's file holds.
-fn agy_lent_file(got : base_codec::Json) -> String {
+pub fn agy_lent_file(got : base_codec::Json) -> String {
   let stored = jget(got,"stored")
   let fields = without(obj_fields(stored),"")
   base_codec::json_obj_set(fields,"token",base_codec::json_obj(without(obj_fields(jget(got,"token")),"refresh_token")))
@@ -111,7 +129,7 @@ fn agy_merged(had : base_codec::Json, fresh : base_codec::Json) -> base_codec::J
 // `agy models` in a directory of its own, which renews it there, and the renewed one written over the profile's. The
 // profile's own file is never marked run out, so nothing running on it is made to renew it too; a failure leaves it as
 // it was.
-fn agy_renew(w : World, t : host_runtime::CancelToken, home : String) -> Result[Unit,String] {
+pub fn agy_renew(w : World, t : host_runtime::CancelToken, home : String) -> Result[Unit,String] {
   let file = agy_token_file(home)
   let had = read_json(w,file)?
   if jstr(jget(had,"token"),"refresh_token") == "" { return Err("no refresh token") }

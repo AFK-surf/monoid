@@ -308,6 +308,7 @@ fn cap_account_state(
     for k in owner.active.keys() {
       if k != exclude_key && owner.active[k].profile == pid { active_total += 1 }
     }
+    active_total += owner.failover.account_leases.count_for_profile(pid)
     let remote = host_upkeep::remote_active_in(view, p)
     if remote > elsewhere { elsewhere = remote }
   }

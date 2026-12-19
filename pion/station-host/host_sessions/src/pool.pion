@@ -273,6 +273,8 @@ enum Job {
   StateWriteRetry(StateWriteRetryJob)
   // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
   RemoteJobsEnds(RemoteJobsEndsJob)
+  // Off-actor credential fetch / borrowed slot claim for `<data>/run/account-lease.sock` (account_lease.pion).
+  AccountLeaseFetch(AccountLeaseFetchJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -602,6 +604,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CascadeSharedUploads(job)) => job.run(stop_tok)
           Some(StateWriteRetry(job)) => job.run(w)
           Some(RemoteJobsEnds(job)) => job.run()
+          Some(AccountLeaseFetch(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
         pion_rt_trim_thread()
@@ -758,6 +761,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     DeleteCascadeFiles(j) => j.refuse()
     CascadeSharedUploads(j) => j.refuse()
     StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
+    AccountLeaseFetch(j) => j.refuse()
   }
 }
 

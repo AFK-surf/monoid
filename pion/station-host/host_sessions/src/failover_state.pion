@@ -133,6 +133,8 @@ struct FailoverState {
   opened_on : Map[String, String]
   // session_key -> its silent stalls reopened in a row and in all since a turn last ended otherwise (stall_reopen.pion)
   stalls : Map[String, (Int, Int)]
+  // External subscription account leases served on `<data>/run/account-lease.sock` (account_lease.pion).
+  account_leases : AccountLeases
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -191,6 +193,7 @@ fn FailoverState::new() -> FailoverState {
     handoff_recover_backoff_ms: 0L,
     handoff_sweep_next_mono: 0L,
     handoff_sweep_backoff_ms: 0L,
+    account_leases: AccountLeases::new(),
   }
 }
 

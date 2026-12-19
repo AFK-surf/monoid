@@ -570,6 +570,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           owner.failover.handoff_sweep_next_mono = 0L
           let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
         }
+        // timer: expire abandoned external account leases so local and borrowed concurrency slots reclaim automatically
+        if owner.failover.account_leases.leases.length() > 0 && owner.failover.account_leases.sweep(now_tick, owner.borrow.share) {
+          owner.borrow.sync_local_active(owner)
+        }
         lengths.tick(db, now_mono, w=Some(w))
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
@@ -1396,12 +1400,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       }
                     }
                   }
+                  AccountLease(action, id, query, body) => {
+                    handle_account_lease_command(w, db, owner, action, id, query, body, done)
+                    continue
+                  }
                 }
                 drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
                 let _ = done.send(r)
                 if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
               Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
+              Some(AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
               Some(ProfilesConfigChanged) => retire_withdrawn_profiles_from_disk(w, db, owner)
               Some(SelfStarted(key,stamp,reply)) => { let _ = reply.send(self_started(w,engine,db,owner,key,stamp)) }
               Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
@@ -1653,6 +1662,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
       // (every turn is settled and told: the hooks tying the owner, the profiles door and remoting together go;
       // remoting's own, its events' rows and usage counts, went as it closed)
+      owner.failover.account_leases.release_all(owner.borrow.share)
       unwire_failover_profile_hooks(owner, profiles)
       owner.clear_hooks()
     })

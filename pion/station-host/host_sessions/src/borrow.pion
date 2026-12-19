@@ -238,6 +238,7 @@ fn Borrowing::sync_local_active(self : Borrowing, owner : TurnOwner) -> Unit {
         let pid = owner.active[k].profile
         counts.set(pid, counts.get(pid).unwrap_or(0) + 1)
       }
+      owner.failover.account_leases.add_active_counts(counts)
       sh.set_local_active(counts)
     }
     None => ()
