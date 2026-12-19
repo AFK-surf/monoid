@@ -450,8 +450,8 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
     let key = "a" + eab_pad3(i)
     let ws = data + "/sessions/chat/" + key + "/workspace"
     debug_assert(station_sys::mkdir_p(ws + "/uploads"), "room")
-    if i % 2 == 1 { debug_assert(station_sys::write_file_atomic(ws + "/uploads/file", "keep".to_bytes()), "upload") }
-    if i == 64 || i == 130 { debug_assert(station_sys::write_file_atomic(ws + "/file", "work".to_bytes()), "work") }
+    if i % 2 == 1 { debug_assert(station_sys::write_file_mode(ws + "/uploads/file", "keep".to_bytes()), "upload") }
+    if i == 64 || i == 130 { debug_assert(station_sys::write_file_mode(ws + "/file", "work".to_bytes()), "work") }
     let at = if i < 64 { 1L } else { 2L }
     debug_assert(db.run(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at) VALUES(?1,'cl',?1,'claude','cc',?2,?1,1,1,?3)",

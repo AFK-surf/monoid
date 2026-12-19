@@ -80,7 +80,7 @@ fn plt_root(name : String) -> String {
   + "{\"id\":\"keyed\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-made-up\"}},"
   + "{\"id\":\"grok-sub\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"}},"
   + "{\"id\":\"machine\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"machine\":true}]"
-  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")
+  debug_assert(station_sys::write_file_mode(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")
   root
 }
 

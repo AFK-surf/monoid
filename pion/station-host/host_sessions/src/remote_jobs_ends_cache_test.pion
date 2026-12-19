@@ -60,7 +60,7 @@ fn rjc_rig(name : String, full : Bool = true) -> RjcRig {
   let made = if full {
     match station_store::init_schema(db) { Ok(_) => None; Err(e) => Some(e.message) }
   } else {
-    match db.exec(station_store::core_schema_ddl()) { Ok(_) => None; Err(e) => Some(e.message) }
+    match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => None; Err(e) => Some(e.message) }
   }
   match made {
     None => ()
@@ -182,12 +182,18 @@ fn rjc_same(got : base_codec::Json, want : base_codec::Json, what : String) -> U
     _ => panic(what + ": both must be objects")
   }
   debug_assert(gp.length() == wp.length(), what + ": " + gp.length().to_string() + " entries, want " + wp.length().to_string())
+  // Index once for large batches. Keep the first occurrence, as json_get does.
+  let entries : Map[String, base_codec::Json] = Map::new()
+  for field in gp {
+    if !entries.contains(field.0) { entries.set(field.0, field.1) }
+  }
   for p in wp {
-    let g = match base_codec::json_get(got, p.0) {
+    let g = match entries.get(p.0) {
       Some(v) => base_codec::json_stringify(v)
       None => panic(what + ": missing " + p.0)
     }
-    debug_assert(g == base_codec::json_stringify(p.1), what + ": " + p.0 + " = " + g + ", want " + base_codec::json_stringify(p.1))
+    let expected = base_codec::json_stringify(p.1)
+    debug_assert(g == expected, what + ": " + p.0 + " = " + g + ", want " + expected)
   }
 }
 
