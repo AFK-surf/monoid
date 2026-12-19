@@ -97,7 +97,27 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     held.push(LongJobsHeld::{ brief: b, raw_jobs, kept_jobs, held_tm, kept_tm })
   }
   job_chats.read()
-  let slack_at = if multi && has_jobs { self.viewer_slack_users_at(briefs) } else { Map::new() }
+  let slack_at = if multi && has_jobs {
+    let slack_addrs : Map[String, Bool] = Map::new()
+    for h in held {
+      if h.kept_jobs.length() > 0 { slack_addrs.set(h.brief.address, true) }
+    }
+    // A remote job may still belong to a chat on an offline station.
+    for sess in remote_sources.keys() {
+      match remote_sources.get(sess) {
+        Some((owner_st, _)) => slack_addrs.set(owner_st, true)
+        None => ()
+      }
+    }
+    let slack_briefs : Array[views::StationBrief] = []
+    for b in briefs {
+      if slack_addrs.contains(b.address) {
+        slack_briefs.push(b)
+        slack_addrs.remove(b.address)
+      }
+    }
+    self.viewer_slack_users_at(slack_briefs)
+  } else { Map::new() }
   // (which of the chats the shown jobs and terminals are in are at work now, those alone, read together once: kept as
   // the chat table stands, carried over the writes told, so a build again reads none)
   let at_work_asked : Array[(String, String)] = []

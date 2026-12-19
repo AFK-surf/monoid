@@ -875,11 +875,17 @@ pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> 
   let out : Map[String, StationDocRow] = Map::new()
   if pairs.length() == 0 { return sql::SqlResult::Ok(out) }
   let keys : Array[base_codec::Json] = []
+  let mut has_overview = false
   for p in pairs {
+    if p.1 == "overview" { has_overview = true }
     keys.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)]))
   }
-  let stmt = "SELECT s.address, s.kind, " + overview_fields_sql(db) + ", s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", NULL" +
-  " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  let stmt = if !has_overview {
+    "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  } else {
+    "SELECT s.address, s.kind, " + overview_fields_sql(db) + ", s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", NULL" +
+    " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  }
   match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
     let row = overview_row_of(r)
     out.set(station_doc_key(row.address, row.kind), row)
