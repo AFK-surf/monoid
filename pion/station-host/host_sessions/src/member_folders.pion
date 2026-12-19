@@ -26,6 +26,11 @@ fn folder_pin_event(key : b::Json,at : b::Json,folder : b::Json) -> b::Json {
   b::json_obj([("session",key),("pinned",b::json_bool(!(at is Null))),("at",at),("folder",b::json_null())])
 }
 
+// A viewer's pins in folders gone, of the workspace's chats (a grouped chat's pin is kept on its conversation's anchor:
+// `conv` where set, else its key). Each pin is looked up by its session, never the workspace's sessions listed whole
+// under the write lock (`write_lock_exists_parity_test.pion`).
+let GONE_FOLDER_PINS_SQL : String = "DELETE FROM pins WHERE viewer=?1 AND folder IN (SELECT value FROM json_each(?2)) AND (EXISTS (SELECT 1 FROM sessions s WHERE s.key=pins.session AND (s.conv IS NULL OR s.conv='') AND (s.ws=?3 OR (?4 AND s.ws IS NULL))) OR (pins.session!='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.conv=pins.session AND (s.ws=?3 OR (?4 AND s.ws IS NULL))))) RETURNING session"
+
 fn save_folders(db : sql_db::Db, keys : Array[b::Json],viewer : b::Json, home : Bool, given : b::Json, pins : Array[b::Json]) -> Result[(b::Json,Bool),sql_db::SqlError] {
   let old = folder_doc(db,keys)?
   let doc = match ws_records::merge_folders(old,given,newer_record) {
@@ -42,7 +47,7 @@ fn save_folders(db : sql_db::Db, keys : Array[b::Json],viewer : b::Json, home : 
     for pair in rows { if is_gone_record(pair.1) { gone.push(b::json_str(pair.0)) } }
   }
   if gone.length() > 0 {
-    let removed = db.all("DELETE FROM pins WHERE viewer=?1 AND folder IN (SELECT value FROM json_each(?2)) AND session IN (SELECT COALESCE(NULLIF(conv,''),key) FROM sessions WHERE ws=?3 OR (?4 AND ws IS NULL)) RETURNING session",[viewer,b::json_str(b::json_stringify(b::json_arr(gone))),keys[0],b::json_bool(home)])?
+    let removed = db.all(GONE_FOLDER_PINS_SQL,[viewer,b::json_str(b::json_stringify(b::json_arr(gone))),keys[0],b::json_bool(home)])?
     for row in removed { pins.push(folder_pin_event(sql_db::row_val(row,"session"),b::json_null(),b::json_null())) }
   }
   Ok((doc,changed))
