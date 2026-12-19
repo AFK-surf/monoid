@@ -39,6 +39,7 @@ struct MemberArchiveRead {
   out_path : String
   base : String
   kind : SessionFileKind
+  thumb : String
   lock_h : station_sys::FlockHandle
   ask : FileAsk
 }
@@ -318,8 +319,65 @@ fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
   self.ask.answer_headers(status, hdrs, body)
 }
 
+// Generates a thumbnail/preview in memory from an extracted archive temp file without writing random cache entries
+// into `<data>/thumbs`. Uses a deterministic content hash as `stillfail-preview` on `/parts?thumb=2`.
+fn read_session_archive_disk(
+  room : String,
+  out_name : String,
+  mime_name : String,
+  kind : SessionFileKind,
+  thumb : String = "",
+) -> (Int, Array[(String, String)], String) {
+  let ro = match station_sys::file_open_ro_under_nofollow(room, out_name) {
+    Ok(f) => f
+    Err(_) => return (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
+  }
+  let mode = thumb_mode_for(kind, thumb)
+  let max_input : Int64 = 67108864L
+  if mode != "" && wanted_image_thumb(mime_name) && ro.size > 0L && ro.size <= max_input {
+    match read_ro_slice(ro, 0L, ro.size) {
+      Ok(raw_img) => {
+        let args = base_codec::json_stringify(base_codec::json_obj([("mode", base_codec::json_str(mode))]))
+        match host_native::shell_run("image.thumb", args, Some(raw_img), -1, 10000) {
+          Ok((meta_json, small)) if small.length() > 0 => {
+            let skipped = match base_codec::json_parse(meta_json) {
+              Ok(meta) => prop(meta, "skipped") is Bool(true)
+              Err(_) => true
+            }
+            if !skipped {
+              let _ = ro.close()
+              let mime = match base_codec::json_parse(meta_json) {
+                Ok(meta) => {
+                  let m = field(meta, "mime")
+                  if m != "" { m } else { host_upkeep::cas_image_type(small) }
+                }
+                Err(_) => host_upkeep::cas_image_type(small)
+              }
+              let total = small.length().to_int64()
+              let version = if kind is Part(_, _, true) { handoff_preview_version(small) } else { "" }
+              let hdrs = session_file_headers(mime_name, kind, total, content_type=mime, preview_version=version)
+              let body = match kind {
+                Whole => small.to_string()
+                Part(offset, length, _) => {
+                  let s = if offset < 0L { 0 } else if offset > total { total.to_int() } else { offset.to_int() }
+                  let want = if length <= 0L { 0 } else if s.to_int64() + length > total { total.to_int() - s } else { length.to_int() }
+                  slice_bytes(small, s, want).to_string()
+                }
+              }
+              return (200, hdrs, body)
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  read_session_ro_file(ro, mime_name, kind)
+}
+
 fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
-  let (status, hdrs, body) = read_session_upload_disk(self.room, self.out_name, self.base, self.kind)
+  let (status, hdrs, body) = read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
   let _ = station_sys::unlink(self.out_path)
   let _ = self.lock_h.unlock()
   self.ask.answer_headers(status, hdrs, body)
@@ -352,6 +410,7 @@ fn start_member_tar_file_with_lock(
   room : String,
   base : String,
   kind : SessionFileKind,
+  thumb : String,
   ask : FileAsk,
 ) -> Unit {
   let archive = room + "/workspace.tar.zst"
@@ -401,6 +460,7 @@ fn start_member_tar_file_with_lock(
             out_path: out_path,
             base: base,
             kind: kind,
+            thumb: thumb,
             lock_h: lock_h,
             ask: ask,
           })
@@ -433,11 +493,12 @@ fn read_member_archived_file_async(
   room : String,
   base : String,
   kind : SessionFileKind,
+  thumb : String,
   ask : FileAsk,
 ) -> Unit {
   let lock_path = room + "/archive.lock"
   match station_sys::flock_try_nofollow(lock_path, true) {
-    Acquired(fh) => { start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, ask); return }
+    Acquired(fh) => { start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, thumb, ask); return }
     Error | Missing => { ask.answer(500, "application/json", "{\"error\":\"failed to lock archive\"}"); return }
     Busy => ()
   }
@@ -445,7 +506,7 @@ fn read_member_archived_file_async(
   owner.next_tar_id = req_id + 1L
   owner.tar_lock_waiters.set(req_id, fn(res : Result[station_sys::FlockHandle, String]) -> Unit {
     match res {
-      Ok(fh) => start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, ask)
+      Ok(fh) => start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, thumb, ask)
       Err(e) => ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     }
   })
@@ -603,7 +664,7 @@ fn session_file_read(
   // Archived workspace fallback: verified `<data>/sessions/<connect>/<session>/workspace` with `<room>/workspace.tar.zst`.
   match comma_session_room_of(owner.data, workspace) {
     Some(room) if station_sys::stat_raw(room + "/workspace.tar.zst").is_some() => {
-      read_member_archived_file_async(w, s, owner, pool, room, base, kind, ask)
+      read_member_archived_file_async(w, s, owner, pool, room, base, kind, thumb, ask)
       return None
     }
     _ => ()
@@ -626,7 +687,7 @@ fn session_file_read(
   // Cross-station zero-file handoff fallback: fetch attachment on demand from source station chain on WaitPool.
   match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
     (Some((h_ws, cands)), Some(plane)) => {
-      let want_thumb = params.get("thumb") == Some("2") || (kind is Whole && params.get("thumb") == Some("1"))
+      let want_thumb = if kind is Part(_, _, true) { "2" } else if kind is Whole { thumb } else { "" }
       let job = Job::HandoffFileProxy(HandoffFileProxyJob::{
         stop: owner.stop, plane, ws: h_ws, cands: ImmArray::from_array(cands), key, base,
         kind: HandoffFileProxyKind::ProxyFile(kind, want_thumb, ask),

@@ -16,7 +16,7 @@ let HANDOFF_FILE_CHUNK_MAX : Int64 = 1048576L
 let HANDOFF_THUMB_MAX_SOURCE : Int64 = 26214400L
 
 enum HandoffFileProxyKind {
-  ProxyFile(SessionFileKind, Bool, FileAsk)
+  ProxyFile(SessionFileKind, String, FileAsk)
   ProxyPoster(host_mesh::MemberAsk)
 }
 
@@ -127,8 +127,40 @@ fn handoff_handle_file_read(
     }
   }
   if kind == "thumb" && wanted_image_thumb(base) {
+    let want_preview = field(request, "mode") == "preview"
+    let thumbs_dir = data + "/thumbs"
     for cand in session_upload_search_dirs(data, session, workspace) {
       let (_, actual) = cand
+      if want_preview {
+        // Use disk-cached 2048px preview on the source station without reading huge originals into Pion memory.
+        let orig_ro = match station_sys::file_open_ro_under_nofollow(actual, base) {
+          Ok(f) => f
+          Err(_) => continue
+        }
+        let thumb_got = open_session_image_thumb(actual, base, "preview", thumbs_dir, true)
+        let _ = orig_ro.close()
+        match thumb_got {
+          Some((thumb_ro, _, ct, version)) => {
+            let cap = MAX_UPLOAD.to_int64()
+            let size = thumb_ro.size
+            let read_res = if size > 0L && size <= cap { read_ro_slice(thumb_ro, 0L, size) } else { Err(-1) }
+            let _ = thumb_ro.close()
+            match read_res {
+              Ok(small) if small.length() > 0 =>
+              return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+                ("ok", base_codec::json_bool(true)),
+                ("found", base_codec::json_bool(true)),
+                ("size", base_codec::json_int64(small.length().to_int64())),
+                ("eof", base_codec::json_bool(true)),
+                ("contentType", base_codec::json_str(ct)),
+                ("preview", base_codec::json_str(version)),
+              ]), Some(small)))
+              _ => break
+            }
+          }
+          None => break
+        }
+      }
       match station_sys::read_under_nofollow(actual, base, 0L, HANDOFF_THUMB_MAX_SOURCE) {
         Some((raw_img, size)) if size <= HANDOFF_THUMB_MAX_SOURCE && raw_img.length().to_int64() == size => {
           match host_native::shell_run("image.thumb", "{\"mode\":\"box\"}", Some(raw_img), -1, 10000) {
@@ -207,11 +239,11 @@ fn handoff_proxy_file_with(
   key : String,
   base : String,
   kind : SessionFileKind,
-  want_thumb : Bool,
+  want_thumb : String,
   ask_fn : (String, base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String],
 ) -> (Int, Array[(String, String)], String) {
   let not_found = (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
-  if want_thumb {
+  if want_thumb == "1" || want_thumb == "2" {
     for st in cands {
       let req_fields : Array[(String, base_codec::Json)] = [
         ("method", base_codec::json_str(HANDOFF_FILE_METHOD)),
@@ -221,6 +253,9 @@ fn handoff_proxy_file_with(
         ("kind", base_codec::json_str("thumb")),
         ("binary", base_codec::json_bool(true)),
       ]
+      if want_thumb == "2" {
+        req_fields.push(("mode", base_codec::json_str("preview")))
+      }
       match kind {
         Part(off, len, _) => {
           req_fields.push(("offset", base_codec::json_int64(off)))

@@ -474,7 +474,7 @@ test "cross_station_handoff_chat: session.handoff.file serves handed:<ws>, rejec
 
   // 5. Multi-hop chain walk (`C -> B -> A`): B returns found:false, A returns bytes with headers.
   let (status, hdrs, body) = handoff_proxy_file_with(
-    ["station-b", "station-a"], "ws-1", key, "doc.txt", SessionFileKind::Part(6L, 9L, false), false,
+    ["station-b", "station-a"], "ws-1", key, "doc.txt", SessionFileKind::Part(6L, 9L, false), "",
     fn(dest : String, req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
       if dest == "station-b" { return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None)) }
       match handoff_handle_file_read(w, db_a, dir_a, "ws-1", stop, flight, "ws-1", req) {
@@ -488,6 +488,25 @@ test "cross_station_handoff_chat: session.handoff.file serves handed:<ws>, rejec
   let mut has_total = false
   for kv in hdrs { if kv.0 == "stillfail-total" && kv.1 == payload.length().to_string() { has_total = true } }
   debug_assert(has_total, "stillfail-total header present")
+
+  // 6. Handoff thumb=2 sends mode: "preview" and proxies the disk-cached preview with non-zero version.
+  let big_png = mf_stored_png(360, 320)
+  debug_assert(station_sys::write_file_atomic(up_dir + "/big.png", big_png), "write handoff big.png")
+  let seen_modes : Array[String] = []
+  let (pv_st, pv_hdrs, pv_body) = handoff_proxy_file_with(
+    ["station-a"], "ws-1", key, "big.png", SessionFileKind::Part(0L, 1048576L, true), "2",
+    fn(_dest : String, req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
+      seen_modes.push(field(req, "mode"))
+      match handoff_handle_file_read(w, db_a, dir_a, "ws-1", stop, flight, "ws-1", req) {
+        Ok(ans) => Ok((ans.json(), match ans.raw { Some(s) => Some(s.to_bytes()); None => None }))
+        Err(e) => Err(e)
+      }
+    },
+  )
+  debug_assert(pv_st == 200 && seen_modes == ["preview"], "handoff thumb=2 requests preview mode")
+  let pv_ver = hdr_val(pv_hdrs, "stillfail-preview")
+  debug_assert(pv_ver.is_some() && pv_ver != Some("0"), "handoff thumb=2 non-zero preview version")
+  debug_assert(pv_body.length() > 0 && pv_body.length() * 2 < big_png.length(), "handoff thumb=2 returns compressed preview")
   db_a.close()
 }
 

@@ -1581,6 +1581,7 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.whole_wanted.set(self.whole_wanted.untracked())
   to.whole_failed.set(self.whole_failed.untracked())
   to.no_preview.set(self.no_preview.untracked())
+  to.stand_in_kept.set(self.stand_in_kept.untracked())
   to.got.set(self.got.untracked())
   to.error.set(self.error.untracked())
   to.asked = self.asked
