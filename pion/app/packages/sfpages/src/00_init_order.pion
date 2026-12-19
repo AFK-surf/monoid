@@ -1154,7 +1154,7 @@ let skill_desc : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=f
 // origin: chat_row.mbt:27:1:19:19
 let rows : Rows = Rows::{
   rename_field: ui::Field::new(),
-  menu_for: "",
+  menu_for: signals::signal(""),
   menu_serial: -1,
   swiped_off: collections::ordered_map_new(),
   felt_past: collections::ordered_map_new(),
