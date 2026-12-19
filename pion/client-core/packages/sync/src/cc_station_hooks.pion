@@ -666,7 +666,7 @@ fn ClientCore::carry_other_stations(self : ClientCore, st : String, table : Stri
   }
   for ev in all {
     if ev.station == st { continue }
-    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) }
+    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) } else if table == "session" || table == "list" { ev.rd.hot_sessions.advance_other_station(self.db, table, before, after) }
   }
 }
 

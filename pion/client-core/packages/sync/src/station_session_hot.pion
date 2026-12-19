@@ -194,6 +194,20 @@ fn HotSessionRows::mark(self : HotSessionRows, db : sql::Sql) -> Unit {
   self.held = !db.is_read_only()
 }
 
+/// `session` or `list` of `db` written from `before` to `after` by another station's burst alone (`mirror_in_tx`):
+/// what is held of this station is carried over it. Held of another generation, mid-burst, or a rollback since carries nothing.
+fn HotSessionRows::advance_other_station(self : HotSessionRows, db : sql::Sql, table : String, before : Int64, after : Int64) -> Unit {
+  let (s, l, losses) = hot_session_gens(db)
+  if !self.held || db.is_read_only() || self.burst.length() > 0 || self.told.length() > 0 || self.db != db.id || self.losses != losses || before >= after {
+    return
+  }
+  if table == "session" && self.session_gen == before && s == after {
+    self.session_gen = after
+  } else if table == "list" && self.list_gen == before && l == after {
+    self.list_gen = after
+  }
+}
+
 /// `key`'s row held (none: not kept), the first held the burst does not tell let go of where `HOT_SESSION_ROWS_MAX`
 /// are; not held where the burst tells all held.
 fn HotSessionRows::put(self : HotSessionRows, key : String, row : Option[HotSessionRow]) -> Unit {
