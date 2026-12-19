@@ -100,7 +100,7 @@ fn ClientCore::keep_station_marks(self : ClientCore, ws : String, fields : Array
     }
   }
   if changed {
-    match self.put_workspace_pref_soon(ws, "stationMarks", base_codec::json_stringify(records)) {
+    match self.put_workspace_pref_soon_staged(ws, "stationMarks", base_codec::json_stringify(records)) {
       sql::SqlResult::Ok(_) => {
         self.outbox.tell(CoreEvent::OverlayApplied(ws, "stationMarks", "stationMarks"))
         self.push_subs_where(fn(t : protocol::Topic) -> Bool {

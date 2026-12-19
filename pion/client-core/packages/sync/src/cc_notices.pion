@@ -152,7 +152,7 @@ fn ClientCore::notices_save_ws(self : ClientCore, ws : String) -> Unit {
   for n in items {
     arr.push(nc_item_to_json(n))
   }
-  let _ = self.put_workspace_pref_soon(ws, "noticesHistory", base_codec::json_stringify(base_codec::json_arr(arr)))
+  let _ = self.put_workspace_pref_soon_staged(ws, "noticesHistory", base_codec::json_stringify(base_codec::json_arr(arr)))
 }
 
 fn ClientCore::notices_save_ws_soon(self : ClientCore, ws : String) -> Unit {

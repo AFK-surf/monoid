@@ -94,10 +94,12 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 
 ## Writes that may wait
 
-- A write that need not commit by itself (a station's event cursor, a transcript nothing reads) runs in SQLite at once
-  in the burst's deferred transaction (`Sql::run_soon`, `in_soon_tx`); only its commit waits. Never hold such a value in
-  memory beside the database to write later: every read, delete, account change and rollback would have to know of the
-  copy, and a cursor must be in the transaction of what its events changed.
+- Deferred writes normally run in SQLite at once. Heard cursors and background preference mirrors may coalesce by
+  key in the verified connection's open `soon_batch()`, outside savepoints. Write them in that same transaction
+  through `on_soon_before_commit`. Store reads and lists see held values. Explicit writes, deletes and workspace
+  removal supersede them. Rollback of the batch discards them. A savepoint displacing a held mirror restores it on
+  `on_savepoint_rollback`. Write `vault*`, `lock*`, `station_memberships` and `choice:usual:*` through to SQLite. Do
+  the same for RPCs that report a full disk synchronously.
 - A failed write rolls the burst back and holds its stations' cursors; once SQLite takes a write again, the affected
   streams reopen from their last committed cursors, with a backoff. The device's own writes are retried apart.
 - A budget runs only outside any transaction or in a step of its own (a `SELECT`/`WITH` read alone also inside one):

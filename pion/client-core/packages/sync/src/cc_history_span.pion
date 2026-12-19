@@ -69,6 +69,11 @@ fn ClientCore::put_workspace_pref_soon(self : ClientCore, ws : String, key : Str
   })
 }
 
+fn ClientCore::put_workspace_pref_soon_staged(self : ClientCore, ws : String, key : String, raw : String) -> sql::SqlResult[Unit] {
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  store::pref_put_soon_staged(self.db, ws, key, raw, history_commit_timer(self.rt), deadline_ms=deadline)
+}
+
 fn ClientCore::delete_workspace_pref_soon(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Unit] {
   self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     store::delete_workspace_pref_in_burst(b, ws, key)

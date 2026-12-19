@@ -434,7 +434,7 @@ fn ClientCore::keep_os(self : ClientCore, st : String, os : Option[String]) -> U
   if !put {
     fields.push((id, base_codec::json_str(kind)))
   }
-  let _ = self.put_workspace_pref_soon(ws, "stationOs", base_codec::json_stringify(base_codec::json_obj(fields)))
+  let _ = self.put_workspace_pref_soon_staged(ws, "stationOs", base_codec::json_stringify(base_codec::json_obj(fields)))
   self.station_host.touch_station(st)
 }
 

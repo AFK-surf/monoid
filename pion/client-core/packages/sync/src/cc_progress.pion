@@ -253,23 +253,13 @@ fn ClientCore::progress_take(self : ClientCore, sub : String, given : ProgressPr
     held.push((ws, owed, met))
   }
   self.progress_seq += 1L
+  let reached : Array[String] = []
   for h in held {
     let (ws, owed, met) = h
+    self.carry_stations(ws, besides, owed, reached)
     self.progress_write(ws, sub, (Some(given), owed, met))?
   }
-  for ws in wss {
-    for s in self.stars_stations(ws) {
-      let (address, id) = s
-      if besides == Some(address) {
-        continue
-      }
-      if !self.stars_reached(address) {
-        self.progress_mark(ws, sub, true, id, true)
-      } else {
-        self.progress_carry(address)
-      }
-    }
-  }
+  for address in reached { self.progress_carry(address) }
   Ok(())
 }
 
