@@ -21,7 +21,7 @@ fn is_warm_kind(kind : station_drivers::RuntimeKind) -> Bool {
 // session/cancel), the process kept; else the process is ended with the turn (DeepSeek Harness, Cursor, Copilot, Pi).
 fn turn_cancels(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
-    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx | Acp | Mar => true
+    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx | Vibe | Acp | Mar => true
     _ => false
   }
 }
@@ -63,10 +63,10 @@ struct WarmAgent {
 // process before left running, its session open on it and its output read on from what was acknowledged, as its
 // snapshot `snap` (Node's, "" for none) and its environment `env` say it. `known`: whether the Claude token it holds is
 // the one `spec` names.
-fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None, retry_open~ : Bool = false, profile_id~ : String = "") -> Result[WarmAgent,String] {
+fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None, retry_open~ : Bool = false, profile_id~ : String = "", vibe_share~ : Option[host_upkeep::ShareHandle] = None, vibe_ws~ : String = "") -> Result[WarmAgent,String] {
   let io = link_io(w,link)
   match spec.runtime {
-    Agy | Devin | Grok | Hermes | Kiro | Fx | Acp => {
+    Agy | Devin | Grok | Hermes | Kiro | Fx | Vibe | Acp => {
       let input = first.input
       let said = match base_codec::json_parse(snap) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let state = if !(spec.runtime is Agy) {
@@ -79,6 +79,10 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       } else { agy_state(spec,input.data,input.key)? }
       let p = AcpProcess::new(io,spec,input,state,profile_id=profile_id)
       let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
+      if spec.runtime is Vibe && borrowed {
+        p.warm.vibe_share = vibe_share
+        p.warm.vibe_ws = vibe_ws
+      }
       if taken {
         let peers = "STILLFAIL_PEER_HTTP"
         p.take(said,input.resume,input.mcp_url,env_value(env,peers) == spec.env_var(peers).unwrap_or(""),runner_proxied=runner_proxied,borrowed=borrowed)
@@ -95,7 +99,11 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
           }
         }
       } else {
-        let (until, opened) = agy_initial_lease(borrowed, input.profile_home, clock_now_ms(w))
+        let (until, opened) = if spec.runtime is Vibe {
+          vibe_initial_lease(w, borrowed, input.profile_home, clock_now_ms(w))
+        } else {
+          agy_initial_lease(borrowed, input.profile_home, clock_now_ms(w))
+        }
         p.sign_in_until = until
         p.sign_in_opened_at = opened
       }
@@ -173,6 +181,7 @@ fn still_open(w : World, kind : station_drivers::RuntimeKind, home : String, ses
     Devin => session != "" && kept_exists(home,"devin",session)
     Acp => session != "" && kept_exists(home,"acp",session)
     Grok => session != "" && grok_session_dir(home,session).is_some()
+    Vibe => session != "" && kept_exists(home,"vibe",session)
     _ => true
   }
 }

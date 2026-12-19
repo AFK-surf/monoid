@@ -396,6 +396,7 @@ fn missing_runtime_error(words : host_upkeep::Words, runtime : String, prog : St
     "hermes" => "Hermes Agent"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
     "acp" => "ACP"
     "mar" => "Monoid Agent Runtime"
     _ => prog
@@ -670,7 +671,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("pi", Some(sid)) => if pi_session_exists(w, profile.home, sid) { Some(sid) } else { None }
-    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) | ("fx", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
+    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) | ("fx", Some(sid)) | ("vibe", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
@@ -736,7 +737,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?
     station_drivers::RuntimeKind::Copilot => copilot_prepare_launch(profile.home)?
     station_drivers::RuntimeKind::Pi => pi_prepare_launch(profile.home, skey, instructions)?
-    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok | station_drivers::RuntimeKind::Fx | station_drivers::RuntimeKind::Acp => acp_prepare_launch(kind, profile, spec, skey, instructions, skills)?
+    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok | station_drivers::RuntimeKind::Fx | station_drivers::RuntimeKind::Vibe | station_drivers::RuntimeKind::Acp => acp_prepare_launch(kind, profile, spec, skey, instructions, skills)?
     _ => ()
   }
   Ok((if lent_renews { spec } else { without_renewal_env(spec) },profile.home,instructions))
@@ -813,8 +814,8 @@ fn build_planned_launch_spec(
   if kind is Mar {
     return Ok(station_drivers::DriverLaunchSpec::{ ..spec, setup_json: if profile.access_kind is Subscription && external.is_none() { None } else { Some(mar_setup(launch,isolated=isolated)?) } })
   }
-  // (fx's home absolute, as fx.ts `fxHome` resolves it: fx refuses a relative one)
-  Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env.to_array()).to_imm() } } else { spec })
+  // (fx/vibe home absolute, as fx.ts `fxHome` / vibe.ts `vibeHome` resolve it)
+  Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env.to_array()).to_imm() } } else if kind is station_drivers::RuntimeKind::Vibe { station_drivers::DriverLaunchSpec::{ ..spec, env: vibe_env_abs(spec.env.to_array()).to_imm() } } else { spec })
 }
 
 fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {

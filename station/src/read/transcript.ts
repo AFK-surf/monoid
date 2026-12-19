@@ -53,7 +53,7 @@ function* stored(path: string): Looking<boolean> {
 /// dsh-sessions/ as dsh.ts sets it, Grok Build's grok/sessions/, Cursor's and Devin's cursor/sessions/ and devin/sessions/
 /// as cursor.ts and devin.ts keep them, Pi's pi/sessions/ as pi.ts names them, Copilot's copilot/sessions/ as copilot.ts keeps them, Kiro's and fx's kiro/sessions/ and fx/sessions/ as kiro.ts and fx.ts keep them. In a home the station keeps it is a link
 /// to the runtime's shared place (`sharedTranscripts`, sessions/agent-home.ts `linkTranscripts`).
-export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "mar" ? "mar" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
+export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "vibe" ? "vibe/sessions" : runtime === "mar" ? "mar" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
 
 /// The one place a runtime's transcripts are kept on the station, whichever account's home wrote them.
 export const sharedTranscripts = (dataDir: string, runtime: string) => join(dataDir, "transcripts", runtime);
@@ -126,7 +126,7 @@ export function* transcriptInLooking(runtime: RuntimeKind, dir: string, id: stri
   }
   if (runtime === "dsh") return yield* dshTranscript(dir, id);
   if (runtime === "grok") return yield* grokTranscript(dir, id);
-  if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "agy" || runtime === "pi" || runtime === "copilot" || runtime === "kiro" || runtime === "fx") {
+  if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "agy" || runtime === "pi" || runtime === "copilot" || runtime === "kiro" || runtime === "fx" || runtime === "vibe") {
     const path = join(dir, `${id}.jsonl`);
     return (yield* stored(path)) ? path : null;
   }

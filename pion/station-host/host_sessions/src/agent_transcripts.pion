@@ -18,12 +18,12 @@ fn transcript_dir(runtime : String) -> String {
     "codex" => "sessions"
     "dsh" => "dsh-sessions"
     "mar" => "mar"
-    "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" => runtime + "/sessions"
+    "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "vibe" => runtime + "/sessions"
     _ => "dsh-sessions"
   }
 }
 
-let RUNTIME_KINDS : ImmArray[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx"]
+let RUNTIME_KINDS : ImmArray[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe"]
 
 // The runtimes profile `p` runs (agents/profiles.ts `profileRuntimes`, station_drivers `profile_runtimes`): an
 // OpenCode Go key's four, an Anthropic key's three, a provider's what it speaks, a subscription its own.

@@ -278,6 +278,11 @@ fn profile_view_with(
     read_profile_said(emails, dir + "/auth.json", dir + "/auth.json", read_json_fn, fn(doc : base_codec::Json) -> String {
       station_drivers::codex_auth_email_of(doc).unwrap_or("")
     })
+  } else if subscription && runtime == "vibe" {
+    let oidc_path = station_drivers::vibe_home(dir, "/") + "/oidc_tokens.json"
+    read_profile_said(emails, oidc_path, oidc_path, read_json_fn, fn(doc : base_codec::Json) -> String {
+      station_drivers::vibe_oidc_email_of(doc).unwrap_or("")
+    })
   } else if subscription && runtime == "agy" {
     let token = dir + "/agy/.gemini/antigravity-cli/antigravity-oauth-token"
     first(read_profile_said(emails, token, token, read_json_fn, fn(doc : base_codec::Json) -> String { field(doc, "id_token_email") }), fn() -> base_codec::Json { said(dir + "/agy/account.json") })

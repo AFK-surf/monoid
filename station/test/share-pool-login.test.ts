@@ -321,7 +321,7 @@ test("a profile signed in again is only a subscription of this station's that th
   await assert.rejects(logins.start({ id: "p1", profile_id: "nobody" }), refused(404));
   await assert.rejects(logins.start({ id: "p1", profile_id: "borrowed" }), refused(409, /borrowed/));
   await assert.rejects(logins.start({ id: "p1", profile_id: "keyed" }), refused(409, /only a subscription/));
-  await assert.rejects(logins.start({ id: "p1", profile_id: "grok-sub" }), refused(409, /only claude, codex, agy, copilot/));
+  await assert.rejects(logins.start({ id: "p1", profile_id: "grok-sub" }), refused(409, /only claude, codex, agy, vibe, copilot/));
   await assert.rejects(logins.start({ id: "p1", profile_id: "machine" }), refused(409, /machine/));
   assert.equal(a.started.length, 0, "none of them started");
   const s = await logins.start({ id: "p1", profile_id: "lin-example-com" });

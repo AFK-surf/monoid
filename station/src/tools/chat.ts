@@ -415,7 +415,7 @@ export const CHAT_CREATE = {
       "runtime": {
         "type": "string",
         "enum": RUNTIME_KINDS,
-        "description": "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, mar: Monoid Agent Runtime). Model alone uses opener's runtime."
+        "description": "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, vibe: Mistral Vibe, mar: Monoid Agent Runtime). Model alone uses opener's runtime."
       },
       "profile": { "type": "string", "description": "Profile ID or unique name." },
       "model": {

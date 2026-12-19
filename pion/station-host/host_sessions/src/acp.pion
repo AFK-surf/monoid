@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_mesh"
 import "host_shim"
+import "host_upkeep"
 import "js_json"
 import "locate"
 import "parse_acp"
@@ -63,6 +65,64 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
   AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
 }
 
+// Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn
+// (or before a turn starts when remaining lease is below `min_ms`). Matches TS `vibe.ts` `#refreshLentInPlace`:
+// - if the returned expiry does not advance past `max(prev_until, now) + lead_ms`, back off 30 s to avoid spinning;
+// - if the host reports `LOGIN_OVER`, stop retrying for this session.
+fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profile_home : String, before_turn~ : Bool = false) -> Unit {
+  if self.runtime != "vibe" || self.profile_id == "" || self.warm.vibe_login_over { return }
+  let share = match self.warm.vibe_share { Some(sh) => sh; None => return }
+  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+  let disk_tokens = match w {
+    Some(world) => vibe_read_oidc_tokens(world, profile_home + "/vibe/home/oidc_tokens.json")
+    None => None
+  }
+  let th = match disk_tokens { Some(t) => host_upkeep::vibe_thresholds(t); None => host_upkeep::vibe_thresholds(base_codec::json_null()) }
+  let prev_until = match self.sign_in_until { Some(u) => u; None => 0L }
+  match self.warm.vibe_renew_replies {
+    Some(q) => match q.try_recv() {
+      Ok(Some(rep)) => match rep.result {
+        Ok(ans) => {
+          self.warm.vibe_renew_inflight = false
+          let disk_until = match disk_tokens { Some(t) => vibe_tokens_exp_ms(t); None => 0L }
+          let ans_until = json_int64_field(ans.json(), "expiresAt")
+          let next_until = if disk_until > 0L { disk_until } else { ans_until }
+          let floor = if prev_until > now { prev_until } else { now }
+          if next_until > floor + th.live_lead_ms {
+            self.sign_in_until = Some(next_until)
+          } else {
+            self.warm.vibe_renew_retry_at = now + 30000L
+          }
+        }
+        Err(e) => {
+          self.warm.vibe_renew_inflight = false
+          if e.contains(host_upkeep::HOST_LOGIN_EXPIRED_PREFIX) {
+            self.warm.vibe_login_over = true
+          } else {
+            self.warm.vibe_renew_retry_at = now + 30000L
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  if self.warm.vibe_login_over || self.warm.vibe_renew_inflight || now < self.warm.vibe_renew_retry_at { return }
+  let until = match self.sign_in_until { Some(u) if u > 0L => u; _ => return }
+  let trigger_ms = if before_turn { th.min_ms } else { th.live_lead_ms }
+  if until - now > trigger_ms { return }
+  let q = match self.warm.vibe_renew_replies {
+    Some(existing) => existing
+    None => { let created = host_mesh::ReplyQueue::new(4); self.warm.vibe_renew_replies = Some(created); created }
+  }
+  let reply = host_mesh::Reply::{ queue: q, token: 1L, wake: 0L }
+  if share.send(host_upkeep::ShareMsg::Lend(self.profile_id, self.warm.vibe_ws, "", reply)) {
+    self.warm.vibe_renew_inflight = true
+  } else {
+    self.warm.vibe_renew_retry_at = now + 30000L
+  }
+}
+
 // Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
 fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Unit {
   fn(ev : String) -> Unit { let _ = bridge_emit_live(input,ev,secrets) }
@@ -98,6 +158,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     p.said_in_msg = ""
     p.warm.silent_since_wall_ms = None
     p.state.reset_proxy_rearms()
+    p.maybe_renew_vibe_live(w, input.profile_home, before_turn=true)
   }
   let eff_skills : Option[String] = match skills_dir {
     Some(_) => skills_dir
@@ -105,7 +166,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   }
   let run = AcpRun::of(spec,input)
   // (fx's context as its last call left it: fx.ts keeps it with the session)
-  if spec.runtime is Fx || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
+  if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
   run.agy_retry_experiments = retry_open && p.session == ""
   if p.session != "" {
     if p.warm.current_model != "" && (run.model == "" || spec.runtime is Acp) { run.model = p.warm.current_model }
@@ -278,6 +339,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
       }
     }
+    p.maybe_renew_vibe_live(w, input.profile_home)
     if asked_stop < 0L {
       match stall.tick(clock_monotonic_us()/1000L) {
         Some(why) => {
@@ -365,7 +427,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           (o.stage < 4 && (o.stage < 2 || field(up,"sessionUpdate") != "config_option_update"))) { continue }
         acp_track_last_said(p, frame, o.session, o.stage)
         // (Kiro's config options said anew, its snapshot's: kiro.ts `heard`, `absorb`)
-        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
+        if (spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp) && field(up,"sessionUpdate") == "config_option_update" {
           match prop(up,"configOptions") { Arr(_) => p.warm.config_options = prop(up,"configOptions"); _ => () }
         }
         if spec.runtime is Devin && field(up,"sessionUpdate") == "config_option_update" {
@@ -381,7 +443,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
         run.updated(kept,params,o.session,o.prompt_id)
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
-        if spec.runtime is Fx || spec.runtime is Acp {
+        if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp {
           if run.context[0] > 0 { p.warm.fx_context[0] = run.context[0] }
           if run.context[1] > 0 { p.warm.fx_context[1] = run.context[1] }
         }
@@ -540,7 +602,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         o.stage = 3
       } else if o.stage == 3 {
         p.answered(o.waiting)
-        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
+        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp => p.warm.config_options = prop(res,"configOptions"); _ => () }
         for ask in run.followed(o.waiting,res,o.session) { o.asks.push(ask) }
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
       } else if o.stage == 4 {

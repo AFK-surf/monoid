@@ -404,23 +404,207 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
 }
 
 // Renewals the share actor asked of this station's logins (Codex via its running account, Claude via OAuth refresh off-actor).
-fn claude_lend_profile_dir_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, Bool)] {
+fn lend_profile_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, String, Bool)] {
   let raw = match host_native::config_snapshot(data) { Ok(b) => b.raw; Err(_) => return None }
   let cfg = match base_codec::json_parse(raw) { Ok(c) => c; Err(_) => return None }
   let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
   for p in entries {
     if field(p, "id") == profile {
-      if field(p, "runtime") != "claude" || is_borrowed(p) { return None }
-      let is_machine = prop(p, "machine") is Bool(true)
-      let cred_dir = if is_machine { machine_dir } else { home_of_profile(data, p) }
-      return Some((cred_dir, is_machine))
+      if is_borrowed(p) { return None }
+      let rt = field(p, "runtime")
+      if rt == "claude" {
+        let is_machine = prop(p, "machine") is Bool(true)
+        let cred_dir = if is_machine { machine_dir } else { home_of_profile(data, p) }
+        return Some(("claude", cred_dir, is_machine))
+      }
+      if rt == "vibe" {
+        return Some(("vibe", home_of_profile(data, p), false))
+      }
+      return None
     }
   }
   None
 }
 
+fn claude_lend_profile_dir_from_cfg(data : String, machine_dir : String, profile : String) -> Option[(String, Bool)] {
+  match lend_profile_from_cfg(data, machine_dir, profile) {
+    Some(("claude", dir, is_machine)) => Some((dir, is_machine))
+    _ => None
+  }
+}
+
 fn claude_lend_profile_dir(w : World, data : String, profile : String) -> Option[(String, Bool)] {
   claude_lend_profile_dir_from_cfg(data, claude_machine_dir(w), profile)
+}
+
+fn vibe_lend_profile_home(data : String, profile : String) -> Option[String] {
+  match lend_profile_from_cfg(data, "", profile) {
+    Some(("vibe", dir, _)) => Some(dir)
+    _ => None
+  }
+}
+
+fn vibe_oidc_url_ok(raw : String) -> Bool {
+  if raw == "" { return false }
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c <= 32 || c == 127 { return false }
+  }
+  let (is_http, rest) = if raw.starts_with("https://") {
+    (false, raw.slice(8, raw.length()))
+  } else if raw.starts_with("http://") {
+    (true, raw.slice(7, raw.length()))
+  } else {
+    return false
+  }
+  let mut auth_end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 { auth_end = i; break }
+  }
+  let authority = rest.slice(0, auth_end)
+  if authority == "" || authority.contains("@") { return false }
+  let host = if authority.starts_with("[") {
+    let close = authority.index_of("]")
+    if close < 0 { return false }
+    let after = authority.slice(close + 1, authority.length())
+    if after != "" && !after.starts_with(":") { return false }
+    authority.slice(0, close + 1)
+  } else {
+    let colon = authority.index_of(":")
+    if colon >= 0 { authority.slice(0, colon) } else { authority }
+  }
+  if host == "" { return false }
+  if !is_http { return true }
+  let low = station_common::ascii_lower(host)
+  low == "127.0.0.1" || low == "localhost" || low == "[::1]"
+}
+
+fn vibe_jwt_exp_sec(token : String) -> Option[Double] {
+  if token == "" { return None }
+  let parts = token.split(".")
+  if parts.length() < 2 { return None }
+  let bytes = match base_codec::base64url_decode(parts[1]) { Some(b) => b; None => return None }
+  let payload = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return None }
+  match prop(payload, "exp") { Num(n, _) if n > 0.0 => Some(n); _ => None }
+}
+
+fn vibe_read_oidc_tokens(w : World, file : String) -> Option[base_codec::Json] {
+  let raw = match disk_json(w, file) { Ok(j) => j; Err(_) => return None }
+  let entry = field(prop(raw, "entries"), "cli-oidc:v1:tokens")
+  if entry == "" { return None }
+  match base_codec::json_parse(entry) { Ok(j) if j is Obj(_) => Some(j); _ => None }
+}
+
+fn vibe_tokens_exp_ms(tokens : base_codec::Json) -> Int64 {
+  host_upkeep::vibe_lease_until(tokens)
+}
+
+fn vibe_acquire_flock(w : World, stop : host_runtime::CancelToken, lock_path : String) -> Option[station_sys::FlockHandle] {
+  for attempt in 0..<150 {
+    if host_runtime::cancelled(stop) { return None }
+    match station_sys::flock_try_nofollow(lock_path, true) {
+      Acquired(fh) => return Some(fh)
+      Busy => if attempt < 149 { sleep_ms(w, 100) }
+      _ => return None
+    }
+  }
+  None
+}
+
+fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String) -> String {
+  let vhome = home + "/vibe/home"
+  let file = vhome + "/oidc_tokens.json"
+  let refresh_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.refresh.lock") {
+    Some(fh) => fh
+    None => return "the Mistral Vibe sign-in refresh lock is busy"
+  }
+  let res = vibe_oauth_renew_locked(w, stop, data, vhome, file)
+  let _ = refresh_lock.unlock()
+  res
+}
+
+fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : String, vhome : String, file : String) -> String {
+  let tokens = match vibe_read_oidc_tokens(w, file) { Some(t) => t; None => return "the Mistral Vibe sign-in has nothing to renew it with" }
+  let now = clock_now_ms(w)
+  let min_valid = host_upkeep::vibe_thresholds(tokens).lend_ms
+  if vibe_tokens_exp_ms(tokens) - now >= min_valid { return "" }
+  let refresh = field(tokens, "refresh_token")
+  if refresh == "" { return "no refresh token" }
+  let mut issuer = field(tokens, "issuer")
+  while issuer.ends_with("/") { issuer = issuer.slice(0, issuer.length() - 1) }
+  let client_id = field(tokens, "client_id")
+  if issuer == "" || client_id == "" || !vibe_oidc_url_ok(issuer) {
+    return "the Mistral Vibe sign-in is missing a valid OIDC issuer or client_id"
+  }
+  let disc_url = issuer + "/.well-known/openid-configuration"
+  let disc_body = match profile_http_request(w, stop, data, "GET", disc_url, [("accept", "application/json")], "", 30000) {
+    Ok((st, text, _)) if st >= 200 && st < 300 => text
+    Ok((st, _, _)) => return "OIDC discovery failed (" + st.to_string() + ")"
+    Err(e) => return "OIDC discovery failed: " + e
+  }
+  let disc = match base_codec::json_parse(disc_body) { Ok(j) => j; Err(_) => return "OIDC discovery returned unreadable JSON" }
+  let token_ep = field(disc, "token_endpoint")
+  if token_ep == "" || !vibe_oidc_url_ok(token_ep) { return "OIDC discovery returned no valid token_endpoint" }
+  let form = "grant_type=refresh_token&client_id=" + colab_form_encode_part(client_id) + "&refresh_token=" + colab_form_encode_part(refresh)
+  let hdrs = [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")]
+  let (st, tok_text) = match profile_http_request(w, stop, data, "POST", token_ep, hdrs, form, 30000) {
+    Ok((code, text, _)) => (code, text)
+    Err(e) => return "OIDC refresh failed: " + e
+  }
+  let tok_json = match base_codec::json_parse(tok_text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  if st < 200 || st >= 300 {
+    let err_code = field(tok_json, "error")
+    if err_code == "invalid_grant" || st == 400 || st == 401 || st == 403 {
+      match vibe_read_oidc_tokens(w, file) {
+        Some(latest) if vibe_tokens_exp_ms(latest) - clock_now_ms(w) >= host_upkeep::vibe_thresholds(latest).lend_ms => return ""
+        _ => ()
+      }
+      let reason = if err_code != "" { err_code } else { st.to_string() }
+      return "the Mistral Vibe sign-in's renewal was refused: " + reason
+    }
+    return "OIDC refresh failed (" + st.to_string() + ")"
+  }
+  let access = field(tok_json, "access_token")
+  let expires_in = match prop(tok_json, "expires_in") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
+  if access == "" || expires_in <= 0.0 { return "OIDC refresh returned no access_token or expires_in" }
+  let slot_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.lock") {
+    Some(fh) => fh
+    None => return "the Mistral Vibe sign-in slot lock is busy"
+  }
+  let base = match vibe_read_oidc_tokens(w, file) {
+    Some(latest) => {
+      if field(tokens, "session_id") != "" && field(latest, "session_id") != "" && field(latest, "session_id") != field(tokens, "session_id") {
+        let _ = slot_lock.unlock()
+        return ""
+      }
+      latest
+    }
+    None => tokens
+  }
+  let updated : Array[(String, base_codec::Json)] = match base { Obj(fs) => fs; _ => [] }
+  let now_sec = clock_now_ms(w).to_double() / 1000.0
+  base_codec::json_obj_set(updated, "access_token", base_codec::json_str(access))
+  base_codec::json_obj_set(updated, "expires_at", base_codec::json_num(now_sec + expires_in))
+  if field(tok_json, "refresh_token") != "" {
+    base_codec::json_obj_set(updated, "refresh_token", base_codec::json_str(field(tok_json, "refresh_token")))
+  }
+  let next_id_token = if field(tok_json, "id_token") != "" { field(tok_json, "id_token") } else { field(base, "id_token") }
+  if field(tok_json, "id_token") != "" {
+    base_codec::json_obj_set(updated, "id_token", base_codec::json_str(next_id_token))
+  }
+  match vibe_jwt_exp_sec(next_id_token) {
+    Some(exp_sec) => base_codec::json_obj_set(updated, "id_token_expires_at", base_codec::json_num(exp_sec))
+    None => ()
+  }
+  let inner_str = base_codec::json_stringify(base_codec::json_obj(updated))
+  let outer = base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("entries", base_codec::json_obj([("cli-oidc:v1:tokens", base_codec::json_str(inner_str))])),
+  ])
+  let ok = station_sys::write_file_atomic(file, (base_codec::json_stringify(outer) + "\n").to_bytes(), 384)
+  let _ = slot_lock.unlock()
+  if ok { "" } else { "cannot write renewed Mistral Vibe tokens" }
 }
 
 // How much of a lent Claude login left counts as due for its host's renewal: as much as the share actor asks a renewal
@@ -479,8 +663,9 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
             }
             if !serving {
               let stop = owner.stop
+              let vibe_home = vibe_lend_profile_home(data, profile)
               spawn(s,fn() -> Unit {
-                let why = renew_unhosted_codex(w,stop,data,profile)
+                let why = match vibe_home { Some(vh) => vibe_oauth_renew(w,stop,data,vh); None => renew_unhosted_codex(w,stop,data,profile) }
                 let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,why))
               })
             }

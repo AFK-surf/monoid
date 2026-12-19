@@ -129,6 +129,8 @@ export function accessEnv(runtime: Runtime, kind: AccessKind, key: string, model
   if (runtime === "grok") return kind === "api-provider" && via.provider === "xai" ? { XAI_API_KEY: key } : {};
   // The Antigravity CLI signed in to a Google account keeps it in its own home (agy.ts); on a Gemini key, it is given it.
   if (runtime === "agy") return kind === "api-provider" && via.provider === "google" ? { GEMINI_API_KEY: key } : {};
+  // Mistral Vibe signed in to a Mistral account keeps it in its own home (vibe.ts); on a Mistral API key, it is given it.
+  if (runtime === "vibe") return kind === "api-provider" && via.provider === "mistral" ? { MISTRAL_API_KEY: key } : {};
   if (kind === "anthropic-api") return { ANTHROPIC_API_KEY: key };
   if (kind === "api-provider") return apiEnv(runtime, key, model, via);
   return {};
@@ -289,7 +291,7 @@ export function profileRuntimes(p: Profile): Runtime[] {
     if (found[0].served && found[0].protocols.length === 1 && found[0].protocols[0] === "anthropic") return ["claude", "mar"];
     // A Google Vertex AI service account runs the Antigravity CLI alone; a Gemini key runs it too.
     if (found[0].id === "google-vertex") return ["agy"];
-    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : []);
+    return runtimesOf(found[1], found[0].id === "xai" ? ["grok"] : found[0].id === "google" ? ["agy"] : found[0].id === "mistral" ? ["vibe"] : []);
   }
   if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi", "mar"];
   if (kind === "anthropic-api") return ["claude", "dsh", "pi", "mar"];

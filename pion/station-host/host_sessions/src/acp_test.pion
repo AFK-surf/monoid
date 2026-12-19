@@ -351,3 +351,50 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "vibe AcpProcess::snapshot and take round-trip preserves models, configOptions, currentModelId, and context" {
+  let cfg_opts = acp_test_json("[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"mistral-large-4-0\",\"options\":[{\"value\":\"mistral-large-4-0\",\"name\":\"Mistral Large 4.0\"},{\"value\":\"devstral-2\",\"name\":\"Devstral 2\"}]},{\"id\":\"thinking\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]")
+  let empty_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let warm = AcpWarmMeta::empty()
+  warm.config_options = cfg_opts
+  warm.current_model = "mistral-large-4-0"
+  warm.fx_context[0] = 12345
+  warm.fx_context[1] = 400000
+  let p = AcpProcess::{
+    io: empty_io,
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    kept: KeptTranscript::new("/tmp", "vibe"),
+    state: AgyState::unwatched(),
+    session: "vibe-s1",
+    generic_id: "",
+    generic_caps: base_codec::json_null(),
+    models: base_codec::json_null(),
+    default_model: "",
+    tools: "http://127.0.0.1:1/mcp",
+    owner: "",
+    opening: false,
+    proxied: false,
+    runtime: "vibe", profile_id: "vibe-sub", sign_in_until: None, sign_in_opened_at: None, last_said: "", said_msg: "", said_in_msg: "",
+    transport_unknown: false,
+    fast_reset: None,
+    warm: warm,
+    pending_lines: [],
+  }
+  let snap = acp_test_json(p.snapshot("vibe-r1"))
+  debug_assert(field(snap, "currentModelId") == "mistral-large-4-0", "snapshot persists currentModelId")
+  let avail = match prop(snap, "availableModels") { Arr(xs) => xs.length(); _ => 0 }
+  debug_assert(avail == 2, "snapshot persists availableModels")
+  debug_assert(match prop(snap, "configOptions") { Arr(xs) => xs.length() == 2; _ => false }, "snapshot persists configOptions")
+  debug_assert(match prop(prop(snap, "context"), "used") { Num(v, _) => v.to_int() == 12345; _ => false }, "snapshot persists context.used")
+  debug_assert(match prop(prop(snap, "context"), "size") { Num(v, _) => v.to_int() == 400000; _ => false }, "snapshot persists context.size")
+  let q = AcpProcess::{ ..p, warm: AcpWarmMeta::empty(), models: base_codec::json_null() }
+  q.take(snap, "vibe-s1", "http://127.0.0.1:1/mcp", true)
+  debug_assert(q.warm.current_model == "mistral-large-4-0", "take restores warm.current_model")
+  debug_assert(match q.warm.config_options { Arr(xs) => xs.length() == 2; _ => false }, "take restores warm.config_options")
+  debug_assert(q.warm.fx_context[0] == 12345 && q.warm.fx_context[1] == 400000, "take restores warm.fx_context")
+}

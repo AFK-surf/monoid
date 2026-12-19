@@ -556,6 +556,33 @@ fn check_profile_into(
   }
   // (fx's own check says whether its credential works; only a session opened to ask says its models' levels:
   // accounts/index.ts `modelEfforts`, fx_catalog.pion)
+  if field(profile, "runtime") == "vibe" {
+    let words = host_upkeep::config_lang(w, data)
+    let is_sub = field(prop(profile, "access"), "kind") == "subscription"
+    return match vibe_catalog(w, stop, data, profile) {
+      Ok((models, efforts)) => {
+        let listed : Array[base_codec::Json] = []
+        for m in models { listed.push(base_codec::json_str(m)) }
+        let base = check_result(w, "ok", words.tr("station.profile.signedIn", []), if listed.length() > 0 { Some(models) } else { None }, None)
+        if listed.length() == 0 { return base }
+        match base {
+          Obj(fs) => {
+            fs.push(("modelEfforts", efforts))
+            base_codec::json_obj(fs)
+          }
+          _ => base
+        }
+      }
+      Err("too_old") => check_result(w, "failed", words.tr("station.vibe.tooOld", [("version", station_drivers::VIBE_MIN_VERSION)]), None, None)
+      Err("probe_exited") => check_result(w, "failed", words.tr("station.vibe.probeExited", []), None, None)
+      Err("probe_timed_out") => check_result(w, "failed", words.tr("station.vibe.probeTimedOut", []), None, None)
+      Err(err) => {
+        let reason = parse_acp::classify("vibe", err)
+        let st = if reason == "auth" && is_sub { "needs_login" } else { "failed" }
+        check_result(w, st, err, None, None)
+      }
+    }
+  }
   if field(profile, "runtime") != "fx" || field(check, "state") != "ok" { return check }
   match fx_catalog(w, stop, data, profile) {
     Some((models, efforts)) => {

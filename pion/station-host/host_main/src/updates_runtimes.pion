@@ -21,6 +21,7 @@ fn is_qoder(kind : String) -> Bool { kind == "qoder" || kind == "qodercn" }
 fn kind_command(kind : String) -> String {
   match kind {
     "kiro" => "kiro-cli"
+    "vibe" => "vibe-acp"
     "qoder" => "qodercli"
     "qodercn" => "qoderclicn"
     _ => kind
@@ -148,6 +149,12 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   if kind == "agy" || kind == "kiro" { return how(found.on_path, ["update"]) }
   // (fx updates itself the way its installer put it)
   if kind == "fx" { return how(found.on_path, ["upgrade"]) }
+  if kind == "vibe" {
+    return match find_command(path, "uv") {
+      Some(uv) => how(uv.on_path, ["tool", "upgrade", "mistral-vibe"])
+      None => Plan::Unable("station.updates.vibeNoUv", [])
+    }
+  }
   if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install_for_os(os) } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
   if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
@@ -200,6 +207,12 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
   if kind == "agy" { return Plan::Unable("station.updates.uninstallAgy", [("path", real)]) }
   if kind == "kiro" { return Plan::Unable("station.updates.uninstallKiro", [("path", real)]) }
   if kind == "fx" { return Plan::Unable("station.updates.uninstallFx", [("path", real)]) }
+  if kind == "vibe" {
+    return match find_command(path, "uv") {
+      Some(uv) => how(uv.on_path, ["tool", "uninstall", "mistral-vibe"])
+      None => Plan::Unable("station.updates.uninstallVibe", [("path", real)])
+    }
+  }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { how(found.on_path, ["uninstall", "--force"]) } else { elsewhere } }
   if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
   let pkg = kind_package(kind)
@@ -448,7 +461,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   match found {
     Some(f) => {
       let ver_how = How::{ program: f.on_path, args: ["--version"].to_imm(), node: None, no_update: None }
-      let asked = if kind == "fx" { station_drivers::fx_probe_env() } else { [] } // (fx never upgrading itself)
+      let asked = if kind == "fx" { station_drivers::fx_probe_env() } else if kind == "vibe" { station_drivers::vibe_probe_env() } else { [] } // (fx/vibe never upgrading themselves)
       let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, asked, 20000L, fn(_line : String) -> Unit { () })
       if ver_ok { version = host_upkeep::version_in(ver_out) }
       removal = Some(how_to_uninstall(w, path, kind, f))
@@ -472,6 +485,8 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   } else if kind == "fx" {
     // (its latest asked only of one installed: an update is what it is for)
     if found is Some(_) { host_connects::latest_fx(w, stop) } else { None }
+  } else if kind == "vibe" {
+    if found is Some(_) { host_connects::latest_vibe(w, stop) } else { None }
   } else if kind != "kiro" {
     latest_of(w, stop, kind)
   } else {

@@ -45,6 +45,7 @@ let profile_groups_order_mpv : Array[String] = [
   "devin",
   "copilot",
   "kiro",
+  "mistral",
   "agy",
   "colab",
   "key",
@@ -126,6 +127,7 @@ fn group_title_mpv(g : String, lang : String) -> String {
     "cursor" => "core-views.profiles.group.cursor"
     "devin" => "core-views.profiles.group.devin"
     "kiro" => "core-views.profiles.group.kiro"
+    "mistral" => "core-views.profiles.group.mistral"
     "copilot" => "core-views.profiles.group.copilot"
     "agy" => "core-views.profiles.group.agy"
     "colab" => "core-views.profiles.group.colab"
@@ -360,6 +362,8 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
     "copilot"
   } else if rt == "kiro" {
     "kiro"
+  } else if rt == "vibe" {
+    "mistral"
   } else if rt == "agy" || is_ultra(p) {
     "agy"
   } else {

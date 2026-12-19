@@ -1,0 +1,35 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+
+test "vibe_share: oidc url host check, jwt exp, and credential lease parity" {
+  // Strict host parsing for OIDC URLs (rejects prefix spoofing and userinfo).
+  debug_assert(vibe_oidc_url_ok("https://auth.mistral.ai"), "https allowed")
+  debug_assert(vibe_oidc_url_ok("http://127.0.0.1:8080/oauth"), "http 127.0.0.1 allowed")
+  debug_assert(vibe_oidc_url_ok("http://localhost:8080/oauth"), "http localhost allowed")
+  debug_assert(vibe_oidc_url_ok("http://[::1]:8080/oauth"), "http ipv6 loopback allowed")
+  debug_assert(!vibe_oidc_url_ok("http://127.0.0.1.evil.example/oauth"), "prefix spoof rejected")
+  debug_assert(!vibe_oidc_url_ok("http://localhost.evil.example/oauth"), "localhost suffix spoof rejected")
+  debug_assert(!vibe_oidc_url_ok("http://127.0.0.1@evil.example/oauth"), "userinfo spoof rejected")
+  debug_assert(!vibe_oidc_url_ok("http://auth.mistral.ai"), "plain http remote host rejected")
+
+  // JWT exp extraction for id_token_expires_at updates.
+  let payload_b64 = base_codec::base64url_encode("{\"sub\":\"u1\",\"exp\":1797598828}".to_bytes())
+  let jwt = "eyJhbGciOiJSUzI1NiJ9." + payload_b64 + ".sig"
+  match vibe_jwt_exp_sec(jwt) {
+    Some(exp) => debug_assert(exp.to_int64() == 1797598828L, "jwt exp parsed")
+    None => panic("expected jwt exp")
+  }
+  debug_assert(vibe_jwt_exp_sec("not-a-jwt") is None, "opaque token returns None")
+
+  // vibe_tokens_exp_ms uses min(expires_at, id_token_expires_at).
+  let tok = base_codec::json_obj([
+    ("expires_at", base_codec::json_num(5000.0)),
+    ("id_token_expires_at", base_codec::json_num(1900.0)),
+  ])
+  debug_assert(vibe_tokens_exp_ms(tok) == 1900000L, "id_token_expires_at governs lease")
+
+  // Borrowed vibe uses hot_reloadable_credential_lease (never evicted by outlived).
+  let lease = station_drivers::hot_reloadable_credential_lease("p-vibe", Some(1_000_000L), Some(100_000L))
+  debug_assert(!station_drivers::agy_lease_needs_eviction(lease, 1_000_000L), "hot-reloadable vibe lease does not evict")
+}

@@ -371,6 +371,7 @@ fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
   let dsh = e.chat.is_some() || e.responses.is_some() || e.anthropic.is_some()
   let grok = source == "xai" && e.responses.is_some()
   let agy = (source == "google" && e.chat.is_some()) || source == "google-vertex"
+  let vibe = source == "mistral" && e.chat.is_some()
   let out : Array[String] = []
   if e.anthropic.is_some() {
     out.push("claude")
@@ -389,6 +390,9 @@ fn fm_uses_names(e : FmEndpoints, source : String) -> Array[String] {
   }
   if dsh {
     out.push("pi")
+    if vibe {
+      out.push("vibe")
+    }
     out.push("mar")
   }
   if e.chat.is_some() || e.decision.is_some() {
@@ -439,6 +443,7 @@ fn fm_sign_in_runtime(runtime : String) -> (String, String) {
     "devin" => ("Devin", "devin")
     "copilot" => ("GitHub", "copilot")
     "kiro" => ("Kiro", "kiro")
+    "vibe" => ("Mistral", "mistral")
     "agy" => ("Google", "google")
     _ => ("", "")
   }

@@ -73,7 +73,7 @@ struct HostMove {
 }
 
 // agents/runtime.ts RUNTIME_KINDS: a profile handed over runs one of these, or none (a service's).
-let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx"]
+let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe"]
 
 // The files a profile's login is in, under its home (index.ts `signInFiles`): a subscription's by its runtime, a
 // service's (Colab's), an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one signed in to Kimi; a
@@ -96,6 +96,7 @@ fn sign_in_files(p : base_codec::Json) -> Array[String] {
         "devin" => { out.push("devin/data/devin/credentials.toml"); out.push("devin/account.json") }
         "agy" => { out.push("agy/.gemini/antigravity-cli/antigravity-oauth-token"); out.push("agy/account.json") }
         "kiro" => { out.push("kiro/data/kiro-cli/data.sqlite3"); out.push("kiro/account.json") }
+        "vibe" => { out.push("vibe/home/oidc_tokens.json"); out.push("vibe/home/auth_mechanism.json") }
         _ => ()
       }
     }

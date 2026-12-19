@@ -15,7 +15,7 @@ pub struct FormProfile {
 }
 
 /// The runtimes a station runs only where its overview's `updates` lists them (`LISTED`).
-let FM_LISTED : Array[String] = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+let FM_LISTED : Array[String] = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 
 /// The runtimes whose account is their plan, and the only way they run (`PLAN_ALONE`).
 let FM_PLAN_ALONE : Array[String] = ["cursor", "devin", "copilot", "kiro"]
@@ -102,6 +102,8 @@ fn fm_tile_of(source : FmSource, has_key : Bool, has_plan : Bool, runtimes : Arr
     Some("grok")
   } else if source.id == "google" && has_plan {
     Some("agy")
+  } else if source.id == "mistral" && has_plan {
+    Some("vibe")
   } else {
     None
   }
@@ -206,7 +208,7 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
       }
       let has_key = s.legacy.is_some() || listed(s.id)
       let has_plan = s.id == "openai" || s.id == "anthropic" || (s.id == "opencode-go" && console) || (s.id == "moonshotai" && (listed("kimi-code") || listed("kimi-code-global"))) ||
-      (s.id == "xai" && ch_has(runtimes, "grok")) || (s.id == "google" && ch_has(runtimes, "agy"))
+      (s.id == "xai" && ch_has(runtimes, "grok")) || (s.id == "google" && ch_has(runtimes, "agy")) || (s.id == "mistral" && ch_has(runtimes, "vibe"))
       let has_colab = s.id == "google" && ch_has(services, "colab")
       let has_vertex = s.id == "google" && listed("google-vertex") && ch_has(runtimes, "agy")
       if has_key || has_plan || has_colab || has_vertex {
@@ -600,6 +602,7 @@ fn fm_plan_hint(hint : String, lang : String) -> String {
     "agy" => i18n::tr(lang, "core-views.flow.plan_hint.agy")
     "copilot" => i18n::tr(lang, "core-views.flow.plan_hint.copilot")
     "kiro" => i18n::tr(lang, "core-views.flow.plan_hint.kiro")
+    "vibe" => i18n::tr(lang, "core-views.flow.plan_hint.vibe")
     other => "core-views.flow.plan_hint" + "." + other
   }
 }
@@ -623,6 +626,7 @@ fn fm_plan_of(runtime : String) -> String {
     "devin" => "Devin"
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
+    "vibe" => "Mistral"
     "agy" => "Google AI"
     r if ch_has(views::ULTRA_RUNTIMES, r) => "Google AI Ultra"
     _ => "Claude"

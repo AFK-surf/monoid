@@ -19,6 +19,7 @@ pub enum RuntimeKind {
   Copilot
   Kiro
   Fx
+  Vibe
   Acp
   Mar
 }
@@ -37,6 +38,7 @@ pub fn runtime_kinds() -> Array[RuntimeKind] {
     RuntimeKind::Copilot,
     RuntimeKind::Kiro,
     RuntimeKind::Fx,
+    RuntimeKind::Vibe,
     RuntimeKind::Acp,
     RuntimeKind::Mar,
   ]
@@ -56,6 +58,7 @@ pub fn runtime_kind_to_str(r : RuntimeKind) -> String {
     RuntimeKind::Copilot => "copilot"
     RuntimeKind::Kiro => "kiro"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Vibe => "vibe"
     RuntimeKind::Acp => "acp"
     RuntimeKind::Mar => "mar"
   }
@@ -86,6 +89,8 @@ pub fn runtime_kind_from_str(s : String) -> Option[RuntimeKind] {
     Some(RuntimeKind::Kiro)
   } else if s == "fx" {
     Some(RuntimeKind::Fx)
+  } else if s == "vibe" {
+    Some(RuntimeKind::Vibe)
   } else if s == "acp" {
     Some(RuntimeKind::Acp)
   } else if s == "mar" {
@@ -113,6 +118,7 @@ pub fn runtime_label(r : RuntimeKind) -> String {
     RuntimeKind::Copilot => "GitHub Copilot"
     RuntimeKind::Kiro => "Kiro"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Vibe => "Mistral Vibe"
     RuntimeKind::Acp => "ACP"
     RuntimeKind::Mar => "Monoid Agent Runtime"
   }
@@ -669,6 +675,13 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       notice_failure: false,
     }
     RuntimeKind::Fx => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Vibe => DriverCapabilities::{
       outlived: false,
       sign_in_expired: false,
       set_model: true,

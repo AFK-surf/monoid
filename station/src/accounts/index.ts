@@ -24,6 +24,7 @@ import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classif
 import { agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
+import { isVibeAuthFailure, vibeHome } from "../agents/vibe.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
@@ -333,6 +334,8 @@ export type AccountsDeps = {
   /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
   acp?: () => { probe(profile: RuntimeProfile): Promise<AcpProbe> } | undefined;
   fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
+  /// Mistral Vibe says the models it offers and each model's thinking levels in ACP session/new (no model turn).
+  vibe?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   random?: () => number;
@@ -385,6 +388,7 @@ export type AccountsDeps = {
     lendCodex?(profile: Profile, rejected: boolean): Promise<number>;
     /// A borrowed Antigravity CLI subscription's sign-in written with what its host lends now.
     lendAgy?(profile: Profile, rejected: boolean): Promise<number>;
+    lendVibe?(profile: Profile, rejected: boolean): Promise<number>;
     quotaReset?(profile: Profile, key: string): Promise<void>;
     /// A borrowed Claude subscription's token, lent by its host (to use one of its resets with).
     lendClaude?(profile: Profile, rejected?: string): Promise<MachineToken>;
@@ -438,6 +442,7 @@ const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   devin: "station.profile.devinSubscription",
   agy: "station.profile.agySubscription",
   kiro: "station.profile.kiroSubscription",
+  vibe: "station.profile.vibeSubscription",
 };
 
 /// Whether `p`'s saved name is still one of the generic fallback names written when a subscription sign-in had no
@@ -1930,7 +1935,7 @@ export class Accounts {
     const given = input.plan === undefined || input.plan === null ? undefined : input.plan;
     const ultra = ultraOf(runtime, { kind: "subscription", plan: given });
     if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
-    if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
+    if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy", "vibe"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
     this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
@@ -2193,6 +2198,7 @@ export class Accounts {
       if (p.runtime === "devin") return tr(lang, "station.profile.devinSubscription");
       if (p.runtime === "agy") return tr(lang, "station.profile.agySubscription");
       if (p.runtime === "kiro") return tr(lang, "station.profile.kiroSubscription");
+      if (p.runtime === "vibe") return tr(lang, "station.profile.vibeSubscription");
       return profileId;
     };
     const name = signedIn
@@ -3019,6 +3025,26 @@ export class Accounts {
         log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
       }
     }
+    if (profile.runtime === "vibe" && this.deps.vibe?.()) {
+      try {
+        const catalog = await this.deps.vibe()!.catalog(profile);
+        Object.assign(check, {
+          state: "ok",
+          detail: tr(lang, "station.profile.signedIn"),
+          models: catalog.models.length > 0 ? catalog.models : null,
+          ...(catalog.models.length > 0 ? { modelEfforts: { vibe: catalog.efforts } } : {}),
+          checkedAt: wall.now(),
+        });
+      } catch (e) {
+        const msg = (e as Error).message || String(e);
+        Object.assign(check, {
+          state: isVibeAuthFailure(msg) && accessKind(profile) === "subscription" ? "needs_login" : "failed",
+          detail: msg,
+          models: null,
+          checkedAt: wall.now(),
+        });
+      }
+    }
     if (kind !== "service" && profile.runtime !== "acp") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
@@ -3071,7 +3097,7 @@ export class Accounts {
     if (
       kind === "subscription" &&
       !borrowed(profile) &&
-      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || ultraOf(profile.runtime, profile.access) !== undefined)
+      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || profile.runtime === "vibe" || ultraOf(profile.runtime, profile.access) !== undefined)
     ) {
       this.invalidateHome(id);
       await this.homeRead(profile, true);
@@ -3807,6 +3833,10 @@ export class Accounts {
     // AGY_LENT_RENEW_MS), start again on it: another account signed in on the host is used from their next turn.
     if (profile.runtime === "agy" && this.deps.shared.lendAgy) {
       await this.deps.shared.lendAgy(profile, true).catch(() => {});
+      await this.deps.hub?.profileLoginChanged?.(id);
+    }
+    if (profile.runtime === "vibe" && this.deps.shared.lendVibe) {
+      await this.deps.shared.lendVibe(profile, true).catch(() => {});
       await this.deps.hub?.profileLoginChanged?.(id);
     }
     await this.checkBorrowed(profile, stationLang(), true);
@@ -4782,6 +4812,18 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "devin") return [{ path: devinAccountFile(home), email: devinNotedIn }];
   if (runtime === "agy") return [{ path: agyToken(home), email: agyEmailIn }, { path: agyAccountFile(home), email: devinNotedIn }];
   if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
+  if (runtime === "vibe") {
+    const email = (text: string) => {
+      const parsed = JSON.parse(text);
+      const rawEntry = parsed?.entries?.["cli-oidc:v1:tokens"];
+      const entry = typeof rawEntry === "string" ? JSON.parse(rawEntry) : (rawEntry ?? parsed);
+      const token = entry?.id_token;
+      if (typeof token !== "string") return null;
+      const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+      return typeof claims?.email === "string" && claims.email !== "" ? claims.email : null;
+    };
+    return [{ path: join(vibeHome(home), "oidc_tokens.json"), email }];
+  }
   const ultra = ultraHarness(runtime);
   if (ultra !== undefined) return [{ path: ultraAccountFile(ultra, home), email: devinNotedIn }];
   if (runtime === "codex") {

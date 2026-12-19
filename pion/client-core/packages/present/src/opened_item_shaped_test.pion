@@ -77,7 +77,7 @@ test "opened fast checks agree with generated shapes" {
   }
   match shape_of("RuntimeKind") {
     Some(Shape::Words(words, _, _)) => {
-      let expected = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+      let expected = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
       if words.length() != expected.length() || op_runtime_kind("unknown") { panic("word count") }
       for i in 0..<words.length() {
         if words[i] != expected[i] || !op_runtime_kind(words[i]) { panic(words[i]) }

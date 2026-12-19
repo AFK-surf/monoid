@@ -71,10 +71,11 @@ import { sdkPrefix as cursorPrefix, sdkVersionSoon as cursorVersionSoon } from "
 import { sdkPrefix as copilotPrefix, sdkVersionSoon as copilotVersionSoon } from "../agents/copilot.ts";
 import { canSwitchCodexSoon, captureCodexSoon, codexBinarySoon, hasCodexHostSoon, missingCodexHost, restoreCodex, switchCodex, type CodexEntry } from "./codex-repair.ts";
 import {
-  DEVIN_MANIFEST, FX_LATEST, fxProbeEnv, isVercelFx, type Env, type How, type Kind, isQoder, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
+  DEVIN_MANIFEST, FX_LATEST, VIBE_LATEST, fxProbeEnv, isVercelFx, type Env, type How, type Kind, isQoder, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
   isNpmInstall, kindCommand, kindName, kindPackage, linkBesideNpm, noSuchVersion, npmInstallSoon, ownNode, ownNodeHome, pinNpmVersion, putOwnNodes, putOwnNodesSoon,
   removeOwnNodeLinks, run, runLines,
 } from "./runtimes.ts";
+import { vibeProbeEnv } from "../agents/vibe.ts";
 import {
   type Channel, type Words, INSTALLING, channelFrom, downloading, newer, offer, platform, releaseChannel, sameWords, say, stationDownloadPercent,
   stationVersion, stationVersionSoon, stepOf, tail, versionIn,
@@ -165,6 +166,8 @@ export type UpdatesOptions = {
   kiroManifest?: string;
   /// Where fx's installer reads its latest version (runtimes.ts FX_LATEST).
   fxLatest?: string;
+  /// Where Mistral Vibe's latest version is read (runtimes.ts VIBE_LATEST).
+  vibeLatest?: string;
   /// Where Node's builds are (nodejs.org's), for npm where the machine has none (runtimes.ts OwnNode).
   nodeDist?: string;
   /// How many turns run now (the hub's), for what a drain waits on and an automatic update waits for.
@@ -325,6 +328,7 @@ export class Updates {
   private agyManifests: string;
   private kiroManifest: string;
   private fxLatest: string;
+  private vibeLatest: string;
   private nodeDist: string;
   /// Node being put in place for npm (installNode), while it is.
   private nodeInstalling: Promise<void> | null = null;
@@ -339,7 +343,7 @@ export class Updates {
   private nodeVersion: Promise<string> | null = null;
   /// The asks of `stillfail-station channel` answered one after another (two SIGHUPs never interleave).
   private answering: Promise<void> = Promise.resolve();
-  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty(), fx: empty(), qoder: empty(), qodercn: empty() };
+  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty(), fx: empty(), vibe: empty(), qoder: empty(), qodercn: empty() };
   marVersion: string | null = null;
   private checkedAt: number | null = null;
   private checking: Promise<void> | null = null;
@@ -406,6 +410,7 @@ export class Updates {
     this.agyManifests = o.agyManifests ?? AGY_MANIFESTS;
     this.kiroManifest = o.kiroManifest ?? KIRO_MANIFEST;
     this.fxLatest = o.fxLatest ?? FX_LATEST;
+    this.vibeLatest = o.vibeLatest ?? VIBE_LATEST;
     this.nodeDist = o.nodeDist ?? "https://nodejs.org/dist";
     this.timing = { ...TIMING, ...o.timing };
     this.trusted = o.trusted;
@@ -842,8 +847,8 @@ export class Updates {
     if (kind === "copilot") return this.readSdk("copilot", copilotPrefix(this.data), await copilotVersionSoon(this.data));
     const env = await withShellCommand(kindCommand(kind), this.env);
     const found = await findCommandSoon(kindCommand(kind), env);
-    // (fx asked as every station-started fx is: never upgrading itself, the station keeps its version)
-    const asked = kind === "fx" ? fxProbeEnv(env) : env;
+    // (fx/vibe asked without auto-updating or telemetry)
+    const asked = kind === "fx" ? fxProbeEnv(env) : kind === "vibe" ? { ...env, ...vibeProbeEnv() } : env;
     let version: string | null = null;
     if (found) {
       try {
@@ -883,6 +888,21 @@ export class Updates {
         try {
           const response = await fetch(this.fxLatest, { headers: UA, signal: AbortSignal.timeout(15_000) });
           if (response.ok) latest = versionIn(await response.text());
+        } catch (e) {
+          log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+        }
+      }
+      const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
+      return { ...empty(), ...removed, installed: found !== null, version, latest, how: how instanceof Unable ? null : how, note: how instanceof Unable ? { key: how.key, args: how.args } : null };
+    }
+    if (kind === "vibe") {
+      if (found !== null) {
+        try {
+          const response = await fetch(this.vibeLatest, { headers: UA, signal: AbortSignal.timeout(15_000) });
+          if (response.ok) {
+            const body = (await response.json()) as { info?: { version?: unknown } };
+            if (typeof body?.info?.version === "string") latest = versionIn(body.info.version);
+          }
         } catch (e) {
           log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
         }

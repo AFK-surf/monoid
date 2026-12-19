@@ -11,7 +11,7 @@ import "i18n"
 import "views"
 
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
-let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 
 /// The runtimes in the order they are offered (`format.ts` `RUNTIMES`).
 pub fn runtime_kinds() -> Array[String] {
@@ -434,6 +434,7 @@ pub fn runtime_short(runtime : String) -> String {
     "copilot" => "Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Vibe"
     "qoder" => "Qoder"
     "qodercn" => "Qoder CN"
     "acp" => "ACP"
@@ -1186,6 +1187,7 @@ pub fn runtime_label(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
     "qoder" => "Qoder"
     "qodercn" => "Qoder CN"
     "acp" => "ACP"

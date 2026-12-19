@@ -10,7 +10,7 @@
 <p align="center"><strong>把每台电脑上的编程 agent 连成一台。</strong></p>
 
 <p align="center">
-  Claude Code、Codex、Cursor 等 <a href="#agent-与模型服务商">14 种 agent runtime</a> 跨机器共用一个号池。<br>
+  Claude Code、Codex、Cursor 等 <a href="#agent-与模型服务商">15 种 agent runtime</a> 跨机器共用一个号池。<br>
   在 Slack、飞书、Telegram、<a href="https://comma.surf">Comma</a> 里协作，也能用纯 Pion 编写的桌面和手机原生应用接着聊。<br>
   对话保存在自己的电脑上，客户端通过 <a href="https://github.com/n0-computer/iroh">iroh</a> 点对点连接，无需开放入站端口。
 </p>
@@ -79,7 +79,7 @@
 
 | 类别 | 支持范围 |
 | --- | --- |
-| **agent runtime（14 种）** | Claude Code、Codex、Cursor、GitHub Copilot、Kiro、Devin、Grok Build、DeepSeek Harness、Hermes Agent、Antigravity CLI、Pi、fx、ACP、Monoid Agent Runtime（需单独安装） |
+| **agent runtime（15 种）** | Claude Code、Codex、Cursor、GitHub Copilot、Kiro、Devin、Grok Build、DeepSeek Harness、Hermes Agent、Antigravity CLI、Pi、fx、Mistral Vibe、ACP、Monoid Agent Runtime（需单独安装） |
 | **模型服务商与网关** | OpenAI、Anthropic、Google Gemini、Google Vertex AI、xAI、Mistral、DeepSeek、Qwen、Kimi / Kimi Code、Z.ai、MiniMax、Xiaomi MiMo、Ant Ling、OpenRouter、Vercel AI Gateway、OpenCode Zen / Go、Command Code、Open Design、Cloudflare AI Gateway、Azure OpenAI、Cloudflare Workers AI、Groq、Together AI、Fireworks、Cerebras、Hugging Face、NVIDIA、Baseten（含 Qwen、Kimi、Z.ai、MiniMax 中国区端点） |
 | **本地与自定义端点** | Ollama、自定义 OpenAI 兼容或 Anthropic 兼容 HTTP 端点 |
 | **GPU 沙箱** | Google Colab（G4、L4、T4），使用你自己的 Google Colab 账号 |

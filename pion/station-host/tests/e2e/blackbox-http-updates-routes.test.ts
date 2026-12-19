@@ -68,7 +68,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       const r = await adminRaw(c.conn, method, path, {
         "content-type": "application/json",
         "stillfail-lang": lang,
-        "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp",
+        "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp",
         ...(bytes ? { "content-length": String(bytes.length) } : {}),
       }, bytes);
       const text = r.body.toString("utf8");
@@ -128,7 +128,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     assert.ok(Array.isArray(chk.json), chk.text);
     assert.deepEqual(
       chk.json.map((l: any) => l.id),
-      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "qoder", "qodercn"],
+      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "qoder", "qodercn"],
     );
     assert.equal((await ask(admin, "POST", "/updates", { id: "acp" })).status, 400);
     const stLine = stationOf(chk.json);

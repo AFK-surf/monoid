@@ -1,6 +1,6 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 14 runtimes:
-//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx, mar.
+// Pure Pion CLI argv / environment / config / bridge builders for all 15 runtimes:
+//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx, vibe, mar.
 //
 // Security invariant:
 // - Never writes third-party managed MCP configs or secrets into any runtime driver's
@@ -2194,6 +2194,7 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
     RuntimeKind::Fx => build_fx_launch(opts)
+    RuntimeKind::Vibe => build_vibe_launch(opts)
     RuntimeKind::Acp => build_generic_acp_launch(opts)
     RuntimeKind::Mar => build_mar_launch(opts)
   }

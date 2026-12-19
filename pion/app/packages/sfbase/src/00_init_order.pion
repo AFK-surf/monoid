@@ -6587,6 +6587,7 @@ let words_keys : String =
 "web-pages.profiles.deviceCodeNoteGrok\u{1e}" +
 "web-pages.profiles.deviceCodeNoteKimi\u{1e}" +
 "web-pages.profiles.deviceCodeNoteKiro\u{1e}" +
+"web-pages.profiles.deviceCodeNoteMistral\u{1e}" +
 "web-pages.profiles.deviceCodeNoteOpencode\u{1e}" +
 "web-pages.profiles.directQuota\u{1e}" +
 "web-pages.profiles.directQuotaOff\u{1e}" +
@@ -11867,6 +11868,7 @@ let en_packed : String =
 "On the xAI page that opens, sign in with the account that has SuperGrok or X Premium+, enter the code, then approve. This page continues by itself once you are done.\u{1e}" +
 "On the Kimi page that opens, sign in with the account that has Kimi Code, check that the code matches, then authorize. This page continues by itself once you are done.\u{1e}" +
 "On the Kiro page that opens, sign in with your Kiro account, check that the code matches, then approve. This page continues by itself once you are done.\u{1e}" +
+"On the Mistral page that opens, sign in with your Mistral account, check that the code matches, then approve. This page continues by itself once you are done.\u{1e}" +
 "On the OpenCode page that opens, sign in, check that its code matches this one, then choose the workspace with Go and authorize. This page continues by itself once you are done.\u{1e}" +
 "Read quota from Google's API directly\u{1e}" +
 "Turning it on reads quota by calling Google's API directly: every limit shows, but Google may flag the account\u{1e}" +
@@ -17135,6 +17137,7 @@ let ja_packed : String =
 "開いた xAI ページで SuperGrok または X Premium+ をサブスクリプション中のアカウントにサインインし、コードを入力して承認してください。完了するとこの画面は自動的に進みます。\u{1e}" +
 "開いた Kimi ページで Kimi Code 契約済みのアカウントにサインインし、コードが一致することを確認して認可してください。完了するとこの画面は自動的に進みます。\u{1e}" +
 "開いた Kiro ページで Kiro アカウントにサインインし、コードが一致することを確認して承認してください。完了するとこの画面は自動的に進みます。\u{1e}" +
+"開いた Mistral ページで Mistral アカウントにサインインし、コードが一致することを確認して承認してください。完了するとこの画面は自動的に進みます。\u{1e}" +
 "開いた OpenCode ページでサインインし、表示されたコードがここと一致することを確認して、Go をサブスクリプション中のワークスペースを選択し認可してください。完了するとこの画面は自動的に進みます。\u{1e}" +
 "Google API から直接利用枠を取得\u{1e}" +
 "オンにすると Google API を直接呼び出してすべての利用枠を表示しますが、アカウント制限の対象になるリスクがあります\u{1e}" +
@@ -22403,6 +22406,7 @@ let ko_packed : String =
 "열린 xAI 페이지에서 SuperGrok 또는 X Premium+를 구독 중인 계정으로 로그인하고 코드를 입력한 뒤 승인하세요. 완료되면 이 페이지에서 자동으로 계속 진행됩니다.\u{1e}" +
 "열린 Kimi 페이지에서 Kimi Code 멤버십이 있는 계정으로 로그인하고 코드가 일치하는지 확인한 뒤 권한을 부여하세요. 완료되면 이 페이지에서 자동으로 계속 진행됩니다.\u{1e}" +
 "열린 Kiro 페이지에서 Kiro 계정으로 로그인하고 코드가 일치하는지 확인한 뒤 승인하세요. 완료되면 이 페이지에서 자동으로 계속 진행됩니다.\u{1e}" +
+"열린 Mistral 페이지에서 Mistral 계정으로 로그인하고 코드가 일치하는지 확인한 뒤 승인하세요. 완료되면 이 페이지에서 자동으로 계속 진행됩니다.\u{1e}" +
 "열린 OpenCode 페이지에서 로그인하고 코드가 이곳과 일치하는지 확인한 뒤, Go를 구독 중인 워크스페이스를 선택해 권한을 부여하세요. 완료되면 이 페이지에서 자동으로 계속 진행됩니다.\u{1e}" +
 "Google API를 직접 호출해 한도 조회\u{1e}" +
 "켜면 Google API를 직접 호출해 모든 한도를 확인할 수 있지만, 계정이 보안 제한 대상이 될 위험이 있습니다\u{1e}" +
@@ -27671,6 +27675,7 @@ let zh_packed : String =
 "在打开的 xAI 页面，用订阅了 SuperGrok 或 X Premium+ 的账号登录，输入代码后批准。完成后此处会自动继续，无需返回操作。\u{1e}" +
 "在打开的 Kimi 页面登录开通了 Kimi Code 会员的账号，确认页面上的代码与此处一致后授权。完成后此处会自动继续，无需返回操作。\u{1e}" +
 "在打开的 Kiro 页面登录你的 Kiro 账号，确认代码一致后批准。完成后此处会自动继续，无需返回操作。\u{1e}" +
+"在打开的 Mistral 页面登录你的 Mistral 账号，确认代码一致后批准。完成后此处会自动继续，无需返回操作。\u{1e}" +
 "在打开的 OpenCode 页面登录，确认页面上的代码与此处一致，选择订阅了 Go 的 workspace 并授权。完成后此处会自动继续，无需返回操作。\u{1e}" +
 "直接调用 Google 接口查额度\u{1e}" +
 "开启后将直接调用 Google 接口查询额度，能看到全部额度，但账号有被风控的风险\u{1e}" +
@@ -32939,6 +32944,7 @@ let zh_tw_packed : String =
 "在開啟的 xAI 頁面，用訂閱了 SuperGrok 或 X Premium+ 的帳號登入，輸入代碼後核准。完成後此處會自動繼續，無需返回操作。\u{1e}" +
 "在開啟的 Kimi 頁面登入開通了 Kimi Code 會員的帳號，確認頁面上的代碼與此處一致後授權。完成後此處會自動繼續，無需返回操作。\u{1e}" +
 "在開啟的 Kiro 頁面登入你的 Kiro 帳號，確認代碼一致後核准。完成後此處會自動繼續，無需返回操作。\u{1e}" +
+"在開啟的 Mistral 頁面登入你的 Mistral 帳號，確認代碼一致後核准。完成後此處會自動繼續，無需返回操作。\u{1e}" +
 "在開啟的 OpenCode 頁面登入，確認頁面上的代碼與此處一致，選擇訂閱了 Go 的 workspace 並授權。完成後此處會自動繼續，無需返回操作。\u{1e}" +
 "直接呼叫 Google 介面查額度\u{1e}" +
 "開啟後將直接呼叫 Google 介面查詢額度，能看到全部額度，但帳號有被風控的風險\u{1e}" +
