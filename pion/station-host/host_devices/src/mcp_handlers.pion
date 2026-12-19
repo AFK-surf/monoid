@@ -557,6 +557,19 @@ pub struct StationUseSaid {
   pub notice : Option[(String, String)]
 }
 
+fn rig_card_is_closed(store : DevicesStore, tid : Int64, n : Int64) -> Bool {
+  match store.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1") {
+    Ok(stmt) => {
+      let _ = stmt.bind_int64(1, tid)
+      let _ = stmt.bind_int64(2, n)
+      let closed = stmt.step() == sqlite_ffi::SQLITE_ROW
+      let _ = stmt.finalize()
+      closed
+    }
+    Err(_) => false
+  }
+}
+
 fn handle_ask_station_use_for_mcp(
   store : DevicesStore,
   rigs : Map[String, RigState],
@@ -631,9 +644,21 @@ fn handle_ask_station_use_for_mcp(
       match asked {
         // (the asking agent is told of its request in words: tool.ts `said`, its child's `saidForParent`)
         Ok(r) => {
-          // (a request waiting with no card here, its post having failed: posted again, or who asked told why; never
-          // told a card waits in its chat that is not there)
-          if (r.status is station_rig::RequestStatus::Pending) && rig_reqs.unposted.contains(r.id) {
+          // Re-post the approval card if the pending request has no open card (initial post failed,
+          // card was closed in `closed_cards` after a user reply or migration, or no card was recorded).
+          let card_needs_post = if r.status is station_rig::RequestStatus::Pending {
+            if rig_reqs.unposted.contains(r.id) {
+              true
+            } else {
+              match rig_reqs.cards.get(r.id) {
+                None => true
+                Some((tid, n, _)) => rig_card_is_closed(store, tid, n)
+              }
+            }
+          } else {
+            false
+          }
+          if card_needs_post {
             match (rig_reqs.post_card)(r) {
               Ok(_) => ()
               Err(why) => {
