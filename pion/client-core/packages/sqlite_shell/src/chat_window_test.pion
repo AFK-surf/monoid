@@ -355,12 +355,25 @@ fn window_growth_seeded_range(s : SqliteShell, db : sql::Sql, from_seed : Int, t
   let f = store::chat_list_filter_none()
   let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
   let mut seeded = 0
-  for seed in from_seed..<to_seed {
+  // Each seed replaces all three sort/filter inputs. Group equal mine masks so the
+  // counts triggers need not move 2,000 rows each time. End on the same seed for
+  // the sparse and deferred-index checks that use the final contents.
+  let seeds : Array[Int] = []
+  for offset in 0..<3 {
+    for seed in from_seed..<to_seed {
+      if seed % 3 == (to_seed + offset) % 3 { seeds.push(seed) }
+    }
+  }
+  for seed in seeds {
     let spread = [3, 40, 400, 3000][seed % 4]
+    let id = "(CAST(id AS INTEGER) + " + seed.to_string() + ")"
+    let mine = id + " % 3 = 0"
+    let pin = "CASE WHEN " + id + " % " + (seed % 5 * 40 + 23).to_string() + " = 0 THEN 900 + CAST(id AS INTEGER) % 3 END"
+    // Only changed flags need the counts triggers. Every row still gets its new time.
+    window_ok(db.exec("UPDATE chat SET pinned_at = " + pin + ", mine = " + mine +
+      " WHERE pinned_at IS NOT (" + pin + ") OR mine IS NOT (" + mine + ")"))
     window_ok(db.exec("UPDATE chat SET last_active = 1000000 - ((CAST(id AS INTEGER) * " + (seed * 7 + 3).to_string() + ") % " +
-      spread.to_string() + ") * 1000, pinned_at = CASE WHEN (CAST(id AS INTEGER) + " + seed.to_string() + ") % " +
-      (seed % 5 * 40 + 23).to_string() + " = 0 THEN 900 + CAST(id AS INTEGER) % 3 END, mine = (CAST(id AS INTEGER) + " +
-      seed.to_string() + ") % 3 = 0"))
+      spread.to_string() + ") * 1000"))
     let order : Array[String] = []
     for i in 0..<dense.length() { order.push(dense[(i * 5 + seed) % dense.length()]) }
     let q = store::ChatWindowQuery::{
