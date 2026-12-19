@@ -10,12 +10,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// At 30 s per sample, cut the log from 72 h to the newest 36 h when it exceeds 8640 lines or 12 MiB.
-// Both limits (12 MiB before the cut, 6 MiB after it) allow 1456 bytes per line including the newline.
+// At 30 s per sample, cut the log from 72 h to the newest 36 h when it exceeds 8640 lines or 14 MiB.
+// Both limits (14 MiB before the cut, 7 MiB after it) allow 1699 bytes per line including the newline.
 let TREND_MOST_LINES : Int = 8640
-let TREND_MOST_BYTES : Int64 = 12582912L
+let TREND_MOST_BYTES : Int64 = 14680064L
 let TREND_KEEP_LINES : Int = 4320
-let TREND_KEEP_BYTES : Int64 = 6291456L
+let TREND_KEEP_BYTES : Int64 = 7340032L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0
@@ -100,6 +100,10 @@ struct TrendSample {
   turns_active : Int
   runners_warm : Int
   jobs_in_memory : Int
+  // Supervise event-loop lag accumulated across this 30 s trend interval (drained from HealthMonitor).
+  loop_lag_samples : Int
+  loop_lag_over_50ms : Int
+  loop_lag_max_ms : Int64
 }
 
 fn trend_line(s : TrendSample) -> String {
@@ -123,6 +127,8 @@ fn trend_line(s : TrendSample) -> String {
     ("cHeapMmapBytes", i(s.c_heap.mmap)),
     ("turnsActive", i(s.turns_active.to_int64())), ("runnersWarm", i(s.runners_warm.to_int64())),
     ("jobsInMemory", i(s.jobs_in_memory.to_int64())),
+    ("loopLagSamples", i(s.loop_lag_samples.to_int64())), ("loopLagOver50msCount", i(s.loop_lag_over_50ms.to_int64())),
+    ("loopLagMaxMs", i(s.loop_lag_max_ms)),
   ]))
 }
 

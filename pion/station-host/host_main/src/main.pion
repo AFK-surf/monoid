@@ -751,7 +751,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
         Ok(_) => ()
       }
-      spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates); tracker.leave(w, "memory_governor") })
+      let health_monitor = HealthMonitor::new()
+      spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor)); tracker.leave(w, "memory_governor") })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive,
         // bounded by shared absolute monotonic deadlines from `stop_at[0]` within `STOP_MOST_MS` (20 s).
@@ -842,7 +843,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         if ok {
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor)) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
             Ok(_) => ()
           }

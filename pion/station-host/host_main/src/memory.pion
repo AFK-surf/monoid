@@ -154,7 +154,7 @@ fn sample_self_memory_once(
 }
 
 /// One trend line of what the station holds now (memory_trend.pion), after the cadence's trim.
-fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version : String, commit : String, pressure : String) -> Unit {
+fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version : String, commit : String, pressure : String, monitor : Option[HealthMonitor] = None) -> Unit {
   let status = if station_sys::os_name() == "linux" { fs_read(w, "/proc/self/status").unwrap_or("") } else { "" }
   let (vm_data, rss_anon, status_threads) = parse_proc_status_memory(status)
   let threads = if status_threads > 0 { status_threads } else { host_thread_count() }
@@ -164,6 +164,10 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
     Ok(m) => (m.rss_bytes, if station_sys::os_name() == "linux" { 0L } else { m.footprint_bytes })
     Err(_) => (0L, 0L)
   }
+  let (loop_lag_samples, loop_lag_over_50ms, loop_lag_max_ms) = match monitor {
+    Some(m) => m.drain_trend_loop_lag()
+    None => (0, 0, 0L)
+  }
   let sample = TrendSample::{
     ts_ms: clock_now_ms(w), pid: getpid(), boot_ms, version, commit, rss, vm_data, rss_anon,
     phys_footprint, threads, open_fds: host_open_fds(), alloc: os::allocator_stats(w), pressure, sqlite_used: sq.used,
@@ -171,6 +175,7 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
     turns_active: host_runtime::live_count(host_runtime::Live::TurnsActive),
     runners_warm: host_runtime::live_count(host_runtime::Live::RunnersWarm),
     jobs_in_memory: host_runtime::live_count(host_runtime::Live::JobsInMemory),
+    loop_lag_samples, loop_lag_over_50ms, loop_lag_max_ms,
   }
   match log.append(trend_line(sample), fn(path : String, text : String) -> Bool { fs_append(w, path, text).is_ok() }) {
     Err(e) => io_eprintln(w, e)
@@ -188,6 +193,7 @@ fn run_self_memory_governor(
   control_fd : Int,
   app : String,
   updates : host_upkeep::UpdatesDoor,
+  monitor : Option[HealthMonitor] = None,
 ) -> Unit {
   let started = clock_now_ms(w)
   // (read once: the release this process runs stays what it is)
@@ -217,7 +223,7 @@ fn run_self_memory_governor(
       },
       fn() -> Unit { trim_process_idle(w) },
     )
-    record_memory_trend(w, trend, boot, version, commit, level)
+    record_memory_trend(w, trend, boot, version, commit, level, monitor=monitor)
   }
   poll.close(w)
 }
