@@ -704,3 +704,66 @@ test "telegram answered card: the edit keeps the entities and sets no parse mode
   debug_assert(!station_connects::tg_answered_retry(0, "stopped"), "a stop or the network: not tried again")
   debug_assert(!station_connects::tg_answered_retry(500, "Internal Server Error"), "only a refusal is")
 }
+
+test "telegram: a 429's wait is its JSON's retry_after, else its Retry-After header's seconds (a 429 only)" {
+  let secs = fn(status : Int, body : String, header : String) -> Option[Int64] {
+    match tg_answer("sendMessage", "1:x", status, body, retry_after_header=header) {
+      Err(e) => e.retry_after
+      Ok(_) => None
+    }
+  }
+  let page = "<html>slow down</html>"
+  let json = "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\"}"
+  debug_assert(secs(429, page, "7") == Some(7L), "a page's 429 takes the header")
+  debug_assert(secs(429, json, "5") == Some(5L), "a JSON 429 with no parameters takes the header")
+  debug_assert(secs(429, "{\"ok\":false,\"error_code\":429,\"description\":\"x\",\"parameters\":{\"retry_after\":3}}", "9") == Some(3L), "the JSON's own value comes first")
+  debug_assert(secs(429, page, "Wed, 21 Oct 2026 07:28:00 GMT") == None, "an HTTP date is no wait")
+  debug_assert(secs(503, page, "7") == None, "another status's header is not read")
+  match tg_answer("sendMessage", "1:x", 502, page, retry_after_header="7") {
+    Err(e) => debug_assert(e.status == 502 && e.description == "invalid response", "a page of another status is still an invalid response")
+    Ok(_) => debug_assert(false, "a page is an error")
+  }
+}
+
+test "telegram halts: a refused token halts only the worker of that token, and an old worker never drops a new one's halt" {
+  let (g1, h1) = telegram_halt_began("1:aaa")
+  let (g2, h2) = telegram_halt_began("2:bbb")
+  telegram_token_refused("3:none")
+  debug_assert(!host_runtime::cancelled(h1) && !host_runtime::cancelled(h2), "an unknown token does nothing")
+  telegram_token_refused("2:bbb")
+  debug_assert(host_runtime::cancelled(h2) && !host_runtime::cancelled(h1), "only the refused token's halt is given")
+  // a new run of the same token takes the place, and the old one leaving keeps it
+  let (g1b, h1b) = telegram_halt_began("1:aaa")
+  debug_assert(g1b != g1, "a run has a generation of its own")
+  telegram_halt_gone("1:aaa", g1)
+  telegram_token_refused("1:aaa")
+  debug_assert(host_runtime::cancelled(h1b), "the new run was halted after the old one left")
+  telegram_halt_gone("1:aaa", g1b)
+  telegram_halt_gone("2:bbb", g2)
+  let (g1c, h1c) = telegram_halt_began("1:aaa")
+  debug_assert(!host_runtime::cancelled(h1c), "a run begun after the refusal is not halted by it")
+  telegram_halt_gone("1:aaa", g1c)
+}
+
+test "telegram halts: a call whose stop was given before its answer never halts the token's new run" {
+  let (g, halt) = telegram_halt_began("7:old")
+  let refused = TgApiError::{ method: "sendMessage", status: 401, description: "Unauthorized", retry_after: None, migrate_to: None }
+  let gone = host_runtime::CancelToken::new()
+  host_runtime::cancel(gone)
+  tg_report_refused("7:old", refused, Some(gone))
+  debug_assert(!host_runtime::cancelled(halt), "a late 401 of an ended run says nothing of the new one")
+  tg_report_refused("7:old", TgApiError::{ method: "download", status: 404, description: "x", retry_after: None, migrate_to: None }, Some(host_runtime::CancelToken::new()))
+  debug_assert(!host_runtime::cancelled(halt), "a download's 404 never halts")
+  tg_report_refused("7:old", refused, Some(host_runtime::CancelToken::new()))
+  debug_assert(host_runtime::cancelled(halt), "a 401 of a call still running halts")
+  telegram_halt_gone("7:old", g)
+}
+
+test "telegram: a refused token is said as the bad token's words, for 401 and 404 of a method and never for a download" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  let bad = words.tr("station.telegram.badToken", [])
+  let err = fn(method : String, status : Int) -> TgApiError { TgApiError::{ method: method, status: status, description: "x", retry_after: None, migrate_to: None } }
+  debug_assert(tg_refused_text(words, err("sendMessage", 401)) == bad, "401 of a send")
+  debug_assert(tg_refused_text(words, err("getFile", 404)) == bad, "404 of a method")
+  debug_assert(tg_refused_text(words, err("download", 404)) != bad, "404 of a download says what it is")
+}

@@ -15,7 +15,7 @@ import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
 import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
-import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient } from "./client.ts";
+import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, tokenRefused } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import { mediaGroupJson, postPlan } from "./plan.ts";
 import type { TailHow, TelegramState } from "./state.ts";
@@ -385,7 +385,8 @@ export class TelegramSurface implements Connection {
     this.book = options.book ?? null;
     this.backoffMs = options.backoffMs ?? 1_000;
     this.clock = options.clock ?? liveClock;
-    this.client = options.client ?? new TelegramClient({ token: options.token, fetch: options.fetch });
+    // (a refused token ends the polling at once, whichever call found it out; an injected client has no such hook)
+    this.client = options.client ?? new TelegramClient({ token: options.token, fetch: options.fetch, onTokenRefused: () => { if (!this.stopped && this.status.halted !== true) this.halt("badToken"); } });
     this.me = this.identityOf();
     this.scope = Effect.runSync(Scope.make());
     const runtime = Scope.provide(FiberSet.makeRuntimePromise<never, void, never>(), this.scope);
@@ -510,11 +511,37 @@ export class TelegramSurface implements Connection {
   private poll() {
     if (this.polling || this.handler === null) return;
     this.polling = true;
-    void this.run(this.pollLoop(this.handler)).catch(() => {}).finally(() => (this.polling = false));
+    void this.run(this.pollLoop(this.handler))
+      .catch(() => {})
+      .finally(() => {
+        this.polling = false;
+        // (a loop ends only for a stop or a halt; one that a reconnect found still ending is started again here)
+        if (!this.stopped && this.status.halted !== true) this.poll();
+      });
+  }
+
+  /// The wake-ups of the poll loop's waits, so a stop or a halt ends a wait at once and the loop leaves.
+  private readonly naps = new Set<() => void>();
+
+  private nap(ms: number): Effect.Effect<void, never> {
+    const naps = this.naps;
+    return Effect.raceFirst(
+      Effect.sleep(ms), // timer: the poll's waits (Telegram's retry_after, a failure's backoff), ended early by a stop or a halt
+      Effect.callback<void>((resume) => {
+        const wake = () => resume(Effect.void);
+        naps.add(wake);
+        return Effect.sync(() => void naps.delete(wake));
+      }),
+    );
+  }
+
+  private wakeNaps() {
+    for (const wake of [...this.naps]) wake();
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.wakeNaps();
     this.pollAbort?.abort();
     this.pollAbort = null;
     this.outboundAbort.abort(new Error("Telegram connect stopped"));
@@ -526,6 +553,8 @@ export class TelegramSurface implements Connection {
     const text = tr(stationLang(), `station.telegram.${why === "webhook" ? "webhookSet" : why}`, { url });
     log.warn("telegram", "polling stopped", { connect: this.connect, why });
     this.setStatus(false, text, true);
+    this.pollAbort?.abort();
+    this.wakeNaps();
   }
 
   private pollLoop(handler: Handler): Effect.Effect<void, never> {
@@ -535,27 +564,29 @@ export class TelegramSurface implements Connection {
       let waitMs = self.backoffMs;
       let failures = 0;
       let batchFailures = 0;
-      while (!self.stopped) {
+      // (a halt may come from any send while the loop waits: nothing after an await says a status before this is asked)
+      const over = () => self.stopped || self.status.halted === true;
+      while (!over()) {
         const ac = new AbortController();
         self.pollAbort = ac;
         const res = yield* Effect.result(Effect.tryPromise({ try: () => self.client.getUpdates(self.state.offset(self.stateKey), ac.signal), catch: (e) => e }));
         if (self.pollAbort === ac) self.pollAbort = null;
-        // (an answer that comes after `stop` is nothing: a 409 for the reader that took over included)
-        if (self.stopped) return;
+        // (an answer that comes after `stop` or a halt is nothing: a 409 for the reader that took over included)
+        if (over()) return;
         if (Result.isFailure(res)) {
           const err = res.failure;
           const action = pollAction(err);
           if (action.kind === "halt") {
             let url = "";
             if (action.why === "webhook") url = (yield* Effect.promise(() => self.client.getWebhookInfo(self.outboundAbort.signal).then((i) => String(i?.url ?? ""), () => "")));
-            if (self.stopped) return;
+            if (over()) return;
             self.halt(action.why, url);
             return;
           }
           if (action.kind === "wait") {
             self.setStatus(false, tr(stationLang(), "station.telegram.rateLimited", { seconds: Math.ceil(action.ms / 1000) }));
             // timer: wait as Telegram's retry_after says; its Bot API has no push to an outbound client
-            yield* Effect.sleep(action.ms);
+            yield* self.nap(action.ms);
             continue;
           }
           failures++;
@@ -563,7 +594,7 @@ export class TelegramSurface implements Connection {
           log.warn("telegram", "getUpdates failed; retrying", { connect: self.connect, error: message, waitMs });
           self.setStatus(false, failures >= QUIET_FAILURES ? message : null);
           // timer: retry after a failure; Telegram's Bot API has no push to an outbound client
-          yield* Effect.sleep(waitMs);
+          yield* self.nap(waitMs);
           waitMs = Math.min(waitMs * 2, MAX_BACKOFF_MS);
           continue;
         }
@@ -571,7 +602,7 @@ export class TelegramSurface implements Connection {
         if (batchFailures < QUIET_FAILURES && !self.state.unwritable()) self.setStatus(true, null);
         let batchFailed = false;
         for (const update of res.success) {
-          if (self.stopped) return;
+          if (over()) return;
           const delivered = yield* Effect.result(Effect.tryPromise({ try: () => self.handleUpdate(update, handler), catch: (e) => e as Error }));
           if (Result.isFailure(delivered)) {
             log.warn("telegram", "update not delivered; keeping its offset for retry", { connect: self.connect, error: (delivered.failure as Error).message, waitMs });
@@ -580,19 +611,20 @@ export class TelegramSurface implements Connection {
           }
           self.state.setOffset(self.stateKey, Number(update.update_id) + 1);
         }
+        if (over()) return;
         if (batchFailed) {
           // (the station cannot take its messages: said once it keeps failing, and until a batch is taken)
           batchFailures++;
           if (batchFailures >= QUIET_FAILURES) self.setStatus(false, tr(stationLang(), "station.telegram.notKept"));
           // timer: retry after a failure; Telegram's Bot API has no push to an outbound client
-          yield* Effect.sleep(waitMs);
+          yield* self.nap(waitMs);
           waitMs = Math.min(waitMs * 2, MAX_BACKOFF_MS);
           continue;
         }
         batchFailures = 0;
         // (a state file that cannot be kept is said as the connect's error until a write is kept again)
         yield* Effect.promise(() => self.state.written());
-        if (self.stopped) return;
+        if (over()) return;
         if (self.state.unwritable()) self.setStatus(false, tr(stationLang(), "station.telegram.stateUnwritable"));
         else self.setStatus(true, null);
         waitMs = self.backoffMs;
@@ -727,6 +759,8 @@ export class TelegramSurface implements Connection {
     const lang = stationLang();
     if (e.status === 403) return new TelegramUndeliverable(tr(lang, "station.telegram.blocked", { error: e.description }));
     if (e.status === 429) return new Error(tr(lang, "station.telegram.rateLimited", { seconds: e.retryAfter ?? 0 }));
+    // (a Bot API method answers 401 or 404 only for a token that is no good; the connect has halted, and says what to do)
+    if (tokenRefused(e.method, e.status)) return new Error(tr(lang, "station.telegram.badToken"));
     return e;
   }
 

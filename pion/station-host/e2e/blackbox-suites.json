@@ -2509,6 +2509,46 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram reply brings the message it quotes: once, when the conversation has not got it, and the side table is taken once"
           ]
+        },
+        {
+          "assertion": "a Bot API method refused with 401 or 404 halts the connect: a send's 401 ends the long poll at once and no request follows, a refused getFile halts while a file's download 404 and a long poll's own refusal do not, no other failure of a send halts, a reconnect with a good token polls again and one with a bad token stays halted, a stop first or a batch in the middle keeps what was set, and the agent is told the badToken words, not an undeliverable chat",
+          "why": "Node's in-process client hook and surface against a fake Bot API and test clock; the Pion worker stops itself through its per-token halt, and `telegram_token_refused_e2e` holds that on live connects over a loopback Bot API",
+          "node_tests": [
+            "a 401 for a send halts the connect at once, ends the long poll, and asks nothing more",
+            "halts for a getFile that is refused, not for a file's download that is a 404",
+            "halts for no other failure of a send: not a missing chat, a block, a limit, a server error or a lost network",
+            "starts polling again when the bot answers after an outbound halt, and stays halted while its token is bad",
+            "a 401 that comes after a stop halts nothing, and one in the middle of a batch is not cleared by the batch's end",
+            "a 401 while the poll waits out a 429 ends the wait at once, and a reconnect then polls without waiting"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram halts: a refused token halts only the worker of that token, and an old worker never drops a new one's halt",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a refused token is said as the bad token's words, for 401 and 404 of a method and never for a download",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram halts: a call whose stop was given before its answer never halts the token's new run"
+          ]
+        },
+        {
+          "assertion": "a 429's wait is Telegram's JSON retry_after, else the plain seconds of its Retry-After header, read for a 429 only: a short one is waited once and a long one is said, and a long poll's 429 without JSON waits as the header says",
+          "why": "Node's client and surface on a fake fetch and test clock; the Pion transport reads the header through `http_request_bytes_hdr` and `telegram_send_stop_e2e` holds the raw 429 page",
+          "node_tests": [
+            "reads a Retry-After header only from a 429, after the JSON's retry_after, as plain seconds",
+            "waits a Retry-After of a few seconds once, and says a long one",
+            "a long poll's 429 without JSON waits as its Retry-After says"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: a 429's wait is its JSON's retry_after, else its Retry-After header's seconds (a 429 only)"
+          ]
+        },
+        {
+          "assertion": "the Retry-After header's parsing and the token-refusal rule on the vectors both stations are held to",
+          "why": "pure functions of Node's client; the vectors (station/test/fixtures/telegram-vectors.json) are the one source both stations are held to",
+          "node_tests": [
+            "reads Retry-After headers and token refusals as the vectors say (shared with the Pion station)"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: Retry-After header vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: token refusal vectors"
+          ]
         }
       ]
     },
