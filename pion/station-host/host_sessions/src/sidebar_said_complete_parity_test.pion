@@ -114,12 +114,11 @@ test "parity(sidebar-said-bounded): 5001-entry shared_chats visits 0 old entries
       "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (?1, 1, 'message', 'agent', 's', 'hello', 1)",
       [sql_db::int64_to_json(tid)],
     )?
-    for n in 2..<5002 {
-      let _ = t.run(
-        "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (?1, ?2, 'message', 'person', 'me', 'hello', ?2)",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(n.to_int64())],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 5001) " +
+      "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) SELECT ?1, n, 'message', 'person', 'me', 'hello', n FROM seq",
+      [sql_db::int64_to_json(tid)],
+    )?
     Ok(())
   })
 

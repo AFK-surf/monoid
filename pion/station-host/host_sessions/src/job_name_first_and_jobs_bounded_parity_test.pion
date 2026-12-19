@@ -29,8 +29,10 @@ fn jnf_exec(db : sql_db::Db, sql : String) -> Unit {
   }
 }
 
-fn jnf_seed_peers(db : sql_db::Db, count : Int) -> Int64 {
-  jnf_must(read_indexes(db).is_ok(), "read_indexes")
+fn jnf_seed_peers(db : sql_db::Db, count : Int, needs_indexes~ : Bool = true) -> Int64 {
+  if needs_indexes {
+    jnf_must(read_indexes(db).is_ok(), "read_indexes")
+  }
   jnf_exec(
     db,
     "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('a','A','chat','thread','claude','cc','/w','a',1,1,'ann@x');" +
@@ -39,15 +41,17 @@ fn jnf_seed_peers(db : sql_db::Db, count : Int) -> Int64 {
     "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','chat',0);",
   )
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<count {
-      let key = "peer-" + i.to_string()
+    if count > 0 {
       let _ = t.run(
-        "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES(?1,'B','chat','thread','claude','cc','/w',?1,1,1,'ann@x')",
-        [base_codec::json_str(key)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) " +
+        "SELECT 'peer-' || i,'B','chat','thread','claude','cc','/w','peer-' || i,1,1,'ann@x' FROM seq",
+        [base_codec::json_int(count)],
       )?
       let _ = t.run(
-        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',?2)",
-        [base_codec::json_str(key), base_codec::json_int(i + 1)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT 1,'peer-' || i,'chat',i + 1 FROM seq",
+        [base_codec::json_int(count)],
       )?
     }
     Ok(())
@@ -118,9 +122,8 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
   let scan_vms : Array[Int] = []
   let counts : Array[Int] = [40, 400, 4000]
   for cnt in counts {
-    let sm = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic("open mem: " + e.message) }
-    let d = sm.db
-    let _ = jnf_seed_peers(d, cnt)
+    let d = mb_c_db()
+    let _ = jnf_seed_peers(d, cnt, needs_indexes=false)
     if cnt > 64 {
       let mut done = false
       let mut steps = 0

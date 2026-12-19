@@ -147,12 +147,18 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
   let db = plq_db(root + "/stillfail.db")
   let ws = "ws-a"
   // 2,000 threads of archived sessions, with projects and tags the live threads also carry.
-  for i in 0..<2000 {
-    let key = "old-" + i.to_string()
-    plq_session(db,key,Some(ws),archived=true)
-    plq_thread(db,10000 + i,Some(if i % 2 == 0 { "alpha" } else { "arch-" + (i % 50).to_string() }),Some("[\"bug\",\"arch-tag-" + (i % 30).to_string() + "\"]"))
-    plq_member(db,10000 + i,key)
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<2000 {
+        let key = "old-" + i.to_string()
+        plq_session(t,key,Some(ws),archived=true)
+        plq_thread(t,10000 + i,Some(if i % 2 == 0 { "alpha" } else { "arch-" + (i % 50).to_string() }),Some("[\"bug\",\"arch-tag-" + (i % 30).to_string() + "\"]"))
+        plq_member(t,10000 + i,key)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 2000 archived threads",
+  )
   // Live sessions: two in ws-a, one with no workspace (its home's), one handed over, one of another workspace.
   plq_session(db,"s1",Some(ws))
   plq_session(db,"s2",Some(ws))
@@ -241,10 +247,16 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
   debug_assert(new_steps > 0 && new_steps * 20 < old_steps,"new read under a twentieth of the old: old " + old_steps.to_string() + ", new " + new_steps.to_string())
 
   // Past the limits: 250 projects and a thread of 250 tags.
-  for i in 0..<250 {
-    plq_thread(db,100 + i,Some("p-" + plq_pad(i)),if i == 0 { Some(plq_many_tags(250)) } else { None })
-    plq_member(db,100 + i,if i % 2 == 0 { "s1" } else { "s-null" })
-  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<250 {
+        plq_thread(t,100 + i,Some("p-" + plq_pad(i)),if i == 0 { Some(plq_many_tags(250)) } else { None })
+        plq_member(t,100 + i,if i % 2 == 0 { "s1" } else { "s-null" })
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 250 projects",
+  )
   plq_check_all(db,"past the limits",ws)
   let (bounded, top) = workspace_tags_delta(db,own,"s2",ws,Ok(Some(ws)))
   debug_assert(bounded.to_bytes().length() <= 1024 && top.length() <= 40 && top.length() > 0,"tag header bounds")

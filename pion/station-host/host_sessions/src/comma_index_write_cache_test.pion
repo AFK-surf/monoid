@@ -92,14 +92,13 @@ fn wc_cat(a : Array[(String, String, String)], b : Array[(String, String, String
 }
 
 fn wc_seed(x : Wc, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)]) -> Unit {
-  for db in [x.db, x.twin] {
-    let stats = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
-    let tasks = match RevIndex::open(db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
-    match db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] {
-      let _ = stats.write(stats_rows, fn(_r : base_codec::Json) -> Bool { false })?
-      tasks.write(task_rows, fn(_r : base_codec::Json) -> Bool { false })
-    }, index_db_err) { Ok(_) => (); Err(e) => panic(e) }
-  }
+  let stats = match RevIndex::open(x.db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let tasks = match RevIndex::open(x.db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  match x.db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] {
+    let _ = stats.write(stats_rows, fn(_r : base_codec::Json) -> Bool { false })?
+    tasks.write(task_rows, fn(_r : base_codec::Json) -> Bool { false })
+  }, index_db_err) { Ok(_) => (); Err(e) => panic(e) }
+  match x.twin.backup_from(x.db) { Ok(_) => (); Err(e) => panic(e.message) }
 }
 
 fn wc_dump(db : sql_db::Db) -> String { dt_dump(db, "stats_index") + "--\n" + dt_dump(db, "task_index") }
@@ -409,20 +408,29 @@ test "comma-index-write-cache: rows past its room are streamed after the writes 
   wc_done(y)
 }
 
+fn wc_patch_rows(base : Array[(String, String, String)], st : String, changed : Map[Int, Int]) -> Array[(String, String, String)] {
+  let out = base.copy()
+  for idx in changed.keys() {
+    out[idx] = (wc_key(st, idx), "usage", wc_body(st, idx, changed[idx]))
+  }
+  out
+}
+
 test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k limit" (w : World) {
   station_sys::set_world(w)
   let x = wc_new("wc-20k", IndexDbWriteCache::new())
-  wc_seed(x, wc_cat(wc_rows("st-A", 0, 20000, Map::new()), wc_old(300)), [])
+  let base_a = wc_rows("st-A", 0, 20000, Map::new())
+  wc_seed(x, wc_cat(base_a, wc_old(300)), [])
   let ch_of = fn(round : Int) -> Map[Int, Int] {
     let m : Map[Int, Int] = Map::new()
     for j in 0..<5 { m.set((j * 3989 + round * 17) % 20000, round) }
     m
   }
-  let c0 = wc_build(x, wc_rows("st-A", 0, 20000, ch_of(1)), [], None)
+  let c0 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_of(1)), [], None)
   debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "diff:stats") == 0, "cold 20k: " + wc_said(c0))
   debug_assert(x.cache.valid && x.cache.stats.digests.length() == 20000, "all 20k digests kept")
   for round in 2..<5 {
-    let c = wc_build(x, wc_rows("st-A", 0, 20000, ch_of(round)), [], None)
+    let c = wc_build(x, wc_patch_rows(base_a, "st-A", ch_of(round)), [], None)
     debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "warm 20k round " + round.to_string() + ": " + wc_said(c))
     debug_assert(x.cache.stats.digests.length() == 20000, "20k digests kept round " + round.to_string())
   }
@@ -432,7 +440,9 @@ test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k lim
 test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alternate without eviction" (w : World) {
   station_sys::set_world(w)
   let x = wc_new("wc-all-scoped", IndexDbWriteCache::new())
-  wc_seed(x, wc_cat(wc_old(300), wc_cat(wc_rows("st-A", 0, 10000, Map::new()), wc_rows("st-B", 0, 8000, Map::new()))), [])
+  let base_a = wc_rows("st-A", 0, 10000, Map::new())
+  let base_b = wc_rows("st-B", 0, 8000, Map::new())
+  wc_seed(x, wc_cat(wc_old(300), wc_cat(base_a, base_b)), [])
   let ch_a = fn(round : Int) -> Map[Int, Int] {
     let m : Map[Int, Int] = Map::new()
     for j in 0..<3 { m.set((j * 1997 + round) % 10000, round) }
@@ -444,16 +454,16 @@ test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alte
     m
   }
   let cands : Array[String] = []
-  let c0 = wc_build(x, wc_cat(wc_rows("st-A", 0, 10000, ch_a(1)), wc_rows("st-B", 0, 8000, ch_b(1))), [], None)
+  let c0 = wc_build(x, wc_cat(wc_patch_rows(base_a, "st-A", ch_a(1)), wc_patch_rows(base_b, "st-B", ch_b(1))), [], None)
   cands.push(wc_n(c0, "cands").to_string())
   debug_assert(wc_n(c0, "diff:stats") == 0, "all cold: " + wc_said(c0))
-  let c1 = wc_build(x, wc_rows("st-A", 0, 10000, ch_a(2)), [], Some(["st-A"]))
+  let c1 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_a(2)), [], Some(["st-A"]))
   cands.push(wc_n(c1, "cands").to_string())
   debug_assert(wc_n(c1, "diff:stats") == 0, "scoped cold: " + wc_said(c1))
-  let c2 = wc_build(x, wc_cat(wc_rows("st-A", 0, 10000, ch_a(3)), wc_rows("st-B", 0, 8000, ch_b(3))), [], None)
+  let c2 = wc_build(x, wc_cat(wc_patch_rows(base_a, "st-A", ch_a(3)), wc_patch_rows(base_b, "st-B", ch_b(3))), [], None)
   cands.push(wc_n(c2, "cands").to_string())
   debug_assert(wc_n(c2, "diff:stats") == 0 && wc_n(c2, "point") == 0, "all warm: " + wc_said(c2))
-  let c3 = wc_build(x, wc_rows("st-A", 0, 10000, ch_a(4)), [], Some(["st-A"]))
+  let c3 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_a(4)), [], Some(["st-A"]))
   cands.push(wc_n(c3, "cands").to_string())
   debug_assert(wc_n(c3, "diff:stats") == 0 && wc_n(c3, "point") == 0, "scoped warm: " + wc_said(c3))
   debug_assert(cands.join(",") == "1,1,0,0", "cands sequence: " + cands.join(","))

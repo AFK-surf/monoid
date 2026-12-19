@@ -63,9 +63,7 @@ test "w7 reader-cancel: streaming POST /batch content-type negotiation, 426 runt
   host_shim::set_world(w)
   let dir = scratch("reader-cancel-batch")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
   debug_assert(
     db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('cc', 'ember', 'cc', 'claude', 'p1', '/w/cc', 't1', 100, 200, 'w1'), ('hm', 'ember', 'hm', 'hermes', 'p2', '/w/hm', 't2', 100, 150, 'w1')").is_ok(),
     "seed sessions",
@@ -189,9 +187,7 @@ test "w7 reader-cancel: POST /batch & /changed/sessions never cache under idempo
   host_shim::set_world(w)
   let dir = scratch("reader-cancel-once")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
   debug_assert(
     db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('s1', 'ember', 's1', 'claude', 'p1', '/w/s1', 't1', 100, 200, 'w1')").is_ok(),
     "seed s1",
@@ -310,9 +306,7 @@ test "w15 reader-cancel: batch_open_at and single GET honor ask.cancel (pre-canc
   host_shim::set_world(w)
   let dir = scratch("reader-cancel-ask-cancel")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
   debug_assert(
     db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('cc', 'ember', 'cc', 'claude', 'p1', '/w/cc', 't1', 100, 200, 'w1')").is_ok(),
     "seed session",

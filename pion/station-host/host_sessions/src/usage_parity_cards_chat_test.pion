@@ -232,12 +232,11 @@ test "usage-card-index: answering new cards seeks past old answered cards and up
   let db2 = uc_open(path)
   let thread = uc_open_thread(db2, "chat", "CHAT", "scale")
   let _ = db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<2001 {
-      let _ = t.run(
-        "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) VALUES(?1,?2,'agent','[]',1,0)",
-        [sql_db::int64_to_json(thread), base_codec::json_int(n)],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2000) " +
+      "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) SELECT ?1,n,'agent','[]',1,0 FROM seq",
+      [sql_db::int64_to_json(thread)],
+    )?
     Ok(())
   })
   let ins_p = "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','person',?3,?4)"

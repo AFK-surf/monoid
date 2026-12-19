@@ -568,25 +568,31 @@ test "workspace-up-jobs-index parity: old-job rowid, same-port, and prepared wor
   let mut added = 0
   let lookup_vms : Array[Int] = []
   for total in [40, 400, 4000] {
-    match db3.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      while added < total {
-        let k = "other-" + added.to_string()
-        t.run(
-          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) VALUES(?1,'ember','thread','claude','cc','/w',?1,'B',1,1)",
-          [base_codec::json_str(k)],
+    if added < total {
+      let start = added
+      match db3.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run(
+          "WITH RECURSIVE seq(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?2) " +
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) " +
+          "SELECT 'other-' || i,'ember','thread','claude','cc','/w','other-' || i,'B',1,1 FROM seq",
+          [base_codec::json_int(start), base_codec::json_int(total)],
         )?
-        t.run(
-          "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES(?1,?2,'job','true','/',NULL,?3,'running',NULL,NULL,1,NULL,0,'/dev/null',0)",
-          [base_codec::json_str("job-" + k), base_codec::json_str(k), base_codec::json_str("token-" + k)],
+        let _ = t.run(
+          "WITH RECURSIVE seq(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?2) " +
+          "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) " +
+          "SELECT 'job-other-' || i,'other-' || i,'job','true','/',NULL,'token-other-' || i,'running',NULL,NULL,1,NULL,0,'/dev/null',0 FROM seq",
+          [base_codec::json_int(start), base_codec::json_int(total)],
         )?
-        t.run(
-          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) VALUES(?1,'ember','thread','claude','cc','/w',?1,'A',1,1)",
-          [base_codec::json_str("idle-" + added.to_string())],
+        let _ = t.run(
+          "WITH RECURSIVE seq(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?2) " +
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) " +
+          "SELECT 'idle-' || i,'ember','thread','claude','cc','/w','idle-' || i,'A',1,1 FROM seq",
+          [base_codec::json_int(start), base_codec::json_int(total)],
         )?
-        added += 1
-      }
-      Ok(())
-    }) { Ok(_) => (); Err(e) => panic(e.message) }
+        Ok(())
+      }) { Ok(_) => (); Err(e) => panic(e.message) }
+      added = total
+    }
     let vm = [0]
     db3.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, v : Int) -> Unit { vm[0] = vm[0] + v }))
     let r = answer_read_at(ReadConn::of(db3), ".", Map::new(), "en", "openJobs", open_args, 1000L)

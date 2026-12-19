@@ -355,9 +355,11 @@ test "parity(chat-list-unread-bounded): observer proves threadList executes 0 un
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','the-chat','The chat',1),(2,'slack:T','C','1.0',NULL,2)", []).is_ok(), "threads")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'agent','chat',1),(2,'agent','chat',2)", []).is_ok(), "joins")
   let seed_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<5001 {
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'agent','agent','findable',?1)", [base_codec::json_int(n), base_codec::json_str(n.to_string() + ".1")])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1,n,'message',n || '.1','agent','agent','findable',n FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(seed_ok.is_ok(), "seed 5000 entries")

@@ -901,25 +901,26 @@ test "parity(profile-spent-bounded): load_spent purges decayed rows by profile_s
   let cutoff = now - station_drivers::SPENT_STRIKE_DECAY_MS
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "begin")
-  for i in 0..<2000 {
-    debug_assert(
-      db.run(
-        "INSERT INTO profile_spent (account, scope, spent_at, until_at, strikes, is_api) VALUES (?1, '', ?2, ?3, 1, 0)",
-        [base_codec::json_str("stale-" + i.to_string()), sql_db::int64_to_json(cutoff - 10000L - i.to_int64()), sql_db::int64_to_json(cutoff - 1L - i.to_int64())],
-      ).is_ok(),
-      "seed stale",
-    )
-  }
-  for i in 0..<1200 {
-    debug_assert(
-      db.run(
-        "INSERT INTO profile_spent (account, scope, spent_at, until_at, strikes, is_api) VALUES (?1, '', ?2, ?3, 1, 0)",
-        [base_codec::json_str("live-" + i.to_string()), sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(now + 60000L + i.to_int64())],
-      ).is_ok(),
-      "seed live",
-    )
-  }
+  debug_assert(
+    db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO profile_spent (account, scope, spent_at, until_at, strikes, is_api) " +
+      "SELECT 'stale-' || i, '', ?1 - i, ?2 - i, 1, 0 FROM seq",
+      [sql_db::int64_to_json(cutoff - 10000L), sql_db::int64_to_json(cutoff - 1L)],
+    ).is_ok(),
+    "seed stale",
+  )
+  debug_assert(
+    db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1200) " +
+      "INSERT INTO profile_spent (account, scope, spent_at, until_at, strikes, is_api) " +
+      "SELECT 'live-' || i, '', ?1, ?2 + i, 1, 0 FROM seq",
+      [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(now + 60000L)],
+    ).is_ok(),
+    "seed live",
+  )
   debug_assert(db.exec("COMMIT").is_ok(), "commit")
   let mut purge_plan = ""
   match db.all("EXPLAIN QUERY PLAN DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(cutoff)]) {

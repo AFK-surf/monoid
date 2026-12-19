@@ -102,10 +102,12 @@ test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_A
     abp_seed_session(db2, "mine")
     abp_seed_job(db2, "mine-job", "mine", "running", None)
     let _ = db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<other_n {
-        let k = "other-" + i.to_string()
-        let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) VALUES(?1,?2,?1,'true','/',NULL,?1,'running',1,0,'/dev/null',0)", [base_codec::json_str(k), base_codec::json_str("s-" + i.to_string())])?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) " +
+        "SELECT 'other-' || i,'s-' || i,'other-' || i,'true','/',NULL,'other-' || i,'running',1,0,'/dev/null',0 FROM seq",
+        [base_codec::json_int(other_n)],
+      )?
       Ok(())
     })
     let mut up_steps = 0
@@ -140,11 +142,16 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
     abp_seed_session(db, "mine")
     debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','own',1)").is_ok(), "own thread")
     let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<viewers {
-        let v = base_codec::json_str("v" + i.to_string())
-        let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,?2,1)", [v, base_codec::json_str("other-" + i.to_string())])?
-        let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,?2)", [v, base_codec::json_int(10000 + i)])?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO pins(viewer,session,at) SELECT 'v' || i,'other-' || i,1 FROM seq",
+        [base_codec::json_int(viewers)],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO kept_chats(viewer,thread) SELECT 'v' || i,10000 + i FROM seq",
+        [base_codec::json_int(viewers)],
+      )?
       let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES('person','mine',1)", [])?
       let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('person',1)", [])?
       Ok(())
@@ -176,11 +183,16 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
   abp_seed_session(db5, "live")
   debug_assert(db5.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','kept-own',1),(2,'chat','CHAT','free-own',1)").is_ok(), "threads5")
   let _ = db5.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<5000 {
-      let v = base_codec::json_str("viewer-" + (n % 40).to_string())
-      let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,?2,1)", [v, base_codec::json_str("old-" + n.to_string())])?
-      let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,?2)", [v, base_codec::json_int(n + 100)])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 5000) " +
+      "INSERT INTO pins(viewer,session,at) SELECT 'viewer-' || (n % 40),'old-' || n,1 FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 5000) " +
+      "INSERT INTO kept_chats(viewer,thread) SELECT 'viewer-' || (n % 40),n + 100 FROM seq",
+      [],
+    )?
     let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES('viewer-39','live',1)", [])?
     let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('viewer-39',1)", [])?
     Ok(())

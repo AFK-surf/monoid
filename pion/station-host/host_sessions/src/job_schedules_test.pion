@@ -456,9 +456,12 @@ test "round 8: evicted old lease never stops re-adopted beta; clock rollback kee
   js_must(text_column(js_row(db, id), "state") == "running", "beta running")
   // Evict lease-1 by inserting 4097 newer receipts and triggering one more stop.
   js_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<4097 {
-      let _ = t.run("INSERT INTO move_job_stops (op, session_key, job_id, snapshot, created_at) VALUES (?1, 'live', 'other', '{}', ?2)", [base_codec::json_str("evict-" + i.to_string()), base_codec::json_int64(t0 + 10L + i.to_int64())])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 4097) " +
+      "INSERT INTO move_job_stops (op, session_key, job_id, snapshot, created_at) " +
+      "SELECT 'evict-' || i, 'live', 'other', '{}', ?1 + i FROM seq",
+      [base_codec::json_int64(t0 + 10L)],
+    )?
     Ok(())
   }).is_ok(), "seed 4097")
   let pad = match schedule_insert(db, jobs, "", "live", "pad", "", dir, spec, "pad", Some(t0 + 3600000L), t0 + 3L) { Ok(Some(i)) => i; _ => panic("pad") }
@@ -474,9 +477,12 @@ test "round 8: evicted old lease never stops re-adopted beta; clock rollback kee
   // Clock rollback: 4096 rows with future created_at, then stop another schedule at earlier time.
   js_must(db.run("DELETE FROM move_job_stops", []).is_ok(), "clear")
   js_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<4096 {
-      let _ = t.run("INSERT INTO move_job_stops (op, session_key, job_id, snapshot, created_at) VALUES (?1, 'live', 'old', '{}', ?2)", [base_codec::json_str("fut-" + i.to_string()), base_codec::json_int64(t0 + 10000000L + i.to_int64())])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 4096) " +
+      "INSERT INTO move_job_stops (op, session_key, job_id, snapshot, created_at) " +
+      "SELECT 'fut-' || i, 'live', 'old', '{}', ?1 + i FROM seq",
+      [base_codec::json_int64(t0 + 10000000L)],
+    )?
     Ok(())
   }).is_ok(), "seed 4096 future")
   let cur = match schedule_insert(db, jobs, "", "live", "cur", "", dir, spec, "now", Some(t0 + 3600000L), t0 + 6L) { Ok(Some(i)) => i; _ => panic("cur") }

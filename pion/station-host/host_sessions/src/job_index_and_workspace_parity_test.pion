@@ -275,12 +275,12 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   let log2 = jobs.jobs_dir + "/logs/j2.log"
   let _ = station_sys::mkdir_p(jobs.jobs_dir + "/logs")
   let _ = station_sys::mkdir_p(jobs.jobs_dir + "/exit")
-  debug_assert(station_sys::write_file_atomic(log1, "one\ntwo\nthree\n".to_bytes()), "write log1")
-  debug_assert(station_sys::write_file_atomic(log1 + ".1", "zero\n".to_bytes()), "write log1.1")
-  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1"), "0\n".to_bytes()), "write exit1")
-  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1") + ".scope", "".to_bytes()), "write the marker a fenced job's scope left")
-  debug_assert(station_sys::write_file_atomic(log2, "a\nb\n".to_bytes()), "write log2")
-  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j2"), "0\n".to_bytes()), "write exit2")
+  debug_assert(station_sys::write_file_mode(log1, "one\ntwo\nthree\n".to_bytes(), 420, false), "write log1")
+  debug_assert(station_sys::write_file_mode(log1 + ".1", "zero\n".to_bytes(), 420, false), "write log1.1")
+  debug_assert(station_sys::write_file_mode(jobs.exit_file("j1"), "0\n".to_bytes(), 420, false), "write exit1")
+  debug_assert(station_sys::write_file_mode(jobs.exit_file("j1") + ".scope", "".to_bytes(), 420, false), "write the marker a fenced job's scope left")
+  debug_assert(station_sys::write_file_mode(log2, "a\nb\n".to_bytes(), 420, false), "write log2")
+  debug_assert(station_sys::write_file_mode(jobs.exit_file("j2"), "0\n".to_bytes(), 420, false), "write exit2")
   jno_must_run(
     db,
     "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('j1','s1','j1','true',?1,NULL,'j1','exited',NULL,0,1,2,0,?2,0),('j2','s1','j2','true',?1,NULL,'j2','exited',NULL,0,1,2,0,?3,0)",
@@ -327,9 +327,9 @@ test "parity(jobs-main-thread): job_log, admin_job_log_async, and clear_ended_jo
   let log1 = jobs.jobs_dir + "/logs/j1.log"
   let _ = station_sys::mkdir_p(jobs.jobs_dir + "/logs")
   let _ = station_sys::mkdir_p(jobs.jobs_dir + "/exit")
-  debug_assert(station_sys::write_file_atomic(log1, "one\ntwo\nthree\n".to_bytes()), "write log1")
-  debug_assert(station_sys::write_file_atomic(log1 + ".1", "zero\n".to_bytes()), "write log1.1")
-  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1"), "0\n".to_bytes()), "write exit1")
+  debug_assert(station_sys::write_file_mode(log1, "one\ntwo\nthree\n".to_bytes(), 420, false), "write log1")
+  debug_assert(station_sys::write_file_mode(log1 + ".1", "zero\n".to_bytes(), 420, false), "write log1.1")
+  debug_assert(station_sys::write_file_mode(jobs.exit_file("j1"), "0\n".to_bytes(), 420, false), "write exit1")
   jno_must_run(
     db,
     "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('j1','s1','j1','true',?1,NULL,'j1','exited',NULL,0,1,2,0,?2,0)",
@@ -374,7 +374,7 @@ test "parity(jobs-main-thread): job_log, admin_job_log_async, and clear_ended_jo
       debug_assert(lp == log1 && lines == 4 && rid == "7", "queued JobLogRead matches")
       let ro_dir = scratch("jobs-log-ro-nowrite")
       let ro_log = ro_dir + "/only.log"
-      debug_assert(station_sys::write_file_atomic(ro_log, "a\nb\n".to_bytes()), "write ro_log")
+      debug_assert(station_sys::write_file_mode(ro_log, "a\nb\n".to_bytes(), 420, false), "write ro_log")
       debug_assert(read_job_log_tail_ro(ro_log, 2) == Ok("a\nb"), "pure tail reader reads log")
       debug_assert(station_sys::stat_raw(ro_dir + "/jobs/bin/stillfail-job").is_none(), "pure tail reader must NEVER create jobs/bin/stillfail-job")
       jno_rm_dir(ro_dir)
@@ -437,7 +437,7 @@ test "parity(jobs-main-thread): job_log, admin_job_log_async, and clear_ended_jo
 
   // 5) admin_get_job_async (shown/outputAt) and admin_list_chats_async (watch.at) offload job_log_output_at to WaitPool.
   let log2 = jobs.jobs_dir + "/logs/j2.log"
-  debug_assert(station_sys::write_file_atomic(log2, "watch-line\n".to_bytes()), "write log2")
+  debug_assert(station_sys::write_file_mode(log2, "watch-line\n".to_bytes(), 420, false), "write log2")
   let _ = jobs.load_from_store(station_jobs::JobRecord::{
     id: "j2",
     session: "s1",

@@ -15,9 +15,9 @@ import "station_sys"
 fn cas_station(tag : String, profiles : String) -> (sql_db::Db, String, TurnOwner) {
   let db = sched_db()
   let dir = sched_scratch("connect-account-" + tag)
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384, false), "cloud.json")
   let cfg = wire_cfg(profiles, "{\"egressGroup\":\"egress-east\",\"labels\":{\"role\":\"standby\"}}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "config.json")
   (db, dir, wt_test_owner(dir))
 }
 
@@ -325,9 +325,9 @@ test "a chat of this station's own connect keeps the model its connect binds, an
   let profiles = CAS_WEST_FIRST + ",{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
   let db = sched_db()
   let dir = sched_scratch("connect-account-own")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384, false), "cloud.json")
   let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + profiles + "]" + connects + "}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "config.json")
   let owner = wt_test_owner(dir)
   cas_enforce(db, 2L)
   // A mention of the station's own connect, which binds a model and no account: the chat is made on the account the
@@ -362,9 +362,9 @@ test "a station at its own cap of sessions is full for a new chat an account her
   // The station caps its sessions at 1; its accounts take 8 each. The first account is of another egress group.
   let db = sched_db()
   let dir = sched_scratch("connect-account-station-cap")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384, false), "cloud.json")
   let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\",\"labels\":{\"role\":\"main\"},\"maxSessions\":1},\"profiles\":[" + CAS_WEST_FIRST.replace("\"egressGroup\"", "\"maxConcurrentSessions\":8,\"egressGroup\"") + "]}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "config.json")
   let owner = wt_test_owner(dir)
   let usual = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
   let why = fn(bound : Array[String]) -> String { match connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, bound=bound) { Ok(run) => "on " + run.profile; Err(e) => e } }
@@ -413,9 +413,9 @@ test "a group connect's chat made here keeps the model and effort its connect bi
   let connects = ",\"connects\":[{\"id\":\"group-bound\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"model-y\",\"effort\":\"high\"}},{\"id\":\"group-plain\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\"}}]"
   let db = sched_db()
   let dir = sched_scratch("connect-account-group-bind")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384, false), "cloud.json")
   let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + profile + "]" + connects + "}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "config.json")
   let owner = wt_test_owner(dir)
   // What a group message's chat would run on with nothing bound: the account and its own model (group_live.pion).
   let usual = resolve_connect_profile(dir, "claude", "")
@@ -448,9 +448,9 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   // A connect the Hub runs, imported here; the station's one account is of another egress group than the station.
   let db = sched_db()
   let dir = sched_scratch("connect-account-hub-refused")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384, false), "cloud.json")
   let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + CAS_WEST_ONLY + "],\"connects\":[{\"id\":\"support@hub.w1\",\"kind\":\"slack\",\"workspace\":\"w1\",\"enabled\":true,\"hubImported\":\"support\",\"bind\":{\"runtime\":\"claude\"}}]}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "config.json")
   let owner = wt_test_owner(dir)
   cas_enforce(db, 2L)
   let asked = fn(thread : String, addressed : Bool) -> base_codec::Json {
@@ -577,10 +577,10 @@ test "local connect inbound with enforce policy uses owner's virtual wall clock 
 fn cas_pending_station(tag : String, most : Int, cap : Int) -> (sql_db::Db, String, TurnOwner) {
   let db = sched_db()
   let dir = sched_scratch("connect-account-pending-" + tag)
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384, false), "cloud.json")
   let station = "{\"egressGroup\":\"egress-east\",\"labels\":{\"role\":\"main\"}" + (if most > 0 { ",\"maxSessions\":" + most.to_string() } else { "" }) + "}"
   let cfg = sched_j("{\"scheduling\":" + station + ",\"profiles\":[{\"id\":\"acct-east\",\"runtime\":\"claude\",\"home\":\"homes/acct-east\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":" + cap.to_string() + ",\"egressGroup\":\"egress-east\"}]}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "config.json")
   let owner = wt_test_owner(dir)
   cas_enforce(db, 2L)
   (db, dir, owner)

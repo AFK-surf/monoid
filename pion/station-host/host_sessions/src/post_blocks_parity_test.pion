@@ -189,13 +189,12 @@ test "parity(post-after-bounded): indexed query plan, 5000-row lookup, negative 
   let _ = db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','chat',1);")
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for n in 1..=5000 {
-        let ak = if n % 2 == 1 { "person" } else { "agent" }
-        let _ = t.run(
-          "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) VALUES(1,?1,'message',?2,'someone-else',?3,'',?1)",
-          [base_codec::json_int(n), base_codec::json_str(ak), base_codec::json_str("m" + n.to_string())],
-        )?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) " +
+        "SELECT 1,n,'message',CASE WHEN n % 2 = 1 THEN 'person' ELSE 'agent' END,'someone-else','m' || n,'',n FROM seq",
+        [],
+      )?
       Ok(())
     }).is_ok(),
     "seed 5000 entries",
@@ -291,15 +290,21 @@ test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-let
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1),(2,'s','ember',1)", []).is_ok(), "insert thread_sessions")
 
   let positions : Array[station_store::PostPosition] = []
+  for n in 1..=100 {
+    positions.push(station_store::PostPosition::{ thread: 1L, n: n.to_int64() })
+  }
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for n in 1..=5100 {
-        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) VALUES(1,?1,'message','person','other',?2,'hello',?1)", [base_codec::json_int(n), base_codec::json_str("m" + n.to_string())])?
-        if n <= 100 {
-          let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,'s')", [base_codec::json_int(n)])?
-          positions.push(station_store::PostPosition::{ thread: 1L, n: n.to_int64() })
-        }
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5100) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,at) SELECT 1,n,'message','person','other','m' || n,'hello',n FROM seq",
+        [],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100) " +
+        "INSERT INTO deliveries(thread,n,session) SELECT 1,n,'s' FROM seq",
+        [],
+      )?
       Ok(())
     }).is_ok(),
     "seed 5100 rows",
