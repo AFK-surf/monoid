@@ -548,9 +548,31 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       _ => ()
     }
   }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { settings::text(one(), "name") } }, reused=fn(k) {
-    if k.starts_with("p/") || k.starts_with("pm/") { Some(0) } else if k.starts_with("pp/") || k.starts_with("pmp/") { Some(1) } else { Option::None }
+    // (a kind a shape: rows, pooled rows, sortable keys' rows, and plain group headings, each taken again only as its
+    // own; the sorting keys' heading and the manual group's head stay made once, as their controls are their own)
+    if k.starts_with("p/") || k.starts_with("pm/") {
+      Some(0)
+    } else if k.starts_with("pp/") || k.starts_with("pmp/") {
+      Some(1)
+    } else if k.starts_with("pk/") {
+      Some(2)
+    } else if k.starts_with("g/") && k != "g/key/sort" && k != PL_MANUAL_HEAD {
+      Some(3)
+    } else {
+      Option::None
+    }
   }, make_reused=fn(b, kind, key) {
-    pl_row_block(b, core, only, parts, tips, key, row_lit, pooled=kind == 1, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+    if kind == 3 {
+      let title = fn() {
+        match parts.get(key()) {
+          Option::Some((_, PlGroup(t))) => t
+          _ => ""
+        }
+      }
+      sf::section_heading_node(b, title, loc="src/sfpages/profiles_list.pion@stillfail")
+    } else {
+      pl_row_block(b, core, only, parts, tips, key, row_lit, pooled=kind == 1, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sortable_key=kind == 2, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+    }
   })
 }
 
@@ -923,12 +945,9 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
           "" => settings::text(e, "title")
           n => n
         }
-        let rk = if signals::untracked(is_key) && signals::untracked(can_sort_keys) {
-          Some(signals::untracked(rank))
-        } else {
-          None
-        }
-        pl_menu(fn() { (core.push)(.Profile(settings::text(e, "station"), settings::text(settings::field(e, "profile"), "id"))) }, named, m, rank=rk, move_key=move_key)
+        let target = if settings::text(e, "group") == "key" { settings::text(e, "key") } else { "" }
+        let open = pl_menu_open_of(core.push, settings::text(e, "station"), settings::text(settings::field(e, "profile"), "id"))
+        pl_menu(open, named, m, sort=PlMenuSort::{ target, key_keys, can_sort_keys, move_key })
       })
       |> ignore
     }
@@ -1221,13 +1240,11 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
     }
     sf::hover_ground_node(row)
     sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/profiles_list.pion@stillfail")
+    // (what the menu acts on taken as it opens: a row's node is taken again by another account's as the list moves,
+    // and the menu, in a layer of its own, outlives what its row showed)
     row.on_menu(fn(m) {
-      let rk = if signals::untracked(is_key) && signals::untracked(can_sort_keys) {
-        Some(signals::untracked(rank))
-      } else {
-        None
-      }
-      pl_menu(press, settings::text(signals::untracked(pv), "name"), m, rank=rk, move_key=move_key)
+      let (named, open, target) = pl_station_menu_of(core.push, station, signals::untracked(pv))
+      pl_menu(open, named, m, sort=PlMenuSort::{ target, key_keys, can_sort_keys, move_key })
     })
     |> ignore
     // Line 1: mark, name + droppable plan tag, right-aligned sort controls, doing mark, or state dot
@@ -1361,25 +1378,64 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
 
 ///|
 /// An account's row menu at the pointer's other button's press `m`: its page opened (`open`), its `name` copied.
-fn pl_menu(open : () -> Unit, name : String, m : view::Menu, rank? : Option[(Int, Int)], move_key? : (Int, Int) -> Unit) -> Unit {
-  let rank = match rank { Some(v) => v, None => Option::None }
-  let move_key = match move_key { Some(v) => v, None => fn(_, _) { } }
-
+fn pl_menu(open : () -> Unit, name : String, m : view::Menu, sort? : PlMenuSort) -> Unit {
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), open, icon="arrow-up-right")), copy_item("web-pages.rowMenu.copyName", name)]
-  match rank {
-    Some((idx, total)) if idx >= 0 && total >= 2 => {
-      items.push(Option::None)
-      if idx > 0 {
-        items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveTop"), fn() { move_key(idx, 0) }, icon="arrow-up")))
-        items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveUp"), fn() { move_key(idx, idx - 1) }, icon="arrow-up")))
-      }
-      if idx + 1 < total {
-        items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveDown"), fn() { move_key(idx, idx + 1) }, icon="arrow-down")))
+  match sort {
+    Some(st) if signals::untracked(st.can_sort_keys) => {
+      let ks = signals::untracked(st.key_keys)
+      let idx = collections::arr_search(ks, st.target).unwrap_or(-1)
+      let total = ks.length()
+      if idx >= 0 && total >= 2 {
+        items.push(Option::None)
+        if idx > 0 {
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveTop"), fn() { pl_menu_move(st, fn(_) { 0 }) }, icon="arrow-up")))
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveUp"), fn() { pl_menu_move(st, fn(cur) { cur - 1 }) }, icon="arrow-up")))
+        }
+        if idx + 1 < total {
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveDown"), fn() { pl_menu_move(st, fn(cur) { cur + 1 }) }, icon="arrow-down")))
+        }
       }
     }
     _ => ()
   }
   sf::menu(items, from=sf::at_point(m.wx, m.wy))
+}
+
+///|
+/// A row's menu's sorting of keys: the key it was opened on (`target`, "" none), and the list's keys in their order,
+/// whether they may be sorted and how one is moved, all read again as one of its moves is pressed.
+struct PlMenuSort {
+  target : String
+  key_keys : () -> Array[String]
+  can_sort_keys : () -> Bool
+  move_key : (Int, Int) -> Unit
+}
+
+///|
+/// One of a row's menu's moves pressed: its key moved from where it is now in the keys' order to where `to` says
+/// from there, nothing where it may no longer be sorted, it is gone, or it is where it would go (at the top already,
+/// or at the foot moving down).
+fn pl_menu_move(st : PlMenuSort, to : (Int) -> Int) -> Unit {
+  guard st.target != "" && signals::untracked(st.can_sort_keys) else { return }
+  let ks = signals::untracked(st.key_keys)
+  guard collections::arr_search(ks, st.target) is Some(cur) else { return }
+  let next = to(cur)
+  guard next >= 0 && next < ks.length() && next != cur else { return }
+  (st.move_key)(cur, next)
+}
+
+///|
+/// What a row's menu opens to, the account it was opened on (`station`'s profile `id`), whatever its row shows after.
+fn pl_menu_open_of(push : (settings::Route) -> Unit, station : String, id : String) -> () -> Unit {
+  fn() { push(.Profile(station, id)) }
+}
+
+///|
+/// A station's row's menu as it opens on profile `p` (its row's then): its name, what it opens (that profile), and
+/// the key it sorts ("" where it is not a key).
+fn pl_station_menu_of(push : (settings::Route) -> Unit, station : String, p : Option[codec::Json]) -> (String, () -> Unit, String) {
+  let pid = settings::text(p, "id")
+  (settings::text(p, "name"), pl_menu_open_of(push, station, pid), if settings::text(p, "group") == "key" { pid } else { "" })
 }
 
 ///|
