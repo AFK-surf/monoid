@@ -1,6 +1,6 @@
 // Every part speaks every language its people do (client/i18n/catalog): the words a person reads come from the
 // catalog, not from a Chinese string in the code. For each target (TARGETS: the station, the client core, shared, the
-// web, and the Pion client core, station, station host, app and UI library, and the org console) this reads each source file of its directory (but tests) and finds the string
+// web, and the Pion client core, station, station host, app and UI library, the org console, and the TUI) this reads each source file of its directory (but tests) and finds the string
 // literals (each CJK-bearing line of a template literal, regular expressions too, in .tsx/.jsx files the text between
 // JSX tags, and in .pion files `"…"` strings and `#|` raw lines) that contain a Chinese, Japanese or Korean character
 // (including Unicode escapes), comments left out. Each must either be marked with a real
@@ -222,6 +222,24 @@ export const TARGETS: Record<string, Target> = {
 # (scripts/i18n-words.ts --target org-console). This list only falls: \`node scripts/i18n-words.ts --target org-console
 # --update\` takes out what the code no longer says. A person's words go through tr() and
 # client/i18n/catalog/<lang>/org.json, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-tui": {
+    dir: "pion/tui/packages",
+    list: "scripts/pion-tui-words.allow",
+    exts: [".pion"],
+    // (the engine demo does not ship: its CJK samples are width-test fixtures)
+    excludeDirs: ["demo"],
+    // (each package's src, not the generated words_gen.pion nor the demo fixtures)
+    reads: (path) =>
+      path.split("/")[1] === "src" &&
+      !/^(tui_words\/src\/words_gen|workbench\/src\/demo_data|app_core\/src\/demo)\.pion$/.test(path),
+    message: `the TUI's words go through tui_words::tr("tui.ui.…") with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/tui.json (node pion/tui/scripts/gen-words.mjs), never as a literal. If never shown to a person (input matcher, glyph, fixture), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-tui-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/tui/packages that are not a person's words
+# (scripts/i18n-words.ts --target pion-tui). This list only falls: \`node scripts/i18n-words.ts --target pion-tui
+# --update\` takes out what the code no longer says. A person's words go through tui_words::tr() and
+# client/i18n/catalog/<lang>/tui.json, never in here. For new non-user-facing literals, mark the line with
 # \`// non-ui: <reason>\` instead of adding here.
 `,
   },

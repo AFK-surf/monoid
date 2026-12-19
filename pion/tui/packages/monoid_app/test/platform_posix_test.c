@@ -14,6 +14,8 @@ int monoid_tui_file_create(const char *path, int length);
 int monoid_tui_file_write(int fd, const char *bytes, int length);
 int monoid_tui_file_finish(int fd, int keep);
 int monoid_tui_open_link(const char *text, int length);
+const char *monoid_tui_locale(void);
+const char *monoid_tui_user_agent(void);
 
 int monoid_exec_load(const char *dir, int len, const char *digest);
 int monoid_exec_save(const char *data, int len);
@@ -87,7 +89,28 @@ static void prompt_test(const char *input, int expected) {
     monoid_tui_free_buffer();
 }
 
+static void locale_test(void) {
+    assert(strcmp(monoid_tui_user_agent(), "Linux") == 0 || strcmp(monoid_tui_user_agent(), "Macintosh; Mac OS X") == 0);
+    assert(unsetenv("LC_ALL") == 0 && unsetenv("LC_MESSAGES") == 0 && unsetenv("LANG") == 0);
+    assert(strcmp(monoid_tui_locale(), "") == 0);
+    assert(setenv("LANG", "en_US.UTF-8", 1) == 0);
+    assert(strcmp(monoid_tui_locale(), "en_US.UTF-8") == 0);
+    assert(setenv("LC_MESSAGES", "ja_JP.UTF-8", 1) == 0);
+    assert(strcmp(monoid_tui_locale(), "ja_JP.UTF-8") == 0);
+    assert(setenv("LC_ALL", "zh_TW.UTF-8", 1) == 0);
+    assert(strcmp(monoid_tui_locale(), "zh_TW.UTF-8") == 0);
+    // an empty value is as good as none: the next one is read
+    assert(setenv("LC_ALL", "", 1) == 0);
+    assert(strcmp(monoid_tui_locale(), "ja_JP.UTF-8") == 0);
+    assert(setenv("LC_MESSAGES", "", 1) == 0);
+    assert(strcmp(monoid_tui_locale(), "en_US.UTF-8") == 0);
+    assert(setenv("LANG", "", 1) == 0);
+    assert(strcmp(monoid_tui_locale(), "") == 0);
+    assert(unsetenv("LC_ALL") == 0 && unsetenv("LC_MESSAGES") == 0 && unsetenv("LANG") == 0);
+}
+
 int main(void) {
+    locale_test();
     wait_test(0);
     wait_test(1);
     receipt_test();

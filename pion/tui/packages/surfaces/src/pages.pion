@@ -191,6 +191,16 @@ pub fn Surface::close(self : Surface) -> Array[SurfaceEffect] {
   }
 }
 
+/// The language changed: say again the words of what the surface holds, from the data it keeps, never losing its
+/// scroll, selection or a draft. A surface that makes its words on each render has nothing to do.
+pub fn Surface::relabel(self : Surface) -> Unit {
+  match self {
+    Surface::Configuration(settings) => settings.rebuild()
+    Surface::Finder(search) => search.rebuild()
+    _ => ()
+  }
+}
+
 /// Call from the activated lease. Drop callbacks once its owner goes away.
 pub fn Surface::receive(self : Surface, topic_name : String, params : codec::Json, value : codec::Json) -> Array[SurfaceEffect] {
   match self {
@@ -273,7 +283,7 @@ pub fn Surface::render(self : Surface, buf : cellbuf::ScreenBuf, rect : cellbuf:
     Surface::Configuration(view) => view.render(buf, rect, light=light)
     Surface::Finder(view) => view.render(buf, rect, light=light)
     Surface::Tasks(view) => view.render(buf, rect, light=light, embedded=embedded)
-    Surface::Remote(view) => view.list.render(buf, rect, "Remote  /  " + view.name, "↑↓ select   Enter open   Esc back", "No remote screens or terminals", light=light, embedded=embedded)
+    Surface::Remote(view) => view.render(buf, rect, light=light, embedded=embedded)
     Surface::Log(view) => view.render(buf, rect, light=light)
     Surface::Timeline(view) => view.render(buf, rect, light=light, embedded=embedded)
     Surface::Side(view) => view.render(buf, rect, light=light, embedded=embedded)

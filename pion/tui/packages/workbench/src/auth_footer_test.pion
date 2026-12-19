@@ -1,0 +1,53 @@
+import "cellbuf"
+import "codec"
+import "tui_words"
+
+fn footer_langs() -> Array[tui_words::Lang] {
+  [tui_words::Lang::Zh, tui_words::Lang::ZhTw, tui_words::Lang::En, tui_words::Lang::Ja, tui_words::Lang::Ko]
+}
+
+fn footer_rows(screen : cellbuf::ScreenBuf) -> Array[String] {
+  let rows = []
+  for y in 0..<screen.rows {
+    let line = StringBuilder::new()
+    for x in 0..<screen.cols { line.write_string(screen.cell(x, y).glyph) }
+    rows.push(line.to_string())
+  }
+  rows
+}
+
+fn footer_json(value : String) -> codec::Json {
+  match codec::parse_json(value) {
+    Ok(data) => data
+    Err(error) => panic(error)
+  }
+}
+
+// The login page waiting for the callback: the sign-in link is shown and the footer hints sit under the input.
+fn login_rows(lang : tui_words::Lang, cols : Int, rows : Int) -> Array[String] {
+  let _ = tui_words::set_lang(lang)
+  let ui = Workbench::new("login")
+  let _ = ui.topic("accounts", object([]), footer_json("[]"))
+  ui.auth_url = "https://example.com/oauth/authorize?client_id=monoid&state=abc123&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Foauth%2Fcallback"
+  ui.auth_listening = true
+  let screen = cellbuf::ScreenBuf::new(cols, rows)
+  ui.render(screen)
+  footer_rows(screen)
+}
+
+test "the login page's footer keeps Esc, whole and last, in every language at 60, 72 and 80 columns" {
+  for lang in footer_langs() {
+    for cols in [60, 72, 80] {
+      let rows = login_rows(lang, cols, 24)
+      let cancel = tui_words::tr("tui.ui.auth.hintCancel")
+      let mut footer = ""
+      for line in rows {
+        if line.contains("Esc") { footer = line.trim() }
+      }
+      let at = lang.code() + " at " + cols.to_string()
+      if footer == "" { panic("no Esc in the footer in " + at) }
+      // a hint is whole or gone: the Esc hint (the last atom) ends the row
+      if !footer.ends_with(cancel) { panic("the footer does not end with the Esc hint in " + at + ": " + footer) }
+    }
+  }
+}
