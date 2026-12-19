@@ -1,6 +1,6 @@
 // The `session` rows a station's live bursts read again of what they themselves wrote (`session`, `session-pending`,
 // `session-removed`), held across bursts in memory alone (`HotSessionRows`) with whether its sessions are listed and
-// their least `ord`, and let go of with any write of `session` or `list` but their own, a rollback or a deferred commit
+// their least `ord`, and let go of with an untracked write of `session`, a rollback or a deferred commit
 // lost (`table_generation`, `soon_rollback_count`). Each is read where it is not held, as it is read with none held, so
 // a burst answers, tells and writes what it would of SQLite alone; a burst naming two or more rows not held reads them
 // in batches of up to 200 first (`StationEvents::hot_sessions_burst_begin`).
@@ -134,8 +134,8 @@ fn session_set_moved(old : HotSessionRow, now : HotSessionRow) -> Array[String] 
   set
 }
 
-/// The `session` rows (`HotSessionRow`) a station's live bursts last read or wrote (none: no row kept), by key, while `session` and
-/// `list` are written by nothing else (`stands`); `sessions_list_known_in_burst` as last read (`list_known`) and the
+/// The `session` rows (`HotSessionRow`) a station's live bursts last read or wrote (none: no row kept), by key.
+/// Only the list answer also depends on `list`: `sessions_list_known_in_burst` as last read (`list_known`) and the
 /// least `ord` listed (`least`) where known.
 struct HotSessionRows {
   rows : Map[String, Option[HotSessionRow]]
@@ -173,25 +173,47 @@ fn hot_session_gens(db : sql::Sql) -> (Int64, Int64, Int64) {
   (db.table_generation("session"), db.table_generation("list"), db.soon_rollback_count())
 }
 
-/// Whether what is held stood on `db` as `gens` say.
-fn HotSessionRows::at(self : HotSessionRows, db : sql::Sql, gens : (Int64, Int64, Int64)) -> Bool {
-  self.held && !db.is_read_only() && self.db == db.id && self.session_gen == gens.0 && self.list_gen == gens.1 && self.losses == gens.2
+fn HotSessionRows::rows_at(self : HotSessionRows, db : sql::Sql, sess_gen : Int64, losses : Int64) -> Bool {
+  self.held && !db.is_read_only() && self.db == db.id && self.session_gen == sess_gen && self.losses == losses
 }
 
-/// Whether what is held stands on `db` as it is now: else it is let go of.
+/// A list write alone leaves every row and the least listed ord unchanged.
 fn HotSessionRows::stands(self : HotSessionRows, db : sql::Sql) -> Bool {
-  let ok = self.at(db, hot_session_gens(db))
-  if !ok { self.clear() }
-  ok
+  let (s, l, losses) = hot_session_gens(db)
+  if !self.rows_at(db, s, losses) {
+    self.clear()
+    return false
+  }
+  if self.list_gen != l { self.list_known = None }
+  true
 }
 
-fn HotSessionRows::mark(self : HotSessionRows, db : sql::Sql) -> Unit {
+fn HotSessionRows::mark_rows(self : HotSessionRows, db : sql::Sql) -> Unit {
   let (s, l, n) = hot_session_gens(db)
+  if !self.held { self.list_gen = l }
   self.db = db.id
   self.session_gen = s
-  self.list_gen = l
   self.losses = n
   self.held = !db.is_read_only()
+}
+
+fn HotSessionRows::set_list_known(self : HotSessionRows, db : sql::Sql, v : Bool) -> Unit {
+  if !self.held { self.mark_rows(db) }
+  self.list_known = Some(v)
+  self.list_gen = hot_session_gens(db).1
+}
+
+/// Only a write confined to one station can carry the other stations' session rows.
+fn session_write_before(db : sql::Sql) -> (Int64, Int64, Int64) {
+  let (s, _, losses) = hot_session_gens(db)
+  (s, losses, list_marks_before(db).1)
+}
+
+fn ClientCore::carry_session_write(self : ClientCore, st : String, before : (Int64, Int64, Int64)) -> Unit {
+  let (s, losses, any1) = session_write_before(self.db)
+  if s > before.0 && losses == before.1 && any1 == before.2 {
+    self.carry_other_stations(st, "session", before.0, s)
+  }
 }
 
 /// `session` or `list` of `db` written from `before` to `after` by another station's burst alone (`mirror_in_tx`):
@@ -282,12 +304,12 @@ fn StationEvents::hot_sessions_burst_begin(self : StationEvents, b : sql::Burst,
   }
   // (read before what is held is marked: an older database has its `list` row written here)
   if hot.list_known.is_none() {
-    match store::sessions_list_known_in_burst(b, self.station) {
+    match self.read_session_list(b) {
       sql::SqlResult::Err(_) => {
         hot.clear()
         return
       }
-      sql::SqlResult::Ok(v) => hot.list_known = Some(v)
+      sql::SqlResult::Ok(_) => ()
     }
   }
   for c in cold {
@@ -296,7 +318,7 @@ fn StationEvents::hot_sessions_burst_begin(self : StationEvents, b : sql::Burst,
       _ => ()
     }
   }
-  hot.mark(db)
+  hot.mark_rows(db)
 }
 
 /// `key`'s row as `put_summary_in_burst` reads it alone, of what is held where it is, else read and held.
@@ -316,7 +338,7 @@ fn StationEvents::read_hot_session_in_burst(self : StationEvents, b : sql::Burst
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
       hot.put(key, found)
-      hot.mark(b.db)
+      hot.mark_rows(b.db)
       sql::SqlResult::Ok(found)
     }
   }
@@ -340,13 +362,23 @@ fn StationEvents::session_list_known_in_burst(self : StationEvents, b : sql::Bur
       None => ()
     }
   }
+  if !hot { return store::sessions_list_known_in_burst(b, self.station) }
+  self.read_session_list(b)
+}
+
+/// After stands, refill just the list answer without marking old rows current.
+fn StationEvents::read_session_list(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Bool] {
+  let held = self.rd.hot_sessions
+  if list_sessions_held(b.db, self.station) {
+    held.set_list_known(b.db, true)
+    return sql::SqlResult::Ok(true)
+  }
+  let marks = list_marks_before(b.db)
   match store::sessions_list_known_in_burst(b, self.station) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => {
-      if hot {
-        held.list_known = Some(v)
-        held.mark(b.db)
-      }
+      if v { list_sessions_after_read(b.db, self.station, marks) }
+      held.set_list_known(b.db, v)
       sql::SqlResult::Ok(v)
     }
   }
@@ -359,7 +391,7 @@ fn StationEvents::hot_session_least(self : StationEvents, db : sql::Sql, hot : B
 }
 
 /// After `put_summary_in_burst` wrote `key`'s row (`written`, over `existing`) in one statement since `gens`: held as
-/// it now stands where what was held stood at `gens` and nothing else wrote `session` or `list` since, else let go of.
+/// it now stands where what was held stood at `gens` and nothing else wrote `session` since, else let go of.
 fn StationEvents::hot_session_settle(
   self : StationEvents,
   db : sql::Sql,
@@ -370,10 +402,11 @@ fn StationEvents::hot_session_settle(
 ) -> Unit {
   let hot = self.rd.hot_sessions
   let now = hot_session_gens(db)
-  if !hot.at(db, gens) || now.0 != gens.0 + 1L || now.1 != gens.1 || now.2 != gens.2 {
+  if !hot.rows_at(db, gens.0, gens.2) || now.0 != gens.0 + 1L || now.2 != gens.2 {
     hot.clear()
     return
   }
+  if now.1 != gens.1 || (written.listed == 1 && hot.list_known == Some(false)) { hot.list_known = None }
   let old_listed = match existing { Some(r) => r.listed; None => 0 }
   if written.listed == 1 && (existing.is_none() || old_listed != 1) {
     // (the row just listed is the least now: below every other)
@@ -386,19 +419,13 @@ fn StationEvents::hot_session_settle(
 }
 
 /// `session-removed`'s row let go of (whether the sessions were listed kept first, as an older database may say it by
-/// this row alone), and held as gone where what was held stood and nothing else wrote `session` or `list` since.
+/// this row alone), and held as gone where what was held stood and nothing else wrote `session` since.
 fn StationEvents::remove_hot_session_in_burst(self : StationEvents, b : sql::Burst, key : String) -> sql::SqlResult[Unit] {
   let hot = self.rd.hot_sessions
   let db = b.db
-  // (one held stands as read: its `list` row is written already, or no row is listed that would write it)
-  if !(hot.stands(db) && hot.list_known.is_some()) {
-    match store::sessions_list_known_in_burst(b, self.station) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => {
-        hot.list_known = Some(v)
-        hot.mark(db)
-      }
-    }
+  match self.session_list_known_in_burst(b, true) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
   let gens = hot_session_gens(db)
   let was = hot.rows.get(key)
@@ -408,10 +435,11 @@ fn StationEvents::remove_hot_session_in_burst(self : StationEvents, b : sql::Bur
     sql::SqlResult::Ok(_) => store::session_removed_caches_preserved(db, before_sess, self.station, key)
   }
   let now = hot_session_gens(db)
-  if !hot.at(db, gens) || now.0 != gens.0 + 1L || now.1 != gens.1 || now.2 != gens.2 {
+  if !hot.rows_at(db, gens.0, gens.2) || now.0 != gens.0 + 1L || now.2 != gens.2 {
     hot.clear()
     return sql::SqlResult::Ok(())
   }
+  if now.1 != gens.1 { hot.list_known = None }
   match was {
     // (a row not listed, or none, was not the least)
     Some(None) => ()
