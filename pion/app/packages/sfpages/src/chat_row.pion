@@ -28,7 +28,7 @@ import "view"
 /// past its line as last felt, and the press whose menu was last felt.
 struct Rows {
   rename_field : ui::Field
-  mut menu_for : String
+  menu_for : signals::Signal[String]
   mut menu_serial : Int
   swiped_off : collections::OrderedMap[String, Bool]
   felt_past : collections::OrderedMap[String, Bool]
@@ -48,8 +48,8 @@ fn chat_rows_reset() -> Unit {
   row_left_said.set("")
   row_renaming.set("")
   rows.rename_field.set("")
-  rows.menu_for = ""
   rows.menu_serial = -1
+  rows.menu_for.set("")
   rows.swiped_off.clear()
   rows.felt_past.clear()
   match chat_menu_waits.v {
@@ -79,7 +79,7 @@ fn row_ref(item : sfbase::ChatItem) -> sfbase::ChatRef {
 ///|
 /// Whether `item`'s row has its menu open (its ground stays lit, its time shown, meanwhile).
 fn row_menu_open(item : sfbase::ChatItem) -> Bool {
-  rows.menu_for == sfbase::row_name(item) && sf::presented_drawn_of(rows.menu_serial)
+  rows.menu_for.get() == sfbase::row_name(item) && sf::presented_drawn_of(rows.menu_serial)
 }
 
 ///|
