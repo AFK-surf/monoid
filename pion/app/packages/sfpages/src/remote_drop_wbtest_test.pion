@@ -28,3 +28,79 @@ test "远程: a bookmark let go before one gone from its folder writes nothing" 
   rdrag_drop(RDragged::Item("ws1", y), gone)
   if calls.contains("wsRecords.batch") { panic("written before a bookmark gone") }
 }
+
+///|
+test "remote_drag_ghost_node hugs short titles and tracks the pointer horizontally inside the sidebar" {
+  sf::presenters_reset()
+  sfbase::reset()
+  let short_item = core_bus::TypedRemoteItem::{ realm: "personal", id: "i-1", rank: "a", folder: "f-a", title: "sf-04s-mac-mini", station_name: "sf-04", kind: "screen", station: "st1", screen: "desktop", cwd: "" }
+  let long_item = core_bus::TypedRemoteItem::{ ..short_item, id: "i-2", title: "a-very-long-machine-name-that-exceeds-the-sidebar-width-by-a-lot" }
+  rdrag.win.set(0)
+  let t = ui::Tester::tree(w=320.0, h=400.0, platform=0, dark=false, theme=fn() { sf::ui_theme() }, fn(root) {
+    root.width(.Is(Some(320.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
+    remote_drag_ghost_node(root)
+  }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+  t.draw()
+  rdrag.what.set(Some(RDragged::Item("ws1", short_item)))
+  rdrag.at.set((100.0, 120.0))
+  t.draw()
+  t.draw()
+  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g1) else {
+    panic("ghost glass chip not drawn")
+  }
+  let (x1, y1, w1, h1, _, _) = g1
+  if w1 >= 210.0 {
+    panic("short ghost chip stretched too wide: w=\{w1} (expected < 210)")
+  }
+  if x1 < 100.0 {
+    panic("short ghost chip stuck left of pointer: x=\{x1} for pointer x=100 (w=\{w1}, h=\{h1})")
+  }
+  if y1 < 120.0 {
+    panic("short ghost chip not offset below pointer: y=\{y1}")
+  }
+  // Move pointer right by 40pt: chip must follow horizontally rather than freezing at the right clamp.
+  rdrag.at.set((140.0, 120.0))
+  t.draw()
+  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g2) else {
+    panic("ghost glass chip missing after move")
+  }
+  if (g2.0 - x1 - 40.0).abs() > 2.0 {
+    panic("ghost chip did not track pointer horizontally: x1=\{x1} x2=\{g2.0}")
+  }
+  // Move pointer to right edge: chip must stay inside the sidebar margin.
+  rdrag.at.set((310.0, 120.0))
+  t.draw()
+  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g3) else {
+    panic("ghost glass chip missing at right edge")
+  }
+  if g3.0 + g3.2 > 320.0 - rdrag_ghost_in + 0.5 {
+    panic("ghost chip overflowed sidebar right edge: x=\{g3.0} w=\{g3.2}")
+  }
+  // Long title must cap at rdrag_ghost_w(320.0) and stay inside the sidebar.
+  rdrag.what.set(Some(RDragged::Item("ws1", long_item)))
+  rdrag.at.set((200.0, 120.0))
+  t.draw()
+  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g4) else {
+    panic("long ghost glass chip missing")
+  }
+  if g4.2 > rdrag_ghost_w(320.0) + 0.5 {
+    panic("long ghost chip exceeded max width: w=\{g4.2}")
+  }
+  if g4.0 + g4.2 > 320.0 - rdrag_ghost_in + 0.5 {
+    panic("long ghost chip overflowed sidebar: x=\{g4.0} w=\{g4.2}")
+  }
+  // Top and bottom edge clamps keep the chip inside the sidebar vertically.
+  rdrag.at.set((100.0, -20.0))
+  t.draw()
+  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g5) else {
+    panic("ghost glass chip missing at top edge")
+  }
+  if g5.1 < rdrag_ghost_in - 0.5 {
+    panic("ghost chip escaped sidebar top edge: y=\{g5.1}")
+  }
+  if !(t.audit() == []) {
+    panic("ghost chip audit faults")
+  }
+  rdrag.what.set(Option::None)
+  rdrag.at.set((0.0, 0.0))
+}
