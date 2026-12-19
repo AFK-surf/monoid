@@ -19,6 +19,7 @@ import "session_state"
 /// that file at), with `agy_wanted` told of such a file whose words are not here (the path and the session to read it
 /// of, `views.ts` `#agyWords`).
 pub struct ChatReads {
+  pub model_display : (base_codec::Json) -> Option[AgentModelDisplay]
   pub model_short : (String) -> Option[String]
   pub overview_parts : (session_state::RawSession, Option[String]) -> Array[(String, base_codec::Json)]
   pub agy_text : (String) -> Option[String]
@@ -51,6 +52,7 @@ pub fn no_elsewhere(
 /// None known: a short name never said, no speed mark, no message's words read of a file.
 pub fn ChatReads::none() -> ChatReads {
   ChatReads::{
+    model_display: fn(_) { None },
     model_short: fn(_ : String) -> Option[String] { None },
     overview_parts: fn(_ : session_state::RawSession, _ : Option[String]) -> Array[(String, base_codec::Json)] { [] },
     agy_text: fn(_ : String) -> Option[String] { None },
@@ -619,16 +621,17 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     }
     false
   }
+  let display = (env.model_display)(raw)
   let model_name = match m {
-    Some(id) => Some(model_display_name(id))
+    Some(id) => Some(match display { Some(d) => d.name; None => model_display_name(id) })
     None => None
   }
   let model_short = match m {
-    Some(id) => if id.length() > 0 { (env.model_short)(id) } else { None }
+    Some(id) => if display.is_none() && id.length() > 0 { (env.model_short)(id) } else { None }
     None => None
   }
   let maker = match m {
-    Some(id) => if id.length() > 0 { maker_of_model(id, lang=lang) } else { None }
+    Some(id) => if id.length() > 0 { match display { Some(d) => d.maker; None => maker_of_model(id, lang=lang) } } else { None }
     None => None
   }
   let efforts : Array[base_codec::Json] = []
@@ -678,7 +681,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     ("mark", ca_opt_str(mark)),
     ("badgeText", match mark { Some(b) => base_codec::json_str(badge_words(b, lang)); None => base_codec::json_null() }),
     ("titleText", base_codec::json_str(title)),
-    ("agentText", base_codec::json_str(format_agent_label(m, effort, lang=lang))),
+    ("agentText", base_codec::json_str(match display { Some(d) => d.label; None => format_agent_label(m, effort, lang=lang) })),
     ("modelName", ca_opt_str(model_name)),
     ("modelShort", ca_opt_str(model_short)),
     ("maker", match maker { Some((id, _)) => ca_obj([("id", base_codec::json_str(id))]); None => base_codec::json_null() }),

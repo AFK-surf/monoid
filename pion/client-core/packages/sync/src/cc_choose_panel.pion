@@ -615,11 +615,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(x) => cj_string(x, "name")
     None => None
   }
-  let name_of = fn(x : Option[String]) -> Option[String] {
+  let name_of = fn(x : Option[String], rt : Option[String], pid : Option[String]) -> Option[String] {
     match x {
       None => None
       Some(id) =>
-      if cj_string(value, "model") == Some(id) {
+      if rt == Some("acp") && pid is Some(p) {
+        Some(present::qoder_model_title(ov_ix.profile(p), id).unwrap_or(id))
+      } else if cj_string(value, "model") == Some(id) {
         Some(present::model_name(id, lang))
       } else {
         let found = match option_by_model.get(id) {
@@ -666,12 +668,15 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let moves_off = !none_picked && profile.is_none() && kept.is_none() && m.is_some() && !present::cj_none(current) && !on_current
   let model_name_now = match option {
     Some(x) if present::cj_true(x, "acpDefault") => option_name
-    _ => name_of(m)
+    _ => name_of(m, on, profile)
   }
-  let effort_text = match effort {
-    Some(e) => e
-    None => i18n::tr(lang, "core-logic.choose.default_effort")
+  let level_text = fn(level : Option[String], rt : Option[String], pid : Option[String]) -> String {
+    match level {
+      Some(e) => if rt == Some("acp") && pid is Some(p) && present::qoder_profile_edition(ov_ix.profile(p)).is_some() { present::effort_label(e, lang) } else { e }
+      None => i18n::tr(lang, "core-logic.choose.default_effort")
+    }
   }
+  let effort_text = level_text(effort, on, profile)
   let chosen_text = if none_picked {
     i18n::tr(lang, "core-logic.choose.account.none")
   } else if profile.is_some() {
@@ -683,8 +688,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
   }
   let was : Array[String] = [
-    match name_of(cj_string(value, "model")) { Some(n) => n; None => i18n::tr(lang, "core-logic.format.default_model") },
-    match present::cj_text(value, "effort") { Some(e) => e; None => i18n::tr(lang, "core-logic.choose.default_effort") },
+    match name_of(cj_string(value, "model"), value_rt, present::cj_text(value, "profile")) { Some(n) => n; None => i18n::tr(lang, "core-logic.format.default_model") },
+    level_text(present::cj_text(value, "effort"), value_rt, present::cj_text(value, "profile")),
     match kept {
       Some(_) => current_name
       None =>
@@ -1429,7 +1434,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     out.push(("showRuntime", base_codec::json_bool(true)))
   }
   out.push(("value", value))
-  out.push(("valueOption", match value_option { Some(x) => present::pick_option_view(x); None => base_codec::Json::Null }))
+  out.push(("valueOption", match value_option { Some(x) => present::pick_option_view(present::selected_option(x, value, overview)); None => base_codec::Json::Null }))
   out.push(("account", account_view))
   out.push(("draft", base_codec::json_obj(draft_fields)))
   out.push(("option", present::cj_opt_str(panel_option)))

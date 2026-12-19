@@ -68,6 +68,34 @@ fn made_by(said : Map[String, base_codec::Json], ids : Array[String]) -> base_co
   base_codec::Json::Null
 }
 
+// Kimi Code also advertises short IDs with no "kimi" prefix. They are
+// meaningful only within that provider. A station's catalog takes priority.
+pub fn kimi_code_profile(p : base_codec::Json) -> Bool {
+  match cj_string(cj_at(p, "access"), "provider") {
+    Some("kimi-code") | Some("kimi-code-global") => true
+    _ => false
+  }
+}
+
+fn kimi_code_model(id : String) -> Bool {
+  match id {
+    "k3" | "k3-256k" | "k3.1-pro" | "k3.1-pro-highspeed" => true
+    _ => false
+  }
+}
+
+fn offered_maker(id : String, said : base_codec::Json, offered : Array[(String, Array[base_codec::Json])]) -> base_codec::Json {
+  if !kimi_code_model(id) || cj_text(said, "maker").is_some() { return said }
+  let mut found = false
+  for pair in offered {
+    for p in pair.1 {
+      if !kimi_code_profile(p) { return said }
+      found = true
+    }
+  }
+  if found { cj_with(said, "maker", base_codec::json_str("moonshotai")) } else { said }
+}
+
 /// `makerFamily`: its series as still.fail names it first, and its maker.
 fn push_maker_family(out : Array[(String, base_codec::Json)], m : String, said : base_codec::Json, lang : String, unnamed : Bool = false) -> Unit {
   let family = match (if unnamed { None } else { model_family(m, lang) }) {
@@ -659,7 +687,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     }
     fields.push(("ids", ch_str_arr(spelled)))
     fields.push(("runtimes", ch_str_arr(rts)))
-    push_maker_family(fields, m, made_by(makers, spelled), lang, unnamed=unnamed)
+    push_maker_family(fields, m, offered_maker(m, made_by(makers, spelled), by_runtime), lang, unnamed=unnamed)
     fields.push(("efforts", base_codec::json_obj(efforts)))
     fields.push(("contexts", base_codec::json_obj(contexts)))
     match window {
@@ -754,7 +782,7 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       if short != name { fields.push(("shortName", base_codec::json_str(short))) }
     }
     fields.push(("ids", ch_str_arr(ids)))
-    push_maker_family(fields, m, made_by(makers, ids), lang)
+    push_maker_family(fields, m, offered_maker(m, made_by(makers, ids), [(runtime, offered)]), lang)
     fields.push(("runtimes", ch_str_arr([runtime])))
     fields.push(("efforts", base_codec::json_obj([(runtime, ch_str_arr(common_efforts(offered, runtime, Some(m))))])))
     let steps = context_steps(overview, runtime, window, offered)

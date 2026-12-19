@@ -375,7 +375,7 @@ fn ClientCore::choose_face(self : ClientCore, station : String, options : Array[
   let fast_text = present::speed_mark_text(value, base_codec::Json::Null, fn(id : String) -> base_codec::Json { present::overview_profile(overview, id) }, accounts=r.accounts)
   let fields : Array[(String, base_codec::Json)] = [
     ("value", value),
-    ("valueOption", match r.entry { Some(e) => e; None => base_codec::Json::Null }),
+    ("valueOption", match r.entry { Some(e) => present::selected_option(e, value, overview); None => base_codec::Json::Null }),
     ("efforts", present::ch_str_arr(r.efforts)),
     ("account", account),
     ("fastText", present::cj_opt_str(fast_text)),
@@ -730,7 +730,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
       ("station", base_codec::json_str(at)),
       ("stationName", base_codec::json_str(station_name)),
     ]
-    present::preset_meta(fields, p, station_names, lang)
+    present::preset_meta(fields, p, station_names, lang, title=self.preset_model_title(at, p))
     match projects.get(pid) {
       Some(entry) => {
         for key in ["project", "folder"] {

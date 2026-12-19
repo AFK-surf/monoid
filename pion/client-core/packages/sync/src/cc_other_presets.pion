@@ -160,7 +160,7 @@ fn ClientCore::evaluate_other_presets_topic(self : ClientCore, id : Int64, topic
       ("station", base_codec::json_str(choose_address(ws, home))),
       ("stationName", base_codec::json_str(names.get(home).unwrap_or(""))),
     ]
-    present::preset_meta(fields, r, names, self.lang)
+    present::preset_meta(fields, r, names, self.lang, title=self.preset_model_title(choose_address(ws, home), r))
     items.push(base_codec::json_obj(fields))
   }
   Some(protocol::CoreEvent::Value(id, present::as_shaped("OtherPresetsView", base_codec::json_obj([

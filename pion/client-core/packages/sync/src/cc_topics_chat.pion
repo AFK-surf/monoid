@@ -638,6 +638,7 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) 
   let lang = c.lang
   views::ChatReads::{
     ..views::ChatReads::none(),
+    model_display: fn(raw) { present::agent_model_display(raw, fn(id) { present::overview_profile(overview, id) }, lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
     overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
       present::chat_agent_overview_parts(overview, raw.as_json(), connect, c)
@@ -726,21 +727,6 @@ fn ClientCore::overview_part(self : ClientCore, station : String, column : Strin
   }
 }
 
-fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : base_codec::Json) -> (String) -> base_codec::Json {
-  let profiles : Map[String, base_codec::Json] = Map::new()
-  fn(id : String) -> base_codec::Json {
-    if !present::cj_is_obj(part) || self.profile_removed(station, id) { return base_codec::Json::Null }
-    match profiles.get(id) {
-      Some(profile) => profile
-      None => {
-        let profile = self.profile_shown(station, self.chat_profile_parsed(station, id))
-        profiles.set(id, profile)
-        profile
-      }
-    }
-  }
-}
-
 enum AttentionOf {
   Pair(base_codec::Json, base_codec::Json)
   Text(String)
@@ -785,6 +771,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
   }
   let held_mention_bots : Array[Array[(String, String)]] = []
   views::ChatReads::{
+    model_display: fn(raw) { present::agent_model_display(raw, profile, host.lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
     overview_parts: fn(session : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
       let raw = session.as_json()
