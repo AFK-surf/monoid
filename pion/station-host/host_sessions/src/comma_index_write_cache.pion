@@ -21,17 +21,41 @@ let INDEX_SCOPE_MAX_TOTAL_ROWS : Int = 131072
 // At most this many scopes a table (a usage build's days and stations each one), the one used longest ago let go.
 let INDEX_MAX_SCOPES : Int = 8
 
+// At most this many rowids a statement when a scope's bodies are read for tombstones.
+let INDEX_ROW_FETCH_BATCH : Int = 500
+
 // The rows one kind of build looks at for tombstones: every active row (`all_rows`), or those the age index gives a
 // usage build from `day_key` of `stations` (None: every station). Kept in rowid order: a key kept is active, and every
-// active row such a build could tombstone or fail on is kept (more rows only cost the reading).
+// active row such a build could tombstone or fail on is kept (more rows only cost the reading). `rowids` beside
+// `order`, one for one. The Task scope also keeps each row's station as its body says it (`row_stations`, None for a
+// body that is no JSON) and each key's place in `order` (`pos`), so a build of some stations reads no row of a station
+// its rows' stations alone settle.
 struct CachedScope {
   all_rows : Bool
   stations : Option[Array[String]]
   day_key : String
   mut order : Array[String]
   set : Map[String, Bool]
+  mut rowids : Array[Int64]
+  mut row_stations : Option[Array[Option[String]]]
+  mut pos : Option[Map[String, Int]]
   mut max_rowid : Int64
   mut used : Int64
+}
+
+// A Task body's station as `RevIndex::write` reads it (`field(row, "station")`), or None for a body that is no JSON:
+// that row is read when looked at, so it fails the build as before.
+fn task_row_station_if_valid(json : String) -> Option[String] {
+  match base_codec::json_parse(json) {
+    Ok(j) => Some(field(j, "station"))
+    Err(_) => None
+  }
+}
+
+// One step of a scope's walk, in its rowid order: a row that goes by its station alone, or one whose body is read.
+enum ScopeStep {
+  DirectDrop(String)
+  Fetch(Int64, String)
 }
 
 // Whether a build of this scope may tombstone or fail on a row of this body: a body the age index would give it once
@@ -187,9 +211,13 @@ fn TableWriteCache::load_scope(
   all_rows : Bool,
   stations : Option[Array[String]],
   day_key : String,
+  track_station : Bool = false,
 ) -> Result[Bool, String] {
   let order : Array[String] = []
   let set : Map[String, Bool] = Map::new()
+  let rowids : Array[Int64] = []
+  let stations_of : Array[Option[String]] = []
+  let pos : Map[String, Int] = Map::new()
   let mut max_rowid = 0L
   let mut n = 0
   let most = self.rows_most
@@ -197,40 +225,97 @@ fn TableWriteCache::load_scope(
     n = n + 1
     if n > most { return }
     let hex = cur.str(1)
+    let body = cur.str(2)
     order.push(hex)
     set.set(hex, true)
     max_rowid = cur.i64(0, 0L)
-    self.keep_digest(hex, self.digest_of(cur.str(2)))
+    rowids.push(max_rowid)
+    if track_station {
+      pos.set(hex, order.length() - 1)
+      stations_of.push(task_row_station_if_valid(body))
+    }
+    self.keep_digest(hex, self.digest_of(body))
   }))?
   if n > most {
     self.mark_overflow_scope(key)
     return Ok(false)
   }
   let _ = self.overflow_scopes.remove(key)
-  Ok(self.add_scope(key, CachedScope::{ all_rows: all_rows, stations: stations, day_key: day_key, order: order, set: set, max_rowid: max_rowid, used: 0L }))
+  Ok(self.add_scope(key, CachedScope::{
+    all_rows: all_rows, stations: stations, day_key: day_key, order: order, set: set, rowids: rowids,
+    row_stations: if track_station { Some(stations_of) } else { None }, pos: if track_station { Some(pos) } else { None },
+    max_rowid: max_rowid, used: 0L,
+  }))
 }
 
-// The rows of scope `s` as `RevIndex::write` looks at them: a body is read (by its key) only for a key not given.
+// The rows of scope `s` as `RevIndex::write` looks at them (its `scope_candidates`), in rowid order: a key given is
+// passed over; with `station_decision`, a Task row its station settles is passed over (Some(false)) or goes
+// (Some(true), `on_drop`) unread; every other body is read by rowid, `INDEX_ROW_FETCH_BATCH` a statement of one text,
+// and handed to `look` in order. A row kept that is not active (or not of its key) fails the build.
 fn TableWriteCache::each_of(
   self : TableWriteCache,
   db : sql_db::Db,
   name : String,
   s : CachedScope,
-) -> ((String, () -> String) -> Unit) -> Result[Unit, String] {
+  station_decision : Option[(String) -> Option[Bool]] = None,
+) -> (Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String] {
   let _ = self
-  fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
-    let mut err : Option[String] = None
-    for hex in s.order {
-      look(hex, fn() -> String {
-        match db.first("SELECT json FROM " + name + " WHERE key = CAST(x'" + hex + "' AS TEXT) AND removed = 0", []) {
-          Ok(Some(r)) => match sql_db::row_val(r, "json") { Str(j) => j; _ => "" }
-          // (a key kept that is not active: the cache is out of step, and the build fails rather than skip it)
-          Ok(None) => { if err.is_none() { err = Some("the index write cache lost an active row") }; "" }
-          Err(e) => { if err.is_none() { err = Some(e.message) }; "" }
+  let sql = "SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN " + name + " t ON t.rowid = k.value WHERE t.removed = 0"
+  fn(keys : Map[String, Bool], on_drop : (String) -> Unit, look : (String, () -> String) -> Unit, has_err : () -> Bool) -> Result[Unit, String] {
+    let mut cache_err : Option[String] = None
+    let pending_fetch : Array[Int64] = []
+    let pending_actions : Array[ScopeStep] = []
+    let flush = fn() -> Result[Unit, String] {
+      if has_err() || cache_err is Some(_) {
+        pending_fetch.clear()
+        pending_actions.clear()
+        return Ok(())
+      }
+      let fetched : Map[Int64, (String, String)] = Map::new()
+      if pending_fetch.length() > 0 {
+        let ids : Array[base_codec::Json] = []
+        for id in pending_fetch { ids.push(sql_db::int64_to_json(id)) }
+        ix(db.each_row(sql, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))], fn(cur : sql_db::RowCursor) -> Unit {
+          fetched.set(cur.raw_i64(0), (cur.str(1), cur.str(2)))
+        }))?
+      }
+      for step in pending_actions {
+        if has_err() || cache_err is Some(_) { break }
+        match step {
+          ScopeStep::DirectDrop(hex) => on_drop(hex)
+          ScopeStep::Fetch(id, hex) => match fetched.get(id) {
+            Some((got, body)) if got == hex => look(hex, fn() -> String { body })
+            // (a key kept that is not active: the cache is out of step, and the build fails rather than skip it)
+            _ => { cache_err = Some("the index write cache lost an active row"); break }
+          }
         }
-      })
+      }
+      pending_fetch.clear()
+      pending_actions.clear()
+      Ok(())
     }
-    match err { Some(e) => Err(e); None => Ok(()) }
+    for i in 0..<s.order.length() {
+      if has_err() || cache_err is Some(_) { break }
+      let hex = s.order[i]
+      if keys.contains(hex) { continue }
+      let decided = match (station_decision, s.row_stations) {
+        (Some(decide), Some(rs)) => match rs[i] { Some(at) => decide(at); None => None }
+        _ => None
+      }
+      match decided {
+        Some(false) => continue
+        Some(true) => {
+          if pending_actions.length() == 0 { on_drop(hex) } else { pending_actions.push(ScopeStep::DirectDrop(hex)) }
+          continue
+        }
+        None => ()
+      }
+      pending_fetch.push(s.rowids[i])
+      pending_actions.push(ScopeStep::Fetch(s.rowids[i], hex))
+      if pending_fetch.length() >= INDEX_ROW_FETCH_BATCH { flush()? }
+    }
+    if pending_actions.length() > 0 { flush()? }
+    match cache_err { Some(e) => Err(e); None => Ok(()) }
   }
 }
 
@@ -244,7 +329,14 @@ fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String
   let gone : Array[String] = []
   for k in self.scopes.keys() {
     let s = self.scopes[k]
-    if s.set.contains(hex) { continue }
+    if s.set.contains(hex) {
+      // (its rowid kept as it was: the station kept of it is its body's now)
+      match (s.row_stations, s.pos) {
+        (Some(rs), Some(p)) => match p.get(hex) { Some(at) => rs[at] = task_row_station_if_valid(json); None => gone.push(k) }
+        _ => ()
+      }
+      continue
+    }
     let a = match age { Some(v) => v; None => { let v = if s.all_rows { (STATS_AGE_OTHER, "", "") } else { stats_age_classify(json, false) }; if !s.all_rows { age = Some(v) }; v } }
     if !s.needs(a) { continue }
     let id = match rowid {
@@ -260,7 +352,12 @@ fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String
     }
     if id > s.max_rowid && self.rows < self.rows_most {
       s.order.push(hex)
+      s.rowids.push(id)
       s.set.set(hex, true)
+      match (s.row_stations, s.pos) {
+        (Some(rs), Some(p)) => { p.set(hex, s.order.length() - 1); rs.push(task_row_station_if_valid(json)) }
+        _ => ()
+      }
       s.max_rowid = id
       self.rows = self.rows + 1
     } else {
@@ -283,9 +380,30 @@ fn TableWriteCache::removed(self : TableWriteCache, hexes : Array[String]) -> Un
     for h in hexes { if s.set.contains(h) { hit = true; break } }
     if !hit { continue }
     let kept : Array[String] = []
-    for h in s.order { if out.contains(h) { let _ = s.set.remove(h) } else { kept.push(h) } }
+    let kept_ids : Array[Int64] = []
+    let kept_stations : Array[Option[String]] = []
+    for i in 0..<s.order.length() {
+      let h = s.order[i]
+      if out.contains(h) {
+        let _ = s.set.remove(h)
+        continue
+      }
+      kept.push(h)
+      kept_ids.push(s.rowids[i])
+      match s.row_stations { Some(rs) => kept_stations.push(rs[i]); None => () }
+    }
     self.rows = self.rows - (s.order.length() - kept.length())
     s.order = kept
+    s.rowids = kept_ids
+    match s.row_stations {
+      Some(_) => {
+        let p : Map[String, Int] = Map::new()
+        for i in 0..<kept.length() { p.set(kept[i], i) }
+        s.row_stations = Some(kept_stations)
+        s.pos = Some(p)
+      }
+      None => ()
+    }
   }
 }
 

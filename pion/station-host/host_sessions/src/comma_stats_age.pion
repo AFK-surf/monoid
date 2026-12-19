@@ -466,6 +466,11 @@ fn comma_prepare_and_apply_stats(
   let usage_read = fn(row : base_codec::Json) -> Bool { match usage_scope { None => read_ok(row); Some(sc) => sc.contains(field(row, "station")) } }
   // (a build of some stations: what `task_drop` says goes, stats.ts `#goneOf`; else every chat of a station read not given)
   let task_gone = match task_drop { Some(d) => d.drop; None => read_ok }
+  // (`task_gone` told by a row's station alone, where that settles it)
+  let task_station_decision = match task_drop {
+    Some(d) => d.station_decision
+    None => fn(at : String) -> Option[Bool] { Some(!unread.contains(at)) }
+  }
   let mut installed = false
   let mut retry_ms : Int64 = 25L
   let mut version : Option[Int64] = None
@@ -494,16 +499,17 @@ fn comma_prepare_and_apply_stats(
           None => None
         }
         let sc = if usage {
-          let each = if use_age {
+          let (walk, each) = if use_age {
             match cache {
-              Some(c) => Some(stats_scope_each(t, stats, c.stats, from_day, usage_scope)?)
-              None => Some(stats_age_each_candidate(t, from_day, stations=usage_scope)?)
+              Some(c) => stats_scope_each(t, stats, c.stats, from_day, usage_scope)?
+              None => (None, Some(stats_age_each_candidate(t, from_day, stations=usage_scope)?))
             }
-          } else { None }
+          } else { (None, None) }
           stats.write(
             stats_rows,
             fn(_row : base_codec::Json) -> Bool { false },
             each_candidate=each,
+            scope_candidates=walk,
             drop_err=Some(fn(row : base_codec::Json) -> Result[Bool, String] {
               let ge = stats_row_day_ge(row, from_day)?
               Ok(ge && usage_read(row))
@@ -515,11 +521,11 @@ fn comma_prepare_and_apply_stats(
         }
         let gone = match task_drop { Some(d) => d.candidates(t)?; None => None }
         // (every active Task row looked at: kept as the one scope of the tasks' cache)
-        let each_task = match (cache, gone) {
-          (Some(c), None) => task_scope_each(t, tasks, c.tasks)?
+        let walk_task = match (cache, gone) {
+          (Some(c), None) => task_scope_each(t, tasks, c.tasks, task_station_decision)?
           _ => None
         }
-        let tc = tasks.write(task_rows, task_gone, candidates=gone, each_candidate=each_task, cache=match cache { Some(c) => Some(c.tasks); None => None })?
+        let tc = tasks.write(task_rows, task_gone, candidates=gone, scope_candidates=walk_task, cache=match cache { Some(c) => Some(c.tasks); None => None })?
         Ok(Some((sc, tc)))
       }, index_db_err)
       match (res, write_cache, seen) {
@@ -606,24 +612,30 @@ fn comma_prepare_and_apply_stats(
   Ok(None)
 }
 
-// The rows a usage build of `from_day` and `usage_scope` looks at for tombstones, from `cache`'s scope when it keeps
+// The rows a usage build of `from_day` and `usage_scope` looks at for tombstones: `cache`'s scope's walk when it keeps
 // one; else read once now, before any write (each body's digest kept, so the rows given are compared with them, never
 // asked; the rows kept as its scope when they fit), or, more than fit, streamed after the writes as
-// `stats_age_each_candidate` does.
-fn stats_scope_each(t : sql_db::Db, stats : RevIndex, cache : TableWriteCache, from_day : String, usage_scope : Option[Array[String]]) -> Result[((String, () -> String) -> Unit) -> Result[Unit, String], String] {
+// `stats_age_each_candidate` does (the second).
+fn stats_scope_each(
+  t : sql_db::Db,
+  stats : RevIndex,
+  cache : TableWriteCache,
+  from_day : String,
+  usage_scope : Option[Array[String]],
+) -> Result[(Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], Option[((String, () -> String) -> Unit) -> Result[Unit, String]]), String] {
   let selected = stats_age_scope(usage_scope)
   let key = index_scope_key(from_day, selected)
   match cache.scope_of(key) {
-    Some(s) => return Ok(cache.each_of(t, stats.name, s))
+    Some(s) => return Ok((Some(cache.each_of(t, stats.name, s)), None))
     None => ()
   }
   let (sql, params) = stats_age_candidates_query(t, from_day, stations=usage_scope)?
   if !cache.is_overflow_scope(key) {
     if cache.load_scope(t, sql, params, key, false, selected, stats_age_day_key(from_day))? {
-      match cache.scope_of(key) { Some(s) => return Ok(cache.each_of(t, stats.name, s)); None => () }
+      match cache.scope_of(key) { Some(s) => return Ok((Some(cache.each_of(t, stats.name, s)), None)); None => () }
     }
   }
-  Ok(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
+  Ok((None, Some(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
     ix(t.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
       let hex = cur.str(1)
       look(hex, fn() -> String {
@@ -634,22 +646,28 @@ fn stats_scope_each(t : sql_db::Db, stats : RevIndex, cache : TableWriteCache, f
         body
       })
     }))
-  })
+  })))
 }
 
-// Every active Task row in rowid order from `cache`'s one scope, read once now (as the stats' are) when it keeps none;
-// None (the write's own scan) when they do not fit.
-fn task_scope_each(t : sql_db::Db, tasks : RevIndex, cache : TableWriteCache) -> Result[Option[((String, () -> String) -> Unit) -> Result[Unit, String]], String] {
+// Every active Task row in rowid order from `cache`'s one scope (each row's station kept beside it, for
+// `station_decision`), read once now (as the stats' are) when it keeps none; None (the write's own scan) when they do
+// not fit.
+fn task_scope_each(
+  t : sql_db::Db,
+  tasks : RevIndex,
+  cache : TableWriteCache,
+  station_decision : (String) -> Option[Bool],
+) -> Result[Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], String] {
   match cache.scope_of(INDEX_TASK_SCOPE) {
-    Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s)))
+    Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision))))
     None => ()
   }
   if cache.is_overflow_scope(INDEX_TASK_SCOPE) {
     return Ok(None)
   }
   let sql = "SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM " + tasks.name + " WHERE removed IS 0 ORDER BY rowid"
-  if cache.load_scope(t, sql, [], INDEX_TASK_SCOPE, true, None, "")? {
-    match cache.scope_of(INDEX_TASK_SCOPE) { Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s))); None => () }
+  if cache.load_scope(t, sql, [], INDEX_TASK_SCOPE, true, None, "", track_station=true)? {
+    match cache.scope_of(INDEX_TASK_SCOPE) { Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision)))); None => () }
   }
   Ok(None)
 }
