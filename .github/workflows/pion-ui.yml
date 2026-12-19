@@ -138,7 +138,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-plan-paths |
             scripts/git-history.sh
             scripts/with-timeout.sh
             pion/app/scripts/ci_plan_pion_ui.py
@@ -147,6 +147,17 @@ jobs:
             pion/ui/pion.lock
             pion/app/pion.lock
             .github/workflows/pion-ui.yml
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-plan-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Plan pion-ui jobs from branch diff against origin/main
         id: plan
@@ -333,7 +344,7 @@ jobs:
         with:
           # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
           # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-ui-check-paths |
             .github
             pion/org-console
             client/i18n/catalog
@@ -351,6 +362,19 @@ jobs:
             bin/stillfail.ps1
             scripts/native.ts
             scripts/pion-fetch-retry.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
+          # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
+          sparse-checkout: *pion-ui-pion-ui-check-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
         run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
@@ -860,7 +884,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-ui-cold-cas-paths |
             .github
             pion/ui
             pion/app
@@ -871,6 +895,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-ui-cold-cas-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1027,7 +1062,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-sfpages-paths |
             .github
             pion/ui
             pion/app
@@ -1038,6 +1073,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-sfpages-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1240,7 +1286,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-web-build-paths |
             .github
             pion/org-console
             website/assets/fonts
@@ -1254,6 +1300,17 @@ jobs:
             pion/rules
             scripts
             web/vendor
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-web-build-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
@@ -1569,7 +1626,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-pages-test-paths |
             .github
             pion/ui
             pion/app
@@ -1580,6 +1637,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-pages-test-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1766,7 +1834,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-sfapp-smoke-paths |
             .github
             pion/ui
             pion/app
@@ -1777,6 +1845,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-sfapp-smoke-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2010,7 +2089,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-rules-sched-paths |
             .github
             pion/app/TOOLCHAIN
             pion/app/TOOLCHAIN_SEED
@@ -2022,6 +2101,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
             scripts/pion-fetch-retry.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
+          sparse-checkout: *pion-ui-pion-rules-sched-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2291,7 +2382,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-ui-motion-paths |
             .github
             pion/ui
             pion/app
@@ -2302,6 +2393,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-ui-motion-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2517,7 +2619,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-pages-motion-paths |
             .github
             pion/ui
             pion/app
@@ -2528,6 +2630,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-pages-motion-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2751,7 +2864,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-realsize-paths |
             .github
             pion/ui
             pion/app
@@ -2762,6 +2875,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-realsize-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2967,7 +3091,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-fullstack-paths |
             .github
             pion/ui
             pion/app
@@ -2984,6 +3108,17 @@ jobs:
             pion/station-main/packages/station_common
             pion/station-main/packages/station_sys
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-fullstack-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -3162,7 +3297,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-replay-flows-paths |
             .github
             pion/ui
             pion/app
@@ -3173,6 +3308,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-replay-flows-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -3361,7 +3507,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-host-build-paths |
             .github
             pion/ui
             pion/app
@@ -3372,6 +3518,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-host-build-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # Share preview.yml's warm app-linux-x64 .deb cache and unpack in the background on exact
       # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
@@ -3764,7 +3921,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-host-windows-paths |
             .github
             pion/ui
             pion/app
@@ -3775,6 +3932,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-host-windows-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -4168,7 +4336,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-host-windows-arm64-paths |
             .github
             pion/ui
             pion/app
@@ -4179,6 +4347,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-host-windows-arm64-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -4547,7 +4726,7 @@ jobs:
       # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-client-core-test-paths |
             .github
             .node-version
             pion/client-core
@@ -4563,6 +4742,17 @@ jobs:
             shared
             pion/ui/packages/sf_assets_data
             scripts/with-timeout.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-client-core-test-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - uses: ./.github/actions/node
 
@@ -4970,7 +5160,7 @@ jobs:
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-client-core-contract-paths |
             .github
             .node-version
             pion/client-core
@@ -5005,6 +5195,22 @@ jobs:
             pion/app/e2e/tapes
             client/math
             pion/ui/packages/sf_assets_data
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
+          # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
+          # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
+          # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
+          # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
+          sparse-checkout: *pion-ui-pion-client-core-contract-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - uses: ./.github/actions/node
 

@@ -782,7 +782,7 @@ def job_of(run_name: str) -> str:
 
 
 _JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*\|\s*$")
+_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
 
 
 def checkouts(text: str) -> dict[str, list[str]]:

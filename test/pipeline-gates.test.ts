@@ -1278,7 +1278,17 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
 
 // Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
 // runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
-type Step = { if?: string; uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
+type Step = {
+  id?: string;
+  if?: string;
+  uses?: string;
+  shell?: string;
+  with?: Record<string, string | boolean | number>;
+  run?: string;
+  "working-directory"?: string;
+  "timeout-minutes"?: number;
+  "continue-on-error"?: boolean;
+};
 const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
@@ -1921,4 +1931,59 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(jobBlock(pionUi, "pion-app-pages-motion"), /pion\/app\/packages\/sfreplay_flows[\s\S]*--shard "4\/4"/);
   assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
+});
+
+test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {
+  const fullWorkflows = new Set([
+    ".github/workflows/pion-station-main.yml",
+    ".github/workflows/pion-ui.yml",
+    ".github/workflows/preview.yml",
+    ".github/workflows/beta-station.yml",
+  ]);
+  const checkedWorkflows = [...fullWorkflows, ".github/workflows/pipeline.yml"];
+  let hardenedCount = 0;
+
+  for (const wf of checkedWorkflows) {
+    const doc = docs[wf];
+    assert.ok(doc?.jobs, `${wf}: missing parsed jobs`);
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      const steps = job.steps ?? [];
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]!;
+        if (step.id === "checkout") {
+          hardenedCount++;
+          assert.equal(step.uses, "actions/checkout@v7", `${wf} / ${jobName}: id=checkout must use actions/checkout@v7`);
+          assert.equal(step["timeout-minutes"], 1, `${wf} / ${jobName}: primary checkout must set timeout-minutes: 1`);
+          assert.equal(step["continue-on-error"], true, `${wf} / ${jobName}: primary checkout must set continue-on-error: true`);
+
+          const expectedIf = step.if
+            ? (step.if.includes("||") ? `(${step.if}) && steps.checkout.outcome != 'success'` : `${step.if} && steps.checkout.outcome != 'success'`)
+            : "steps.checkout.outcome != 'success'";
+          const expectedRm = step.with?.path ? `rm -rf ${step.with.path}/.git` : "rm -rf .git";
+
+          const cleanup = steps[i + 1];
+          assert.ok(cleanup, `${wf} / ${jobName}: missing cleanup step after id=checkout`);
+          assert.equal(cleanup.if, expectedIf, `${wf} / ${jobName}: cleanup if mismatch`);
+          assert.equal(cleanup.shell, "bash", `${wf} / ${jobName}: cleanup must set shell: bash`);
+          assert.equal(cleanup.run?.trim(), expectedRm, `${wf} / ${jobName}: cleanup must run ${expectedRm}`);
+
+          const retry = steps[i + 2];
+          assert.ok(retry, `${wf} / ${jobName}: missing retry checkout step after cleanup`);
+          assert.equal(retry.uses, "actions/checkout@v7", `${wf} / ${jobName}: retry must use actions/checkout@v7`);
+          assert.equal(retry.if, expectedIf, `${wf} / ${jobName}: retry if mismatch`);
+          assert.equal(retry["timeout-minutes"], 1, `${wf} / ${jobName}: retry checkout must set timeout-minutes: 1`);
+          assert.notEqual(retry["continue-on-error"], true, `${wf} / ${jobName}: retry checkout must fail closed`);
+          assert.deepEqual(retry.with, step.with, `${wf} / ${jobName}: retry checkout with: must match primary`);
+          i += 2;
+          continue;
+        }
+        if (step.uses?.startsWith("actions/checkout@")) {
+          if (fullWorkflows.has(wf) || step.with?.["sparse-checkout"] !== undefined) {
+            assert.fail(`${wf} / ${jobName}: step ${i + 1} (${step.uses}) must use id: checkout timeout+retry guard`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(hardenedCount >= 90, `expected >= 90 hardened checkout steps across the 5 workflows, got ${hardenedCount}`);
 });

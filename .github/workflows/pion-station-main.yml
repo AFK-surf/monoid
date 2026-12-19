@@ -265,6 +265,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
@@ -521,6 +533,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
@@ -851,6 +875,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-core-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: matrix.target != 'linux-x64'
         uses: ./.github/actions/node
       - if: matrix.target == 'linux-x64'
@@ -1027,6 +1063,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
@@ -1138,6 +1186,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - name: Download shared Linux station-host binary
@@ -1304,6 +1364,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-core-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-core-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
@@ -1472,7 +1544,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-station-host-upkeep-paths |
             .github
             scripts
             station/test
@@ -1488,6 +1560,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-station-host-upkeep-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - name: Ensure X11 screen test tools
@@ -1723,6 +1807,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - name: Download shared Linux station-host binary
@@ -1839,6 +1935,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - name: Download shared Linux station-host binary
@@ -1944,7 +2052,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-pion-main-unit-paths |
             /.github/workflows/pion-station-main.yml
             /.github/workflows/pipeline.yml
             /.github/actions/
@@ -1955,6 +2063,19 @@ jobs:
             /pion/station-host/tests/ci-tap-suites.json
             /pion/client-core/packages/*/pion.toml
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-pion-main-unit-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Plan pion-station-main jobs
         id: plan
@@ -2281,6 +2402,18 @@ jobs:
           sparse-checkout: &c-sys-shims-paths |
             pion/station/packages/host_shim/native
             pion/station-main/packages/station_sys/native
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *c-sys-shims-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Run station_sys C11 tests on macOS (Plain, ASan+UBSan, TSan)
         run: |
@@ -2340,6 +2473,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *c-sys-shims-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *c-sys-shims-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Run station_sys C11 tests on Windows (MinGW gcc -Wall -Wextra -Werror)
         shell: bash
@@ -2379,9 +2524,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-wait-shell-paths |
             .github/actions/node
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-wait-shell-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Wait for same-SHA native targets
         env:
@@ -2433,7 +2590,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-launcher-guards-and-harness-paths |
             .github
             scripts
             shared
@@ -2449,6 +2606,18 @@ jobs:
             pion/base
             pion/rules
             pion/sched
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-launcher-guards-and-harness-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station, pnpm-save: 'false' }
