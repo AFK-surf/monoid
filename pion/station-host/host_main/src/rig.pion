@@ -162,6 +162,41 @@ fn run_rig_software_watcher(
   }
 }
 
+let MEET_CONCURRENCY : Int = 8
+
+enum RigBridgeWork {
+  Heal(host_devices::DevicesService, String)
+  Forward(String, Channel[Result[String, String]])
+}
+
+fn spawn_rig_bridge_work(s : Scope, plane : host_mesh::PlaneInbox, permits : Channel[Unit], ws : String, rig_id : String, work : RigBridgeWork) -> Unit {
+  spawn(s, fn() -> Unit {
+    match move work {
+      RigBridgeWork::Heal(dev, owner) => {
+        match plane.rig_add_recovery_payload(ws, rig_id, owner) {
+          Ok(Some(body_json)) => dev.enqueue_rig_add_recovery_async(ws, rig_id, body_json)
+          _ => ()
+        }
+      }
+      RigBridgeWork::Forward(req_json, reply) => {
+        // Wait here so a full set of peer calls cannot hold up the bridge.
+        let _ = permits.recv()
+        let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let timeout_ms = match base_codec::json_get(req_j, "method") {
+          Some(Str(m)) if m == "rig.describe" || m == "rig.proof" || m == "rig.log" => host_mesh::RIG_ASK_TIMEOUT_MS
+          _ => 15000L
+        }
+        let res = match plane.ask_rig(Some(ws), rig_id, req_j, timeout_ms=timeout_ms) {
+          Ok(ans) => Ok(ans.result)
+          Err(e) => Err(e)
+        }
+        let _ = permits.send(())
+        let _ = reply.send(res)
+      }
+    }
+  })
+}
+
 fn spawn_rig_host_bridge(
   w : World,
   s : Scope,
@@ -172,6 +207,8 @@ fn spawn_rig_host_bridge(
 ) -> Channel[host_devices::RigHostOp] {
   let ch : Channel[host_devices::RigHostOp] = Channel::new(16)
   devices.set_rig_host_bridge(ch)
+  let permits : Channel[Unit] = Channel::new(MEET_CONCURRENCY)
+  for _i in 0..<MEET_CONCURRENCY { let _ = permits.send(()) }
   let dev_heal = devices.clone()
   spawn(s, fn() -> Unit {
     let dev = move dev_heal
@@ -191,24 +228,10 @@ fn spawn_rig_host_bridge(
           let _ = reply.send(plane.drop_rig_add_if_matches(ws, rig_id, signed_json))
         }
         Some(host_devices::RigHostOp::HealMissingProof(ws, rig_id, owner)) => {
-          // Spawn off the single-threaded bridge loop and use fire-and-forget enqueue so `DevicesActor`
-          // synchronously awaiting a bridge RPC (e.g. `RigWorkspaceSnapshot` / `ForwardRigGrant`) can never deadlock.
-          let dev_t = dev.clone()
-          spawn(s, fn() -> Unit {
-            let d = move dev_t
-            match plane.rig_add_recovery_payload(ws, rig_id, owner) {
-              Ok(Some(body_json)) => d.enqueue_rig_add_recovery_async(ws, rig_id, body_json)
-              _ => ()
-            }
-          })
+          spawn_rig_bridge_work(s, plane, permits, ws, rig_id, RigBridgeWork::Heal(dev.clone(), owner))
         }
         Some(host_devices::RigHostOp::ForwardRigGrant(ws, rig_id, req_json, reply)) => {
-          let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
-          let res = match plane.ask_rig(Some(ws), rig_id, req_j) {
-            Ok(ans) => Ok(ans.result)
-            Err(e) => Err(e)
-          }
-          let _ = reply.send(res)
+          spawn_rig_bridge_work(s, plane, permits, ws, rig_id, RigBridgeWork::Forward(req_json, reply))
         }
         Some(host_devices::RigHostOp::JoinWorkspace(token, person, lock, expected_ws, reply)) => {
           let res = match seed(w, data + "/mesh") {
