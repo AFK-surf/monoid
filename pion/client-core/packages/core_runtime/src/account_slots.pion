@@ -67,6 +67,11 @@ struct SlotSet {
   /// The accounts whose slot opens after the first chats (`core.ts`' `restSubs`), and those opening now.
   deferred : Array[String]
   opening : Map[String, Bool]
+  /// The deferred account asked for first (`open_deferred_slots`' `prefer`), and whether the next deferred one waits
+  /// for the slot opening now: they open one after another, never two forked at once (an opening's own storage read
+  /// runs whatever is ready, `drain_until`, so two forked together open in one turn).
+  mut deferred_first : Option[String]
+  mut deferred_next : Bool
   /// Who waits for a slot opening now (`open_account_slot_k`), told once it is open or not.
   opening_waiters : Map[String, Array[(Option[RuntimeSession]) -> Unit]]
   /// The accounts whose slot could not be mounted in this run: settled as answered, none of their workspaces waited
@@ -117,6 +122,8 @@ fn SlotSet::new() -> SlotSet {
     others: [],
     deferred: [],
     opening: Map::new(),
+    deferred_first: None,
+    deferred_next: false,
     opening_waiters: Map::new(),
     failed: Map::new(),
     told: Map::new(),
@@ -916,6 +923,8 @@ fn stop_other_slots(sess : RuntimeSession) -> Unit {
   }
   dev.slots.leaving.clear()
   dev.slots.deferred.clear()
+  dev.slots.deferred_first = None
+  dev.slots.deferred_next = false
   let others : Array[RuntimeSession] = []
   for s in dev.slots.others {
     others.push(s)
@@ -975,19 +984,63 @@ fn open_startup_slots(sess : RuntimeSession, known_primary : Bool) -> Unit {
   }
 }
 
-/// Every account signed in here not running yet opened in its slot, in sign-in order (`onNeedDeferred`).
-fn open_deferred_slots(sess : RuntimeSession) -> Unit {
+/// Every account signed in here not running yet opened in its slot (`onNeedDeferred`), one after another: `prefer`
+/// (the owner `device/choice` keeps for the workspace asked) next, the rest in sign-in order, each once the one
+/// opening before it is open or not; one that could not be mounted this run is not opened again here.
+fn open_deferred_slots(sess : RuntimeSession, prefer : Option[String] = None) -> Unit {
   let dev = slot_dev(sess)
-  let subs : Array[String] = []
+  if dev.stopped || dev.core.db_account_sub.is_none() {
+    return
+  }
+  match prefer {
+    Some(p) => if deferred_pending(dev, p) { dev.slots.deferred_first = Some(p) }
+    None => ()
+  }
+  // (one opening already: the next taken up as it ends)
   for a in dev.accounts {
-    if a.sub != slot_sub(dev) && slot_of(dev, a.sub).is_none() && !dev.slots.opening.contains(a.sub) {
-      subs.push(a.sub)
+    if dev.slots.opening.contains(a.sub) {
+      if !dev.slots.deferred_next {
+        dev.slots.deferred_next = true
+        slot_wait_opening(dev, a.sub, fn(_ : Option[RuntimeSession]) -> Unit { deferred_slot_ended(dev) })
+      }
+      return
     }
   }
-  dev.slots.deferred.clear()
-  for sub in subs {
-    open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+  let next = match dev.slots.deferred_first {
+    Some(p) if deferred_pending(dev, p) => Some(p)
+    _ => {
+      let mut found : Option[String] = None
+      for a in dev.accounts {
+        if found.is_none() && deferred_pending(dev, a.sub) {
+          found = Some(a.sub)
+        }
+      }
+      found
+    }
   }
+  dev.slots.deferred_first = None
+  match next {
+    Some(sub) => {
+      // (its own end takes up the next: no other waiter for it)
+      dev.slots.deferred_next = true
+      open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit { deferred_slot_ended(dev) })
+    }
+    None => dev.slots.deferred.clear()
+  }
+}
+
+/// Whether account `sub` is one `open_deferred_slots` opens: signed in here, not the primary's, not running, not
+/// opening, and not one that could not be mounted this run.
+fn deferred_pending(dev : RuntimeSession, sub : String) -> Bool {
+  sub.length() > 0 && sub != slot_sub(dev) && account_info_of(dev, sub).is_some() && slot_of(dev, sub).is_none() &&
+  !dev.slots.opening.contains(sub) && !dev.slots.failed.contains(sub)
+}
+
+/// A slot `open_deferred_slots` waited for opened or not: the next deferred one taken up.
+fn deferred_slot_ended(dev : RuntimeSession) -> Unit {
+  let d = slot_dev(dev)
+  d.slots.deferred_next = false
+  open_deferred_slots(d)
 }
 
 // ── a sign-in beside the others, a sign-out of one ──
