@@ -11,7 +11,13 @@ let OPENED_PACK_MIN : Int = 32
 let OPENED_PACK_REWRITE_DIRTY : Int = 16
 let OPENED_PACK_REWRITE_TAIL : Int = 16
 
+fn pack_dirty_within_budget(dirty_len : Int, asked_len : Int) -> Bool {
+  dirty_len <= store::OPENED_PACK_DIRTY_MAX && (dirty_len <= 64 || dirty_len * 2 <= asked_len)
+}
+
 struct OpenedPackFill {
+  entry_id : Int64
+  stale : Map[String, Bool]
   db : sql::Sql
   mut chat_gen : Int64
   moved_gen : Int64
@@ -121,7 +127,7 @@ fn ClientCore::queue_opened_pack(self : ClientCore, entry : OpenedKeptEntry, id 
   let signature = match self.pack_signature(entry, false) { Some(s) => s; None => return }
   if pending.length() >= OPENED_KEPT_MAX && !pending.contains(entry.parent_key) { pending.remove(pending.keys()[0]) }
   pending.set(entry.parent_key, OpenedPackFill::{
-    db, entry, signature, key: pack_key(entry.station, id, lang, brand),
+    db, entry, signature, entry_id: entry.id, stale: Map::new(), key: pack_key(entry.station, id, lang, brand),
     chat_gen: db.table_generation("chat"), moved_gen: db.table_generation("moved"),
     ws_gen: db.table_generation("workspace"), losses: db.soon_rollback_count(),
   })
@@ -143,8 +149,9 @@ fn OpenedPackPending::advance_over_chat_writes(
     let p = match self.pending.get(k) { Some(v) => v; None => continue }
     if !physical_equal(p.db, db) || p.chat_gen != gen_before { continue }
     if station.length() > 0 && p.entry.dep_stations.contains(station) {
-      let targets = p.entry.dep_targets
-      if drop_station_all || targets.named_by(prefix, touched_keys).length() > 0 || targets.loose_of(prefix, Map::new()) { continue }
+      if drop_station_all { continue }
+      for tk in p.entry.dep_targets.named_by(prefix, touched_keys) { p.stale.set(tk, true) }
+      if !pack_dirty_within_budget(p.stale.length(), p.entry.asked.length()) { continue }
     }
     p.chat_gen = gen_after
   }
@@ -169,9 +176,13 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
     let p = match self.pending.get(k) { Some(v) => v; None => continue }
     self.pending.remove(k)
     let entry = p.entry
-    if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.dirty_targets.length() > 0 ||
+    if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.id != p.entry_id ||
     db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
     db.table_generation("workspace") != p.ws_gen || db.soon_rollback_count() != p.losses { continue }
+    let stale : Map[String, Bool] = Map::new()
+    for tk in p.stale.keys() { stale.set(tk, true) }
+    for tk in entry.dirty_targets.keys() { stale.set(tk, true) }
+    if !pack_dirty_within_budget(stale.length(), entry.asked.length()) { continue }
     left -= 1
     // (only over the very list this entry wrote or read: another's written since may have let go of its edges)
     let delta = entry.pack_persisted && entry.pack_updated_at > 0L && entry.pack_edges_len <= entry.asked.length() && store::opened_pack_at(db, p.key) == entry.pack_updated_at
@@ -194,9 +205,11 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
         Some(Some(hit)) => base_codec::json_arr([base_codec::json_str(hit.id), base_codec::json_bool(hit.archived)])
         _ => base_codec::json_null()
       })
-      if !seen.contains(tk) && (!delta || idx >= entry.pack_edges_len || entry.pack_dirty.contains(tk)) {
+      if !seen.contains(tk) && (!delta || idx >= entry.pack_edges_len || entry.pack_dirty.contains(tk) || stale.contains(tk)) {
         seen.set(tk, true)
-        edges.push(base_codec::json_arr([at, base_codec::json_str(req), base_codec::json_int(if fact.is_some() { 1 } else { 0 })]))
+        // A newer named row cannot vouch for the item captured before its write.
+        let allowed = if fact.is_none() { 0 } else if stale.contains(tk) { 2 } else { 1 }
+        edges.push(base_codec::json_arr([at, base_codec::json_str(req), base_codec::json_int(allowed)]))
       }
     }
     for rank in entry.ranks_by_idx { ranks.push(base_codec::json_int(rank)) }
@@ -209,6 +222,7 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
         entry.pack_edges_len = entry.asked.length()
         entry.pack_updated_at = store::opened_pack_at(db, p.key)
         entry.pack_dirty.clear()
+        for tk in stale.keys() { entry.pack_dirty.set(tk, true) }
         entry.pack_tail = 0
       }
       sql::SqlResult::Err(_) => ()
@@ -256,6 +270,7 @@ fn ClientCore::read_opened_pack(
   }
   if asked.length() != ats.length() { return None }
   let dirty = match store::opened_pack_dirty(self.db, key) { Some(d) => d; None => return None }
+  if !pack_dirty_within_budget(dirty.length(), asked.length()) { return None }
   let pack_dirty : Map[String, Bool] = Map::new()
   for tk in dirty.keys() { pack_dirty.set(tk, true) }
   let entry = OpenedKeptEntry::{
