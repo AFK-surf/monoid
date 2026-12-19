@@ -1,5 +1,6 @@
 // Split large arrays before projecting an event. A queued event owns its wire slice even after eviction.
 // The private tag is compared by identity, so no JSON sent by a station can impersonate a slice.
+import "protocol"
 import "views"
 import "store"
 import "sql"
@@ -19,6 +20,8 @@ let SLICE_TAG : base_codec::Json = base_codec::json_obj([("slice", base_codec::j
 struct OpenedText {
   wire : String
   slice : base_codec::Json
+  mut canonical : Option[String]
+  mut canonical_items : Option[(Array[String], Array[String])]
   mut prior : Option[OpenedText]
   mut base : Option[Array[String]]
   mut active : Map[Int, String]
@@ -382,7 +385,7 @@ fn ocs_read_value(texts : OpenedTexts, t : String, from : Int, to : Int, id : St
     Some(prev) => prev.prior
     None => None
   }
-  texts.put(id, OpenedText::{ wire, slice, prior, base: None, active: Map::new(), written: None })
+  texts.put(id, OpenedText::{ wire, slice, prior, canonical: None, canonical_items: None, base: None, active: Map::new(), written: None })
   Some(slice)
 }
 
@@ -392,8 +395,13 @@ fn ocs_patch(texts : OpenedTexts, t : String, fields : Array[(String, base_codec
   for i in 0..<fields.length() {
     if fields[i].0 != "opened" { continue }
     if !(fields[i].1 is base_codec::Json::Null) { return false }
-    // Without a station digest the protocol hashes the full object.
-    let value = if id == "" || !(base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_))) {
+    // A viewer-shaped row from an older station still needs its ordinary array.
+    let is_shared = base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_)) ||
+    base_codec::json_obj_get(fields, "mineOf").is_some() ||
+    base_codec::json_obj_get(fields, "named").is_some() ||
+    base_codec::json_obj_get(fields, "said").is_some() ||
+    base_codec::json_obj_get(fields, "answeredBy").is_some()
+    let value = if id == "" || !is_shared {
       if depth == 1 { return false }
       ocs_plain_array(t.slice(from, to))
     } else { ocs_read_value(texts, t, from, to, id, depth) }
@@ -891,4 +899,108 @@ fn parse_raw_shared_rows(texts : OpenedTexts, raw : String, spans : Array[RawSha
     }
   }
   Some(rows)
+}
+
+// The array was already validated by opened_wire_summary or the codec. For the station's
+// flat opened_named objects, copy unescaped strings and literals in UTF-16 key order.
+fn opened_flat_canonical(t : String, start : Int, end : Int) -> Option[String] {
+  if t.code_unit_at(start) != 123 { return None }
+  let fields : Array[(String, Int, Int)] = []
+  let mut i = ocs_skip(t, start + 1)
+  while i < end - 1 {
+    if t.code_unit_at(i) != 34 { return None }
+    let stop = ocs_quoted(t, i, true)
+    if stop < 0 { return None }
+    let key = t.slice(i + 1, stop - 1)
+    let v = ocs_skip(t, ocs_skip(t, stop) + 1)
+    let next = match t.code_unit_at(v) {
+      34 => ocs_quoted(t, v, true)
+      116 | 110 => v + 4
+      102 => v + 5
+      _ => return None
+    }
+    if next < 0 { return None }
+    let mut j = fields.length()
+    fields.push((key, v, next))
+    while j > 0 {
+      let cmp = protocol::compare_utf16(fields[j - 1].0, key)
+      if cmp == 0 { return None }
+      if cmp < 0 { break }
+      fields[j] = fields[j - 1]
+      j -= 1
+    }
+    fields[j] = (key, v, next)
+    i = ocs_skip(t, next)
+    if i < end - 1 { i = ocs_skip(t, i + 1) }
+  }
+  let sb = StringBuilder::with_capacity(end - start)
+  sb.write_string("{")
+  for j in 0..<fields.length() {
+    if j > 0 { sb.write_string(",") }
+    let (key, a, b) = fields[j]
+    base_codec::json_write_string_to(sb, key)
+    sb.write_string(":")
+    sb.write_substring(t, a, b)
+  }
+  sb.write_string("}")
+  Some(sb.to_string())
+}
+
+fn opened_item_canonical(t : String, start : Int, end : Int) -> String {
+  match opened_flat_canonical(t, start, end) {
+    Some(s) => s
+    None => protocol::digest_canonical(parse_lineage_json(t.slice(start, end)))
+  }
+}
+
+fn opened_wire_canonical(held : Option[OpenedText], wire : String) -> String {
+  if held is Some(h) && h.canonical is Some(c) { return c }
+  let spans = match ocs_item_spans(wire) {
+    Some(xs) => xs
+    None => return protocol::digest_canonical(parse_lineage_json(wire))
+  }
+  let prior = match held {
+    Some(h) => match h.prior { Some(prev) => prev.canonical_items; None => None }
+    _ => None
+  }
+  let raws : Array[String] = Array::with_capacity(spans.length())
+  let canons : Array[String] = Array::with_capacity(spans.length())
+  let sb = StringBuilder::with_capacity(wire.length())
+  sb.write_string("[")
+  for i in 0..<spans.length() {
+    let (a, b) = spans[i]
+    match prior {
+      Some((before, sorted)) if i < before.length() && wire.view(a, b).eq_str(before[i]) => {
+        raws.push(before[i])
+        canons.push(sorted[i])
+      }
+      _ => {
+        if held.is_some() { raws.push(wire.slice(a, b)) }
+        canons.push(opened_item_canonical(wire, a, b))
+      }
+    }
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(canons[i])
+  }
+  sb.write_string("]")
+  let result = sb.to_string()
+  if held is Some(h) {
+    h.canonical = Some(result)
+    h.canonical_items = Some((raws, canons))
+  }
+  result
+}
+
+fn shared_payload_digest(payload : base_codec::Json, texts : OpenedTexts) -> String {
+  if j_opt_str(payload, "digest") is Some(s) { return s }
+  if base_codec::json_get(payload, "opened") is Some(v) && v is base_codec::Json::Arr(xs) &&
+  xs.length() == 3 && physical_equal(xs[0], SLICE_TAG) && xs[1] is base_codec::Json::Str(wire) {
+    // Queued rows can outlive both their LRU entry and a later row for the same id.
+    let held = match texts.by_id.get(j_str(payload, "id")) {
+      Some(h) if physical_equal(h.slice, v) => Some(h)
+      _ => None
+    }
+    return protocol::digest_with_raw_field(payload, "opened", opened_wire_canonical(held, wire))
+  }
+  protocol::digest(payload)
 }

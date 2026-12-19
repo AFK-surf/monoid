@@ -280,17 +280,25 @@ fn imul32(a : Int64, b : Int64) -> Int64 {
   (a * b) & 4294967295L
 }
 
-fn cyrb53_utf16(s : String) -> (Int64, Int) {
+struct Cyrb53 {
+  mut h1 : Int64
+  mut h2 : Int64
+  mut units : Int
+}
+
+fn Cyrb53::new() -> Cyrb53 {
+  Cyrb53::{ h1: u32_const(0xDEAD, 0xBEEF), h2: u32_const(0x41C6, 0xCE57), units: 0 }
+}
+
+// Each part ends at a UTF-8 character boundary.
+fn Cyrb53::feed(self : Cyrb53, s : String) -> Unit {
   let n = s.length()
-  let mask32 = u32_const(65535, 65535)
-  let mut h1 : Int64 = u32_const(0xDEAD, 0xBEEF)
-  let mut h2 : Int64 = u32_const(0x41C6, 0xCE57)
+  let mut h1 = self.h1
+  let mut h2 = self.h2
   let m1 = u32_const(0x9E37, 0x79B1) // 2654435761
   let m2 = u32_const(0x5F35, 0x6495) // 1597334677
-  let m3 = u32_const(0x85EB, 0xCA6B) // 2246822507
-  let m4 = u32_const(0xC2B2, 0xAE35) // 3266489909
   // (the text's UTF-16 units read in place, as `compare_utf16` reads them: an ASCII byte is its unit)
-  let mut units = 0
+  let mut units = self.units
   let mut i = 0
   while i < n {
     let b = s.code_unit_at(i)
@@ -321,13 +329,30 @@ fn cyrb53_utf16(s : String) -> (Int64, Int) {
       units += 1
     }
   }
+  self.h1 = h1
+  self.h2 = h2
+  self.units = units
+}
+
+fn Cyrb53::finish(self : Cyrb53) -> (Int64, Int) {
+  let mut h1 = self.h1
+  let mut h2 = self.h2
+  let mask32 = u32_const(65535, 65535)
+  let m3 = u32_const(0x85EB, 0xCA6B) // 2246822507
+  let m4 = u32_const(0xC2B2, 0xAE35) // 3266489909
   h1 = imul32(h1 ^ ((h1 & mask32) >> 16), m3)
   h1 = (h1 ^ imul32(h2 ^ ((h2 & mask32) >> 13), m4)) & mask32
   h2 = imul32(h2 ^ ((h2 & mask32) >> 16), m3)
   h2 = (h2 ^ imul32(h1 ^ ((h1 & mask32) >> 13), m4)) & mask32
   let hi = h2 & 2097151.to_int64()
   let res = (hi << 32) + (h1 & mask32)
-  (res, units)
+  (res, self.units)
+}
+
+fn cyrb53_utf16(s : String) -> (Int64, Int) {
+  let state = Cyrb53::new()
+  state.feed(s)
+  state.finish()
 }
 
 fn int64_to_base36(n : Int64) -> String {
@@ -376,4 +401,27 @@ pub fn value_token(v : base_codec::Json) -> String {
 pub fn text_hash(s : String) -> String {
   let (h, u16_len) = cyrb53_utf16(s)
   int64_to_base36(h) + "-" + int64_to_base36(u16_len.to_int64())
+}
+
+/// Digest an object with a small placeholder in place of one already canonical field.
+/// Sort the placeholder with the rest so duplicate keys use the same first value as in digest.
+pub fn digest_with_raw_field(v : base_codec::Json, field : String, raw_canonical : String) -> String {
+  if !(v is base_codec::Json::Obj(_)) { return digest(v) }
+  let fs = match sort_json_utf16(v) {
+    base_codec::Json::Obj(fields) => fields
+    _ => return digest(v)
+  }
+  let state = Cyrb53::new()
+  state.feed("{")
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    if i > 0 { state.feed(",") }
+    let key = StringBuilder::new()
+    base_codec::json_write_string_to(key, k)
+    key.write_string(":")
+    state.feed(key.to_string())
+    state.feed(if k == field { raw_canonical } else { base_codec::json_stringify(x) })
+  }
+  state.feed("}")
+  int64_to_base36(state.finish().0)
 }
