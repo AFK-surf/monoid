@@ -270,28 +270,28 @@ fn flush_archived_job_stops_on_stop(db_path : String) -> Unit {
   }
 }
 
-fn on_read_index_work_finished(db_path : String, work : ReadIndexWork, result : Result[Unit, String]) -> Unit {
+// A `s:`/`al:` key's end tells the auto-archive pass only once none of them is queued (or it failed): told
+// at each, a pass queueing N keys ran again over the whole table N times.
+fn on_read_index_work_finished(db_path : String, work : ReadIndexWork, result : Result[Unit, String], autoarchive_more~ : Bool = false) -> Unit {
   match work {
-    SessionBindings | ArchiveMarks | ArchiveLast(_) => {
-      if result.is_ok() {
-        let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
-      } else {
-        let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
-      }
-      wake()
-    }
+    SessionBindings | ArchiveMarks => tell_autoarchive_prep(result)
+    ArchiveLast(_) => if result.is_err() || !autoarchive_more { tell_autoarchive_prep(result) }
     SessionUp(session_key) => {
-      if result.is_ok() {
-        let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
-      } else {
-        let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
-      }
       notify_archived_session_up_jobs_done(db_path, session_key)
-      wake()
+      if result.is_err() || !autoarchive_more { tell_autoarchive_prep(result) }
     }
     WorkspaceActivity if result.is_ok() => notify_workspace_activity_ready(db_path)
     _ => ()
   }
+}
+
+fn tell_autoarchive_prep(result : Result[Unit, String]) -> Unit {
+  if result.is_ok() {
+    let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
+  } else {
+    let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
+  }
+  wake()
 }
 
 fn notify_workspace_activity_ready(db_path : String) -> Unit {

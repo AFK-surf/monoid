@@ -9,6 +9,7 @@ import "station_store"
 
 let AUTO_ARCHIVE_PER_PASS : Int = 8
 let AUTO_ARCHIVE_CONTINUE_MS : Int64 = 5000L
+let AUTO_ARCHIVE_PREP_STREAK : Int = 3
 let AUTO_ARCHIVE_PAGE_SIZE : Int = 32
 let AUTO_ARCHIVE_MAX_PAGES : Int = 16
 let UNREAD_HOLDS_MS : Int64 = 7L * 86400000L
@@ -405,6 +406,9 @@ pub struct AutoArchiveTimer {
   mut next_delay_ms : Option[Int64]
   mut prep_in_flight : Bool
   mut prep_calls : Int
+  // Passes in a row that still lacked prep and archived nothing more: past `AUTO_ARCHIVE_PREP_STREAK`
+  // (marks, bindings, then `s:`/`al:` keys) a prep's end retries after `AUTO_ARCHIVE_CONTINUE_MS`, never 0 ms.
+  mut prep_streak : Int
   mut stopped : Bool
   cancel : host_runtime::CancelToken
 }
@@ -414,6 +418,7 @@ pub fn AutoArchiveTimer::new() -> AutoArchiveTimer {
     next_delay_ms: Some(60000L),
     prep_in_flight: false,
     prep_calls: 0,
+    prep_streak: 0,
     stopped: false,
     cancel: host_runtime::CancelToken::new(),
   }
@@ -433,12 +438,14 @@ pub fn AutoArchiveTimer::fire(
   self.next_delay_ms = None
   let mut needed = false
   let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true }, slack_days=slack_days)
+  if !needed { self.prep_in_flight = false }
   if needed && !self.prep_in_flight {
     if start_prep(self.cancel) {
       self.prep_in_flight = true
       self.prep_calls += 1
     }
   }
+  self.prep_streak = if needed && !more { self.prep_streak + 1 } else { 0 }
   if !self.stopped && self.next_delay_ms.is_none() {
     self.next_delay_ms = Some(if more { AUTO_ARCHIVE_CONTINUE_MS } else { 600000L })
   }
@@ -447,7 +454,19 @@ pub fn AutoArchiveTimer::fire(
 pub fn AutoArchiveTimer::on_bindings_ready(self : AutoArchiveTimer) -> Unit {
   self.prep_in_flight = false
   if !self.stopped {
-    self.next_delay_ms = Some(0L)
+    self.next_delay_ms = Some(if self.prep_streak > AUTO_ARCHIVE_PREP_STREAK { AUTO_ARCHIVE_CONTINUE_MS } else { 0L })
+  }
+}
+
+/// When the next pass is due once the read index builder told a prep's end (`bindings_ready_gen` moved):
+/// only a pass waiting on prep runs again, after `next_delay_ms`; any other end (a member's read building
+/// a `s:` key) leaves `next_at` as it was.
+pub fn AutoArchiveTimer::on_bindings_gen(self : AutoArchiveTimer, now_tick : Int64, next_at : Int64) -> Int64 {
+  if !self.prep_in_flight { return next_at }
+  self.on_bindings_ready()
+  match self.next_delay_ms {
+    Some(d) => now_tick + d
+    None => next_at
   }
 }
 
