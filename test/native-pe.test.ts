@@ -34,7 +34,7 @@ function pe(machine: number, dlls: string[]): Buffer {
 }
 
 test("a PE file's machine and the DLLs it imports are read off its headers", () => {
-  assert.deepEqual(peOf(pe(0xaa64, ["KERNEL32.dll", "bcrypt.dll"])), { machine: 0xaa64, imports: ["KERNEL32.dll", "bcrypt.dll"] });
+  assert.deepEqual(peOf(pe(0xaa64, ["KERNEL32.dll", "bcrypt.dll"])), { machine: 0xaa64, imports: ["KERNEL32.dll", "bcrypt.dll"], signed: false });
   assert.equal(peOf(Buffer.from("not a program")), null);
 });
 

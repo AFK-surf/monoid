@@ -958,6 +958,9 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/(mac-sign-station-tar|helper-signature)\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
     step "macOS station: its programs signed for notarization" node --test test/mac-sign-station-tar.test.ts
   fi
+  if [ $tests_ran = 0 ] && touches '^\.github/(jsign|sign-station-win|release)\.sh$|^scripts/(station-bundle\.sh|release\.sh|native\.ts)$|^test/win-sign\.test\.ts$'; then
+    step "Windows station: Authenticode signing and PE certificate checks" node --test test/win-sign.test.ts
+  fi
   if [ $tests_ran = 0 ] && touches '^\.github/release-desktop(-both)?\.sh$|^test/release-(app|mac-handoff)\.test\.ts$'; then
     step "macOS desktop release scripts" node --test test/release-app.test.ts test/release-mac-handoff.test.ts
   fi

@@ -15,14 +15,15 @@ cd "$(dirname "$0")/.."
 # An Android package needs the core's packages (installed by its build), not the website's; the station's build and
 # bundling need station/'s alone (below), none of the root's. Into RELEASE_DIR (the staging jobs) nothing is uploaded
 # here, so neither prepares the uploader (cloud's wrangler): its staging job puts what it made after.
-[ "${1:-}" = android ] || [ "${1:-}" = station ] || pnpm install --frozen-lockfile --prefer-offline > /dev/null
-{ { [ "${1:-}" = android ] || [ "${1:-}" = station ]; } && [ -n "${RELEASE_DIR:-}" ]; } || (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+[ "${1:-}" = android ] || [ "${1:-}" = station ] || env -u AZURE_TENANT_ID -u AZURE_CLIENT_ID -u AZURE_CLIENT_SECRET pnpm install --frozen-lockfile --prefer-offline > /dev/null
+{ { [ "${1:-}" = android ] || [ "${1:-}" = station ]; } && [ -n "${RELEASE_DIR:-}" ]; } || (cd cloud && env -u AZURE_TENANT_ID -u AZURE_CLIENT_ID -u AZURE_CLIENT_SECRET pnpm install --frozen-lockfile --prefer-offline > /dev/null)
 dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/stillfail-release.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || unset CLOUDFLARE_API_TOKEN
 
 case "${1:?usage: release.sh station|android}" in
   station)
+    [ -z "${STILLFAIL_SIGN_WIN_RECORD:-}" ] || { echo "release.sh: STILLFAIL_SIGN_WIN_RECORD is test-only and forbidden in release.sh" >&2; exit 1; }
     # The Pion station, bundled for each platform (scripts/station-bundle.sh) with its native parts prebuilt:
     # the natives job before this one built and published those of this commit (all five platforms).
     case "$*" in
@@ -36,7 +37,23 @@ case "${1:?usage: release.sh station|android}" in
       sh scripts/release.sh ${beta:+$beta} --station-mac-sign
       exit 0
     fi
-    (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+    (cd station && env -u AZURE_TENANT_ID -u AZURE_CLIENT_ID -u AZURE_CLIENT_SECRET pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+    case "$*" in
+      "station --station-other"|station)
+        # Windows Authenticode signing via Azure Artifact Signing (.github/sign-station-win.sh): opt-in until the
+        # production environment's Azure Artifact Signing vars/secrets are provisioned, fail-closed on partial config or
+        # once STILLFAIL_REQUIRE_WIN_SIGN=1 is set.
+        win_sign_any="${AZURE_TRUSTED_SIGNING_ENDPOINT:-}${AZURE_TRUSTED_SIGNING_ACCOUNT:-}${AZURE_TRUSTED_SIGNING_CERT_PROFILE:-}${AZURE_TENANT_ID:-}${AZURE_CLIENT_ID:-}${AZURE_CLIENT_SECRET:-}"
+        if [ -n "$win_sign_any" ] || [ -n "${STILLFAIL_REQUIRE_WIN_SIGN:-}" ]; then
+          for v in AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_ACCOUNT AZURE_TRUSTED_SIGNING_CERT_PROFILE \
+                   AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
+            eval "val=\${$v:-}"
+            [ -n "$val" ] || { echo "incomplete Windows signing config: $v is unset" >&2; exit 1; }
+          done
+          export STILLFAIL_SIGN_WIN_STATION=1
+        fi
+        ;;
+    esac
     if [ "${2:-}" = --station-other ]; then
       sh scripts/release.sh ${beta:+$beta} --station-other
       exit 0
