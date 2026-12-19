@@ -259,6 +259,8 @@ test("a Google account's tier, as people know its plan; a sign-in's file whole o
     ["gcp-ge-standard-tier", "Enterprise"],
     ["gcp-ge-plus-tier", "Enterprise Plus"],
     ["gcp-ge-ultra-tier", "Enterprise Ultra"],
+    ["ws-gemini-teams-standard-tier", "Team Standard"],
+    ["ws-gemini-teams-premium-tier", "Team Premium"],
     ["gcp-standard-tier", "Enterprise"],
     ["gcp-other-tier", "Enterprise"],
     ["", null],

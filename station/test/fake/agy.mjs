@@ -64,6 +64,49 @@ async function printUsage() {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
     await new Promise(() => {});
   }
+  if (process.env.FAKE_AGY_USAGE_3P_ADMIN_ONLY) {
+    process.stdout.write(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Third-Party Models',
+              description: 'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }) + '\n');
+    process.exit(0);
+  }
+  if (process.env.FAKE_AGY_USAGE_TEAM_MANAGED) {
+    process.stdout.write(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+              buckets: [],
+            },
+            {
+              name: 'Third-Party Models',
+              description: 'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }) + '\n');
+    process.exit(0);
+  }
   // A company's account paying as it goes: no windows.
   if (process.env.FAKE_AGY_USAGE_EMPTY) {
     process.stdout.write(JSON.stringify({ conversation_id: '', status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }) + '\n');

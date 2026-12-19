@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts } from "../src/accounts/index.ts";
-import { agyAllowance, agyModelWindows, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
+import { agyAdminManagedQuota, agyAllowance, agyModelWindows, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
@@ -562,8 +562,11 @@ describe("allowances and renewing", { concurrency: true }, () => {
     // so `agyQuota` confirms an active tier via `loadCodeAssist` and falls back to `retrieveUserQuotaSummary` +
     // `fetchAvailableModels` to fill missing pools (e.g. Gemini).
     let paidTier = true;
+    let teamTier = false;
     let projectOnly = false;
     let emptyDirectWindows = false;
+    let adminManagedSummary = false;
+    let thirdPartyOnlySummary = false;
     let geminiSpent = false;
     let dailyHasGeminiWeekly = false;
     let dailyHasGeminiFiveHour = false;
@@ -573,22 +576,57 @@ describe("allowances and renewing", { concurrency: true }, () => {
       if (req.url.endsWith(":loadCodeAssist")) {
         return {
           status: 200,
-          body: paidTier
+          body: teamTier
             ? {
-                currentTier: { id: "free-tier", name: "Free" },
-                paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
-                cloudaicompanionProject: "aicode-consumers",
-                ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
+                paidTier: { id: "ws-gemini-teams-premium-tier", name: "Gemini Teams Premium" },
+                cloudaicompanionProject: "team-project",
               }
-            : projectOnly
+            : paidTier
               ? {
+                  currentTier: { id: "free-tier", name: "Free" },
+                  paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
                   cloudaicompanionProject: "aicode-consumers",
                   ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
                 }
-              : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] },
+              : projectOnly
+                ? {
+                    cloudaicompanionProject: "aicode-consumers",
+                    ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }],
+                  }
+                : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] },
         };
       }
       if (req.url.endsWith(":retrieveUserQuotaSummary")) {
+        if (thirdPartyOnlySummary) {
+          return {
+            status: 200,
+            body: {
+              groups: [
+                {
+                  displayName: "Third-Party Models",
+                  description: "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.",
+                },
+              ],
+            },
+          };
+        }
+        if (adminManagedSummary) {
+          return {
+            status: 200,
+            body: {
+              groups: [
+                {
+                  displayName: "Gemini Models",
+                  description: "Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.",
+                },
+                {
+                  displayName: "Third-Party Models",
+                  description: "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.",
+                },
+              ],
+            },
+          };
+        }
         if (emptyDirectWindows) return { status: 200, body: { groups: [] } };
         const includeGemini = cliUserAgent.test(String(req.headers["user-agent"] ?? ""));
         const geminiBuckets = [
@@ -709,6 +747,27 @@ describe("allowances and renewing", { concurrency: true }, () => {
       // Google's API not answering: fall back to the concise location refusal.
       const unreadQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: "http://127.0.0.1:9" }, "zh");
       assert.equal(unreadQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+
+      // Gemini Team Premium with admin-managed quota summary and no model windows: unsupported with plan attached.
+      teamTier = true;
+      adminManagedSummary = true;
+      emptyDirectWindows = true;
+      const directTeamQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.deepEqual([directTeamQ.state, directTeamQ.windows, directTeamQ.plan, directTeamQ.detail], [
+        "unsupported",
+        [],
+        "Team Premium",
+        tr("zh", "station.quota.agyTeamManaged"),
+      ]);
+      // Third-Party-only pay-as-you-go description does not match admin-managed quota; falls back to location refusal.
+      adminManagedSummary = false;
+      thirdPartyOnlySummary = true;
+      const direct3pOnlyQ = await checkQuota(direct, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: locationErr }, undefined, { ...URLS, agyQuota: agyApi.base }, "zh");
+      assert.equal(direct3pOnlyQ.state, "unavailable");
+      assert.equal(direct3pOnlyQ.detail, tr("zh", "station.quota.agyLocationUnavailable"));
+      teamTier = false;
+      thirdPartyOnlySummary = false;
+      emptyDirectWindows = false;
     } finally {
       await agyApi.close();
     }
@@ -728,10 +787,23 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.equal(clipKeepingLinks(`${"x".repeat(10)} ${page} after`, 30), `${"x".repeat(10)} ${page}`);
     assert.equal(clipKeepingLinks("x".repeat(40), 30), "x".repeat(30));
 
-    // No windows: a person's account says it could not read them; a company's paying as it goes has none to show.
+    // No windows: a person's account says it could not read them; a company's paying as it goes has none to show;
+    // a Workspace Gemini Team account whose quota is admin-managed reports unsupported with the team-managed notice.
+    assert.equal(agyAdminManagedQuota({ groups: [{ displayName: "Gemini Models", description: "Managed by your administrator." }] }), true);
+    assert.equal(agyAdminManagedQuota({ quotaSummary: { groups: [{ description: "Contact your administrator for usage details." }] } }), true);
+    assert.equal(agyAdminManagedQuota({ groups: [{ displayName: "Third-Party Models", description: "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access." }] }), false);
+    assert.equal(agyAdminManagedQuota({ groups: [{ displayName: "Gemini Models", description: "Standard quota", buckets: [] }] }), false);
+    const teamConsumerQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_TEAM_MANAGED: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([teamConsumerQ.state, teamConsumerQ.windows, teamConsumerQ.detail], ["unsupported", [], tr("zh", "station.quota.agyTeamManaged")]);
+    const consumer3pOnlyQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_3P_ADMIN_ONLY: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([consumer3pOnlyQ.state, consumer3pOnlyQ.detail], ["unavailable", "Antigravity CLI 没有返回额度信息"]);
     const emptyQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EMPTY: "1" }, undefined, URLS, "zh");
     assert.deepEqual([emptyQ.state, emptyQ.detail], ["unavailable", "Antigravity CLI 没有返回额度信息"]);
     writeFileSync(tokenPath, JSON.stringify({ token: { access_token: "ya29.ok", token_type: "Bearer", refresh_token: "1//refresh" }, auth_method: "gcp", id_token_email: "me@company.test", project_id: "company-project" }));
+    const gcp3pQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_3P_ADMIN_ONLY: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([gcp3pQ.state, gcp3pQ.windows, gcp3pQ.detail], ["unsupported", [], "这个企业账号按用量计费，没有固定额度"]);
+    const gcpTeamWordsQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_TEAM_MANAGED: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([gcpTeamWordsQ.state, gcpTeamWordsQ.windows, gcpTeamWordsQ.detail], ["unsupported", [], "这个企业账号按用量计费，没有固定额度"]);
     const payGo = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EMPTY: "1" }, undefined, URLS, "zh");
     assert.deepEqual([payGo.state, payGo.windows, payGo.detail], ["unsupported", [], "这个企业账号按用量计费，没有固定额度"]);
 

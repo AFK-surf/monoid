@@ -82,14 +82,28 @@ function windowDuration(rawWindow: string, bucketId: string): [number | null, st
   return rawWindow.trim() !== "" ? [null, rawWindow.trim(), undefined] : [null, "限额", "limit"];
 }
 
-export function agyAllowance(body: Json): { windows: QuotaWindow[]; scoped: QuotaWindow[] } {
-  const groups = Array.isArray(body?.command?.data?.groups)
+function agyQuotaGroups(body: Json): Json[] {
+  return Array.isArray(body?.command?.data?.groups)
     ? body.command.data.groups
     : Array.isArray(body?.quotaSummary?.groups)
       ? body.quotaSummary.groups
       : Array.isArray(body?.groups)
         ? body.groups
         : [];
+}
+
+export function agyAdminManagedQuota(body: Json): boolean {
+  for (const group of agyQuotaGroups(body)) {
+    const desc = typeof group?.description === "string" ? group.description.toLowerCase() : "";
+    if (desc.includes("managed by your administrator") || desc.includes("contact your administrator for usage details")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function agyAllowance(body: Json): { windows: QuotaWindow[]; scoped: QuotaWindow[] } {
+  const groups = agyQuotaGroups(body);
   const multiGroup = groups.length > 1;
   const windows: QuotaWindow[] = [];
   const scoped: QuotaWindow[] = [];
@@ -315,7 +329,17 @@ async function agyDirectQuota(home: string, urls: Urls, lang: Lang, location: bo
     if (weekly !== undefined) windows.unshift(weekly);
   }
   const merged = [...extra.filter((w) => w.scope === "gemini"), ...windows, ...extra.filter((w) => w.scope !== "gemini")];
-  if (merged.length === 0 && scoped.length === 0) return null;
+  if (merged.length === 0 && scoped.length === 0) {
+    if (summary !== null && agyAdminManagedQuota(summary)) {
+      const q: ProfileQuota = { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyTeamManaged"), checkedAt: 0 };
+      if (tier !== null) {
+        const plan = agyPlan(tier);
+        if (plan !== null) q.plan = plan;
+      }
+      return q;
+    }
+    return null;
+  }
   const q = okOrUnavailable(merged.length > 0 ? merged : scoped, tr(lang, "station.quota.agyNoWindows"));
   if (q.state === "ok" && merged.length > 0 && scoped.length > 0) q.scoped = scoped;
   if (tier !== null) {
@@ -446,9 +470,14 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
         }
       }
     }
-    // A company's account paying as it goes (a Google Cloud project with no subscription) has no windows to show.
-    if (windows.length === 0 && scoped.length === 0 && agyCompany(await readFile(agyToken(home), "utf8").catch(() => ""))) {
-      return { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyPayAsYouGo"), checkedAt: 0 };
+    if (windows.length === 0 && scoped.length === 0) {
+      // A company's account paying as it goes (a Google Cloud project with no subscription) has no windows to show.
+      if (agyCompany(await readFile(agyToken(home), "utf8").catch(() => ""))) {
+        return { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyPayAsYouGo"), checkedAt: 0 };
+      }
+      if (agyAdminManagedQuota(parsed)) {
+        return { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyTeamManaged"), checkedAt: 0 };
+      }
     }
     const q = okOrUnavailable(windows.length > 0 ? windows : scoped, tr(lang, "station.quota.agyNoWindows"));
     if (q.state === "ok" && windows.length > 0 && scoped.length > 0) q.scoped = scoped;
