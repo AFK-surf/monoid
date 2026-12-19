@@ -1,0 +1,41 @@
+import "base_codec"
+
+fn model_label_test_display(raw : base_codec::Json) -> Option[AgentModelDisplay] {
+  if j_str(raw, "model") == "qmodel_latest" && j_str(raw, "runtime") == "acp" {
+    let effort = j_str(raw, "effort")
+    if effort == "xhigh" {
+      return Some(AgentModelDisplay::{ name: "Qwen4-Max", label: "Qwen4-Max · Extra high", maker: None })
+    }
+  }
+  None
+}
+
+test "message byline humanizes a historical model identity when its session still matches" {
+  let fields = entry_fields(parse_json_or_null("{\"authorKind\":\"agent\",\"author\":\"qoder\",\"agentIdentity\":{\"runtime\":\"acp\",\"model\":\"qmodel_latest\",\"effort\":\"xhigh\"}}"))
+  let session = parse_json_or_null("{\"runtime\":\"acp\",\"model\":\"qmodel_latest\",\"profile\":\"qoder-cn\",\"effort\":\"xhigh\"}")
+  let by = message_agent_by(
+    fields,
+    "qoder",
+    Some(("Qwen4-Max · Extra high", "acp", Some("qmodel_latest"), session)),
+    "zh",
+    model_label_test_display,
+  )
+  if j_str(by, "name") != "Qwen4-Max · Extra high" {
+    panic("historical agent identity should use its profile display name")
+  }
+}
+
+test "message byline keeps a historical model identity when the current session changed models" {
+  let fields = entry_fields(parse_json_or_null("{\"authorKind\":\"agent\",\"author\":\"qoder\",\"agentIdentity\":{\"runtime\":\"acp\",\"model\":\"old_model\",\"effort\":\"low\"}}"))
+  let session = parse_json_or_null("{\"runtime\":\"acp\",\"model\":\"qmodel_latest\",\"profile\":\"qoder-cn\",\"effort\":\"xhigh\"}")
+  let by = message_agent_by(
+    fields,
+    "qoder",
+    Some(("Qwen4-Max · Extra high", "acp", Some("qmodel_latest"), session)),
+    "zh",
+    model_label_test_display,
+  )
+  if j_str(by, "name") != "old_model · low" {
+    panic("historical agent identity should not borrow a changed session model")
+  }
+}
