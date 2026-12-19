@@ -12,7 +12,13 @@
 // the cookie it was read under: a connection opened for a moment then asks nothing of `sqlite_master` while the cookie
 // stays. A file is told apart by its device and inode (`set_schema_file_id_mode`) with the path it
 // was opened by; none said, nothing is shared. Every value kept there is a `Map`, `Array`, `String` or `Int64` made by
-// the thread putting it (`schema_own_str`): the runtime freezes those whole as they are shared.
+// the thread putting it (`schema_own_str`): the runtime freezes those whole as they are shared. What a connection
+// learned of a table's columns (`has_column`) and of a row's SQL (`sqlite_master_sql`) is shared beside it under the
+// same cookie (`SHARED_SCHEMA_COLS`, `SHARED_SCHEMA_SQL`), each entry made anew as it grows, never changed once shared.
+//
+// A write naming one table, not `sqlite_master` (`INSERT`, `REPLACE`, `UPDATE`, `DELETE`: `is_pure_dml_sql`), changes
+// no schema (SQLite allows no DDL in a trigger), so it leaves what is known usable in its transaction; any other write
+// (DDL, a `PRAGMA`, several statements, a name not told) is taken as changing it.
 
 import "base_codec"
 import "sqlite_ffi"
@@ -67,8 +73,17 @@ let SHARED_SCHEMA_TICK : Mutex[Array[Int64]] = Mutex::new([0L])
 let SHARED_SCHEMA_USED : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 /// A file's key (`schema_file_key`) to its `sqlite_master` names read whole: `type:name` to rowid, and its cookie under
-/// `SCHEMA_META_COOKIE`. Locked before `SHARED_SCHEMA_USED`, that before `SHARED_SCHEMA_TICK`.
+/// `SCHEMA_META_COOKIE`. Locked before `SHARED_SCHEMA_COLS`, that before `SHARED_SCHEMA_SQL`, that before
+/// `SHARED_SCHEMA_USED`, that before `SHARED_SCHEMA_TICK` (any of them left out).
 let SHARED_SCHEMA : Mutex[Map[String, Map[String, Int64]]] = Mutex::new(Map::new())
+
+/// A file's key to what was asked of its columns (`has_column`): `table` NUL `column` to 1 (has it) or 0, and its cookie
+/// under `SCHEMA_META_COOKIE`.
+let SHARED_SCHEMA_COLS : Mutex[Map[String, Map[String, Int64]]] = Mutex::new(Map::new())
+
+/// A file's key to the SQL asked of its rows (`sqlite_master_sql`): `type:name` to `"0"` (no row) or `"1:"` and its SQL,
+/// and its cookie, as text, under `SCHEMA_META_COOKIE`.
+let SHARED_SCHEMA_SQL : Mutex[Map[String, Map[String, String]]] = Mutex::new(Map::new())
 
 pub fn set_schema_file_id_mode(mode : SchemaFileIdMode) -> Unit {
   SHARED_SCHEMA_FILE_ID.set(mode)
@@ -77,9 +92,15 @@ pub fn set_schema_file_id_mode(mode : SchemaFileIdMode) -> Unit {
 /// Lets go of everything shared.
 pub fn clear_shared_schema_cache() -> Unit {
   SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
-    SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
-      shared.clear()
-      used.clear()
+    SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
+      SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
+        SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          shared.clear()
+          cols.clear()
+          sqls.clear()
+          used.clear()
+        })
+      })
     })
   })
 }
@@ -145,29 +166,139 @@ fn shared_schema_put(file_key : String, cookie : Int64, names : Map[String, Int6
   }
   entry.set(schema_own_str(SCHEMA_META_COOKIE), cookie)
   SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
-    SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
-      if !shared.contains(file_key) {
-        while shared.length() >= SHARED_SCHEMA_MOST {
-          let mut oldest = ""
-          let mut oldest_at = 0L
-          let mut found = false
-          for k in shared.keys() {
-            let at = used.get(k).unwrap_or(-1L)
-            if !found || at < oldest_at {
-              oldest = k
-              oldest_at = at
-              found = true
+    SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
+      SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
+        SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          if !shared.contains(file_key) {
+            while shared.length() >= SHARED_SCHEMA_MOST {
+              let oldest = match shared_schema_oldest(shared.keys(), used) { Some(k) => k; None => break }
+              shared.remove(oldest)
+              cols.remove(oldest)
+              sqls.remove(oldest)
+              used.remove(oldest)
             }
           }
-          if !found {
-            break
-          }
-          shared.remove(oldest)
-          used.remove(oldest)
-        }
+          shared.set(schema_own_str(file_key), entry)
+          used.set(schema_own_str(file_key), shared_schema_tick())
+        })
+      })
+    })
+  })
+}
+
+/// Of `keys`, the one asked least recently (`used`; never asked, first).
+fn shared_schema_oldest(keys : Array[String], used : Map[String, Int64]) -> Option[String] {
+  let mut oldest : Option[String] = None
+  let mut oldest_at = 0L
+  for k in keys {
+    let at = used.get(k).unwrap_or(-1L)
+    if oldest is None || at < oldest_at {
+      oldest = Some(k)
+      oldest_at = at
+    }
+  }
+  oldest
+}
+
+/// Whether what is shared of columns for `file_key` under `cookie` says whether `key` (`table` NUL `column`) is there.
+fn shared_schema_col_get(file_key : String, cookie : Int64, key : String) -> Option[Bool] {
+  SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Option[Bool] {
+    match cols.get(file_key) {
+      Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => match e.get(key) {
+        Some(v) => Some(v == 1L)
+        None => None
       }
-      shared.set(schema_own_str(file_key), entry)
-      used.set(schema_own_str(file_key), shared_schema_tick())
+      _ => None
+    }
+  })
+}
+
+/// Shares what was learned of columns (`table` NUL `column`, has it) for `file_key` under `cookie`: an entry made anew,
+/// with what was shared under the same cookie before.
+fn shared_schema_col_put(file_key : String, cookie : Int64, got : Array[(String, Bool)]) -> Unit {
+  if got.length() == 0 {
+    return
+  }
+  SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
+    SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
+      SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
+        SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          let entry : Map[String, Int64] = Map::new()
+          match cols.get(file_key) {
+            Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => {
+              for k in e.keys() {
+                entry.set(schema_own_str(k), e.get(k).unwrap_or(0L))
+              }
+            }
+            _ => ()
+          }
+          for g in got {
+            entry.set(schema_own_str(g.0), if g.1 { 1L } else { 0L })
+          }
+          entry.set(schema_own_str(SCHEMA_META_COOKIE), cookie)
+          if !cols.contains(file_key) {
+            while cols.length() >= SHARED_SCHEMA_MOST {
+              let oldest = match shared_schema_oldest(cols.keys(), used) { Some(k) => k; None => break }
+              cols.remove(oldest)
+              if !shared.contains(oldest) && !sqls.contains(oldest) {
+                used.remove(oldest)
+              }
+            }
+          }
+          cols.set(schema_own_str(file_key), entry)
+          used.set(schema_own_str(file_key), shared_schema_tick())
+        })
+      })
+    })
+  })
+}
+
+/// What is shared of `key`'s SQL (`type:name`) for `file_key` under `cookie`: none where nothing is, else the answer
+/// `sqlite_master_sql` gave.
+fn shared_schema_sql_get(file_key : String, cookie : Int64, key : String) -> Option[Option[String]] {
+  SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Option[Option[String]] {
+    match sqls.get(file_key) {
+      Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie.to_string()) => match e.get(key) {
+        Some(v) if v == "0" => Some(None)
+        Some(v) if v.starts_with("1:") => Some(Some(schema_own_str(v.slice(2, v.length()))))
+        _ => None
+      }
+      _ => None
+    }
+  })
+}
+
+/// Shares `key`'s SQL as `sqlite_master_sql` answered it, for `file_key` under `cookie`, as `shared_schema_col_put` does.
+fn shared_schema_sql_put(file_key : String, cookie : Int64, key : String, got : Option[String]) -> Unit {
+  let text = cookie.to_string()
+  SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
+    SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
+      SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
+        SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          let entry : Map[String, String] = Map::new()
+          match sqls.get(file_key) {
+            Some(e) if e.get(SCHEMA_META_COOKIE) == Some(text) => {
+              for k in e.keys() {
+                entry.set(schema_own_str(k), schema_own_str(e.get(k).unwrap_or("0")))
+              }
+            }
+            _ => ()
+          }
+          entry.set(schema_own_str(key), match got { Some(t) => schema_own_str("1:" + t); None => schema_own_str("0") })
+          entry.set(schema_own_str(SCHEMA_META_COOKIE), schema_own_str(text))
+          if !sqls.contains(file_key) {
+            while sqls.length() >= SHARED_SCHEMA_MOST {
+              let oldest = match shared_schema_oldest(sqls.keys(), used) { Some(k) => k; None => break }
+              sqls.remove(oldest)
+              if !shared.contains(oldest) && !cols.contains(oldest) {
+                used.remove(oldest)
+              }
+            }
+          }
+          sqls.set(schema_own_str(file_key), entry)
+          used.set(schema_own_str(file_key), shared_schema_tick())
+        })
+      })
     })
   })
 }
@@ -179,17 +310,25 @@ fn shared_schema_forget_path(path : String) -> Unit {
   }
   let tail = "\u{0}" + path
   SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
-    SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
-      let gone : Array[String] = []
-      for k in shared.keys() {
-        if k.ends_with(tail) {
-          gone.push(k)
-        }
-      }
-      for k in gone {
-        shared.remove(k)
-        used.remove(k)
-      }
+    SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
+      SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
+        SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          let gone : Array[String] = []
+          for keys in [shared.keys(), cols.keys(), sqls.keys()] {
+            for k in keys {
+              if k.ends_with(tail) {
+                gone.push(k)
+              }
+            }
+          }
+          for k in gone {
+            shared.remove(k)
+            cols.remove(k)
+            sqls.remove(k)
+            used.remove(k)
+          }
+        })
+      })
     })
   })
 }
@@ -221,7 +360,17 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : B
   self.flush_shared_writes_with(succeeded)
 }
 
-/// Before a prepared statement steps: one SQLite does not call read-only is taken as a write. No read-only statement
+/// Whether `sql` is one `INSERT`, `REPLACE`, `UPDATE` or `DELETE` of a table named plainly, not `sqlite_master`'s:
+/// such a write never moves the schema cookie, nor does a trigger it fires (SQLite allows no DDL in one).
+fn is_pure_dml_sql(sql : String) -> Bool {
+  match sql_write_target_table(sql) {
+    Some(tbl) => tbl != "sqlite_master" && tbl != "sqlite_schema" && tbl != "sqlite_temp_master" && tbl != "sqlite_temp_schema"
+    None => false
+  }
+}
+
+/// Before a prepared statement steps: one SQLite does not call read-only is taken as a write, but a plain write of one
+/// table's rows (`is_pure_dml_sql`) leaves what is known of the schema as it was. No read-only statement
 /// changes `main`'s schema (`ATTACH`/`DETACH` leave its `sqlite_master` as it is); transaction control, which is
 /// read-only, runs here through `exec`, and where it is prepared it has the cookie read again.
 fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
@@ -277,9 +426,11 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
         self.tx_untracked_write = true
       }
     }
-    self.schema.checked = false
-    if !self.raw.autocommit() {
-      self.schema.dirty = true
+    if !is_pure_dml_sql(sql) {
+      self.schema.checked = false
+      if !self.raw.autocommit() {
+        self.schema.dirty = true
+      }
     }
   } else if is_tx_word(sql) {
     if self.raw.autocommit() && is_begin_or_savepoint_word(sql) {
@@ -465,6 +616,31 @@ pub fn Db::has_schema(self : Db, kind : String, name : String) -> Result[Bool, S
   self.schema_kept_has(kind, name)
 }
 
+/// `has_schema` of each `(kind, name)`, in order, the schema cookie read once for all of them and `sqlite_master` read
+/// whole at most once.
+pub fn Db::has_schemas(self : Db, queries : Array[(String, String)]) -> Result[Array[Bool], SqlError] {
+  let out : Array[Bool] = []
+  if queries.length() == 0 {
+    return Ok(out)
+  }
+  if !self.schema_usable()? {
+    for q in queries {
+      match self.schema_row(q.0, q.1) {
+        Ok(r) => out.push(r is Some(_))
+        Err(e) => return Err(e)
+      }
+    }
+    return Ok(out)
+  }
+  out.push(self.schema_kept_has(queries[0].0, queries[0].1)?)
+  for i in 1..<queries.length() {
+    let q = queries[i]
+    // (what was read whole is kept unless the cookie moved as it was read: then each is asked as it comes)
+    out.push(if self.schema.loaded { self.schema.names.contains(q.0 + ":" + q.1) } else { self.has_schema(q.0, q.1)? })
+  }
+  Ok(out)
+}
+
 /// The SQL `sqlite_master` keeps of `kind` `name` (`""` for none, as an automatic index's), or none where it has none.
 pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[Option[String], SqlError] {
   if !self.schema_usable()? {
@@ -478,6 +654,18 @@ pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[
     Some(known) => return Ok(known)
     None => ()
   }
+  let file_key = self.schema_file_key()
+  match file_key {
+    Some(fk) => match shared_schema_sql_get(fk, self.schema.cookie, key) {
+      Some(known) => {
+        self.schema.sql.set(key, known)
+        return Ok(known)
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let cookie = self.schema.cookie
   let got = match self.schema.names.get(key) {
     Some(rowid) => match self.first("SELECT type, name, sql FROM sqlite_master WHERE rowid = ?", [int64_to_json(rowid)])? {
       Some(r) if base_codec::json_eq(row_val(r, "type"), base_codec::json_str(kind)) &&
@@ -492,6 +680,10 @@ pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[
   }
   if self.schema_still()? {
     self.schema.sql.set(key, got)
+    match file_key {
+      Some(fk) => shared_schema_sql_put(fk, cookie, key, got)
+      None => ()
+    }
   }
   Ok(got)
 }

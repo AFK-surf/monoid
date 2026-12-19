@@ -125,12 +125,9 @@ pub fn headed_from(text : String) -> (String, Option[String]) {
   (head, None)
 }
 
+/// Whether `table` has `column`, as the connection keeps it across reads (`sql_db::Db::has_column`).
 pub fn has_column(db : sql_db::Db, table : String, column : String) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT 1 FROM pragma_table_info('" + table + "') WHERE name = ?", [base_codec::json_str(column)]) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
+  db.has_column(table, column)
 }
 
 pub fn table_columns(db : sql_db::Db, table : String) -> Result[Array[String], sql_db::SqlError] {

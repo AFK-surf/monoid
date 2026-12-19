@@ -14,14 +14,19 @@
   put a value it was given in what the meter says.
 - Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection
   across reads while `PRAGMA schema_version` stays, no other station package scanning it itself (the reads there were
-  only fall: `station/test/pion-static-guards.test.ts`). Nothing seen while the connection has a write of its own
-  open is kept: a rolled-back change's cookie is handed again to the next one. Outside a transaction what a read of
-  it brought is kept only if the cookie, read again after it, has not moved.
-- What a connection read whole of `sqlite_master` is shared with the process's other connections on the same file
-  (`SHARED_SCHEMA`) only once the host enables `set_schema_file_id_mode` (Stat, device and inode), under that cookie. Its
-  cache entries hold only `Map`/`Array`/`String`/`Int64` made by the putting thread: the runtime freezes them as shared. A
-  file made again at a path (`Db::create`) or written whole (`backup_from`) lets go of what was shared under it, as
-  an inode taken again could carry the same cookie.
+  only fall: `station/test/pion-static-guards.test.ts`), columns through `Db::has_column`, several at once through
+  `has_schemas`/`has_columns` (one cookie read). Nothing seen while the connection has a write of its own open that
+  may change the schema is kept: a rolled-back change's cookie is handed again to the next one. Only a single
+  `INSERT`/`REPLACE`/`UPDATE`/`DELETE` naming one table plainly, not `sqlite_master` (`is_pure_dml_sql`), is taken as
+  leaving the schema alone; widen that only for statements SQLite can never let change it. Outside a transaction what
+  a read of it brought is kept only if the cookie, read again after it, has not moved.
+- What a connection read whole of `sqlite_master`, and the columns and rows' SQL it asked, are shared with the
+  process's other connections on the same file (`SHARED_SCHEMA`, `SHARED_SCHEMA_COLS`, `SHARED_SCHEMA_SQL`) only once
+  the host enables `set_schema_file_id_mode` (Stat, device and inode), under that cookie. Their cache entries hold only
+  `Map`/`Array`/`String`/`Int64` made by the putting thread, never changed once put (a grown one is made anew): the
+  runtime freezes them as shared. Take their locks in that order, then `SHARED_SCHEMA_USED`. A file made again at a
+  path (`Db::create`) or written whole (`backup_from`) lets go of all three under it, as an inode taken again could
+  carry the same cookie.
 - Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
   and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
   Only `mesh_announcements`, `rig_adds`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds

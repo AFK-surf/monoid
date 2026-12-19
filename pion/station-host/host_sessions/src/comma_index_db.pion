@@ -40,15 +40,9 @@ fn removed_rev_sql(n : String) -> String {
 }
 
 fn RevIndex::open(db : sql_db::Db, name : String) -> Result[RevIndex, String] {
-  let has_all = match db.has_schema("table", "meta") {
-    Ok(true) => match db.has_schema("table", name) {
-      Ok(true) => match db.has_schema("index", name + "_rev") {
-        Ok(b) => b
-        Err(_) => false
-      }
-      _ => false
-    }
-    _ => false
+  let has_all = match db.has_schemas([("table", "meta"), ("table", name), ("index", name + "_rev")]) {
+    Ok(got) => got[0] && got[1] && got[2]
+    Err(_) => false
   }
   if !has_all {
     ix(db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))?
@@ -97,10 +91,12 @@ fn RevIndex::pruned(self : RevIndex) -> Int64 { meta_count(self.meta("pruned")) 
 fn RevIndex::guard_prunes(self : RevIndex) -> Bool {
   if self.guarded { return true }
   let n = self.name
-  if (self.db.has_schema("trigger", n + "_pruned") is Ok(true)) &&
-  (self.db.has_schema("index", n + "_removed_rev") is Ok(true)) {
-    self.guarded = true
-    return true
+  match self.db.has_schemas([("trigger", n + "_pruned"), ("index", n + "_removed_rev")]) {
+    Ok(got) if got[0] && got[1] => {
+      self.guarded = true
+      return true
+    }
+    _ => ()
   }
   match self.db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     // Both indexes share the schema version. Neither DDL changes rowids, but an earlier VACUUM may have.

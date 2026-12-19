@@ -1224,27 +1224,77 @@ fn Db::forget_cols(self : Db) -> Unit {
 
 /// Whether `table` has a column named `column` (`pragma_table_info`), kept across reads as what `has_schema` answers
 /// is (schema.pion): while the schema cookie stays, and nothing seen while this connection has a write of its own open.
-/// A read asking it of every page (readops' `/entries`) asks SQLite once.
+/// What one connection learned is shared with the others on the same file under that cookie (`SHARED_SCHEMA_COLS`). A
+/// read asking it of every page (readops' `/entries`) asks SQLite once.
 pub fn Db::has_column(self : Db, table : String, column : String) -> Result[Bool, SqlError] {
+  match self.has_columns([(table, column)]) {
+    Ok(got) => Ok(got[0])
+    Err(e) => Err(e)
+  }
+}
+
+/// `has_column` of each `(table, column)`, in order, the schema cookie read once for all of them (and once more after
+/// what SQLite had to be asked, to keep it).
+pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[Array[Bool], SqlError] {
+  let out : Array[Bool] = []
+  if queries.length() == 0 {
+    return Ok(out)
+  }
   let sql = "SELECT 1 AS x FROM pragma_table_info(?1) WHERE name = ?2 LIMIT 1"
-  let params = [base_codec::json_str(table), base_codec::json_str(column)]
   if !self.schema_usable()? {
-    return match self.first(sql, params) { Ok(r) => Ok(r is Some(_)); Err(e) => Err(e) }
+    for q in queries {
+      match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
+        Ok(r) => out.push(r is Some(_))
+        Err(e) => return Err(e)
+      }
+    }
+    return Ok(out)
   }
   if self.cols_cookie != self.schema.cookie {
     self.cols.clear()
     self.cols_cookie = self.schema.cookie
   }
-  let key = table + "." + column
-  match self.cols.get(key) {
-    Some(b) => return Ok(b)
-    None => ()
+  let cookie = self.schema.cookie
+  let file_key = self.schema_file_key()
+  let asked : Array[(String, Bool)] = []
+  for q in queries {
+    let key = q.0 + "\u{0}" + q.1
+    match self.cols.get(key) {
+      Some(b) => {
+        out.push(b)
+        continue
+      }
+      None => ()
+    }
+    let shared = match file_key {
+      Some(fk) => shared_schema_col_get(fk, cookie, key)
+      None => None
+    }
+    match shared {
+      Some(b) => {
+        self.cols.set(key, b)
+        out.push(b)
+        continue
+      }
+      None => ()
+    }
+    let has = match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
+      Ok(r) => r is Some(_)
+      Err(e) => return Err(e)
+    }
+    asked.push((key, has))
+    out.push(has)
   }
-  let has = match self.first(sql, params) { Ok(r) => r is Some(_); Err(e) => return Err(e) }
-  if self.schema_still()? && self.cols_cookie == self.schema.cookie {
-    self.cols.set(key, has)
+  if asked.length() > 0 && self.schema_still()? && self.cols_cookie == self.schema.cookie {
+    for a in asked {
+      self.cols.set(a.0, a.1)
+    }
+    match file_key {
+      Some(fk) => shared_schema_col_put(fk, cookie, asked)
+      None => ()
+    }
   }
-  Ok(has)
+  Ok(out)
 }
 
 pub fn Db::kept_len(self : Db) -> Int {
