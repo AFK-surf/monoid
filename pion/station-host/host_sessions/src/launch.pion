@@ -413,6 +413,10 @@ fn is_console_only_mode(share : Option[host_upkeep::ShareHandle]) -> Bool {
   match share { Some(sh) => sh.profile_mode_console_only(); None => false }
 }
 
+fn has_console_pool_config(share : Option[host_upkeep::ShareHandle]) -> Bool {
+  match share { Some(sh) => sh.has_console_pool_config(); None => false }
+}
+
 fn console_managed_refusal(words : host_upkeep::Words) -> host_http::Reply {
   coded(403, words.tr("station.refused.profile.consoleManaged", []), "station.refused.profile.consoleManaged")
 }

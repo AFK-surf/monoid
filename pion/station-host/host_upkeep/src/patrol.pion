@@ -315,6 +315,49 @@ pub fn resolve_machine_role(
   )
 }
 
+let console_vm_cache : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+/// Detects whether `data` belongs to a Monoid Machine station VM, caching default probes per `data` directory
+/// so `GET /overview` does not re-read `/proc/cmdline` on every request.
+pub fn is_monoid_console_vm(
+  w : World,
+  data : String,
+  os_override : Option[String] = None,
+  proc_cmdline_path : String = "/proc/cmdline",
+  monoid_system_path : String = "/data/.monoid/system",
+) -> Bool {
+  let default_probe = os_override is None && proc_cmdline_path == "/proc/cmdline" && monoid_system_path == "/data/.monoid/system"
+  if default_probe {
+    let cached = console_vm_cache.with_lock(fn(m) { m.get(data) })
+    if let Some(v) = cached {
+      return v
+    }
+  }
+  let os_name = match os_override {
+    Some(o) => o
+    None => station_sys::os_name()
+  }
+  let result = if os_name != "linux" {
+    false
+  } else {
+    let marker_regular_file = match station_sys::lstat_raw(monoid_system_path) {
+      Some(raw) => raw.starts_with("file|")
+      None => false
+    }
+    if !marker_regular_file {
+      false
+    } else {
+      let proc_cmdline = match fs_read(w, proc_cmdline_path) { Ok(text) => Some(text); Err(_) => None }
+      let real_data = station_sys::realpath(data)
+      station_ops::is_monoid_console_vm_pure(true, proc_cmdline, true, real_data)
+    }
+  }
+  if default_probe {
+    console_vm_cache.with_lock(fn(m) { m.set(data, result) })
+  }
+  result
+}
+
 fn resolve_machine_role_sys(
   data : String,
   os_override : Option[String] = None,
