@@ -282,3 +282,19 @@ test "R2-G1: held staged file flows into composer without reading bytes and rele
     panic("expected composer.add with hostFile=12 size=33554432, got len=" + added_held.length().to_string())
   }
 }
+
+///|
+test "a phone share with only unreadable files shows the error without destinations" {
+  let t = share_tester("share-in")
+  if t.find("新建对话") is Option::None { panic("the initial share must offer destinations") }
+  // The host reported file names but no file or text reached the app.
+  share_in.shared.set(Some(("", Option::None)))
+  share_in.files.set([])
+  share_in.error.set("Could not read report.pdf")
+  t.draw()
+  sheet_rested(t, "sf-present")
+  if t.find("新建对话") is Some(_) || t.find("收集视频") is Some(_) {
+    panic("a share without readable content must not offer destinations")
+  }
+  if t.find("Could not read report.pdf") is Option::None { panic("the unreadable file must be named") }
+}

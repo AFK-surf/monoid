@@ -361,6 +361,7 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
     return
   }
   let files = share_in.files.get()
+  guard source.trim() != "" || !files.is_empty() else { return }
   // files alone: nothing for the core to put in the composer; the chat (or a new chat on that station) opened with
   // them going up from its composer
   if source.trim() == "" {
@@ -523,11 +524,22 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
   v.box(fn(col) {
     // (a sheet's on its words' line, as the old sheet's body stood: its words and its rows' marks 20 in)
     sf::style_node(col, fn() { if look.wide { share_whole() } else { share_whole().then(sf::panel_words_in_node(col)) } }, loc="src/sfapp/share.pion@stillfail")
-    col.pick(fn() { (share_in.shared.get() is Some(_), scope_()) }, fn(p, said) {
+    col.pick(fn() {
+      match share_in.shared.get() {
+        Some((source, _)) if source.trim() == "" && share_in.files.get().is_empty() =>
+        (true, true, Option::None)
+        Some(_) => (true, false, scope_())
+        Option::None => (false, false, Option::None)
+      }
+    }, fn(p, said) {
       guard said.0 else { return }
-      match said.1 {
+      if said.1 {
+        share_note_node(p, fn() { share_in.error.get() }, look)
+        return
+      }
+      match said.2 {
         Some("") | Some("\u{0}") => {
-          let no_ws = said.1 == Some("\u{0}")
+          let no_ws = said.2 == Some("\u{0}")
           shared_head_node(p, Option::None, look)
           share_note_node(p, fn() { sh(if no_ws { "android-misc.shareIn.noWorkspace" } else { "android-misc.shareIn.signIn" }) }, look)
           p.box(fn(b) {
