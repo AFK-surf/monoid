@@ -68,7 +68,7 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   or a profile at a time through `station_parts_slim.pion` alone, and of the overview where another writer wrote
   since. Its revisions move as the slots move, never as its text does: what is kept of it (`profile_row`, read caches)
   is let go of by them, but each slot's prepared row (`profile_item`, `profile_row.rows` then ''), let go of by its own
-  slot or the part's `profiled` alone.
+  slot, a changed `profiles` column or a changed or invalid count in `profiled`.
 - Read split overviews through the store: `station_overview_field` replaces or removes whole fields until the next
   primary write. A guarded write that matches the primary must clear those edits itself, since no trigger runs.
 
