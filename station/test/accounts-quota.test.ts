@@ -14,6 +14,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { testClock } from "./hub-fakes.ts";
 import { kiroAuthFromKv, kiroQuota, parseKiroQuota } from "../src/accounts/kiro-quota.ts";
+import { vibeQuota } from "../src/accounts/vibe-quota.ts";
 import { claudeOAuthToken, RefreshLock } from "../src/accounts/oauth.ts";
 import { readClaudeCredentials } from "../src/agents/machine-logins.ts";
 import { URLS } from "../src/accounts/profiles.ts";
@@ -2164,5 +2165,129 @@ describe("what each window is and whose, beside its label for cores from before"
       await accounts.close();
       store.close();
     }
+  });
+
+  test("Mistral Vibe checkQuota reads the Vibe Code budget with a sign-in's id_token and organization (renewed first when about to run out) or an API key", async (t) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const jwt = (claims: object) => `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+    const budget = {
+      vibe_budget: {
+        usage_percentage: 0.064,
+        initial_budget: 300.0,
+        currency: "USD",
+        reset_at: "2027-01-18T00:00:00Z",
+        payg_enabled: false,
+        windows: [{ name: "month", amount: 300.0, used: 0.19, usage_percentage: 0.064, resets_at: "2027-01-18T00:00:00Z" }],
+      },
+      api_budget: { usage_percentage: 50, initial_budget: 10 },
+    };
+    let budgetAnswer: (auth: string) => { status: number; body: unknown } = () => ({ status: 200, body: budget });
+    let p!: Awaited<ReturnType<typeof provider>>;
+    p = await provider((a) => {
+      if (a.url === "/.well-known/openid-configuration") return { status: 200, body: { token_endpoint: `${p.base}/token` } };
+      if (a.url === "/token") return { status: 200, body: { access_token: "acc-2", id_token: jwt({ iat: nowSec, exp: nowSec + 900 }), refresh_token: "rt-2", expires_in: 3600 } };
+      if (a.url === "/v1/billing/budget") return budgetAnswer(a.headers.authorization ?? "");
+      if (a.url === "/v1/billing/subscription") return { status: 200, body: { plan_name: "INDIVIDUAL", vibe_payg_enabled: false } };
+      return { status: 404, body: {} };
+    });
+    t.after(() => p.close());
+    const urls = { ...URLS, mistralApi: p.base };
+    const dir = temp("vibe-quota");
+    const vhome = join(dir, "vibe", "home");
+    mkdirSync(vhome, { recursive: true });
+    const signIn = (idToken: string, expSec: number) =>
+      writeFileSync(
+        join(vhome, "oidc_tokens.json"),
+        JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ version: 1, issuer: p.base, client_id: "cid", access_token: "acc-1", refresh_token: "rt-1", id_token: idToken, expires_at: nowSec + 3600, id_token_expires_at: expSec, tenant: { selection: "auto", organization_id: "org-1", workspace_id: "ws-1" }, session_id: "s1" }) } }),
+      );
+    const sub = { id: "v", name: "Vibe", runtime: "vibe", home: dir, access: { kind: "subscription" } } as any;
+    const check = (profile: any) => checkQuota(profile, {}, undefined, urls, "en");
+
+    // A sign-in good for a while: asked with its id_token and tenant, its month and what is left of its budget, its plan.
+    signIn("id-1", nowSec + 600);
+    const ok = await check(sub);
+    assert.equal(ok.state, "ok", JSON.stringify(ok));
+    assert.deepEqual(ok.windows, [{ label: "每月", kind: "monthly", usedPercent: 0, resetsAt: Date.parse("2027-01-18T00:00:00Z"), minutes: 30 * 24 * 60 }]);
+    assert.deepEqual(ok.credits, { hasCredits: true, unlimited: false, balance: "$299.81 / $300" });
+    assert.equal(ok.plan, "Pro");
+    const asked = p.asked.find((a) => a.url === "/v1/billing/budget")!;
+    assert.equal(asked.headers.authorization, "Bearer id-1");
+    assert.equal(asked.headers["x-external-organization-id"], "org-1");
+    assert.equal(asked.headers["x-external-workspace-id"], "ws-1");
+    assert.equal(p.asked.some((a) => a.url === "/token"), false);
+
+    // About to run out: renewed first under Vibe's lock, then asked with the renewed id_token.
+    signIn("id-old", nowSec + 20);
+    p.asked.length = 0;
+    const renewed = await check(sub);
+    assert.equal(renewed.state, "ok", JSON.stringify(renewed));
+    assert.deepEqual(p.asked.map((a) => a.url), ["/.well-known/openid-configuration", "/token", "/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.match(p.asked[2]!.headers.authorization!, /^Bearer eyJ/);
+    assert.equal(JSON.parse(JSON.parse(readFileSync(join(vhome, "oidc_tokens.json"), "utf8")).entries["cli-oidc:v1:tokens"]).refresh_token, "rt-2");
+
+    // A copy borrowed from another station (lent with no refresh token) never renews: about to run out it reads with
+    // the lent id_token; run out, it answers nothing (the reading before stands) rather than reading as signed out.
+    const lent = { ...sub, share: { id: "sh1", role: "user", host: "st2", borrowed: true } };
+    signIn("id-lent", nowSec + 20);
+    p.asked.length = 0;
+    assert.equal((await check(lent)).state, "ok");
+    assert.deepEqual(p.asked.map((a) => a.url), ["/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.equal(p.asked[0]!.headers.authorization, "Bearer id-lent");
+    signIn("id-lent", nowSec - 60);
+    p.asked.length = 0;
+    const runOut = await check(lent);
+    assert.deepEqual([runOut.state, runOut.unanswered, runOut.signedOut], ["unavailable", true, undefined]);
+    assert.deepEqual(p.asked, []);
+    // A lent copy with no sign-in file, with a bundle of no id_token, or refused (401): no answer, never signed out.
+    const lentNone = { ...lent, home: temp("vibe-lent-none") };
+    assert.deepEqual([(await check(lentNone)).unanswered, (await check(lentNone)).signedOut], [true, undefined]);
+    writeFileSync(join(vhome, "oidc_tokens.json"), JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ access_token: "acc", refresh_token: null, expires_at: nowSec + 3600 }) } }));
+    assert.deepEqual([(await check(lent)).unanswered, (await check(lent)).signedOut], [true, undefined]);
+    signIn("id-lent", nowSec + 600);
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    assert.deepEqual([(await check(lent)).unanswered, (await check(lent)).signedOut], [true, undefined]);
+    budgetAnswer = () => ({ status: 200, body: budget });
+    // A renewal that could not reach its issuer (connection refused) is no answer, never a sign-in refused; one its
+    // issuer refused is signed out.
+    signIn("id-old", nowSec - 60);
+    for (const said of ["OIDC discovery failed: connect ECONNREFUSED 127.0.0.1:1", "connection refused"]) {
+      const q = await vibeQuota(sub, urls, "en", { renew: async () => { throw new Error(said); } });
+      assert.deepEqual([q.unanswered, q.signedOut], [true, undefined], said);
+    }
+    const refusedRenewal = await vibeQuota(sub, urls, "en", { renew: async () => { throw new Error("the Mistral Vibe sign-in's renewal was refused: invalid_grant"); } });
+    assert.equal(refusedRenewal.signedOut, true);
+    // A request that failed in any way is no answer.
+    signIn("id-1", nowSec + 600);
+    const thrown = await vibeQuota(sub, urls, "en", { fetch: (async () => { throw new TypeError("boom"); }) as any });
+    assert.deepEqual([thrown.state, thrown.unanswered], ["unavailable", true]);
+
+    // The provider refusing the sign-in (401): signed out; no budget kept for it: nothing to show.
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    const refused = await check(sub);
+    assert.deepEqual([refused.state, refused.signedOut], ["unavailable", true]);
+    budgetAnswer = () => ({ status: 200, body: { api_budget: {} } });
+    assert.deepEqual((await check(sub)).state, "unsupported");
+    // No sign-in at all: signed out.
+    const none = { ...sub, home: temp("vibe-none") };
+    assert.deepEqual([(await check(none)).state, (await check(none)).signedOut], ["unavailable", true]);
+
+    // An API key: asked with itself; one that may not see its organization's usage (403) or no budget (404): none.
+    const key = { id: "vk", name: "Vibe key", runtime: "vibe", home: temp("vibe-key"), access: { kind: "api-provider", provider: "mistral", key: "mk-1" } } as any;
+    budgetAnswer = (auth) => (auth === "Bearer mk-1" ? { status: 200, body: budget } : { status: 401, body: {} });
+    assert.equal((await check(key)).state, "ok");
+    budgetAnswer = () => ({ status: 403, body: { message: "missing see_org_inference_usage" } });
+    const pay = tr("en", "station.quota.payAsYouGo");
+    assert.deepEqual(await check(key), { state: "unsupported", windows: [], detail: pay, checkedAt: 0 });
+    budgetAnswer = () => ({ status: 404, body: {} });
+    assert.deepEqual([(await check(key)).state, (await check(key)).detail], ["unsupported", pay]);
+    budgetAnswer = () => ({ status: 200, body: { api_budget: {} } });
+    assert.deepEqual([(await check(key)).state, (await check(key)).detail], ["unsupported", pay]);
+    assert.deepEqual([(await check({ ...key, access: { ...key.access, key: "" } })).detail], [pay]);
+    // A Mistral key of a profile not running Mistral Vibe: paid as used, its budget never asked.
+    p.asked.length = 0;
+    assert.deepEqual([(await check({ ...key, runtime: "claude", runtimes: ["claude"] })).detail], [pay]);
+    assert.deepEqual(p.asked, []);
+    budgetAnswer = () => ({ status: 401, body: {} });
+    assert.equal((await check(key)).state, "unavailable");
   });
 });

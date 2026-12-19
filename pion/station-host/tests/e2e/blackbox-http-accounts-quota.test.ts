@@ -331,7 +331,7 @@ test("blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:
 });
 
 // An Antigravity CLI sign-in's allowance read by its own `agy -p /usage` in the profile's files, and a Kiro
-// subscription's read from its own SQLite login at Kiro's API, renewed by its `kiro-cli` (accounts-quota.test.ts's agy
+// subscription's read from its own SQLite login at Kiro's API, renewed by its `kiro-cli`, and a Mistral Vibe's budget (accounts-quota.test.ts's agy
 // and Kiro cases): one zh station, stand-in CLIs told what to do by files beside them.
 
 const agyKiro = laneA(async () => {
@@ -405,6 +405,29 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
   await new Promise<void>((r) => dailyApi.listen(0, "127.0.0.1", r));
   await new Promise<void>((r) => prodApi.listen(0, "127.0.0.1", r));
   const dailyBase = `http://127.0.0.1:${(dailyApi.address() as AddressInfo).port}`;
+  // Mistral: its billing API and its sign-in's OIDC issuer, at one stand-in.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const jwt = (claims: object) => `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+  const vibeBudget = {
+    vibe_budget: { usage_percentage: 0.064, initial_budget: 300.0, currency: "USD", reset_at: "2027-01-18T00:00:00Z", payg_enabled: false, windows: [{ name: "month", amount: 300.0, used: 0.19, usage_percentage: 0.064, resets_at: "2027-01-18T00:00:00Z" }] },
+  };
+  const mistralAsked: { url: string; headers: Record<string, string> }[] = [];
+  let budgetAnswer: (auth: string) => { status: number; body: unknown } = () => ({ status: 200, body: vibeBudget });
+  const mistralApi = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      mistralAsked.push({ url: req.url ?? "", headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) });
+      const r =
+        req.url === "/.well-known/openid-configuration" ? { status: 200, body: { token_endpoint: `${mistralBase}/token` } }
+        : req.url === "/token" ? { status: 200, body: { access_token: "acc-2", id_token: jwt({ iat: nowSec, exp: nowSec + 900 }), refresh_token: "rt-2", expires_in: 3600 } }
+        : req.url === "/v1/billing/budget" ? budgetAnswer(String(req.headers.authorization ?? ""))
+        : req.url === "/v1/billing/subscription" ? { status: 200, body: { plan_name: "INDIVIDUAL" } }
+        : { status: 404, body: {} };
+      res.writeHead(r.status, { "content-type": "application/json" }).end(JSON.stringify(r.body));
+    });
+  });
+  await new Promise<void>((r) => mistralApi.listen(0, "127.0.0.1", r));
+  const mistralBase = `http://127.0.0.1:${(mistralApi.address() as AddressInfo).port}`;
 
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -420,6 +443,8 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
       { id: "k-oidc", name: "Kiro oidc", runtime: "kiro", home: "homes/k-oidc", access: { kind: "subscription" } },
       { id: "k-broken", name: "Kiro broken", runtime: "kiro", home: "homes/k-broken", access: { kind: "subscription" } },
       { id: "k-slow", name: "Kiro slow", runtime: "kiro", home: "homes/k-slow", access: { kind: "subscription" } },
+      { id: "v-sub", name: "Vibe", runtime: "vibe", home: "homes/v-sub", access: { kind: "subscription" } },
+      { id: "v-key", name: "Vibe key", runtime: "vibe", home: "homes/v-key", access: { kind: "api-provider", provider: "mistral", key: "mk-1" } },
     ],
   });
   const homeOf = (id: string) => join(a.data, "homes", id);
@@ -476,6 +501,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
     GEMINI_API_KEY: "machine-key",
     STILLFAIL_KIRO_API: `http://127.0.0.1:${(kiroApi.address() as AddressInfo).port}`,
+    STILLFAIL_MISTRAL_API: mistralBase,
     STILLFAIL_AGY_QUOTA_URL: dailyBase,
     STILLFAIL_AGY_QUOTA_PRODUCTION_URL: `http://127.0.0.1:${(prodApi.address() as AddressInfo).port}`,
   };
@@ -765,16 +791,42 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual([emptyKv.state, emptyKv.detail], ["unavailable", "登录已过期或失效"]);
     const gaveUp = await slow;
     assert.deepEqual([gaveUp.state, gaveUp.detail], ["unavailable", "无法连接服务商，请检查此 station 的网络或代理"]);
+
+    // Mistral Vibe: a sign-in asked with its id_token and tenant (renewed first when about to run out, under Vibe's
+    // lock), its month, what is left of its budget and its plan; an API key with itself, none where it may not look.
+    const vhome = join(homeOf("v-sub"), "vibe", "home");
+    mkdirSync(vhome, { recursive: true });
+    const vibeSignIn = (idToken: string, expSec: number) =>
+      writeFileSync(join(vhome, "oidc_tokens.json"), JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ version: 1, issuer: mistralBase, client_id: "cid", access_token: "acc-1", refresh_token: "rt-1", id_token: idToken, expires_at: nowSec + 3600, id_token_expires_at: expSec, tenant: { selection: "auto", organization_id: "org-1", workspace_id: "ws-1" }, session_id: "s1" }) } }));
+    vibeSignIn("id-1", nowSec + 600);
+    const vibe = await quota("v-sub");
+    assert.equal(vibe.state, "ok", JSON.stringify(vibe));
+    assert.deepEqual(vibe.windows, [{ label: "每月", kind: "monthly", usedPercent: 0, resetsAt: Date.parse("2027-01-18T00:00:00Z"), minutes: 30 * 24 * 60 }]);
+    assert.deepEqual(vibe.credits, { hasCredits: true, unlimited: false, balance: "$299.81 / $300" });
+    assert.equal(vibe.plan, "Pro");
+    const vAsked = mistralAsked.find((r) => r.url === "/v1/billing/budget")!;
+    assert.deepEqual([vAsked.headers.authorization, vAsked.headers["x-external-organization-id"], vAsked.headers["x-external-workspace-id"]], ["Bearer id-1", "org-1", "ws-1"]);
+    vibeSignIn("id-old", nowSec + 20);
+    mistralAsked.length = 0;
+    assert.equal((await quota("v-sub")).state, "ok");
+    assert.deepEqual(mistralAsked.map((r) => r.url), ["/.well-known/openid-configuration", "/token", "/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.match(mistralAsked[2]!.headers.authorization!, /^Bearer eyJ/);
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    assert.deepEqual([(await quota("v-sub")).state, (await quota("v-sub")).detail], ["unavailable", "登录已过期或失效"]);
+    budgetAnswer = (auth) => (auth === "Bearer mk-1" ? { status: 200, body: vibeBudget } : { status: 401, body: {} });
+    assert.equal((await quota("v-key")).state, "ok");
+    budgetAnswer = () => ({ status: 403, body: { message: "missing see_org_inference_usage" } });
+    assert.equal((await quota("v-key")).state, "unsupported");
   } finally {
     await ep.close();
     await station.stop();
-    for (const srv of [kiroApi, dailyApi, prodApi]) {
+    for (const srv of [kiroApi, dailyApi, prodApi, mistralApi]) {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
     }
   }
 });
-test("blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`", { skip, timeout: 90000 }, () => agyKiro);
+test("blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`, and a Mistral Vibe sign-in's or key's budget at Mistral's API", { skip, timeout: 90000 }, () => agyKiro);
 
 // The rest of accounts-quota.test.ts's allowances as the station answers them: MiniMax, GLM, a Claude subscription's
 // usage and its login renewed under Claude Code's locks, Codex at ChatGPT's usage endpoint, Copilot, Kimi, Grok and an

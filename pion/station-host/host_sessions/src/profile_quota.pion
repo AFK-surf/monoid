@@ -6,7 +6,8 @@ import "host_upkeep"
 import "js_json"
 import "station_common"
 
-// Multi-runtime quota probes and parsers (station/src/accounts/{quota.ts,claude-reset.ts,kimi.ts,copilot.ts}).
+// Multi-runtime quota probes and parsers (station/src/accounts/{quota.ts,claude-reset.ts,kimi.ts,copilot.ts}); Kiro's
+// in profile_quota_kiro.pion, Mistral Vibe's in profile_quota_vibe.pion.
 
 let DAY_MINUTES : Int = 1440
 let WEEK_MINUTES : Int = 10080
@@ -533,7 +534,7 @@ fn check_quota_static_dispatch(kind : String, runtime : String, service : String
     match runtime {
       "cursor" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.cursorUnsupported", [])), now)))
       "devin" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.devinUnsupported", [])), now)))
-      "agy" | "kiro" | "grok" | "copilot" | "claude" | "codex" => return None
+      "agy" | "kiro" | "vibe" | "grok" | "copilot" | "claude" | "codex" => return None
       _ => return Some(base_codec::json_obj(make_quota("unsupported", [], None, now)))
     }
   }
@@ -609,6 +610,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         }
       })
     }
+    if provider == "mistral" && vibe_key_profile(profile) { return vibe_quota_probe(w, stop, data, home, profile, words, now) }
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
 
@@ -625,6 +627,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     match runtime {
       "agy" => return agy_quota_probe(w, stop, data, home, prop(profile, "directQuota") is Bool(true), words, now, profile_id=field(profile, "id"))
       "kiro" => return kiro_quota_probe(w, stop, data, home, profile, words, now)
+      "vibe" => return vibe_quota_probe(w, stop, data, home, profile, words, now)
       "grok" => return grok_quota_probe(w, stop, home, words, now)
       "copilot" => {
         let tok = match copilot_profile_token(w, home, profile) {

@@ -160,6 +160,8 @@ export type Urls = {
   commandCode?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
+  /// Mistral's API (a Mistral Vibe profile's budget: vibe-quota.ts); `https://api.mistral.ai` when not given.
+  mistralApi?: string;
   /// Google OIDC UserInfo endpoint override for tests (`https://www.googleapis.com/oauth2/v2/userinfo` when not given).
   googleUserinfo?: string;
 };
