@@ -384,13 +384,13 @@ fn Sharing::try_kept_lend(
 ) -> Option[Result[host_mesh::PeerAnswer, String]] {
   let runtime = jstr(p, "runtime")
   let home = home_of(self.data, p)
-  let kept = match runtime {
-    "codex" => { let (_, at) = codex_auth(w, home + "/auth.json"); at - now }
-    "agy" => { let (_, at) = agy_auth(w, home); at - now }
-    "vibe" => { let (_, at) = vibe_auth(w, home); at - now }
-    _ => 0L
+  let (kept, vibe_keep_ms) = match runtime {
+    "codex" => { let (_, at) = codex_auth(w, home + "/auth.json"); (at - now, -1L) }
+    "agy" => { let (_, at) = agy_auth(w, home); (at - now, -1L) }
+    "vibe" => { let (tokens, at) = vibe_auth(w, home); (at - now, vibe_thresholds(tokens).keep_ms) }
+    _ => (0L, -1L)
   }
-  match lend_failed(why, true, runtime, rejected, self.state.unclean.contains(share), kept) {
+  match lend_failed(why, true, runtime, rejected, self.state.unclean.contains(share), kept, vibe_keep_ms=vibe_keep_ms) {
     UseKept => {
       sh_log(w, "share: the host was not reached; the login lent before is used: " + id + ": " + why)
       Some(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt", base_codec::json_int64(now + kept))]), None)))
@@ -565,9 +565,14 @@ enum LendFailed {
 // word of the host's): the Codex login (Antigravity CLI sign-in) lent before goes on only while the host is not
 // reached, it lasts KEEP_LENT_MS (KEEP_AGY_MS) more (`kept_left`), it was not refused itself and none lent before was
 // left in its home against the host's word.
-fn lend_failed(e : String, unreached : Bool, runtime : String, rejected : Bool, unclean : Bool, kept_left : Int64) -> LendFailed {
+fn lend_failed(e : String, unreached : Bool, runtime : String, rejected : Bool, unclean : Bool, kept_left : Int64, vibe_keep_ms~ : Int64 = -1L) -> LendFailed {
   if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED) { return Withdrawn }
-  let keep = match runtime { "codex" => KEEP_LENT_MS; "agy" => KEEP_AGY_MS; "vibe" => KEEP_VIBE_MS; _ => -1L }
+  let keep = match runtime {
+    "codex" => KEEP_LENT_MS
+    "agy" => KEEP_AGY_MS
+    "vibe" => if vibe_keep_ms >= 0L { vibe_keep_ms } else { vibe_thresholds(base_codec::json_null()).keep_ms }
+    _ => -1L
+  }
   if unreached && keep >= 0L && !rejected && !unclean && kept_left >= keep { return UseKept }
   Refused
 }

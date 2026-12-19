@@ -630,7 +630,7 @@ export class VibeSession extends AcpSession {
     this.#liveRenewStop = null;
   }
 
-  async #refreshLentInPlace(reschedule: boolean) {
+  async #refreshLentInPlace(reschedule: boolean, throwIfExpired = false) {
     if (this.#liveRenewDisposed || this.#loginOver || !this.#lent) return;
     const prevUntil = this.signInUntil ?? 0;
     const now = this.#now();
@@ -655,9 +655,11 @@ export class VibeSession extends AcpSession {
         this.#loginOver = true;
         this.#stopLiveRenew();
         log.warn("agents::vibe", "borrowed Mistral Vibe host login is over; stopping live renewal", { profile: this.profileId });
+        if (throwIfExpired && (this.signInUntil ?? 0) <= this.#now()) throw error;
         return;
       }
       log.warn("agents::vibe", "borrowed Mistral Vibe live renewal failed; will retry", { profile: this.profileId, error: (error as Error).message });
+      if (throwIfExpired && (this.signInUntil ?? 0) <= this.#now()) throw error;
       if (reschedule) this.#armLiveRetry();
     }
   }
@@ -832,7 +834,8 @@ export class VibeSession extends AcpSession {
   /// when remaining lease is below `minMs`, and arms in-process live renewal only while this turn runs.
   async prompt(text: string) {
     if (this.#tuning !== null) await this.#tuning;
-    if (!this.#loginOver && this.#lent?.borrowed(this.#profile)) {
+    if (this.#lent?.borrowed(this.#profile)) {
+      this.#loginOver = false;
       const raw = await readFile(vibeTokensFile(this.#home), "utf8").catch(() => "");
       const tokens = vibeTokensIn(raw);
       const { minMs, liveLeadMs } = vibeThresholds(tokens);
@@ -840,7 +843,7 @@ export class VibeSession extends AcpSession {
       const diskUntil = vibeLeaseUntil(tokens);
       if (diskUntil > 0) this.signInUntil = diskUntil;
       if ((this.signInUntil ?? 0) - this.#now() < minMs) {
-        await this.#refreshLentInPlace(false);
+        await this.#refreshLentInPlace(false, true);
       }
     }
     try {
