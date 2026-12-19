@@ -98,6 +98,19 @@ test "remote_drag_ghost_node places card beside the sidebar, draws seam on item 
   if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == fdrag_seam_w && r.2 > 100.0 })) {
     panic("missing 2pt accent insertion seam on item hover")
   }
+  // Hovering `pinned` (已固定) draws the 2pt accent seam along its bottom edge and shows the drop_pin hint for a folder bookmark.
+  let pinned_key = "0|pinned"
+  rdrag.targets.set(pinned_key, RTarget::{ node: row_node, key: pinned_key, kind: "pinned", realm: "personal", folder: "", before: "", src: made, ws: fn() { "ws1" }, win: 0 })
+  rdrag.over.set(pinned_key)
+  t.draw()
+  let pinned_seam_y = row_node.placed_window_now().1 + row_node.placed_window_now().3
+  if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == fdrag_seam_w && (r.1 + r.3 / 2.0 - pinned_seam_y).abs() < 1.0 && r.2 > 100.0 })) {
+    panic("missing 2pt accent insertion seam under 已固定 heading")
+  }
+  let want_pin_hint = sf::t("web-main.folders.drop_pin")
+  if t.find(want_pin_hint) is Option::None {
+    panic("missing drop_pin hint on drag card: " + want_pin_hint)
+  }
   // Hovering `today` shows the destination hint on the card.
   let today_key = "0|today"
   rdrag.targets.set(today_key, RTarget::{ node: row_node, key: today_key, kind: "today", realm: "", folder: "", before: "", src: made, ws: fn() { "ws1" }, win: 0 })
@@ -120,6 +133,7 @@ test "remote_drag_ghost_node places card beside the sidebar, draws seam on item 
     panic("drag card audit faults")
   }
   rdrag.targets.remove(item_key)
+  rdrag.targets.remove(pinned_key)
   rdrag.targets.remove(today_key)
   rdrag.over.set("")
   rdrag.held.set(Option::None)

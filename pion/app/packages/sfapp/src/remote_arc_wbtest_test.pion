@@ -267,3 +267,53 @@ test "大屏 远程: hovering an open tab hides its station note beside ×; the 
   if t.query(.Button, label="关闭标签 Willow 的桌面") is Option::None { panic("hovering open tab should show close button") }
   if collections::arr_iter(t.text_runs()).any(in_row) { panic("hovering open tab should hide station note beside ×") }
 }
+
+///|
+test "大屏 远程: with no folders, an open tab drags straight onto 已固定 with a 2pt seam and 固定 hint, and stays pinned with empty folder" {
+  let (t, src) = arc_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let tab_id = sfbase::remote_space_open("ws1", desk)
+  t.run_for(ui::move_most_ms)
+  let row = collections::opt_unwrap(t.query(.Link, label="Willow 的桌面"))
+  let head = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已固定" }))
+  let sx = row.rect.0 + row.rect.2 / 2.0
+  let sy = row.rect.1 + row.rect.3 / 2.0
+  let hx = head.x0 + 20.0
+  let hy = (head.top + head.bottom) / 2.0
+  t.hold_drag(sx, sy, hx, hy)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == 2.0 && r.2 > 100.0 })) {
+    panic("dragging open tab over 已固定 should draw a 2pt accent insertion seam")
+  }
+  if t.find(sf::t("web-main.chat.pin")) is Option::None {
+    panic("dragging open tab over 已固定 should show pin hint on drag card")
+  }
+  t.release(hx, hy)
+  t.run_for(ui::move_most_ms)
+  let items = sfbase::remote_records(src, "ws1").1
+  if items.length() != 1 || items[0].folder != "" || items[0].realm != "personal" {
+    panic("expected 1 top-level personal pinned item, got \{items.length()}")
+  }
+  let bound = match sfbase::remote_item_tab(src, "ws1", items[0]) {
+    Some(x) => x.id
+    Option::None => ""
+  }
+  if bound != tab_id {
+    panic("pinned item should stay bound to its running tab: got \{bound}, want \{tab_id}")
+  }
+  let rows = collections::arr_filter(t.all(.Link), fn(l) { l.label == "Willow 的桌面" && !l.hidden })
+  if rows.length() != 1 {
+    panic("top-level pinned item should appear once under 已固定 (not duplicated under 已打开): \{rows.length()}")
+  }
+  let head_after = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已固定" }))
+  let open_after = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已打开" }))
+  let ry = rows[0].rect.1
+  if !(ry > head_after.top && ry < open_after.top) {
+    panic("pinned item should sit between 已固定 and 已打开: y=\{ry} head=\{head_after.top} open=\{open_after.top}")
+  }
+  t.right_click(rows[0].rect.0 + rows[0].rect.2 / 2.0, rows[0].rect.1 + rows[0].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.chat.unpin")) is Option::None {
+    panic("top-level pinned item menu should offer 取消固定")
+  }
+}

@@ -32,7 +32,11 @@ test "a bookmark's body kept as the TypeScript keeps it, the refused refused" {
   let code = fn(raw : String) -> String { match record_body("remote_item", parsed(raw)) { Ok(_) => ""; Err(e) => e.code } }
   records_must(code("{\"folderId\":\"f\",\"title\":\"t\",\"until_gone\":true,\"target\":{\"kind\":\"screen\",\"station\":\"" + S + "\",\"screen\":\"m\"}}") == "station.refused.records.untilGone", "until_gone")
   records_must(code("{\"folderId\":\"f\",\"title\":\"t\",\"target\":{\"kind\":\"terminal\",\"station\":\"" + S + "\",\"cwd\":\"/w\",\"id\":\"term-1\"}}") == "station.refused.records.termId", "term")
-  records_must(code("{\"folderId\":\"\",\"title\":\"t\",\"target\":{}}") == "station.refused.records.badFolder", "folder")
+  match record_body("remote_item", parsed("{\"folderId\":\"\",\"title\":\"t\",\"target\":{\"kind\":\"screen\",\"station\":\"" + S + "\",\"screen\":\"m\"}}")) {
+    Ok(b) => records_must(base_codec::json_stringify(b) == "{\"folderId\":\"\",\"title\":\"t\",\"target\":{\"kind\":\"screen\",\"station\":\"" + S + "\",\"screen\":\"m\"}}", "top-level pinned")
+    Err(e) => panic("top-level pinned refused: " + e.message)
+  }
+  records_must(code("{\"folderId\":\"bad id\",\"title\":\"t\",\"target\":{}}") == "station.refused.records.badFolder", "folder")
   match record_body("remote_folder", parsed("{\"name\":\"" + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" + "\"}")) { Err(e) => records_must(e.code == "station.refused.records.badName", "name"); Ok(_) => panic("long name") }
   match record_ops(parsed("{\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f\",\"owner\":\"bo@x\",\"body\":{\"name\":\"n\"}}]}"), "ana@x") {
     Err(e) => records_must(e.code == "station.refused.records.notYours", "not yours"); Ok(_) => panic("another's row")

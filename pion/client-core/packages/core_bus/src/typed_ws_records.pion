@@ -56,8 +56,10 @@ pub fn typed_ws_records_from_base(j : base_codec::Json) -> TypedWsRecordsView {
   ws_rank_sort(folders, fn(f : TypedRemoteFolder) { f.rank }, fn(f : TypedRemoteFolder) { f.id })
   let kept : Array[TypedRemoteItem] = []
   for i in items {
-    let mut has = false
-    for f in folders { has = has || (f.id == i.folder && f.realm == i.realm) }
+    let mut has = i.folder == ""
+    if !has {
+      for f in folders { has = has || (f.id == i.folder && f.realm == i.realm) }
+    }
     if has { kept.push(i) }
   }
   ws_rank_sort(kept, fn(i : TypedRemoteItem) { i.rank }, fn(i : TypedRemoteItem) { i.id })

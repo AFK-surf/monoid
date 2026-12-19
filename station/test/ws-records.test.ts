@@ -96,7 +96,7 @@ test("bookmarks: a sign-in waiting to end and a terminal's one-time id are never
   refused(item("i1", "f1", { kind: "screen", station: S, screen: "main", until_gone: true }, "team"), "untilGone");
   refused(item("i1", "f1", { kind: "terminal", station: S, cwd: "/w", terminal: "term-abc" }, "team"), "termId");
   refused(item("i1", "f1", { kind: "terminal", station: "no/pe", cwd: "/w" }), "badTarget");
-  refused(item("i1", "", { kind: "screen", station: S, screen: "m" }), "badFolder");
+  refused(item("i1", "bad id", { kind: "screen", station: S, screen: "m" }), "badFolder");
   refused(folder("f1", "   "), "badName");
   refused(folder("f1", "x".repeat(81)), "badName");
   refused({ ...folder("f1", "x"), body: { name: "x", note: "n".repeat(1001) } }, "badNote");
@@ -108,6 +108,9 @@ test("bookmarks: a sign-in waiting to end and a terminal's one-time id are never
   // (nothing of a refused batch kept: checked whole before any is written)
   assert.throws(() => s.records.batch(WS, "ana@x", { ops: [folder("ok", "fine"), folder("bad", "")] }));
   assert.equal(s.records.rev(WS), 0);
+  // A bookmark pinned straight under 已固定 keeps empty folderId.
+  const pinned = s.records.batch(WS, "ana@x", { ops: [item("i0", "", { kind: "screen", station: S, screen: "m" })] });
+  assert.equal(pinned.rows[0]!.body.folderId, "");
   // A terminal bookmark keeps its station and working directory alone.
   const t = s.records.batch(WS, "ana@x", { ops: [item("i2", "f1", { kind: "terminal", station: S, cwd: "/work/app", shell: "zsh" }, "team")] });
   assert.deepEqual(t.rows[0]!.body.target, { kind: "terminal", station: S, cwd: "/work/app" });
