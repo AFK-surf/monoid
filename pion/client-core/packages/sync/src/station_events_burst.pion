@@ -948,6 +948,7 @@ fn finish_chat_change(
           }
         } else { None }
       } else { None }
+      if writes > 0 && store::sync_chat_marks_row(b, station, cid, archived, is_led, tone, asks, last_active, unread, clean) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       match hot {
         Some(h) => {
           let written = if writes == 1 {
