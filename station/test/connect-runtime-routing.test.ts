@@ -326,6 +326,7 @@ test("Remote.describe and selfDescribe filter enabled, withheld, and borrowed wo
   });
   cleanups.push(async () => {
     await remote.close();
+    await jobs.shutdown();
     store.close();
     await Effect.runPromise(Scope.close(scope, Exit.void));
   });
