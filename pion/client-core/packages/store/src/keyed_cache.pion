@@ -263,3 +263,7 @@ fn keyed_gen_preserve_table(db : sql::Sql, cache : String, table : String, befor
   let now = db.table_generation(table)
   if now > before { keyed_gen_preserve(db, cache, before, now, exact_step~) }
 }
+
+pub fn overview_fields_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("station_overview_field")
+}

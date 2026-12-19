@@ -731,7 +731,8 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
 /// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
 /// query: as much whatever else the overview holds.
 pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
-  let q = "SELECT json_object('updates', CASE WHEN json_type(st.json, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(st.json, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, 'ultraRuntimes', CASE WHEN json_type(st.json, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(st.json, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
+  let source = if has_overview_fields(db) { field_row("st", ["updates"], "?1 AND s.kind='overview'") } else { "station AS st" }
+  let q = "SELECT json_object('updates', CASE WHEN json_type(st.json, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(st.json, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, 'ultraRuntimes', CASE WHEN json_type(st.json, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(st.json, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM " + source + " WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
   match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Ok(Some(text)) =>
     match base_codec::json_parse(text) {
@@ -879,9 +880,9 @@ pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
 }
 
 // Only the missing or unfinished projection of an older writer needs the overview.
-fn origin_column() -> String {
+fn origin_column(db : sql::Sql) -> String {
   "CASE WHEN p.origin_rev IS NOT NULL THEN json_extract(p.origin,'$') WHEN json_valid(s.json) THEN json_extract((" +
-  part_of("origin", "s.json") + "),'$') END"
+  part_of("origin", overview_fields_sql(db)) + "),'$') END"
 }
 
 fn mesh_origin(value : base_codec::Json) -> Option[String] {
@@ -909,7 +910,7 @@ pub fn station_origins(db : sql::Sql) -> Map[String, (Option[Int64], String)] {
       Some((cached_gen, map)) if cached_gen == gen => return map
       _ => ()
     }
-    let stmt = "SELECT s.address," + origin_column() + " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
+    let stmt = "SELECT s.address," + origin_column(db) + " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
     let read : Map[String, (Option[Int64], String)] = Map::new()
     match db.query_each(stmt, [], fn(r : sql::SqlRow) -> Bool { keep_origin(read, r.col_text(0), r.col_opt_text(1)); true }) {
       sql::SqlResult::Ok(_) => {
@@ -940,15 +941,15 @@ pub fn station_brief_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
       _ => ()
     }
   }
-  let prof_gen = db.table_generation("station_profile")
+  let prof_gen = db.table_generation("station_profile") + overview_fields_gen(db)
   keyed_gen_preserve(db, "station_ov_gen", before_gen + prof_gen, after_gen + prof_gen, exact_step=false)
 }
 
 /// Logical generation of `station(kind='overview')` rows on `db`.
 /// Preserved across known non-overview station writes (`usage`, `memory\nlastSeen`, etc.) and fails open
-/// (tracks both tables) on any overview write, raw SQLite write, rollback, or read-only toggle.
+/// (tracks all three tables) on any overview write, raw SQLite write, rollback, or read-only toggle.
 pub fn station_overview_gen_sync(db : sql::Sql) -> Int64 {
-  keyed_gen_sync(db, "station_ov_gen", db.table_generation("station") + db.table_generation("station_profile"), "v")
+  keyed_gen_sync(db, "station_ov_gen", db.table_generation("station") + db.table_generation("station_profile") + overview_fields_gen(db), "v")
 }
 
 /// Advance the per-connection `station_last_seen_gen` guard after a station write with `kind != "memory\nlastSeen"`.
@@ -971,17 +972,17 @@ pub fn station_overview_row_gen_sync(db : sql::Sql, address : String) -> Int64 {
   keyed_gen_sync(db, OVERVIEW_ROW_GEN, overview_row_gen_now(db), address)
 }
 
-/// Where `station_overview_row_gen_sync` is kept, guarded by the `station` and `station_profile` generations summed.
+/// Where `station_overview_row_gen_sync` is kept, guarded by the primary and both companion generations summed.
 let OVERVIEW_ROW_GEN : String = "station_overview_row_gen"
 
 fn overview_row_gen_now(db : sql::Sql) -> Int64 {
-  db.table_generation("station") + db.table_generation("station_profile")
+  db.table_generation("station") + db.table_generation("station_profile") + overview_fields_gen(db)
 }
 
 /// Advance the per-connection `station_overview_row_gen` guard after writing `address`'s `overview` row,
 /// invalidating only `address` while keeping all other stations' cached generations intact.
-pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen : Int64, profiles_before : Option[Int64] = None) -> Unit {
-  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile"))
+pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen : Int64, profiles_before : Option[Int64] = None, fields_before : Option[Int64] = None) -> Unit {
+  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) + fields_before.unwrap_or(overview_fields_gen(db))
   keyed_gen_write(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), address, exact_step=false)
   // (its triggers may have written `address`'s parts: those read again, every other station's kept, where that one
   // statement alone wrote `station` since)
@@ -992,8 +993,8 @@ pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen 
 
 /// Advance the per-connection `station_overview_row_gen` guard after a station write that does not modify
 /// any `overview` row (`kind != "overview"` or 0-row no-op), preserving every station's cached generation.
-pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64, profiles_before : Option[Int64] = None) -> Unit {
-  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile"))
+pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64, profiles_before : Option[Int64] = None, fields_before : Option[Int64] = None) -> Unit {
+  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) + fields_before.unwrap_or(overview_fields_gen(db))
   keyed_gen_preserve(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), exact_step=false)
   station_part_trig_preserved(db, before_gen)
 }
@@ -1213,7 +1214,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let profiles = if split { "json(coalesce(" + overview_profiles_sql(db) + ",s.json->'$.profiles'))" } else { "s.json->'$.profiles'" }
   let cols = match page {
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
-    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh','profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',(" + overview_fields_sql(db) + ")->'$.mesh','profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
@@ -1225,7 +1226,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     (
       "coalesce(json_remove(p.brief,'$.schedulingEnforced','$.completionReview'),json_object(" + cols + "))",
       ",json_extract(CASE WHEN p.origin_rev IS NULL THEN CASE WHEN json_valid(s.json) THEN (" +
-      part_of("origin", "s.json") + ") END ELSE p.origin END,'$'),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')",
+      part_of("origin", overview_fields_sql(db)) + ") END ELSE p.origin END,'$'),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')",
       " AND p.brief_rev IS NOT NULL",
       "(p.brief IS NOT NULL OR json_valid(s.json))",
     )

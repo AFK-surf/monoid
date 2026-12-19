@@ -844,6 +844,7 @@ fn StationEvents::write_overview(
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
   let profiles_gen = b.db.table_generation("station_profile")
+  let fields_gen = store::overview_fields_gen(b.db)
   let skip_primary = hold_readings && self.station_row_holds(b.db, split)
   let (json_text, json_fields, json_index, json_profiles) = match value {
     base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None }, join=!skip_primary)
@@ -871,7 +872,7 @@ fn StationEvents::write_overview(
         store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
-        store::station_overview_row_preserved(b.db, st_gen_before, profiles_before=Some(profiles_gen))
+        store::station_overview_row_preserved(b.db, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen))
         store::station_doc_val_preserved(b.db, st_gen_before)
         self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
         if edited.is_none() && store::row_cache_trusted(b.db) {
@@ -882,14 +883,14 @@ fn StationEvents::write_overview(
         }
         return sql::SqlResult::Ok(0)
       }
-      if clear_mark {
+      if clear_mark && !skip_primary {
         match store::pc_clear_dirty(b, self.station) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
-      store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen))
+      store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen))
       self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
       if edited.is_none() {
         self.rd.kept = match value {

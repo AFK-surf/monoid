@@ -1,7 +1,7 @@
 // What a station's overview write (`StationEvents::write_overview`) leaves out where it would change nothing kept:
 // an `overview` told whole as it is kept (no statement, its text not made again), one that moves only its readings
-// (held over it as an `overview-patch` of them is, `overview_readings.pion`), a patch moving its profiles in their places
-// beside its readings alone (their slots written, the readings still held, the `station` row asked nothing where it is
+// (held over it as an `overview-patch` of them is, `overview_readings.pion`), a patch of its slots and hot fields
+// beside its readings (the companions written, the readings still held, the `station` row asked nothing where it is
 // proved as written here: `profiles_patch_held`), its text made again only of the
 // top-level fields that moved (as the station's `station/src/api/events.ts` `serializeRawOverview` keeps them), and
 // what it read of this station's `station_fit` readable and `sync_tag` gone, each held while the
@@ -355,7 +355,7 @@ fn StationEvents::seed_cold_overview_split(
     Some(s) => s
     None => return
   }
-  match ots_seed_split_kept(loaded.raw, ps_str, fs) {
+  match ots_seed_split_kept(loaded.raw, ps_str, fs, fields_json=loaded.fields_json) {
     Some((fields, index, profile_texts)) => {
       self.rd.profiles_split_proven = true
       self.rd.kept_json = Some(OverviewJsonKept::{ db_id: db.id, gen, fields, index, profiles: Some(profile_texts) })
@@ -451,8 +451,9 @@ fn StationEvents::overview_whole_shortcut(
     }
     return (None, Some(diff), true, taken)
   }
+  let companion = diff.contains("profiles") || (store::has_overview_fields(b.db) && edits_touch_any(diff, store::OVERVIEW_OVERLAY_FIELDS))
   if overview_tag.is_some() {
-    if diff.length() == 1 && diff.contains("profiles") {
+    if companion {
       self.page_baselines_of(prev_fs, held)
       match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true, overview_tag=overview_tag) {
         Some(r) => return (Some(r), None, true, value)
@@ -478,8 +479,8 @@ fn StationEvents::overview_whole_shortcut(
       (Some(sql::SqlResult::Ok(0)), None, true, value)
     }
     None => {
-      // (its profiles moved in their places beside its readings alone: written as a patch of them is)
-      if diff.contains("profiles") {
+      // (only companions moved beside its readings: written as a patch of them is)
+      if companion {
         self.page_baselines_of(prev_fs, held)
         match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true) {
           Some(r) => return (Some(r), None, true, value)
@@ -763,11 +764,8 @@ fn StationEvents::station_row_holds(self : StationEvents, db : sql::Sql, split :
   }
 }
 
-/// An `overview-patch` moving its profiles in their places (as many as kept) and else its readings alone
-/// (`overview_readings_of`) over the overview `kept`, its station row proved as it is (`station_row_holds`): the
-/// profiles' slots written, the `station` row not, the readings held over `kept` (those `edits` leave of `readings`,
-/// those it moves; told `whole`, those it moves alone) and never written into it. None where it is not such a patch:
-/// written whole, the readings with it.
+/// Persist same-length profile edits and hot fields beside a proven split row. Hold other readings
+/// in memory, replacing all previous readings on a whole snapshot. A tag must describe durable data.
 fn StationEvents::profiles_patch_held(
   self : StationEvents,
   b : sql::Burst,
@@ -778,22 +776,22 @@ fn StationEvents::profiles_patch_held(
   whole : Bool = false,
   overview_tag : Option[(String, String)] = None,
 ) -> Option[sql::SqlResult[Int]] {
-  let ps = match edits.get("profiles") {
-    Some(Some(base_codec::Json::Arr(ps))) => ps
-    _ => return None
+  if edits.contains("profiles") {
+    match (edits.get("profiles"), base_codec::json_obj_get(kept, "profiles")) {
+      (Some(Some(base_codec::Json::Arr(ps))), Some(base_codec::Json::Arr(was))) if was.length() == ps.length() => ()
+      _ => return None
+    }
   }
-  match base_codec::json_obj_get(kept, "profiles") {
-    Some(base_codec::Json::Arr(was)) if was.length() == ps.length() => ()
-    _ => return None
-  }
+  let fields = store::has_overview_fields(b.db)
   let only : Map[String, Option[base_codec::Json]] = Map::new()
   let rest : Map[String, Option[base_codec::Json]] = Map::new()
   for k in edits.keys() {
     match edits.get(k) {
-      Some(v) => if k == "profiles" { only.set(k, v) } else { rest.set(k, v) }
+      Some(v) => if k == "profiles" || (fields && store::is_overview_overlay_field(k)) { only.set(k, v) } else { rest.set(k, v) }
       None => ()
     }
   }
+  if only.length() == 0 { return None }
   let moved = match overview_readings_of(kept, rest) {
     Some(m) => m
     None => return None

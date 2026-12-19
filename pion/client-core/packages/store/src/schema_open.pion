@@ -51,7 +51,7 @@ fn schema_objects_sql() -> String {
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
 fn schema_told_groups() -> Array[Array[(String, String)]] {
-  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), session_job_defs(), session_detail_meta_defs()]
+  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_detail_meta_defs()]
 }
 
 /// The objects an open reads as 'match' or their statement, which their makers compare `spaced`.
@@ -407,6 +407,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   // Existing split data must be readable while rebuilding projections. New triggers
   // may refer to made only after the station migration has installed it.
   verify_overview_profiles(db, station_triggers)
+  verify_overview_fields(db, station_triggers)
   match ensure_station_parts(db, names, station_triggers) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => db.verified_tables.set("station_part", true)
@@ -415,10 +416,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let pending = station_triggers.get("chat_opened_split_done") != Some("1")
   let empty = pending && table_is_empty(db, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
   let changes = overview_profile_install(db, names, station_triggers)
-  if install || empty || changes.length() > 0 {
+  let fields = overview_field_install(db, names, station_triggers)
+  if install || empty || changes.length() > 0 || fields.length() > 0 {
     let ddl = if install { OPENED_TABLE + "; DROP TRIGGER IF EXISTS chat_drop_opened; " + OPENED_DROP + ";" } else { "" }
     let done = if empty { "INSERT INTO meta (key, value) VALUES ('chat_opened_split_done', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;" } else { "" }
-    match db.exec("SAVEPOINT chat_opened_install; " + ddl + done + changes + " RELEASE chat_opened_install;") {
+    match db.exec("SAVEPOINT chat_opened_install; " + ddl + done + changes + fields + " RELEASE chat_opened_install;") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -427,6 +429,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     db.verified_tables.remove("station_overview_profiles")
     db.verified_tables.set("station_profile", true)
   }
+  if fields.length() > 0 { db.verified_tables.set("station_overview_field", true) }
   if pending && !empty { db.tasks_later.set("chat.opened", true) }
   ensure_kept_rows(db, station_triggers)
   // (what finds each chat, beside it: made in steps after the first views, `chat_find.pion`)

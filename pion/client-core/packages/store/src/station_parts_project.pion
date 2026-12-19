@@ -599,7 +599,7 @@ fn write_parts(
 /// is told `true` only when both cold columns are known after the write. A prior proof covers the column a
 /// single-column update leaves untouched. A trigger write supplies no proof. `skip_primary`: the caller proved the
 /// `station` row already holds `json_text` as the split writer's (its text kept here at the row's generation, its
-/// profiles' count as it was): no statement of it, the profiles' slots alone written (`json_text` is not read).
+/// profiles' count as it was): no statement of it, only companion rows written (`json_text` is not read).
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -658,7 +658,17 @@ pub fn upsert_overview_with_parts(
       }
     }
   } else { 0 }
-  let n = primary + companion
+  // A guarded upsert matching the old primary did not run its cleanup trigger.
+  let fields = if primary == 0 && has_overview_fields(b.db) {
+    let result = if skip_primary && split {
+      match edited { Some(ed) => write_overview_fields(b, station, ed, texts); None => sql::SqlResult::Ok(0) }
+    } else { clear_overview_fields(b, station) }
+    match result {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(count) => count
+    }
+  } else { 0 }
+  let n = primary + companion + fields
   if n == 0 { return sql::SqlResult::Ok(0) }
   // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
   if primary == 0 && !fit_shapes_clean && b.db.verified_tables.contains("station_fit") {
