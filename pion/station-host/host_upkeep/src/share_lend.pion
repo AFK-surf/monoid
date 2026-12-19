@@ -104,6 +104,7 @@ fn Lending::delay(self : Lending, now : Int64) -> Int64 {
 }
 
 fn claude_auth(w : Option[World], home : String) -> (String,Int64) {
+  if home == "" { return ("",0L) }
   let login = jget(match sh_read_json(w,home + "/.credentials.json") { Ok(j) => j; Err(_) => base_codec::json_null() },"claudeAiOauth")
   let token = jstr(login,"accessToken")
   let expires = match jget(login,"expiresAt") { Num(n,_) => n.to_int64(); _ => 0L }
@@ -111,18 +112,26 @@ fn claude_auth(w : Option[World], home : String) -> (String,Int64) {
 }
 
 // The directory profile `p`'s Claude login is kept in: its home, or for the machine's the user's own `~/.claude`
-// (accounts/index.ts `claudeToken`, `machineToken`), `user` being the user's home directory.
+// (accounts/index.ts `claudeToken`, `machineToken`), `user` being the user's home directory ("" when none is known).
 fn claude_login_dir(data : String, p : base_codec::Json, user : String) -> String {
-  if jtrue(p,"machine") { user + "/.claude" } else { home_of(data,p) }
+  if jtrue(p,"machine") {
+    if user == "" { "" } else { user + "/.claude" }
+  } else {
+    home_of(data,p)
+  }
 }
 
 // Profile `p`'s Claude login as it is now: its access token and when it runs out. The machine's is the Keychain's first
 // on macOS (oauth.ts `read`): one there that cannot be read is no login, never an older file's.
 fn claude_login(w : Option[World], data : String, p : base_codec::Json) -> (String,Int64) {
-  let world = match w { Some(world) if jtrue(p,"machine") => world; _ => return claude_auth(w,claude_login_dir(data,p,"")) }
+  if !jtrue(p,"machine") { return claude_auth(w,claude_login_dir(data,p,"")) }
+  let world = match w { Some(world) => world; None => return ("",0L) }
   match claude_keychain_text(world,host_runtime::CancelToken::new()) {
     Ok(Some(text)) => match parse_claude_creds_detail(text) { Some(c) => (c.token,c.expires_at); None => ("",0L) }
-    Ok(None) => claude_auth(w,claude_login_dir(data,p,user_home(world)))
+    Ok(None) => {
+      let dir = claude_login_dir(data,p,user_home(world))
+      if dir == "" { ("",0L) } else { claude_auth(w,dir) }
+    }
     Err(_) => ("",0L)
   }
 }
@@ -157,10 +166,10 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       // (a `claude setup-token` token, lasting a year, is never renewed: none kept ahead)
       if token != "" && expires > 0L { self.note_lent_active(id,"claude",expires,now) }
       if token != "" && token != rejected && (expires == 0L || expires - now >= CLAUDE_LEND_MS) {
-        self.lend_claude_now(w,req,p,rejected,now)
+        lend_claude_creds(req,token,expires,rejected,now,now)
         return
       }
-      if !self.renew_once(w,id,rejected=rejected) { self.lend_claude_now(w,req,p,rejected,now); return }
+      if !self.renew_once(w,id,rejected=rejected) { lend_claude_creds(req,token,expires,rejected,now,now); return }
       let bounded = token != "" && token != rejected && expires - now >= CLAUDE_MIN_MS
       self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"claude",rejected:rejected,began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
     }
@@ -180,9 +189,7 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
   }
 }
 
-fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json, rejected : String, since : Int64) -> Unit {
-  let (token,expires) = claude_login(w,self.data,p)
-  let now = sh_now(w)
+fn lend_claude_creds(req : host_mesh::PeerRequest, token : String, expires : Int64, rejected : String, since : Int64, now : Int64) -> Unit {
   if token == "" || token == rejected || (expires != 0L && (expires <= now || expires - since < CLAUDE_MIN_MS)) {
     req.answer(Err("the Claude login here has run out and cannot be renewed now"))
     return
@@ -190,6 +197,11 @@ fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::
   // (to a pool's target: never a token good for a year, share_pool.pion `pool_lent_ok`)
   if req.outside && !pool_lent_ok("claude",expires,now) { req.answer(Err(POOL_TOO_LONG)); return }
   answer_json(req,base_codec::json_obj([("runtime",base_codec::json_str("claude")),("token",base_codec::json_str(token)),("expiresAt",base_codec::json_int64(expires))]))
+}
+
+fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json, rejected : String, since : Int64) -> Unit {
+  let (token,expires) = claude_login(w,self.data,p)
+  lend_claude_creds(req,token,expires,rejected,since,sh_now(w))
 }
 
 // What is lent of a Codex login as it is now: its access and id tokens, never its refresh token.

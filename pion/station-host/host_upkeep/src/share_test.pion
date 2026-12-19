@@ -392,9 +392,44 @@ test "the machine's Claude login is read from the user's own ~/.claude, any othe
   // (a machine profile's home holds Claude Code's settings and transcripts, never its login)
   let machine = share_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"home\":\"homes/machine-claude\",\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(claude_login_dir(data, machine, user) == user + "/.claude", "the machine's login is the user's own")
+  debug_assert(claude_login_dir(data, machine, "") == "", "empty user home never probes /.claude")
+  debug_assert(claude_auth(None, "") == ("", 0L), "empty login dir returns no login")
+  debug_assert(claude_login(None, data, machine) == ("", 0L), "machine profile without World returns no login")
   debug_assert(claude_auth(None, claude_login_dir(data, machine, user)) == ("the-users-own", 1900000000000L), "read where it is kept")
   debug_assert(claude_auth(None, home_of(data, machine)) == ("", 0L), "its profile's home holds none")
   let own = share_json("{\"id\":\"own\",\"runtime\":\"claude\",\"home\":\"homes/own\",\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(claude_login_dir(data, own, user) == data + "/homes/own", "another profile's login is in its home")
   debug_assert(claude_login(None, data, own) == ("a-profiles", 1900000000000L), "read from its home")
+}
+
+test "lend_claude_creds answers from already-read credentials and refuses expired, rejected, or overlong pool tokens" {
+  let ask = fn(token : String, expires : Int64, rejected : String, since : Int64, now : Int64, outside : Bool) -> Result[host_mesh::PeerAnswer, String] {
+    let plane = host_mesh::PlaneInbox::new()
+    let req = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local("w1", "st-b", "{}", plane), outside: outside }
+    lend_claude_creds(req, token, expires, rejected, since, now)
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, res, _))) => res
+      _ => panic("expected Answered")
+    }
+  }
+  let now = 1000000000L
+  match ask("tok-ok", now + CLAUDE_MIN_MS, "", now, now, false) {
+    Ok(ans) => {
+      let j = ans.json()
+      debug_assert(jstr(j, "runtime") == "claude" && jstr(j, "token") == "tok-ok", "answers with lent token")
+      debug_assert(match jget(j, "expiresAt") { Num(n, _) => n.to_int64() == now + CLAUDE_MIN_MS; _ => false }, "answers with expiresAt")
+    }
+    Err(e) => panic("expected Ok: " + e)
+  }
+  let ask_err = fn(token : String, expires : Int64, rejected : String, since : Int64, now : Int64, outside : Bool) -> String {
+    match ask(token, expires, rejected, since, now, outside) {
+      Err(e) => e
+      Ok(_) => panic("expected Err")
+    }
+  }
+  debug_assert(ask_err("", now + CLAUDE_LEND_MS, "", now, now, false) == "the Claude login here has run out and cannot be renewed now", "empty token refused")
+  debug_assert(ask_err("tok-old", now + CLAUDE_LEND_MS, "tok-old", now, now, false) == "the Claude login here has run out and cannot be renewed now", "rejected token refused")
+  debug_assert(ask_err("tok-short", now + CLAUDE_MIN_MS - 1L, "", now, now, false) == "the Claude login here has run out and cannot be renewed now", "below CLAUDE_MIN_MS refused")
+  debug_assert(ask("tok-setup", 0L, "", now, now, false).is_ok(), "setup token allowed within workspace")
+  debug_assert(ask_err("tok-setup", 0L, "", now, now, true) == POOL_TOO_LONG, "setup token refused for outside pool")
 }
