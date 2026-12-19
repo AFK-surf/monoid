@@ -1,0 +1,9 @@
+import "collections"
+
+///|
+test "phone notification rows keep the Bell summary readable at large text sizes" {
+  let t = screen_in("settings-notify-denied", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("「Bell」") })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find("Bell") is Option::None { panic("The Bell delivery method must be present") }
+}
