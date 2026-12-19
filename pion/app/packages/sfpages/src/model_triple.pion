@@ -2825,7 +2825,9 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
   r.box(fn(line) {
     sf::style_node(line, fn() { triple_liking() }, loc="src/sfpages/model_triple.pion@stillfail")
     let has_star = fn() { !triple_is_acp_only(o()) }
-    let btn_inset = fn() { if has_star() { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
+    // Snapshot once at row build so line padding, button style, and icon radius never subscribe to topic `pick`.
+    let has_star_now = signals::untracked(has_star)
+    let btn_inset = fn() { if has_star_now { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
     line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2977,8 +2979,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   }
   r.box(fn(line) {
     sf::style_node(line, fn() { triple_liking() }, loc="src/sfpages/model_triple.pion@stillfail")
-    let has_star = fn() { !triple_is_acp_only(o()) }
-    let btn_inset = fn() { if has_star() { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
+    let btn_inset = fn() { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) }
     line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
