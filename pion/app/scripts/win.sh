@@ -291,7 +291,7 @@ MANIFEST
 setup_bare_for() {
   local out=$A/out/setup-bare
   [ "$1" = x64 ] || out=$A/out/setup-bare-$1
-  [ "$out/setup-bare.exe" -nt "$A/windows/setup.c" ] && [ "$out/setup-bare.exe" -nt "$NATIVE/station_uninstall.h" ] && [ "$out/setup-bare.exe" -nt "$NATIVE/station_with_app.h" ] && return 0
+  [ "$out/setup-bare.exe" -nt "$A/windows/setup.c" ] && [ "$out/setup-bare.exe" -nt "$NATIVE/station_uninstall.h" ] && [ "$out/setup-bare.exe" -nt "$NATIVE/station_with_app.h" ] && [ "$out/setup-bare.exe" -nt "$NATIVE/setup_lang.h" ] && return 0
   mkdir -p "$out"
   local t0=$SECONDS
   # Embed an asInvoker UAC manifest so Windows Installer Detection does not

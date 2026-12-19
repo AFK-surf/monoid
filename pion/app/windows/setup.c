@@ -51,6 +51,11 @@
 #include <wchar.h>
 #include "../native/station_uninstall.h"  // this machine's station taken away with the app (station_with_app)
 #include "../native/station_with_app.h"   // cross-brand coexistence & path boundary helpers for uninstall
+#include "../native/setup_lang.h"          // the dialogs' words in five languages
+
+// setup_lang.h writes the SDK's language ids as numbers (it has no windows.h); pin them together. Not _Static_assert: win.sh passes no /std:c11 to cl.exe.
+typedef char setup_lang_ids[(LANG_CHINESE == 0x04 && LANG_JAPANESE == 0x11 && LANG_KOREAN == 0x12 && SUBLANG_CHINESE_TRADITIONAL == 0x01 && SUBLANG_CHINESE_HONGKONG == 0x03 && SUBLANG_CHINESE_MACAU == 0x05 && LANG_CHINESE_TRADITIONAL == 0x7C04 && PRIMARYLANGID(0x7C04) == LANG_CHINESE && SUBLANGID(0x7C04) == 0x1F) ? 1 : -1];
+static enum setup_lang ui_lang(void) { return setup_lang_of(GetUserDefaultUILanguage()); }
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "cabinet.lib")
@@ -477,6 +482,8 @@ static int raw(const wchar_t *to) {
 // ---- the app's place ----
 
 static wchar_t app_name[128], app_id[128], exe_name[128], dir_name[128], version[64];
+// the buffers the dialogs' words are formatted into (setup_lang_test.c checks the longest word fits)
+typedef char setup_app_name_max[(sizeof(app_name) / sizeof(app_name[0]) == SETUP_APP_NAME_MAX + 1) ? 1 : -1];
 static wchar_t install_dir[MAX_PATH];
 
 // UTF-16 to UTF-8 helper into a fixed buffer (empty string on failure).
@@ -738,9 +745,9 @@ static DWORD WINAPI window_thread(void *arg) {
   (void)arg;
   INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_PROGRESS_CLASS};
   InitCommonControlsEx(&icc);
-  int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-  wchar_t words[256];
-  _snwprintf(words, 256, zh ? L"正在安装 %ls…" : L"Installing %ls…", app_name);
+  wchar_t words[SETUP_DIALOG_BUF];
+  _snwprintf(words, SETUP_DIALOG_BUF, setup_text(ui_lang(), SETUP_INSTALLING), app_name);
+  words[SETUP_DIALOG_BUF - 1] = 0;
   int dpi = (int)GetDpiForSystem();
   int w = MulDiv(360, dpi, 96), h = MulDiv(120, dpi, 96);
   shown = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", app_name, WS_POPUPWINDOW | WS_CAPTION | WS_VISIBLE,
@@ -1725,9 +1732,9 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
   env_get(L"SCHEMES", schemes, 256);
   if (!app_name[0]) return 1;
   if (!silent) {
-    int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    wchar_t q[256];
-    _snwprintf(q, 256, zh ? L"要从这台电脑上移除 %ls 吗？你的对话和设置会留着。" : L"Remove %ls from this PC? Your chats and settings are kept.", app_name);
+    wchar_t q[SETUP_DIALOG_BUF];
+    _snwprintf(q, SETUP_DIALOG_BUF, setup_text(ui_lang(), SETUP_REMOVE_ASK), app_name);
+    q[SETUP_DIALOG_BUF - 1] = 0;
     if (MessageBoxW(NULL, q, app_name, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
   }
   int other_stillfail = 0, other_monoid = 0;
@@ -1806,7 +1813,7 @@ int wmain(int argc, wchar_t **argv) {
   if (remove) return uninstall(silent, 0);
   size_t stub = 0;
   if (!payload_read(&stub)) {
-    MessageBoxW(NULL, L"This installer is damaged: download it again.", L"still.fail", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, setup_text(ui_lang(), SETUP_DAMAGED), setup_text(ui_lang(), SETUP_TITLE), MB_OK | MB_ICONERROR);
     return 1;
   }
   env_get(L"APP_NAME", app_name, 128);
@@ -1821,9 +1828,7 @@ int wmain(int argc, wchar_t **argv) {
   log_file = _wfopen(logp, L"w");
   int r = install(silent, run_after, dir_given, wait_pid);
   if (r != 0 && !silent) {
-    int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    MessageBoxW(NULL, zh ? L"没能装好，详情见临时文件夹里的安装记录。" : L"It could not be installed: see the log in the temporary folder.", app_name,
-                MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, setup_text(ui_lang(), SETUP_FAILED), app_name, MB_OK | MB_ICONERROR);
   }
   if (log_file) fclose(log_file);
   return r;
