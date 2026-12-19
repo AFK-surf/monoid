@@ -196,7 +196,8 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
     Err(e) => panic(e)
   }
 
-  // (b) Fresh monitor: 0ms heartbeats + one 200ms stall inside between-heartbeat event handler -> health.json maxMs >= 200.
+  // (b) Fresh monitor: 0ms heartbeats + one 49ms stall (excluded) + one 200ms stall (counted) inside
+  //     between-heartbeat event handlers -> health.json maxMs >= 200 and over50msCount == 1.
   let mon_ev = HealthMonitor::new()
   let mut ev_us = 0L
   let mut ev_hb = 1000000L
@@ -210,17 +211,24 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
       mon_ev,
       fn() -> Result[Bool, String] { Ok(true) },
       fn(wait_ms : Int) -> Result[Array[String], String] {
-        if i == 2 {
+        if i == 1 {
           ev_us += 100000L
-          Ok(["dir-event"])
+          Ok(["dir-event-49ms"])
+        } else if i == 2 {
+          ev_us += 100000L
+          Ok(["dir-event-200ms"])
         } else {
           if wait_ms > 0 { ev_us += wait_ms.to_int64() * 1000L }
           Ok([])
         }
       },
-      fn(_evs : Array[String]) -> Result[Bool, String] {
-        // 200ms stall inside Directory event handler between heartbeats!
-        ev_us += 200000L
+      fn(evs : Array[String]) -> Result[Bool, String] {
+        // 49ms stall (below 50ms threshold) vs 200ms stall inside Directory event handler between heartbeats!
+        if evs.length() > 0 && evs[0] == "dir-event-49ms" {
+          ev_us += 49000L
+        } else {
+          ev_us += 200000L
+        }
         Ok(true)
       },
     )
@@ -245,6 +253,17 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
   let parsed = match base_codec::json_parse(raw_json) { Ok(j) => j; Err(e) => panic(e) }
   let lp = match base_codec::json_get(parsed, "loopLag") { Some(j) => j; None => panic("loopLag missing") }
   debug_assert(match base_codec::json_get(lp, "maxMs") { Some(base_codec::Json::Num(v, _)) => v >= 200.0; _ => false }, "loopLag.maxMs reflects 200ms between-heartbeat event stall")
+  debug_assert(match base_codec::json_get(lp, "over50msCount") { Some(base_codec::Json::Num(v, _)) => v == 1.0; _ => false }, "loopLag.over50msCount counts 200ms stall and excludes 49ms stall")
+
+  // (c) HealthMonitor::drain_trend_loop_lag accumulates across record_loop_lag calls and resets on drain.
+  let mon_trend = HealthMonitor::new()
+  debug_assert(mon_trend.drain_trend_loop_lag() == (0, 0, 0L), "empty trend accum is zeros")
+  mon_trend.record_loop_lag(-5L)
+  mon_trend.record_loop_lag(49L)
+  mon_trend.record_loop_lag(50L)
+  mon_trend.record_loop_lag(200L)
+  debug_assert(mon_trend.drain_trend_loop_lag() == (4, 2, 200L), "trend accum counts samples, >=50ms, and maxMs")
+  debug_assert(mon_trend.drain_trend_loop_lag() == (0, 0, 0L), "drain_trend_loop_lag resets accum to zeros")
 
   // 7) Fake-clock scheduler test (`advance_peer_probe_heartbeat` + `run_live_peer_probe_once`):
   //    (a) Failed probe records ok=false (including closed-fallback Hub `"the Hub is not connected"`);

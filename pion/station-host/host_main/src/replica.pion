@@ -365,7 +365,7 @@ fn copies_stop_plan(handover : Bool) -> (Bool, Int64) {
   if handover { (false, 200L) } else { (true, 2000L) }
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit,String] {
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None) -> Result[Unit,String] {
   let state = state_file(w,data + "/mesh/cloud.json")?
   exporter.enabled.store(1)
   let pid = exporter.pid
@@ -378,7 +378,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
     let ended : Channel[Result[Unit,String]] = Channel::new(1)
     spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds, ended) })
-    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power)
+    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
     // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
     let began = clock_monotonic_us()
     if stop_began.length() > 0 { stop_began[0] = began }
