@@ -783,7 +783,8 @@ fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
 }
 
 fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) -> String {
-  "v1\u{0}" + viewer_email
+  // A v1 cache can have the current ETag but no pinFolders. Fetch all marks once.
+  "v2\u{0}" + viewer_email
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
