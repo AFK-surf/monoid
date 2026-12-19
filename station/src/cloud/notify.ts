@@ -17,6 +17,39 @@ import { STATION_AUTHOR } from "../store/rows.ts";
 /// Notices wait this long to go out together; at most this many in one post (the cloud takes no more).
 const GATHER_MS = 1_000;
 const MAX_BATCH = 50;
+/// Bounded transient retry backoff (2 retries after initial attempt, 3 attempts total).
+const NOTIFY_RETRY_BACKOFF_MS = [1_500, 4_000] as const;
+const NOTIFY_RETRY_AFTER_CAP_MS = 5_000;
+
+/// Whether a failed cloud notify POST should be retried: transport/timeout errors, HTTP 429, and HTTP 5xx.
+/// Never retries HTTP 4xx (except 429) or local config/enrollment/cancelled errors.
+export function isRetryableNotifyError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  const rawStatus = (error as { status?: unknown } | null | undefined)?.status;
+  let status: number | null = typeof rawStatus === "number" && Number.isFinite(rawStatus) ? rawStatus : null;
+  if (status === null) {
+    const m = /\banswered (\d{3})\b/.exec(msg);
+    if (m) status = Number(m[1]);
+  }
+  if (status !== null) return status === 429 || status >= 500;
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes("not in still.fail cloud") ||
+    lower.includes("removed") ||
+    lower.includes("no identity key") ||
+    lower.includes("cancelled")
+  ) return false;
+  return true;
+}
+
+function notifyRetryDelayMs(error: unknown, attempt: number): number {
+  const base = NOTIFY_RETRY_BACKOFF_MS[attempt] ?? NOTIFY_RETRY_BACKOFF_MS[NOTIFY_RETRY_BACKOFF_MS.length - 1]!;
+  const retryAfter = (error as { retryAfterMs?: unknown } | null | undefined)?.retryAfterMs;
+  if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(Math.floor(retryAfter), NOTIFY_RETRY_AFTER_CAP_MS);
+  }
+  return base;
+}
 /// The chats whose notifications reached someone's phones kept at most, and for how long: a read on another device
 /// takes them off again (`seen`); one not kept asks the cloud nothing.
 export const PUSHED_KEPT = 500;
@@ -345,16 +378,39 @@ export class Notifier {
     }
     for (const [ws, notices] of by) {
       const dismiss = dismissBy.get(ws);
-      this.post(notices, ws, dismiss).then(
-        () => {
-          // (what reached the plane: the chats its people's phones may show, taken off them as they are read elsewhere)
-          const at = this.now();
-          const wsOf = ws ?? home;
-          if (wsOf !== null) for (const n of notices) if (n.audience !== "managers" && n.to.length > 0 && n.session && !n.session.startsWith("billed:") && !n.session.startsWith("profile:")) this.pushedRecently.pushed(wsOf, n.session, n.to, at);
-          log.info("notify", "notices sent", { n: notices.length, ...(dismiss?.length ? { dismissed: dismiss.length } : {}), ...(ws ? { workspace: ws } : {}) });
-        },
-        (error) => log.warn("notify", "notices dropped", { n: notices.length, error: (error as Error).message }),
-      );
+      void this.run(this.deliverBatch(notices, ws, dismiss, home)).catch(() => {});
     }
+  }
+
+  private deliverBatch(notices: Notice[], ws: string | undefined, dismiss: Dismiss[] | undefined, home: string | null): Effect.Effect<void> {
+    const self = this;
+    return Effect.gen(function* () {
+      for (let attempt = 0; ; attempt++) {
+        const outcome = yield* Effect.result(Effect.tryPromise({
+          try: () => self.post(notices, ws, dismiss),
+          catch: (error) => error,
+        }));
+        if (outcome._tag === "Success") {
+          // (what reached the plane: the chats its people's phones may show, taken off them as they are read elsewhere)
+          const at = self.now();
+          const wsOf = ws ?? home;
+          if (wsOf !== null) {
+            for (const n of notices) {
+              if (n.audience !== "managers" && n.to.length > 0 && n.session && !n.session.startsWith("billed:") && !n.session.startsWith("profile:")) {
+                self.pushedRecently.pushed(wsOf, n.session, n.to, at);
+              }
+            }
+          }
+          log.info("notify", "notices sent", { n: notices.length, ...(dismiss?.length ? { dismissed: dismiss.length } : {}), ...(ws ? { workspace: ws } : {}) });
+          return;
+        }
+        const error = outcome.failure;
+        if (attempt >= NOTIFY_RETRY_BACKOFF_MS.length || !isRetryableNotifyError(error)) {
+          log.warn("notify", "notices dropped", { n: notices.length, error: error instanceof Error ? error.message : String(error) });
+          return;
+        }
+        yield* Effect.sleep(notifyRetryDelayMs(error, attempt)); // timer: bounded transient retry backoff for cloud notify delivery
+      }
+    });
   }
 }

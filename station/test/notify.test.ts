@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { Notifier } from "../src/cloud/notify.ts";
+import { isRetryableNotifyError, Notifier } from "../src/cloud/notify.ts";
 import type { Notice } from "../src/read/notices.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -599,4 +599,112 @@ test("Node thread_mentions: shared parser vectors, monotonic watermark, agent ke
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("isRetryableNotifyError classifies transient vs non-retryable errors", () => {
+  assert.equal(isRetryableNotifyError(new TypeError("fetch failed")), true);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 429: rate limited")), true);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 500: boom")), true);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 503: unavailable")), true);
+  assert.equal(isRetryableNotifyError(Object.assign(new Error("rate"), { status: 429 })), true);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 400: bad")), false);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 401: invalid_signature")), false);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 403: not_in_workspace")), false);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 404: not found")), false);
+  assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 413: too_large")), false);
+  assert.equal(isRetryableNotifyError(new Error("this station is not in still.fail cloud")), false);
+  assert.equal(isRetryableNotifyError(new Error("this station was removed from its workspace")), false);
+  assert.equal(isRetryableNotifyError(new Error("this station has no identity key")), false);
+  assert.equal(isRetryableNotifyError(new Error("cancelled")), false);
+});
+
+test("Notifier retries transient errors with bounded backoff, skips 4xx, and cancels pending retry on close()", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told!: (change: any) => void;
+  const store: any = { subscribe: (f: any) => ((told = f), () => {}), sessionWs: () => "ws", threadSessions: () => [{ session: "k" }] };
+  const notice = { to: ["lin@example.com"], kind: "message", session: "k", thread: 7, seq: 2, title: "t", by: "Bob", text: "hi", at: 1 };
+  const readers: any = { read: async () => JSON.stringify([notice]) };
+  const cloud: any = { state: { workspace: "ws" }, provider: () => "stillfail", home: () => "ws", membership: () => ({}), removed: () => false };
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  // 1) Transient failure recovers on retry 2 (attempt 3) and updates pushedRecently.
+  let attempts = 0;
+  const notifier1 = new Notifier(store, readers, cloud, async () => {
+    attempts++;
+    if (attempts === 1) throw new TypeError("fetch failed");
+    if (attempts === 2) throw new Error("still.fail cloud answered 503: unavailable");
+  }, { clock });
+  told({ type: "thread", id: 7, entries: [{ n: 2, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  assert.equal(attempts, 1);
+  assert.equal(notifier1.pushedRecently.size, 0);
+  await Effect.runPromise(clock.adjust("1500 millis"));
+  await settle();
+  assert.equal(attempts, 2);
+  await Effect.runPromise(clock.adjust("4000 millis"));
+  await settle();
+  assert.equal(attempts, 3);
+  assert.equal(notifier1.pushedRecently.size, 1, "pushedRecently updated after retry recovery");
+  notifier1.close();
+
+  // 2) Non-retryable 404/401/403 does not retry.
+  for (const status of [404, 401, 403]) {
+    let calls = 0;
+    const notifier4xx = new Notifier(store, readers, cloud, async () => {
+      calls++;
+      throw new Error(`still.fail cloud answered ${status}: refused`);
+    }, { clock });
+    const at = clock.currentTimeMillisUnsafe() + 1;
+    told({ type: "thread", id: 7, entries: [{ n: 3, kind: "message", authorKind: "person", text: "hi", at }] });
+    await settle();
+    await Effect.runPromise(clock.adjust("1 second"));
+    await settle();
+    await Effect.runPromise(clock.adjust("10 seconds"));
+    await settle();
+    assert.equal(calls, 1, `HTTP ${status} must not retry`);
+    notifier4xx.close();
+  }
+
+  // 3) Persistent 503 retries twice (3 attempts total) then drops.
+  let calls503 = 0;
+  const notifier503 = new Notifier(store, readers, cloud, async () => {
+    calls503++;
+    throw new Error("still.fail cloud answered 503: down");
+  }, { clock });
+  told({ type: "thread", id: 7, entries: [{ n: 4, kind: "message", authorKind: "person", text: "hi", at: clock.currentTimeMillisUnsafe() + 1 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  await Effect.runPromise(clock.adjust("1500 millis"));
+  await settle();
+  await Effect.runPromise(clock.adjust("4000 millis"));
+  await settle();
+  await Effect.runPromise(clock.adjust("10 seconds"));
+  await settle();
+  assert.equal(calls503, 3, "persistent 503 attempts 1 initial + 2 retries");
+  assert.equal(notifier503.pushedRecently.size, 0);
+  notifier503.close();
+
+  // 4) close() cancels pending retry sleep cleanly.
+  let callsCancel = 0;
+  const notifierCancel = new Notifier(store, readers, cloud, async () => {
+    callsCancel++;
+    throw new Error("still.fail cloud answered 502: bad gateway");
+  }, { clock });
+  told({ type: "thread", id: 7, entries: [{ n: 5, kind: "message", authorKind: "person", text: "hi", at: clock.currentTimeMillisUnsafe() + 1 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  assert.equal(callsCancel, 1);
+  notifierCancel.close();
+  await settle();
+  await Effect.runPromise(clock.adjust("10 seconds"));
+  await settle();
+  assert.equal(callsCancel, 1, "close() cancels pending retry sleep");
 });

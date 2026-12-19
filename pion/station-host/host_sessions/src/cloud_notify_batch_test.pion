@@ -119,3 +119,119 @@ test "post_cloud_notify_batch_with splits >20 recipients and >50 notices into bo
   )
   debug_assert(res4.is_ok() && posts4.length() == 0, "empty notices sends 0 POSTs")
 }
+
+test "cloud_notify_error_retryable and post_cloud_notify_batch_with bounded retries and cancellation" {
+  // Error classification
+  if !cloud_notify_error_retryable("connection reset") { panic("transport error retryable") }
+  if !cloud_notify_error_retryable("still.fail cloud answered 429: slow down") { panic("429 retryable") }
+  if !cloud_notify_error_retryable("still.fail cloud answered 503: unavailable") { panic("503 retryable") }
+  if cloud_notify_error_retryable("still.fail cloud answered 401: invalid_signature") { panic("401 non-retryable") }
+  if cloud_notify_error_retryable("still.fail cloud answered 403: not_in_workspace") { panic("403 non-retryable") }
+  if cloud_notify_error_retryable("still.fail cloud answered 404: not found") { panic("404 non-retryable") }
+  if cloud_notify_error_retryable("this station is not in still.fail cloud") { panic("not in cloud non-retryable") }
+  if cloud_notify_error_retryable("this station was removed from its workspace") { panic("removed non-retryable") }
+  if cloud_notify_error_retryable("this station has no identity key") { panic("no key non-retryable") }
+  if cloud_notify_error_retryable("cancelled") { panic("cancelled non-retryable") }
+
+  let sf_cloud = match base_codec::json_parse("{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let read_sf = fn(_ : String) -> Result[base_codec::Json, String] { Ok(sf_cloud) }
+
+  // 1) Transient failure recovers on attempt 3 with [1500, 4000] ms backoff.
+  let mut attempts1 = 0
+  let sleeps1 : Array[Int64] = []
+  let res1 = post_cloud_notify_batch_with(
+    "/unused",
+    None,
+    [test_cloud_notice("s1", 1, 1)],
+    read_sf,
+    fn(_p : String, _t : String, _b : base_codec::Json) -> Result[Unit, String] {
+      attempts1 += 1
+      if attempts1 == 1 { return Err("connection reset") }
+      if attempts1 == 2 { return Err("still.fail cloud answered 503: down") }
+      Ok(())
+    },
+    sleep_cancel=fn(ms : Int64) -> Bool {
+      sleeps1.push(ms)
+      false
+    },
+  )
+  if !res1.is_ok() { panic("expected transient recovery") }
+  if attempts1 != 3 { panic("expected 3 attempts, got " + attempts1.to_string()) }
+  if sleeps1.length() != 2 || sleeps1[0] != 1500L || sleeps1[1] != 4000L {
+    panic("expected [1500, 4000] backoff")
+  }
+
+  // 2) Non-retryable 404/401/403 does not retry or sleep.
+  for status in ["404", "401", "403"] {
+    let mut calls = 0
+    let mut slept = 0
+    let res = post_cloud_notify_batch_with(
+      "/unused",
+      None,
+      [test_cloud_notice("s2", 1, 1)],
+      read_sf,
+      fn(_p : String, _t : String, _b : base_codec::Json) -> Result[Unit, String] {
+        calls += 1
+        Err("still.fail cloud answered " + status + ": refused")
+      },
+      sleep_cancel=fn(_ms : Int64) -> Bool {
+        slept += 1
+        false
+      },
+    )
+    if res.is_ok() || calls != 1 || slept != 0 {
+      panic("status " + status + " must not retry")
+    }
+  }
+
+  // 3) Cancellation during backoff stops immediately.
+  let mut calls3 = 0
+  let res3 = post_cloud_notify_batch_with(
+    "/unused",
+    None,
+    [test_cloud_notice("s3", 1, 1)],
+    read_sf,
+    fn(_p : String, _t : String, _b : base_codec::Json) -> Result[Unit, String] {
+      calls3 += 1
+      Err("still.fail cloud answered 502: bad gateway")
+    },
+    sleep_cancel=fn(_ms : Int64) -> Bool { true },
+  )
+  match res3 {
+    Err(e) if e == "cancelled" => ()
+    _ => panic("expected cancelled error")
+  }
+  if calls3 != 1 { panic("cancelled backoff must not retry") }
+
+  // 4) Multi-workspace isolation: failure in workspace 1 does not drop workspace 2.
+  let b1 = base_codec::json_stringify(base_codec::json_obj([
+    ("ws", base_codec::json_str("ws-a")),
+    ("at", sql_db::int64_to_json(100L)),
+    ("notices", base_codec::json_arr([test_cloud_notice("sa", 1, 1)])),
+    ("dismiss", base_codec::json_arr([])),
+  ]))
+  let b2 = base_codec::json_stringify(base_codec::json_obj([
+    ("ws", base_codec::json_str("ws-b")),
+    ("at", sql_db::int64_to_json(200L)),
+    ("notices", base_codec::json_arr([test_cloud_notice("sb", 2, 1)])),
+    ("dismiss", base_codec::json_arr([])),
+  ]))
+  let told_ws : Array[String] = []
+  let res_multi = post_cloud_notify_batches_json_with(
+    [(Some("ws-a"), b1), (Some("ws-b"), b2)],
+    fn(ws_opt : Option[String], _ns : Array[base_codec::Json], _ds : Array[base_codec::Json]) -> Result[Unit, String] {
+      match ws_opt {
+        Some("ws-a") => Err("still.fail cloud answered 403: not_in_workspace")
+        _ => Ok(())
+      }
+    },
+    told=fn(ws : String, _ns : String, _at : Int64) -> Unit { told_ws.push(ws) },
+  )
+  if res_multi.is_ok() { panic("expected Err summarizing failed workspace batch") }
+  if told_ws.length() != 1 || told_ws[0] != "ws-b" {
+    panic("workspace b must still be delivered and recorded in told")
+  }
+}
