@@ -22,7 +22,7 @@ test "backup removal: a shared picture keeps its bytes after the author leaves" 
   cb_run(db,"UPDATE threads SET home='s1' WHERE id=1")
   cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s2','cl',2)")
   cb_run(db,"UPDATE entries SET attachments='[{\"path\":\""+old_path+"\",\"name\":\"image.png\"}]' WHERE thread=1 AND n=2")
-  let now = 1000L+14L*CLOUD_DAY_MS
+  let now = 1000L+6L*CLOUD_DAY_MS
   rig.now_ref[0]=now
   debug_assert(live_ok(cloud.upkeep(db,now)).sealed==1,"sealed shared conversation")
   debug_assert(live_ok(cloud.evict_now(db,"s1")),"move the conversation to the archive")
@@ -140,7 +140,7 @@ test "backup removal: one upkeep publishes twelve chats and restores one from bo
     let id = i.to_string()
     let _ = rig.add_archived("s"+id,i.to_int64(),1000L,"rt-"+id)
   }
-  let now = 1000L+14L*CLOUD_DAY_MS
+  let now = 1000L+6L*CLOUD_DAY_MS
   rig.now_ref[0] = now
   let result = live_ok(archive.upkeep(db,now))
   debug_assert(result.sealed==12 && result.evicted==0,"twelve published in one upkeep")

@@ -935,11 +935,17 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   const rawOnDisk = JSON.parse(readFileSync(config.path, "utf8"));
   assert.equal(rawOnDisk.backup.s3[0].name, "Renamed R2");
 
-  // evictArchivedAfterDays: set, said back; a target holding chats' only cloud archive is refused 409 with its code,
-  // the config left as it was
-  const days = await call("PUT", "/copies/settings", { evictArchivedAfterDays: 30 });
-  assert.equal(days.status, 200);
-  assert.equal(JSON.parse(days.body.toString("utf8")).evictArchivedAfterDays, 30);
+  assert.equal(persisted.evictArchivedAfterDays, 7);
+  for (const days of [15, 0, 30, 7]) {
+    const response = await call("PUT", "/copies/settings", { evictArchivedAfterDays: days });
+    assert.equal(response.status, 200);
+    assert.equal(JSON.parse(response.body.toString("utf8")).evictArchivedAfterDays, days);
+    const saved = JSON.parse(readFileSync(config.path, "utf8"));
+    assert.equal(saved.backup.evictArchivedAfterDays, days === 7 ? undefined : days);
+    assert.equal(readBackupConfig(saved).evictArchivedAfterDays, days);
+  }
+
+  // Refuse removal of the only cloud archive and leave the config unchanged.
   const held = copiesRoutes({ copies, retire: {} as any, starts: false, config, changed: () => {}, cloudStranded: ({ before, after }) => (before.some(([id]) => id === targetId) && !after.length ? 2 : 0) });
   const put = held.find((x) => x.method === "PUT" && x.pattern.test("/copies/settings"))!;
   const refused = await put.handle({ method: "PUT", path: "/copies/settings", query: new URLSearchParams(), headers: {}, body: Buffer.from(JSON.stringify({ s3: [] })), viewer: { workspace: HOME, email: "u@example.com", role: "owner", device: "dev1" }, lang: "en" } as any, null as any);

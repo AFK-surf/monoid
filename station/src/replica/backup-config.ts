@@ -109,7 +109,7 @@ export const DEFAULT_REGION = "auto";
 /// What backups take of the uplink unless set: a first copy of many GB must not fill a home line (replica/pace.ts).
 export const DEFAULT_UPLOAD_MBPS = 8;
 /// Days an archived conversation stays on the disk once a cloud archive holds it, unless set ("没有在云端归档的，不删").
-export const DEFAULT_EVICT_ARCHIVED_AFTER_DAYS = 15;
+export const DEFAULT_EVICT_ARCHIVED_AFTER_DAYS = 7;
 /// The most `evictArchivedAfterDays` may be (ten years).
 export const MAX_EVICT_ARCHIVED_AFTER_DAYS = 3650;
 

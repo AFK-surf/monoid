@@ -165,7 +165,7 @@ test "cloud archive: a conversation of a workspace this station left is held, ne
   let conv = match station_store::cloud_conversation(rig.db, "sR") { Ok(c) => c; Err(e) => panic(e.message) }
   debug_assert(conv.blocked == Some("retired"), "held as retired")
   let cloud = rig.cloud()
-  rig.now_ref[0] = 1000L + 14L * CLOUD_DAY_MS
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
   let done = live_ok(cloud.upkeep(rig.db, rig.now_ref[0]))
   debug_assert(done.sealed == 0 && done.evicted == 0, "nothing sealed")
   debug_assert(rig.bucket.objects.length() == 0 && rig.bucket.puts == 0, "nothing sent to the bucket")
