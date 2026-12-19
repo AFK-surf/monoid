@@ -603,3 +603,127 @@ test "overview readings updates T5: transaction rollback restores pre-batch upda
   or_must(shown_u.contains("\"percent\":25") && !shown_u.contains("\"percent\":99"), "T5: restored percent 25 without dirty 99: " + shown_u)
   sh.dispose()
 }
+
+test "overview readings write telemetry T1: held readings patches (counts, connects.sessions, updates progress) record no write" {
+  let o = och_open("or-wt-t1")
+  let init_fields = och_fields(o.ps, och_counts(3, 1, 0))
+  init_fields.push(("connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1")), ("sessions", base_codec::json_int(2))])])))
+  init_fields.push(("updates", or_upd_pair("updating", 10, "dl 10%", 1734566400000L, "idle", 0, "", 1734566400000L)))
+  owf_whole(o.core, init_fields)
+  let _ = o.core.take_overview_writes()
+  or_patch(o.core, [("counts", och_counts(4, 2, 1))])
+  or_patch(o.core, [("connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1")), ("sessions", base_codec::json_int(5))])]))])
+  or_upd_patch_on(o.core, or_upd_pair("updating", 40, "dl 40%", 1734566410000L, "idle", 0, "", 1734566410000L))
+  or_must(o.core.take_overview_writes() == "", "T1: held readings must not record overview write")
+  o.sh.dispose()
+}
+
+test "overview readings write telemetry T2: profiles_patch_held (skip_primary && split) records no write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "or-wt-t2", 40, told)
+  or_upd_patch_on(core, or_upd_pair("updating", 10, "dl 10%", 1734566400000L, "idle", 0, "", 1734566400000L))
+  ps[1] = sab_profile(1, 200, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[1]))
+  let _ = core.take_overview_writes()
+  let sql_at = sh.ran.length()
+  ps[2] = sab_profile(2, 300, "ok")
+  oph_patch(core, Some(ps[2]), [("updates", or_upd_pair("updating", 55, "dl 55%", 1734566400000L, "idle", 0, "", 1734566410000L))])
+  or_must(oph_station_writes(sh, sql_at) == 0, "T2: 0 station row writes")
+  or_must(core.take_overview_writes() == "", "T2: profiles_patch_held must not record overview write")
+  sh.dispose()
+}
+
+test "overview readings write telemetry T3: non-reading overview-patch records sorted schema keys and clears on take" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "or-wt-t3", 4, told)
+  let _ = core.take_overview_writes()
+  let next_ps : Array[base_codec::Json] = [sab_profile(0, 999, "ok")]
+  for i in 1..<ps.length() { next_ps.push(ps[i]) }
+  or_patch(core, [
+    ("profiles", base_codec::json_arr(next_ps)),
+    ("modelMakers", base_codec::json_obj([("m", base_codec::json_int(1))])),
+    ("contextCaps", base_codec::json_obj([("c", base_codec::json_int(2))])),
+  ])
+  let got = core.take_overview_writes()
+  or_must(got == "P:contextCaps+modelMakers+profiles=1", "T3: got " + got)
+  or_must(core.take_overview_writes() == "", "T3: second take must be empty")
+  sh.dispose()
+}
+
+test "overview readings write telemetry T4: W/W0/!S/T/= modes, >4 keys +.. truncation, >32 buckets other folding, and top-6 sort" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "or-wt-t4")
+  let base_fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("a")),
+    ("name", base_codec::json_str("Station A")),
+    ("profiles", base_codec::json_arr([sab_profile(0, 10, "ok")])),
+    ("k5", base_codec::json_int(0)),
+    ("k2", base_codec::json_int(0)),
+    ("k4", base_codec::json_int(0)),
+    ("k1", base_codec::json_int(0)),
+    ("k3", base_codec::json_int(0)),
+  ]
+  // Initial whole overview before profiles_split_proven and last_page_fields -> W0!S:whole
+  owf_whole(core, base_fs)
+  let w0 = core.take_overview_writes()
+  or_must(w0 == "W0!S:whole=1", "T4 W0!S: got " + w0)
+  // Second whole overview with >4 changed keys -> W:k1+k2+k3+k4+..
+  let many_fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("a")),
+    ("name", base_codec::json_str("Station A")),
+    ("profiles", base_codec::json_arr([sab_profile(0, 10, "ok")])),
+    ("k5", base_codec::json_int(5)),
+    ("k2", base_codec::json_int(2)),
+    ("k4", base_codec::json_int(4)),
+    ("k1", base_codec::json_int(1)),
+    ("k3", base_codec::json_int(3)),
+  ]
+  owf_whole(core, many_fs)
+  let w_many = core.take_overview_writes()
+  or_must(w_many == "W:k1+k2+k3+k4+..=1", "T4 W >4 keys: got " + w_many)
+  // Tagged overview read -> T:name
+  let tagged_fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("a")),
+    ("name", base_codec::json_str("Station B")),
+    ("profiles", base_codec::json_arr([sab_profile(0, 10, "ok")])),
+    ("k5", base_codec::json_int(5)),
+    ("k2", base_codec::json_int(2)),
+    ("k4", base_codec::json_int(4)),
+    ("k1", base_codec::json_int(1)),
+    ("k3", base_codec::json_int(3)),
+  ]
+  core.events.finish_overview_read(tagged_fs, overview_tag=Some(("etag-1", "scope-1")))
+  let t_res = core.take_overview_writes()
+  or_must(t_res == "T:name=1", "T4 T mode: got " + t_res)
+  // Unchanged row write (n == 0) -> T=:whole
+  match core.events.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { core.events.write_overview(b, base_codec::Json::Obj(tagged_fs), [], prev_fields=Some(tagged_fs), overview_tag=Some(("etag-2", "scope-1"))) }) {
+    sql::SqlResult::Ok(n) => or_must(n == 0, "T4 = mode expected n == 0, got " + n.to_string())
+    sql::SqlResult::Err(e) => panic("T4 = mode write_overview: " + e.to_string())
+  }
+  let eq_res = core.take_overview_writes()
+  or_must(eq_res == "T=:whole=1", "T4 = mode: got " + eq_res)
+  // Direct OverviewReadings unit checks: same, >32 bucket cap -> other, top-6 sort & tie-break, db_id switch clear
+  let r = OverviewReadings::new()
+  let empty_m : Map[String, Option[base_codec::Json]] = Map::new()
+  r.note_write(1, "P", Some(empty_m))
+  or_must(r.take_writes() == "P:same=1", "T4 same label")
+  for i in 0..<35 {
+    let m : Map[String, Option[base_codec::Json]] = Map::new()
+    let tag = if i < 10 { "b0" + i.to_string() } else { "b" + i.to_string() }
+    m.set(tag, Some(base_codec::json_int(i)))
+    let reps = if i == 0 { 5 } else if i == 1 { 4 } else if i == 2 { 4 } else if i == 3 { 3 } else if i == 4 { 2 } else { 1 }
+    for _ in 0..<reps { r.note_write(1, "P", Some(m)) }
+  }
+  let top6 = r.take_writes()
+  or_must(top6 == "P:b00=5,P:b01=4,P:b02=4,P:b03=3,other=3,P:b04=2", "T4 top6 + other cap: got " + top6)
+  or_must(r.take_writes() == "", "T4 cleared after take")
+  r.note_write(1, "W", None)
+  let _ = r.of(2, OR_ST)
+  or_must(r.take_writes() == "", "T4 db_id switch clears writes")
+  sh.dispose()
+}

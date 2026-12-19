@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
+import "wire"
 
 fn held_must(cond : Bool, what : String) -> Unit {
   if !cond {
@@ -751,4 +752,42 @@ test "core.fg keeps a single side intact until it exceeds the budget" {
   held_must(exact.0 == 1024 && exact.1 == 1024, "exact limit")
   let large = fg_budget_case(false, pad, 1, true, suffix=rest + "b")
   held_must(large.0 == 1025, "one byte over")
+}
+
+test "core.held omits stillfail.overview.write_top when empty, reports it after overview writes, and clears next window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  let _ = sess.core.take_overview_writes()
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  // Window 1: no overview write -> omitted
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.overview.write_top"), "window 1 should omit write_top: " + w1)
+  // Window 2: trigger a real overview write -> reported
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([]))])
+  match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }]) {
+    sql::SqlResult::Err(e) => panic("held overview write: " + e.to_string())
+    _ => ()
+  }
+  let w2 = run_held()
+  held_must(w2.contains("\"stillfail.overview.write_top\":\"W0!S:whole=1\""), "window 2 should report write_top: " + w2)
+  // Window 3: no new overview write -> cleared
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.overview.write_top"), "window 3 should omit write_top after clear: " + w3)
 }
