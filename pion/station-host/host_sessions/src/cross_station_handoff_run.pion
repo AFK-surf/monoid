@@ -260,6 +260,7 @@ fn execute_cross_station_handoff_with(
       ("surface", base_codec::json_str(t.surface)), ("channel", base_codec::json_str(t.channel)),
       ("threadTs", base_codec::json_str(t.thread_ts)), ("title", base_codec::json_str(t.title)),
       ("autoTitle", base_codec::json_str(t.auto_title)),
+      ("modelCommand",base_codec::json_bool(model_thread(job.pending_reply) == t.thread_id)),
     ]))
   }
   let triggers_json : Array[base_codec::Json] = []
@@ -738,7 +739,8 @@ fn handle_cross_station_handoff_done(
   }
   match outcome.pending_reply {
     Some(done) => {
-      let _ = done.send(handoff_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,outcome.error))
+      let r = handoff_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,outcome.error)
+      finish_unmoved(w,s,engine,db,owner,outcome.key,done,r)
     }
     None => {
       if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
@@ -749,7 +751,7 @@ fn handle_cross_station_handoff_done(
           rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, outcome.error_msg, now_ms)
         }
         if settled {
-          if outcome.reason == "auth" && stopped && !outcome.retain_in_flight {
+          if stopped && !outcome.retain_in_flight {
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
           }
           return
@@ -766,7 +768,7 @@ fn handle_cross_station_handoff_done(
           data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
           fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner),
         )
-        if outcome.reason == "auth" && !outcome.retain_in_flight {
+        if !outcome.retain_in_flight {
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {

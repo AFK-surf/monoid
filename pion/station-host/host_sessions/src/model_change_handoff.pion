@@ -9,6 +9,7 @@ import "station_rules_bridge"
 // Keep the caller and the original validated settings with the pool job. Only the
 // actor applies them, after a decision to stay and after checking the flight token.
 pub enum SettingsDestination {
+  ThreadSettings(Int64)
   LocalSettings(host_http::Pending)
   MemberSettings(host_mesh::MemberAsk)
 }
@@ -20,6 +21,7 @@ pub enum HandoffReply {
 
 fn HandoffReply::send(self : HandoffReply, r : host_http::Reply) -> Bool {
   match self {
+    ModelChange(ThreadSettings(_),_,_) => true // the owning actor posts in the thread
     ManualMove(p) | ModelChange(LocalSettings(p),_,_) => p.send(r)
     ModelChange(MemberSettings(a),_,_) => { a.answer(r.status,"application/json",r.body); true }
   }
@@ -33,10 +35,10 @@ fn model_change_success(to : String, name : String, key : String, link : String,
   ])
 }
 
-fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String) -> host_http::Reply {
+fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination) -> host_http::Reply {
   match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by~) {
     Ok((v,eff)) => {
-      after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true)
+      after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true,model_thread_id=match dest { ThreadSettings(t) => t; _ => 0L })
       reply(200,base_codec::json_stringify(v))
     }
     Err(e) => settings_refused(e.message,args)
@@ -45,9 +47,9 @@ fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
 
 fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, pending : HandoffReply, choice : Option[HandoffChoice], error : String) -> host_http::Reply {
   match (pending,choice) {
-    (ModelChange(_,text,by),Some(StayHere)) | (ModelChange(_,text,by),Some(QueueHere)) => {
+    (ModelChange(dest,text,by),Some(StayHere)) | (ModelChange(dest,text,by),Some(QueueHere)) => {
       let args = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return said(400,"invalid settings") }
-      let r = settings_local(w,s,engine,db,owner,key,args,by)
+      let r = settings_local(w,s,engine,db,owner,key,args,by,dest)
       if r.status != 200 { return r }
       let fields = fields_of(match base_codec::json_parse(r.body) { Ok(v) => Some(v); Err(_) => None })
       fields.push(("queued",base_codec::json_bool(choice is Some(QueueHere))))
@@ -141,7 +143,7 @@ fn model_change_missing(w : World, db : sql_db::Db, owner : TurnOwner, ws : Stri
 }
 
 fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination) -> Option[host_http::Reply] {
-  let local = fn() -> Option[host_http::Reply] { Some(settings_local(w,s,engine,db,owner,key,args,by)) }
+  let local = fn() -> Option[host_http::Reply] { Some(settings_local(w,s,engine,db,owner,key,args,by,dest)) }
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local() }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local() }
@@ -158,7 +160,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   let finish = fn(result : Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError]) -> Option[host_http::Reply] {
     match result {
       Ok((v,eff)) => {
-        after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true)
+        after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true,model_thread_id=match dest { ThreadSettings(t) => t; _ => 0L })
         Some(reply(200,base_codec::json_stringify(v)))
       }
       Err(e) => Some(settings_refused(e.message,args))
@@ -179,5 +181,17 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   match try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",now,"","",TurnFailKind::Other,Some(done),change=Some(c)) {
     Ok(_) => None
     Err(e) => Some(said(409,e))
+  }
+}
+
+fn finish_unmoved(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,done : HandoffReply,r : host_http::Reply) -> Unit {
+  if let ModelChange(ThreadSettings(tid),_,_) = done {
+    // An uncertain CAS stays frozen until recovery establishes route ownership.
+    if !owner.failover.handoff_in_flight.contains(key) {
+      model_failed(db,key,tid,r,owner.wall_ms(w))
+    }
+  } else { let _ = done.send(r) }
+  if !owner.failover.handoff_in_flight.contains(key) {
+    let _ = deliver_pending(w,s,engine,db,owner,only_keys=Some([key]))
   }
 }

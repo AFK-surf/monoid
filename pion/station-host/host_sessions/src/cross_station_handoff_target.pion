@@ -191,6 +191,7 @@ fn handle_handoff_prepared_verified(
       let _ = handoff_chat_self_activate(w, s, engine, db, owner, data, session_key, meta, remoting~)
       return
     }
+    model_activated(db,session_key,meta,owner.wall_ms(w))
     // P1-A: keep `activatedByOrigin: false` so origin's delayed `activate` can still deliver `triggeringMessages`.
     let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "state", base_codec::json_str("active")))
     let _ = owner.failover.handoff_prepared.remove(session_key)
@@ -416,6 +417,7 @@ fn handoff_handle_prepare(
   let home_ws_str = home.unwrap_or("")
   let hint_surf = field(threads[0], "surface")
   let base_surface = handoff_target_base_surface(db, data, local_connect, kind, described, hint_surf)
+  let mut model_tid = 0L
   let bound_tids : Array[Int64] = []
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     match station_store::insert_session_in(
@@ -453,6 +455,7 @@ fn handoff_handle_prepare(
         }
       }
       // (the thread's name goes with it, never over one a person gave this thread here)
+      if prop(th,"modelCommand") is Bool(true) { model_tid = tid }
       let th_title = field(th, "title")
       if th_title != "" {
         match t.run("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(th_title), sql_db::int64_to_json(tid)]) {
@@ -502,6 +505,8 @@ fn handoff_handle_prepare(
     ("receivedAt", sql_db::int64_to_json(now_ms)),
     ("expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS)),
     ("reason", base_codec::json_str(reason)),
+    ("modelThread",sql_db::int64_to_json(model_tid)),
+    ("modelStation",base_codec::json_str(optional(here_name).unwrap_or(here))),
     ("origin", base_codec::json_obj([
       ("station", base_codec::json_str(origin_station)),
       ("stationName", base_codec::json_str(origin_name)),
@@ -627,6 +632,7 @@ fn handoff_handle_activate(
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })
   tx_res?
+  model_activated(db,session_key,meta,now_ms)
   let updated_meta = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
   let _ = handoff_write_json(handoff_in_path(data, session_key), updated_meta)
   let _ = owner.failover.handoff_prepared.remove(session_key)

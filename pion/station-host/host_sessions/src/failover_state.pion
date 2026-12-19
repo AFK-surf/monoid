@@ -94,6 +94,7 @@ struct FailoverState {
   // Cross-station session handoff state (cross_station_handoff.pion):
   // Fence 1 single-flight in-flight sessions, Fence 4 strictly silent `prepared` sessions,
   // skip-once pre-turn marker on fallback, and non-blocking pool/plane handles.
+  model_lookup : Map[String,Int64]
   handoff_in_flight : Map[String, Int64]
   handoff_active_jobs : Map[String, Bool]
   handoff_prepared : Map[String, Bool]
@@ -171,6 +172,7 @@ fn FailoverState::new() -> FailoverState {
     kimi_asked: Map::new(),
     opened_on: Map::new(),
     stalls: Map::new(),
+    model_lookup: Map::new(),
     handoff_in_flight: Map::new(),
     handoff_active_jobs: Map::new(),
     handoff_prepared: Map::new(),

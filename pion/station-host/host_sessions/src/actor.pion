@@ -885,7 +885,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(p) => { let rows = p.take(); if rows.length() > 0 { remoting.store_told(rows, admin, copies) } }
               None => ()
             }
-            take_slack_asks(slack_hooks, waits)
+            take_slack_asks(slack_hooks, waits,plane)
             let taken = take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }, replays=Some(replays))
             watch.at_request(request_kind_of(taken))
             match taken {
@@ -1150,8 +1150,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              // (a thread's `-stop`, `-compact` or `-clear`: thread_command.pion `thread_command_asked`)
-              Some(ThreadCommandAsked(key, cmd, thread, n)) => if !moving_here(owner,key) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
+              Some(ThreadModelsReady(job,models)) => {
+                thread_models_ready(w,s,engine,db,owner,job,models.to_array())
+                let _ = deliver_pending(w,s,engine,db,owner,only_keys=Some([job.key]))
+              }
+              Some(ThreadCommandAsked(key, cmd, thread, n)) => if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
+                if let Model(arg) = cmd {
+                  thread_model_command(w,s,engine,db,owner,waits,key,thread,arg)
+                  return
+                }
                 let upto = thread_command_bound(db, thread, n)
                 do_thread_command(w, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, remoting.jobs, upto=upto) }, fn() -> Result[Unit, CompactRefusal] { compact_chat(w, s, engine, db, owner, key) })
               }, fn() -> Unit {

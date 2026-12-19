@@ -13,6 +13,7 @@ pub enum ThreadCommand {
   Stop
   Compact
   Clear
+  Model(String)
 }
 
 // What a message alone asks of the sessions of its thread, after mentions (`<@id>`, `id` of letters and digits alone);
@@ -27,12 +28,24 @@ fn thread_command(text : String) -> Option[ThreadCommand] {
     if id == "" || !thread_command_id(id) { return None }
     rest = jscase::trim_start(after.slice(end + 1, after.length()))
   }
+  if rest.length() > 6 && jscase::lower(rest.slice(0,6)) == "-model" && (rest.code_unit_at(6) == 32 || rest.code_unit_at(6) == 9) {
+    let arg = jscase::trim(rest.slice(7,rest.length()))
+    // Consume an oversized command too, without forwarding the payload to a runner.
+    return Some(Model(if arg.length() > 256 { "invalid model command" } else { arg }))
+  }
   match jscase::lower(rest) {
+    "-model" => Some(Model(""))
     "-stop" => Some(Stop)
     "-compact" => Some(Compact)
     "-clear" => Some(Clear)
     _ => None
   }
+}
+
+// A parked turn can still be stopped while its handoff is in flight.
+// An explicit station move keeps all deliveries for its final sync.
+fn thread_command_ready(owner : TurnOwner, key : String, cmd : ThreadCommand) -> Bool {
+  !station_moving_here(owner,key) && (cmd is Stop || (!owner.failover.model_lookup.contains(key) && !owner.failover.handoff_in_flight.contains(key)))
 }
 
 fn thread_command_id(id : String) -> Bool {
@@ -92,6 +105,7 @@ fn do_thread_command(
   compact : () -> Result[Unit, CompactRefusal],
 ) -> Unit {
   let refused : Option[(String, Array[(String, String)])] = match cmd {
+    Model(_) => None // handled with the actor’s wait pool
     Stop => match stop() { Ok(_) => None; Err((_, e)) => { io_eprintln(w, "-stop of " + key + ": " + e); None } }
     Compact => match compact() {
       Ok(_) => None
@@ -119,7 +133,7 @@ fn do_thread_command(
 }
 
 fn thread_command_name(cmd : ThreadCommand) -> String {
-  match cmd { Stop => "stop"; Compact => "compact"; Clear => "clear" }
+  match cmd { Stop => "stop"; Compact => "compact"; Clear => "clear"; Model(_) => "model" }
 }
 
 // What a thread's `-stop` lets go of that waited: what came no later than its message `(thread, n)` (none read: none
