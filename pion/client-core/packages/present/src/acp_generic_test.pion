@@ -221,7 +221,11 @@ test "Qoder editions install separately and bind a new chat to the selected acco
       ("canManageAcp", base_codec::json_bool(true)),
       ("updates", base_codec::json_arr([software("acp", true), software(edition, false)])),
     ])
-    acp_must(fm_find_tile(fm_groups_of(cj_with(missing, "canManageAcp", base_codec::json_bool(false)), "en"), "qoder").is_none(), "only a home manager can add this local account")
+    let joined = cj_with(missing, "canManageAcp", base_codec::json_bool(false))
+    acp_must(fm_find_tile(fm_groups_of(joined, "en"), "qoder").is_none(), "an older station requires a home manager")
+    let modern = cj_with(joined, "qoderProfiles", base_codec::json_bool(true))
+    let groups = fm_groups_of(modern, "en")
+    acp_must(fm_find_tile(groups, "qoder").is_some() && fm_find_tile(groups, "acp-custom").is_none(), "joined workspace can add only the built-in harness")
     let draft = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
     let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str("qoder"))]), "en")
     let view = fm_profile_view("ws/st", draft.value, missing, true, draft.rev, "en")
@@ -234,7 +238,11 @@ test "Qoder editions install separately and bind a new chat to the selected acco
     let selected = cj_with(draft.value, "region", base_codec::json_str(edition))
     let to_install = fm_profile_view("ws/st", selected, mixed, true, draft.rev, "en")
     acp_must(cj_string(cj_at(to_install, "install"), "runtime") == Some(edition) && !cj_true(to_install, "canSubmit"), "install only the selected region")
-    let installed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software("qoder", true), software("qodercn", true)]))
+    let both = base_codec::json_arr([software("acp", true), software("qoder", true), software("qodercn", true)])
+    let installed = cj_with(modern, "updates", both)
+    let legacy = FormProfile::{ value: selected, pending: false, rev: 1 }
+    let old = match fm_profile_begin(legacy, "ws/st", cj_with(missing, "updates", both), "en") { Ok(v) => v; Err(_) => panic("older station") }
+    acp_must(cj_string(cj_at(old, "acp"), "command") == Some(command) && qoder_profile_edition(old) == Some(edition), "home manager can still add on an older station")
     acp_must(fm_find_tile(fm_groups_of(installed, "en"), "qodercn").is_none(), "only one Qoder tile for both editions")
     let patch = base_codec::json_obj([("region", base_codec::json_str(edition))])
     acp_must(fm_profile_edit(draft, installed, patch, "en").is_ok(), "switch region")
@@ -243,7 +251,7 @@ test "Qoder editions install separately and bind a new chat to the selected acco
     acp_must(fm_str(switched, "hint").contains(command + " login") && fm_str(switched, "usesLine").contains(runtime_label(edition)), "region-specific login and account use")
     let payload = match fm_profile_begin(draft, "ws/st", installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
     acp_must(cj_string(payload, "runtime") == Some("acp") && qoder_profile_edition(payload) == Some(edition), "built-in ACP account")
-    acp_must(cj_string(cj_at(payload, "acp"), "command") == Some(command), "edition-specific executable")
+    acp_must(cj_string(cj_at(payload, "acp"), "builtin") == Some(edition) && base_codec::json_get(cj_at(payload, "acp"), "command").is_none(), "station selects the executable")
     acp_must(cj_string(payload, "name") == Some(runtime_label(edition)), "name the saved account by edition")
     let profile = cj_with(cj_with(payload, "id", base_codec::json_str(edition)), "runtimes", ch_str_arr(["acp"]))
     profiles.push(cj_with(cj_with(profile, "models", ch_str_arr(["shared-model"])), "enabled", base_codec::json_bool(true)))

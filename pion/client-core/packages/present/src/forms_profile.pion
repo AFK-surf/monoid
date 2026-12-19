@@ -37,9 +37,12 @@ fn fm_station_runtimes(overview : base_codec::Json) -> Array[String] {
       }
     }
   }
-  for item in updates {
-    let id = fm_str(item, "id")
-    if fm_is_qoder(id) && !ch_has(out, id) { out.push(id) }
+  // Older stations accept Qoder only as a custom command from a home manager.
+  if cj_true(overview, "qoderProfiles") || fm_can_manage_acp_of(overview) {
+    for item in updates {
+      let id = fm_str(item, "id")
+      if fm_is_qoder(id) && !ch_has(out, id) { out.push(id) }
+    }
   }
   out
 }
@@ -229,7 +232,7 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
         let qoder = fm_is_qoder(runtime)
         if runtime == "qodercn" && ch_has(runtimes, "qoder") { continue }
         if runtime == "acp" || qoder {
-          if can_manage_acp && ch_has(runtimes, "acp") {
+          if (qoder || can_manage_acp) && ch_has(runtimes, "acp") {
             tiles.push(base_codec::json_obj([
               ("id", base_codec::json_str(if qoder { "qoder" } else { "acp-custom" })),
               ("name", base_codec::json_str(if qoder { runtime_label("qoder") } else { i18n::tr(lang, "core-views.flow.acp") })),
@@ -1116,12 +1119,16 @@ pub fn fm_profile_begin(d : FormProfile, station : String, overview : base_codec
     ]))])
   } else if fm_str(tile, "id") == "qoder" {
     let edition = fm_str(shown, "region")
-    let command = fm_qoder_cli(edition)
+    let spec = if cj_true(overview, "qoderProfiles") {
+      base_codec::json_obj([("builtin", base_codec::json_str(edition))])
+    } else {
+      base_codec::json_obj([("command", base_codec::json_str(fm_qoder_cli(edition))), ("args", ch_str_arr(["--acp"]))])
+    }
     base_codec::json_obj([
       ("runtime", base_codec::json_str("acp")),
       ("name", base_codec::json_str(runtime_label(edition))),
       ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
-      ("acp", base_codec::json_obj([("command", base_codec::json_str(command)), ("args", ch_str_arr(["--acp"]))])),
+      ("acp", spec),
     ])
   } else if cj_string(tile, "id") == Some("acp-custom") {
     let name = fm_trim(fm_str(d.value, "acpName"))

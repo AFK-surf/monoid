@@ -27,7 +27,7 @@ import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, 
 import { isVibeAuthFailure, vibeHome } from "../agents/vibe.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import type { Clock } from "effect";
-import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
+import { acpEnvValid, acpLocal, acpSpec, customAcp } from "../agents/generic-acp-profile.ts";
 import type { AcpProbe } from "../agents/generic-acp.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
@@ -1091,7 +1091,12 @@ export class Accounts {
       }
     }
     const checkAcpEdit = (profile: Json | undefined) => {
-      if ((given.acp !== undefined || profile?.runtime === "acp" || given.runtime === "acp") &&
+      if ((isObject(given.acp) && given.acp.builtin !== undefined) ||
+          (profile?.runtime === "acp" && !customAcp(profile) &&
+           ["acp", "env", "home", "runtime", "access"].some((key) => given[key] !== undefined))) {
+        throw saidRefusal(lang, 400, "station.profile.acpInvalidCommand");
+      }
+      if ((given.acp !== undefined || customAcp(profile) || given.runtime === "acp") &&
           !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
         throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
       }
@@ -1632,7 +1637,7 @@ export class Accounts {
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     this.refuseConsoleOnly(lang);
     const checkAcpDelete = (profile: Json | undefined) => {
-      if (profile?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+      if (customAcp(profile) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
         throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
       }
     };
@@ -1664,13 +1669,22 @@ export class Accounts {
     this.refuseConsoleOnly(lang);
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const acp = input.runtime === "acp";
-    if ((acp || input.acp !== undefined) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+    const requested = isObject(input.acp) ? input.acp : undefined;
+    const builtin = requested?.builtin !== undefined;
+    if (builtin && (!acpLocal(input) || input.home !== undefined || Object.keys(requested).length !== 1)) {
+      throw saidRefusal(lang, 400, "station.profile.acpInvalidCommand");
+    }
+    if (!builtin && (acp || input.acp !== undefined) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
       throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
     }
     const spec = acpSpec(input.acp);
     if (acp && spec === null) throw new Refusal(400, t(input.acp === undefined ? "station.profile.acpCommandRequired" : "station.profile.acpInvalidCommand"));
     if (!acp && input.acp !== undefined) throw new Refusal(400, t("station.profile.acpInvalidCommand"));
     if (acp && !acpEnvValid(input.env)) throw saidRefusal(lang, 400, "station.profile.acpInvalidEnv");
+    // One machine login per edition. Check before probing it and again in the serialized edit.
+    const inUse = (raw: Json) => spec?.builtin !== undefined && Array.isArray(raw.profiles) &&
+      raw.profiles.some((p: Json) => p?.runtime === "acp" && p.acp?.builtin === spec.builtin);
+    if (builtin && inUse(this.deps.config.raw())) throw new Refusal(409, t("station.machine.alreadyUsed"));
     const access = isObject(input.access) ? input.access : undefined;
     const kind = accessKindOf(access?.kind);
     if (acp && kind !== "env") throw new Refusal(400, t("station.profile.acpInvalidCommand"));
@@ -1745,6 +1759,7 @@ export class Accounts {
     }
     try {
       await this.save(viewer, `profile ${id}`, (raw) => {
+        if (inUse(raw)) throw new Refusal(409, t("station.machine.alreadyUsed"));
         const made: Json = { id, name: label };
         if (kind === "env") made.runtime = runtime;
         made.access = { kind };
@@ -1758,6 +1773,9 @@ export class Accounts {
         if (acp) made.acp = spec;
         raw.profiles = [...(Array.isArray(raw.profiles) ? raw.profiles : []), made];
       });
+    } catch (error) {
+      if (builtin && error instanceof Refusal && error.status === 409) await rm(join(homes, id), { recursive: true, force: true });
+      throw error;
     } finally {
       this.making.delete(id);
     }
@@ -2799,7 +2817,7 @@ export class Accounts {
   /// `anew`: a person's, so its answer is stamped as checked now even when it says what the last one did (`keepCheck`);
   /// it joins no check under way that would not be.
   async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false, anew = byPerson, viewer?: Viewer): Promise<ProfileCheck> {
-    if (viewer !== undefined && this.rawProfile(id)?.runtime === "acp" && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
+    if (viewer !== undefined && customAcp(this.rawProfile(id)) && !isHomeManager(viewer, this.deps.workspaces?.()[0] ?? null)) {
       throw saidRefusal(lang, 403, "station.profile.acpManagersOnly");
     }
     const profile = this.profile(id);
@@ -3992,7 +4010,7 @@ export class Accounts {
     const viewerWs = viewer?.workspace ?? home;
     const visible = viewer === undefined
       ? config.profiles
-      : config.profiles.filter((p) => (viewer.home !== false || p.runtime !== "acp") &&
+      : config.profiles.filter((p) => (viewer.home !== false || !customAcp(p)) &&
         (!borrowed(p) || allowedIn(p, joined, home ?? viewer.workspace)));
     this.readHomesSoon(visible);
     const views = visible.map((p) => {

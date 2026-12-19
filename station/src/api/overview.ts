@@ -300,6 +300,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (accounts/claude-token.ts:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     claudeTokenSignIn: d.accounts !== undefined,
+    qoderProfiles: d.accounts !== undefined,
     canManageAcp: isHomeManager(viewer, d.cloud.state?.workspace ?? null),
     // It shares profiles and skills with its workspaces' other stations (share/index.ts).
     sharing: d.accounts !== undefined,

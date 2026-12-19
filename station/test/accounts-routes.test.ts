@@ -3273,6 +3273,63 @@ test("model policy uses precise IDs and preserves an empty allowlist", async () 
   }
 });
 
+test("built-in Qoder profiles follow workspace settings and cannot supply a command", async () => {
+  const probes: unknown[] = [];
+  const t = await rig({
+    workspaces: ["W1", "W2"],
+    acp: () => ({ probe: async (p) => {
+      probes.push(p.acp);
+      return { name: "fixture", models: ["shared-model"], efforts: {}, current: null };
+    } }),
+  });
+  const joined = { ...owner, workspace: "W2", home: false };
+  const contributor = { ...member, workspace: "W2", home: false };
+  const home = { ...owner, workspace: "W1", home: true };
+  const request = { runtime: "acp", access: { kind: "env" }, acp: { builtin: "qoder" } };
+  try {
+    for (const override of [
+      { acp: { builtin: "other" } }, { acp: { builtin: "qoder", command: "other" } },
+      { acp: { builtin: "qodercn", args: ["--other"] } }, { env: { PATH: "/other" } }, { home: "/other" },
+    ]) {
+      assert.equal((await t.call("POST", "/profiles", { ...request, ...override }, joined))[0], 400);
+    }
+    const legacy = { ...request, name: "Qoder", acp: { command: "qodercli", args: ["--acp"] } };
+    assert.equal((await t.call("POST", "/profiles", legacy, joined))[0], 403);
+    assert.equal(probes.length, 0);
+    assert.equal((await t.call("POST", "/profiles", legacy, home))[0], 200);
+    const old = t.accounts.profiles().find((p) => p.runtime === "acp")!;
+    assert.equal(allowedIn(old, "W2", "W1"), false);
+    assert.ok(!t.accounts.profilesView(joined).some((p) => p.id === old.id));
+    for (const [builtin, command] of [["qoder", "qodercli"], ["qodercn", "qoderclicn"]] as const) {
+      const created = await t.call("POST", "/profiles", { ...request, acp: { builtin } }, contributor);
+      assert.equal(created[0], 200, JSON.stringify(created));
+      const spec = { builtin, command, args: ["--acp"] };
+      assert.deepEqual(probes.at(-1), spec);
+      const profile = () => t.accounts.profiles().find((p) => p.acp?.builtin === builtin)!;
+      const id = profile().id;
+      const path = "/profiles/" + id;
+      assert.deepEqual(profile().acp, spec);
+      assert.ok(t.accounts.profilesView(joined).some((p) => p.id === id));
+      assert.ok(allowedIn(profile(), "W2", "W1"));
+      assert.equal((await t.call("POST", path + "/check", { byPerson: true }, joined))[0], 200);
+      for (const edit of [{ acp: { command: "other" } }, { env: { PATH: "/other" } }, { home: "/other" }, { runtime: "claude" }]) {
+        assert.equal((await t.call("PUT", path, edit, joined))[0], 400);
+      }
+      assert.equal((await t.call("PUT", path, { withheld: ["W2"] }, contributor))[0], 403);
+      assert.equal((await t.call("PUT", path, { withheld: ["W2"] }, home))[0], 200);
+      assert.equal(allowedIn(profile(), "W2", "W1"), false);
+      const probeCount: number = probes.length;
+      assert.equal((await t.call("POST", "/profiles", { ...request, acp: { builtin } }, contributor))[0], 409);
+      assert.equal(probes.length, probeCount);
+      assert.ok(allowedIn(profile(), null, "W1"));
+      assert.equal((await t.call("PUT", path, { withheld: [] }, joined))[0], 200);
+      assert.ok(allowedIn(profile(), "W2", "W1"));
+      assert.deepEqual(profile().acp, spec);
+      assert.equal((await t.call("DELETE", path, {}, joined))[0], 200);
+    }
+  } finally { await t.close(); }
+});
+
 test("ACP profile routes keep mutations, probes and metadata in the home workspace", async () => {
   const probes: unknown[] = [];
   const t = await rig({

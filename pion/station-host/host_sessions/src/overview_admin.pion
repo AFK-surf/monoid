@@ -319,6 +319,7 @@ fn build_overview_fields(
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     ("claudeTokenSignIn", base_codec::json_bool(true)),
+    ("qoderProfiles", base_codec::json_bool(true)),
     ("canManageAcp", base_codec::json_bool(match viewer { Some(v) => v.manages() && v.home; None => true })),
     ("sharing", base_codec::json_bool(true)),
     ("shareAllowAuto", base_codec::json_bool(true)),

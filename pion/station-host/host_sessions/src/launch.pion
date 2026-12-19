@@ -423,7 +423,7 @@ fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, w
   match at {
     None => true
     Some(a) => {
-      if prof.runtime is Some(station_drivers::RuntimeKind::Acp) && home != Some(a) { return false }
+      if station_drivers::custom_acp_driver(prof) && home != Some(a) { return false }
       let share = prop(raw, "share")
       if prop(share, "borrowed") is Bool(true) {
         match prop(share, "workspaces") {

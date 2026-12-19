@@ -137,6 +137,30 @@ test "generic ACP uses the same UTF-8 argument and home workspace bounds as Node
   debug_assert(!station_drivers::allowed_in(station_drivers::Profile::{..p,withheld:["home"]},None,Some("home")),"home may still be withheld")
 }
 
+test "generic ACP only exposes station-defined Qoder profiles to joined workspaces" {
+  let check = fn(spec : String, withheld : String, expected : Bool) {
+    let raw = acp_fixture_json("{\"id\":\"q\",\"home\":\"homes/q\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"},\"acp\":" + spec + ",\"withheld\":" + withheld + "}")
+    let cfg = base_codec::json_obj([("profiles",base_codec::json_arr([raw]))])
+    let p = match parse_profile_config(cfg,"/data","q","acp") { Ok(v) => v; Err(e) => panic(e) }
+    let ws = Some("joined")
+    let home = Some("home")
+    debug_assert(profile_serves_ws(raw,ws,home) == expected,"profile choices")
+    debug_assert(profile_allowed_in(raw,p,ws,home) == expected,"station launch")
+    debug_assert(station_drivers::allowed_in(p,ws,home) == expected,"runner")
+    debug_assert(enabled_runtimes_in(cfg,home,"joined").contains("acp") == expected,"station summary")
+    debug_assert(profile_allowed_in(raw,p,None,home),"home can still use the profile")
+  }
+  check("{\"command\":\"qodercli\",\"args\":[\"--acp\"]}","[]",false)
+  for id in ["qoder","qodercn"] {
+    let spec = "{\"builtin\":\"" + id + "\"}"
+    check(spec,"[]",true)
+    check(spec,"[\"joined\"]",false)
+  }
+  for command in ["{\"builtin\":\"qoder\",\"command\":\"other\"}","{\"builtin\":\"qodercn\",\"args\":[]}"] {
+    debug_assert(station_drivers::acp_spec(acp_fixture_json(command)).is_none(),"a changed command on disk is invalid")
+  }
+}
+
 test "generic ACP connect binds exactly one profile" (w : World) {
   station_sys::set_world(w)
   let cfg = acp_fixture_json("{\"profiles\":[{\"id\":\"acp-a\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"}}]}")
