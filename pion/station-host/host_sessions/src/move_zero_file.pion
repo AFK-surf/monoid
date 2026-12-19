@@ -1,0 +1,273 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+
+// Zero-file lightweight chat move (`station_move { action: "move", files: "without", ... }`):
+// validates arguments, move switches, capability negotiation, and workspace isolation, then dispatches
+// `Command::SessionHandoff` off-actor without blocking `MoveHandle::front` or the sessions actor.
+
+fn parse_move_files_mode(args : base_codec::Json) -> Result[String, String] {
+  match base_codec::json_get(args, "files") {
+    None | Some(Null) => Ok("")
+    Some(Str(s)) => {
+      let t = s.trim()
+      if t == "" || t == "with" || t == "without" {
+        Ok(t)
+      } else {
+        Err("files must be \"with\" or \"without\"")
+      }
+    }
+    _ => Err("files must be \"with\" or \"without\"")
+  }
+}
+
+/// Fail-closed capability check on a remote station's `move.open` answer before forwarding
+/// `move.tool` with `files: "without"` (prevents older stations from silently falling back to full file move).
+fn check_remote_zero_file_open_cap(
+  lang : host_upkeep::Words,
+  at_name : String,
+  open_res : Result[base_codec::Json, String],
+) -> Result[Unit, String] {
+  match open_res {
+    Err(_) => Err(move_words(lang, "station.move.unreachable", [("station", at_name)]))
+    Ok(open) => {
+      if !(prop(open, "on") is Bool(true)) {
+        return Err(move_words(lang, "station.move.offThere", [("station", at_name)]))
+      }
+      if !(prop(open, "moveFilesWithout") is Bool(true)) {
+        return Err("Update station " + at_name + " to use files: \"without\" (zero-file move)")
+      }
+      Ok(())
+    }
+  }
+}
+
+fn check_target_move_open(
+  lang : host_upkeep::Words,
+  to_name : String,
+  open_res : Result[base_codec::Json, String],
+) -> Result[Unit, String] {
+  match open_res {
+    Err(_) => Err(move_words(lang, "station.move.unreachable", [("station", to_name)]))
+    Ok(open) => {
+      if !(prop(open, "on") is Bool(true)) {
+        return Err(move_words(lang, "station.move.offThere", [("station", to_name)]))
+      }
+      Ok(())
+    }
+  }
+}
+
+fn probe_remote_zero_file_cap(
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  eff_ws : String,
+  at_id : String,
+  at_name : String,
+  args : base_codec::Json,
+) -> Result[Unit, String] {
+  if parse_move_files_mode(args)? != "without" {
+    return Ok(())
+  }
+  let open_req = base_codec::json_obj([
+    ("method", base_codec::json_str("move.open")),
+    ("workspace", base_codec::json_str(eff_ws)),
+  ])
+  check_remote_zero_file_open_cap(lang, at_name, ask_station(lang, plane, eff_ws, at_id, open_req, None))
+}
+
+fn validate_zero_file_move_args(
+  action : String,
+  all : Bool,
+  module : String,
+  item : String,
+  to : String,
+  caller_session : String,
+  history : String,
+  with_needs : Bool,
+  arrive_stopped : Bool,
+) -> Result[Unit, String] {
+  if action != "move" {
+    return Err("files: \"without\" is only supported for action \"move\"")
+  }
+  if all {
+    return Err("files: \"without\" cannot be combined with all: true")
+  }
+  if module != "" && module != "chats" {
+    return Err("files: \"without\" is only supported for module \"chats\"")
+  }
+  if history != "" || with_needs || arrive_stopped {
+    return Err("files: \"without\" cannot be combined with history, withNeeds, or arriveStopped")
+  }
+  if item == "" {
+    return Err("item: specify the chat session key to move")
+  }
+  if caller_session != "" && item == caller_session {
+    return Err("files: \"without\" cannot move the chat currently running this tool call; ask from another chat on this station")
+  }
+  if to == "" {
+    return Err("to: name the other station (station_list lists them)")
+  }
+  Ok(())
+}
+
+/// Verifies that `item` exists in `stillfail.db`, is not handed over, and belongs to `eff_ws`
+/// (`COALESCE(ws, home) == eff_ws`). Prevents cross-workspace zero-file handoff.
+fn verify_zero_file_session_ws(data : String, home : String, eff_ws : String, item : String) -> Result[Unit, String] {
+  if eff_ws == "" { return Err("this station is in no workspace") }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let res = verify_zero_file_session_ws_db(db, home, eff_ws, item)
+  db.close()
+  res
+}
+
+fn verify_zero_file_session_ws_db(db : sql_db::Db, home : String, eff_ws : String, item : String) -> Result[Unit, String] {
+  match db.first(
+    "SELECT s.ws, EXISTS(SELECT 1 FROM handed_over h WHERE h.session=s.key) AS is_handed FROM sessions s WHERE s.key=?1 LIMIT 1",
+    [base_codec::json_str(item)],
+  ) {
+    Ok(Some(row)) => {
+      let raw_ws = text_column(row, "ws")
+      if int_column(row, "is_handed") != 0L || raw_ws.starts_with("handed:") {
+        return Err("chat " + item + " has already been handed over")
+      }
+      let row_ws = if raw_ws == "" { home } else { raw_ws }
+      if row_ws == "" || row_ws != eff_ws {
+        return Err("chat " + item + " is outside this workspace")
+      }
+      Ok(())
+    }
+    Ok(None) => Err("no chat " + item + " on this station")
+    Err(e) => Err(e.message)
+  }
+}
+
+fn format_zero_file_move_reply(rep : host_http::Reply, item : String, to_id : String, to_name : String) -> Result[String, String] {
+  if rep.status < 200 || rep.status >= 300 {
+    let err = match base_codec::json_parse(rep.body) {
+      Ok(j) if field(j, "error") != "" => field(j, "error")
+      _ => if rep.body != "" { rep.body } else { "zero-file handoff failed (HTTP " + rep.status.to_string() + ")" }
+    }
+    return Err(err)
+  }
+  let ans = match base_codec::json_parse(rep.body) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let target_link = field(ans, "link")
+  let handoff_id = field(ans, "handoffId")
+  let target_session = {
+    let s = field(ans, "session")
+    if s != "" { s } else { item }
+  }
+  let say = if rep.status == 202 {
+    "Handing chat " + item + " to " + to_name + " without files (activating)."
+  } else if target_link != "" {
+    "Moved chat " + item + " to " + to_name + " without files (" + target_link + ")."
+  } else {
+    "Moved chat " + item + " to " + to_name + " without files."
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("mode", base_codec::json_str("without_files")),
+    ("to", base_codec::json_str(to_id)),
+    ("toName", base_codec::json_str(to_name)),
+    ("session", base_codec::json_str(target_session)),
+    ("targetLink", base_codec::json_str(target_link)),
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("say", base_codec::json_str(say)),
+  ])))
+}
+
+fn run_zero_file_move_with(
+  lang : host_upkeep::Words,
+  args : base_codec::Json,
+  here : String,
+  caller_session : String,
+  move_enabled : Bool,
+  resolve_station : (String) -> Option[(String, String)],
+  verify_ws : (String) -> Result[Unit, String],
+  check_target_open : (String, String) -> Result[Unit, String],
+  send_handoff : (String, String) -> Result[host_http::Reply, String],
+) -> Result[String, String] {
+  if !move_enabled {
+    return Err(move_words(lang, "station.move.off", []))
+  }
+  let action = field(args, "action").trim()
+  let all = match base_codec::json_get(args, "all") { Some(Bool(true)) => true; _ => false }
+  let module = field(args, "module").trim()
+  let item = field(args, "item").trim()
+  let to = field(args, "to").trim()
+  let history = field(args, "history").trim()
+  let with_needs = match base_codec::json_get(args, "withNeeds") { Some(Bool(true)) => true; _ => false }
+  let arrive_stopped = match base_codec::json_get(args, "arriveStopped") { Some(Bool(true)) => true; _ => false }
+  validate_zero_file_move_args(action, all, module, item, to, caller_session, history, with_needs, arrive_stopped)?
+  let (to_id, to_name) = match resolve_station(to) {
+    None => return Err("no station " + to + " in this chat's workspace: station_list lists them")
+    Some((tid, _)) if tid == here => return Err("that is this station: name another")
+    Some(pair) => pair
+  }
+  verify_ws(item)?
+  check_target_open(to_id, to_name)?
+  let rep = send_handoff(item, to_id)?
+  format_zero_file_move_reply(rep, item, to_id, to_name)
+}
+
+fn send_zero_file_handoff_to_actor(
+  box : host_runtime::Mailbox[Request],
+  item : String,
+  to_id : String,
+) -> Result[host_http::Reply, String] {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let pending = host_http::Pending::waiting(ch)
+  let body = base_codec::json_stringify(base_codec::json_obj([("to", base_codec::json_str(to_id))]))
+  if !box.try_send(Request::Http(Command::SessionHandoff(item, body), pending)) {
+    return Err("the station is busy or stopping; try again shortly")
+  }
+  wake()
+  match ch.recv_timeout(120000L) {
+    Ok(Some(rep)) => Ok(rep)
+    Ok(None) => Err("station is stopping")
+    Err(_) => Err("timed out waiting for zero-file handoff")
+  }
+}
+
+fn MoveHandle::tool_zero_file(
+  self : MoveHandle,
+  lang : host_upkeep::Words,
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  box_opt : Option[host_runtime::Mailbox[Request]],
+  here : String,
+  home : String,
+  eff_ws : String,
+  caller_session : String,
+  args : base_codec::Json,
+) -> Result[String, String] {
+  let box = match box_opt {
+    Some(b) => b
+    None => return Err("zero-file handoff is unavailable on this station")
+  }
+  run_zero_file_move_with(
+    lang,
+    args,
+    here,
+    caller_session,
+    self.move_is_on(),
+    fn(given : String) -> Option[(String, String)] { station_of_loose(plane, eff_ws, given) },
+    fn(item : String) -> Result[Unit, String] { verify_zero_file_session_ws(data, home, eff_ws, item) },
+    fn(to_id : String, to_name : String) -> Result[Unit, String] {
+      let open_req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.open")),
+        ("workspace", base_codec::json_str(eff_ws)),
+      ])
+      check_target_move_open(lang, to_name, ask_station(lang, plane, eff_ws, to_id, open_req, None))
+    },
+    fn(item : String, to_id : String) -> Result[host_http::Reply, String] {
+      send_zero_file_handoff_to_actor(box, item, to_id)
+    },
+  )
+}

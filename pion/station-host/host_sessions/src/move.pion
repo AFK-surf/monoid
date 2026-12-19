@@ -319,10 +319,15 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           let ks = Some(h.keep_sends_fn())
           let mon = h.move_is_on()
           let r = if method == "handover.begin" {
-            match hub_handover_in(data,here,plane,req) {
+            match hub_handover_in(data,here,home,plane,req) {
               Ok(None) => ins.answer(w,req,keep_sends=ks,move_on=mon)
-              Ok(Some(prepared)) => match ins.answer(w,prepared,keep_sends=ks,move_on=mon) {
-                Ok(answer) => Ok(with_key(answer,"hubConnectors",base_codec::json_bool(true)))
+              Ok(Some((prepared,has_hub,has_station))) => match ins.answer(w,prepared,keep_sends=ks,move_on=mon) {
+                Ok(answer) => {
+                  let mut a = answer
+                  if has_hub { a = with_key(a,"hubConnectors",base_codec::json_bool(true)) }
+                  if has_station { a = with_key(a,"stationConnectors",base_codec::json_bool(true)) }
+                  Ok(a)
+                }
                 Err(why) => Err(why)
               }
               Err(why) => Err(why)
@@ -340,7 +345,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
             retire_hold.release()
           })
         } else if method == "move.open" {
-          let open_fields : Array[(String,base_codec::Json)] = [("on",base_codec::json_bool(h.move_is_on()))]
+          let open_fields : Array[(String,base_codec::Json)] = [("on",base_codec::json_bool(h.move_is_on())),("moveFilesWithout",base_codec::json_bool(true))]
           match host_upkeep::disk_space(data) {
             Some((free,total)) => {
               open_fields.push(("free",sql_db::int64_to_json(free)))
@@ -359,7 +364,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         } else if method == "move.told" {
           h.heard_told(req)
         } else if method == "move.tool" {
-          h.peer_tool(w,s,data,lang,plane,req)
+          h.peer_tool(w,s,data,lang,plane,box,req)
         } else if method == "move.result" {
           let (_,home) = here_of(plane)
           if req.workspace != "" && box.try_send(Request::MoveResult(req.workspace,home,req.request)) {
@@ -478,27 +483,32 @@ fn MoveHandle::dispatch_tool(self : MoveHandle, w : World, s : Scope, lang : hos
       return
     }
   }
-  // A local move can wait on its own caller. Release the tool and send the outcome
-  // through the same path as a remote move, without blocking the front thread.
+  // A local move (self-move or zero-file handoff) can wait on its own caller or actor. Release the tool
+  // and send the outcome off-thread without blocking the front thread.
+  let files_mode = match parse_move_files_mode(args) {
+    Ok(m) => m
+    Err(e) => { answer(rid,Err(e),done); return }
+  }
   let action = field(args,"action").trim()
-  if action == "move" && !(base_codec::json_get(args,"all") is Some(Bool(true))) && session != "" && field(args,"item") == session {
+  if files_mode == "without" || (action == "move" && !(base_codec::json_get(args,"all") is Some(Bool(true))) && session != "" && field(args,"item") == session) {
     let (_,home) = here_of(plane)
     self.spawn_move_tool(w,s,lang,data,plane,box,if ws == "" { home } else { ws },"","",action,raw,session,rid,done)
     return
   }
-  answer(rid,self.tool(w,lang,data,plane,session,ws,raw),done)
+  answer(rid,self.tool(w,lang,data,plane,session,ws,raw,box=Some(box)),done)
 }
 
 // station_move (tools/move.ts): `plan` and `status` a summary, `items` a page, `move` and `back` a turn as a person's.
 // station_move (tools/move.ts) for session `session` of workspace `ws`: `plan` and `status` a summary (`module`,
 // `after` and `limit` a page of one module's items), `move` and `back` one item's turn as a person's. `all` is confirmed
 // once on an owner or admin card in the app, which this station does not show yet: refused before anything moves.
-fn MoveHandle::tool(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String) -> Result[String,String] {
-  self.tool_in(w,lang,data,plane,session,ws,raw,false)
+fn MoveHandle::tool(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[String,String] {
+  self.tool_in(w,lang,data,plane,session,ws,raw,false,box=box)
 }
 
-fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String, wait_outcome : Bool) -> Result[String,String] {
+fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String, wait_outcome : Bool, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[String,String] {
   let args = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid arguments") }
+  let files_mode = parse_move_files_mode(args)?
   let action = field(args,"action").trim()
   let to = field(args,"to").trim()
   let all = match base_codec::json_get(args,"all") { Some(Bool(true)) => true; _ => false }
@@ -515,6 +525,7 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
         return Err("moving all of station " + at_name + " is confirmed on a card in a chat on that station: ask from one there (chat_create opens one)")
       }
       let rest = strip_station_arg(args)
+      probe_remote_zero_file_cap(lang,plane,eff_ws,at_id,at_name,rest)?
       let res = if action == "move" || action == "back" {
         let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
         let req = base_codec::json_obj([("method",base_codec::json_str("move.tool")),("workspace",base_codec::json_str(eff_ws)),("args",rest),("told",base_codec::json_str(told)),("wake",base_codec::json_bool(true))])
@@ -525,6 +536,9 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       }
       return match res { Ok(ans) => Ok(base_codec::json_stringify(ans)); Err(e) => Err(e) }
     }
+  }
+  if files_mode == "without" {
+    return self.tool_zero_file(lang,data,plane,box,here,home,eff_ws,session,args)
   }
   if action == "move" || action == "back" {
     if all {
@@ -775,12 +789,12 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     data, here, home, lang, to, name, ws, key,
     fn(k : String) -> Result[Array[String], (String, Array[String])] { keep_jobs_for_chat(w,data,box,k) },
     fn(kept : Array[String]) -> Unit { restore_kept_jobs_for_chat(data,box,kept) },
-    fn(o : host_upkeep::HandOut, hub_connects : Array[base_codec::Json]) -> Result[Unit,String] {
+    fn(o : host_upkeep::HandOut, connects_to_carry : Array[base_codec::Json]) -> Result[Unit,String] {
       let ha = Some(self.hold_all_for_move(box, lang, wait_turn))
       host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-        if field(req,"method") != "handover.begin" || hub_connects.length() == 0 { return ask_station(lang,plane,ws,to,req,bytes) }
-        let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(hub_connects)),bytes)?
-        if !(prop(answer,"hubConnectors") is Bool(true)) { return Err("Update the destination station to move a chat served by a Hub connector") }
+        if field(req,"method") != "handover.begin" || connects_to_carry.length() == 0 { return ask_station(lang,plane,ws,to,req,bytes) }
+        let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(connects_to_carry)),bytes)?
+        check_connects_handover_caps(connects_to_carry,answer)?
         Ok(answer)
       },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
         ask_station_file(lang,plane,ws,to,req,file)
@@ -808,24 +822,14 @@ fn MoveHandle::hand_with(
   keys_override : Option[Array[String]] = None,
 ) -> Result[Unit,String] {
   self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
-  let hub_connects : Array[base_codec::Json] = []
+  let mut connects_to_carry : Array[base_codec::Json] = []
   let keys : Array[String] = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
       let ks = match keys_override { Some(ov) if ov.length() > 0 => ov; _ => host_upkeep::handover_together(db,key) }
-      // (a platform's thread stays with its connect: this station hands no connect's messages on to another, so it would
-      // hear nothing more there)
-      let platform = match db.all("SELECT DISTINCT ts.connect FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 50",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(ks)))]) { Ok(rows) => { let out : Array[String] = []; for r in rows { out.push(text_column(r,"connect")) }; Ok(out) }; Err(e) => Err(e.message) }
+      // (a platform's thread stays with its connect unless the connect is Hub-hosted or a Station-hosted routed Slack/Feishu connect)
+      let platform = match db.all("SELECT DISTINCT ts.connect, t.surface FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 50",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(ks)))]) { Ok(rows) => { let out : Array[(String,String)] = []; for r in rows { out.push((text_column(r,"connect"),text_column(r,"surface"))) }; Ok(out) }; Err(e) => Err(e.message) }
       db.close()
-      for local in platform? {
-        match remote_connect_of(data,local) {
-          Some((station,described)) if station == station_mesh::HUB_PEER && field(described,"workspace") == ws => {
-            let (id,origin) = connect_known_of(local,here)
-            let known = base_codec::json_obj([("id",base_codec::json_str(id)),("origin",base_codec::json_str(origin))])
-            hub_connects.push(base_codec::json_obj([("known",known),("station",base_codec::json_str(station)),("described",described),("hubConnectId",base_codec::json_str(remote_hub_wire_id(data,local)))]))
-          }
-          _ => return Err(PLATFORM_STAYS)
-        }
-      }
+      connects_to_carry = pack_chat_connects_described(data,here,home,ws,platform?)?
       ks
     }
     Err(e) => return Err(e.message)
@@ -846,15 +850,15 @@ fn MoveHandle::hand_with(
       }
     }
   }
-  let r = run_hand_over(o, hub_connects)
+  let r = run_hand_over(o, connects_to_carry)
   // Only hand_over knows the chat went. It reports show after committing the hand-over.
   self.shown.end(o.id,keep_show=r.is_err())
   match r {
     Err(e) => {
-      // A Hub route update can fail after the chat has already gone. Keep its jobs for the move.
+      // A Hub or Station route update can fail after the chat has already gone. Keep its jobs for the move.
       let mut all_here = true
       for k in keys { if !handover_left_session_here(data,k) { all_here = false } }
-      if kept_jobs.length() > 0 && (hub_connects.length() == 0 || all_here) {
+      if kept_jobs.length() > 0 && (connects_to_carry.length() == 0 || all_here) {
         restore_jobs(kept_jobs)
       }
       Err(e)

@@ -261,6 +261,7 @@ fn handle_native_chat_handoff_prepared(
           ("ok", base_codec::json_bool(true)), ("activating", base_codec::json_bool(true)),
           ("station", base_codec::json_str(outcome.to)), ("session", base_codec::json_str(outcome.key)),
           ("link", base_codec::json_str(outcome.target_link)),
+          ("handoffId", base_codec::json_str(outcome.handoff_id)),
         ]))
         let _ = done.send(reply(202, body))
       }
@@ -333,6 +334,10 @@ fn handle_native_chat_activate_done(
   pending_reply : Option[host_http::Pending],
 ) -> Unit {
   let _ = owner.failover.handoff_active_jobs.remove(key)
+  let handoff_id = match handoff_read_json(handoff_out_path(data, key)) {
+    Some(rec) => field(rec, "handoffId")
+    None => ""
+  }
   if ok {
     let now_ms = owner.wall_ms(w)
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
@@ -350,6 +355,7 @@ fn handle_native_chat_activate_done(
         ("ok", base_codec::json_bool(true)), ("station", base_codec::json_str(to)),
         ("session", base_codec::json_str(key)), ("link", base_codec::json_str(target_link)),
       ]
+      if handoff_id != "" { fields.push(("handoffId", base_codec::json_str(handoff_id))) }
       if !ok { fields.push(("activating", base_codec::json_bool(true))) }
       let _ = done.send(reply(if ok { 200 } else { 202 }, base_codec::json_stringify(base_codec::json_obj(fields))))
     }

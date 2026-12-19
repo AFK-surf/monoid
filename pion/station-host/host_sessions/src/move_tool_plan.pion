@@ -563,10 +563,14 @@ fn MoveHandle::spawn_move_tool(self : MoveHandle, w : World, s : Scope, lang : h
     let ch : Channel[Result[String, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       if at_id == "" {
-        let _ = ch.send(self.tool_in(w,lang,data,plane,session,eff_ws,rest_json,true))
+        let _ = ch.send(self.tool_in(w,lang,data,plane,session,eff_ws,rest_json,true,box=Some(box)))
         return
       }
       let rest = match base_codec::json_parse(rest_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      match probe_remote_zero_file_cap(lang, plane, eff_ws, at_id, at_name, rest) {
+        Err(e) => { let _ = ch.send(Err(e)); return }
+        Ok(_) => ()
+      }
       let res = if action == "move" || action == "back" {
         let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
         let req = base_codec::json_obj([("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("told", base_codec::json_str(told)), ("wake", base_codec::json_bool(true))])

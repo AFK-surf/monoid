@@ -6,59 +6,316 @@ import "sql_db"
 import "station_common"
 import "station_mesh"
 
-// The authenticated sender names both the former local ID and the connector's stable Hub ID.
-fn hub_handover_in(data : String, here : String, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest) -> Result[Option[host_mesh::PeerRequest],String] {
-  let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(why) => return Err(why) }
-  let entries = match prop(request,"described") { Arr(rows) => rows; _ => return Ok(None) }
-  let rows : Array[base_codec::Json] = []
-  for row in entries { if field(row,"station") == station_mesh::HUB_PEER { rows.push(row) } }
-  if rows.length() == 0 { return Ok(None) }
-  if field(request,"workspace") != req.workspace || field(request,"origin") != req.peer { return Err("Hub connector chat is outside this workspace") }
-  let available = plane.connector_ask(host_runtime::CancelToken::new(),req.workspace,"connect.list",base_codec::json_obj([]))?
-  if available is Null { return Err("This workspace's Hub is unavailable for the incoming connector chat") }
-  let mut connects = prop(request,"connects")
-  for row in rows {
-    let known = prop(row,"known")
-    let id = field(known,"id")
-    let origin = field(known,"origin")
-    let desc = prop(row,"described")
-    let kind = field(desc,"kind")
-    let connect = field(row,"hubConnectId")
-    if id == "" || origin == "" || !is_hub_connect_id(connect) || field(desc,"workspace") != req.workspace || !["slack","feishu"].contains(kind) {
-      return Err("Invalid Hub connector handover")
+fn is_routed_station_connect_kind(kind : String, mode : String) -> Bool {
+  (kind == "slack" || kind == "feishu") && mode != "single-session"
+}
+
+fn home_ws_opt(home : String) -> Option[String] {
+  if home == "" { None } else { Some(home) }
+}
+
+/// Returns whether a chat bound to connect `local` in workspace `ws` can be moved across stations
+/// (Hub-hosted Slack/Feishu or Station-hosted routed Slack/Feishu).
+fn connect_chat_movable(data : String, home : String, ws : String, local : String) -> Bool {
+  if local == "" || ws == "" { return false }
+  match remote_connect_of(data, local) {
+    Some((station, described)) => {
+      if field(described, "workspace") != ws { return false }
+      if station == station_mesh::HUB_PEER { return true }
+      station != "" && is_routed_station_connect_kind(field(described, "kind"), field(described, "mode"))
     }
-    let target = remote_hub_alias(data,req.workspace,connect).unwrap_or(connect_local_of(id,origin,here))
-    if local_connect_entry(data,target).is_some() { return Err("A local connector already uses the incoming connector's ID") }
-    remote_connect_learn(data,target,station_mesh::HUB_PEER,desc,wire_id=connect)?
-    connects = with_key(connects,connect_local_of(id,origin,req.peer),base_codec::json_str(target))
+    None => match local_connect_entry(data, local) {
+      Some(entry) =>
+      connect_effective_ws(entry, home_ws_opt(home)) == ws &&
+      is_routed_station_connect_kind(entry.kind, entry.mode)
+      None => false
+    }
   }
-  let body = base_codec::json_stringify(with_key(request,"connects",connects))
-  Ok(Some(req.with_request(body)))
+}
+
+/// Whole-station move (`all: true`) eligibility for `platform_chats`: only remote-hosted routed
+/// connects (Hub or another station in `remote-connects.json`) pass. Locally-hosted connects stay
+/// refused as `chats <key>` because a whole move also migrates local connects and leaves archived
+/// threads behind, which `threads_elsewhere`/`connect_take` reject (`whole-move.test.ts:32,112`).
+fn connect_chat_movable_in_whole_move(data : String, ws : String, local : String) -> Bool {
+  if local == "" || ws == "" { return false }
+  match remote_connect_of(data, local) {
+    Some((station, described)) => {
+      if field(described, "workspace") != ws { return false }
+      if station == station_mesh::HUB_PEER { return true }
+      station != "" && is_routed_station_connect_kind(field(described, "kind"), field(described, "mode"))
+    }
+    None => false
+  }
+}
+
+/// Packs `described` entries for every platform connect of a chat being handed over.
+/// Refuses non-routed (`single-session`), non-Slack/Feishu (Telegram, Group, Comma, plugin),
+/// cross-workspace, or unknown connects with `PLATFORM_STAYS`.
+fn pack_chat_connects_described(
+  data : String,
+  here : String,
+  home : String,
+  ws : String,
+  platform_rows : Array[(String, String)],
+) -> Result[Array[base_codec::Json], String] {
+  // Deduplicate by local connect id while preserving first-seen order and preferring a non-empty surface team.
+  let order : Array[String] = []
+  let surfaces : Map[String, String] = Map::new()
+  for pair in platform_rows {
+    let (local, surface) = pair
+    if !surfaces.contains(local) {
+      order.push(local)
+      surfaces.set(local, surface)
+    } else if surface_team_of(surfaces[local]) == "" && surface_team_of(surface) != "" {
+      surfaces.set(local, surface)
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for local in order {
+    let surface = surfaces.get(local).unwrap_or("")
+    match remote_connect_of(data, local) {
+      Some((station, described)) if station == station_mesh::HUB_PEER && field(described, "workspace") == ws => {
+        let (id, origin) = connect_known_of(local, here)
+        let known = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+        out.push(base_codec::json_obj([
+          ("known", known),
+          ("station", base_codec::json_str(station)),
+          ("described", described),
+          ("hubConnectId", base_codec::json_str(remote_hub_wire_id(data, local))),
+        ]))
+      }
+      Some((station, described)) if station != "" && station != station_mesh::HUB_PEER && field(described, "workspace") == ws && is_routed_station_connect_kind(field(described, "kind"), field(described, "mode")) => {
+        let (id, origin) = connect_known_of(local, here)
+        let known = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+        out.push(base_codec::json_obj([
+          ("known", known),
+          ("station", base_codec::json_str(station)),
+          ("described", described),
+        ]))
+      }
+      None => match local_connect_entry(data, local) {
+        Some(entry) if connect_effective_ws(entry, home_ws_opt(home)) == ws && is_routed_station_connect_kind(entry.kind, entry.mode) => {
+          let described = build_connect_described(entry, ws, "", surface_team_of(surface))
+          let (id, origin) = connect_known_of(local, here)
+          let known = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+          out.push(base_codec::json_obj([
+            ("known", known),
+            ("station", base_codec::json_str(here)),
+            ("described", described),
+          ]))
+        }
+        _ => return Err(PLATFORM_STAYS)
+      }
+      _ => return Err(PLATFORM_STAYS)
+    }
+  }
+  Ok(out)
+}
+
+/// Fail-closed capability negotiation for `handover.begin` answers when carrying Hub or Station connects.
+fn check_connects_handover_caps(connects_to_carry : Array[base_codec::Json], answer : base_codec::Json) -> Result[Unit, String] {
+  let mut has_hub = false
+  let mut has_station = false
+  for entry in connects_to_carry {
+    let st = field(entry, "station")
+    if st == station_mesh::HUB_PEER { has_hub = true } else if st != "" { has_station = true }
+  }
+  if has_hub && !(prop(answer, "hubConnectors") is Bool(true)) {
+    return Err("Update the destination station to move a chat served by a Hub connector")
+  }
+  if has_station && !(prop(answer, "stationConnectors") is Bool(true)) {
+    return Err("Update the destination station to move a chat served by a Station connector")
+  }
+  Ok(())
+}
+
+// The authenticated sender names both the former local ID and the connector's stable Hub or Station identity.
+fn hub_handover_in(
+  data : String,
+  here : String,
+  home : String,
+  plane : host_mesh::PlaneInbox,
+  req : host_mesh::PeerRequest,
+) -> Result[Option[(host_mesh::PeerRequest, Bool, Bool)], String] {
+  hub_handover_in_with(data, here, home, req, fn(ws : String) -> Result[base_codec::Json, String] {
+    plane.connector_ask(host_runtime::CancelToken::new(), ws, "connect.list", base_codec::json_obj([]))
+  })
+}
+
+fn hub_handover_in_with(
+  data : String,
+  here : String,
+  home : String,
+  req : host_mesh::PeerRequest,
+  check_hub : (String) -> Result[base_codec::Json, String],
+) -> Result[Option[(host_mesh::PeerRequest, Bool, Bool)], String] {
+  let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(why) => return Err(why) }
+  let entries = match prop(request, "described") { Arr(rows) => rows; _ => return Ok(None) }
+  let hub_rows : Array[base_codec::Json] = []
+  let station_rows : Array[base_codec::Json] = []
+  for row in entries {
+    let st = field(row, "station")
+    if st == station_mesh::HUB_PEER { hub_rows.push(row) } else if st != "" { station_rows.push(row) }
+  }
+  if hub_rows.length() == 0 && station_rows.length() == 0 { return Ok(None) }
+  if field(request, "workspace") != req.workspace || field(request, "origin") != req.peer {
+    let who = if hub_rows.length() > 0 { "Hub" } else { "Station" }
+    return Err(who + " connector chat is outside this workspace")
+  }
+  let mut connects = prop(request, "connects")
+  if hub_rows.length() > 0 {
+    let available = check_hub(req.workspace)?
+    if available is Null { return Err("This workspace's Hub is unavailable for the incoming connector chat") }
+    for row in hub_rows {
+      let known = prop(row, "known")
+      let id = field(known, "id")
+      let origin = field(known, "origin")
+      let desc = prop(row, "described")
+      let kind = field(desc, "kind")
+      let connect = field(row, "hubConnectId")
+      if id == "" || origin == "" || !is_hub_connect_id(connect) || field(desc, "workspace") != req.workspace || !["slack", "feishu"].contains(kind) {
+        return Err("Invalid Hub connector handover")
+      }
+      let target = remote_hub_alias(data, req.workspace, connect).unwrap_or(connect_local_of(id, origin, here))
+      if local_connect_entry(data, target).is_some() { return Err("A local connector already uses the incoming connector's ID") }
+      remote_connect_learn(data, target, station_mesh::HUB_PEER, desc, wire_id=connect)?
+      connects = with_key(connects, connect_local_of(id, origin, req.peer), base_codec::json_str(target))
+    }
+  }
+  if station_rows.length() > 0 {
+    for row in station_rows {
+      let station = field(row, "station")
+      let known = prop(row, "known")
+      let id = field(known, "id")
+      let origin = field(known, "origin")
+      let desc = prop(row, "described")
+      let kind = field(desc, "kind")
+      let mode = field(desc, "mode")
+      if station == "" || id == "" || origin == "" || field(desc, "workspace") != req.workspace || !is_routed_station_connect_kind(kind, mode) {
+        return Err("Invalid Station connector handover")
+      }
+      let target = connect_local_of(id, origin, here)
+      let src_local = connect_local_of(id, origin, req.peer)
+      if station == here {
+        match local_connect_entry(data, target) {
+          Some(entry) if connect_effective_ws(entry, home_ws_opt(home)) == req.workspace && is_routed_station_connect_kind(entry.kind, entry.mode) => ()
+          _ => return Err("Local connector for incoming chat is missing or outside this workspace")
+        }
+        connects = with_key(connects, src_local, base_codec::json_str(target))
+      } else {
+        if local_connect_entry(data, target).is_some() { return Err("A local connector already uses the incoming connector's ID") }
+        remote_connect_learn(data, target, station, desc)?
+        connects = with_key(connects, src_local, base_codec::json_str(target))
+      }
+    }
+  }
+  let body = base_codec::json_stringify(with_key(request, "connects", connects))
+  Ok(Some((req.with_request(body), hub_rows.length() > 0, station_rows.length() > 0)))
 }
 
 // Called after the destination showed the chat, also when a handover resumes after restart.
-fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> ((host_upkeep::HandOut,sql_db::Db) -> Result[Unit,String]) {
-  fn(out : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit,String] {
-    let keys = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(out.keys)))
-    let rows = match db.all("SELECT DISTINCT s.connect,t.channel,t.thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread WHERE s.session IN (SELECT value FROM json_each(?1)) LIMIT 10001",[keys]) { Ok(r) => r; Err(e) => return Err(e.message) }
-    if rows.length() > 10000 { return Err("This chat has too many connector routes for one move") }
+fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> ((host_upkeep::HandOut, sql_db::Db) -> Result[Unit, String]) {
+  fn(out : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
     let stop = host_runtime::CancelToken::new()
-    for row in rows {
-      let local = text_column(row,"connect")
-      match remote_connect_of(out.data,local) {
-        Some((station,desc)) if station == station_mesh::HUB_PEER && field(desc,"workspace") == out.ws => {
-          let connect = remote_hub_wire_id(out.data,local)
-          let channel = text_column(row,"channel")
-          let thread = text_column(row,"thread_ts")
-          let read = base_codec::json_obj([("connectId",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),("threadTs",base_codec::json_str(thread)),("read",base_codec::json_bool(true))])
-          let current = plane.connector_ask(stop,out.ws,"connect.route",read)?
-          if field(current,"station") == out.to { continue }
-          if field(current,"station") != out.here || !(prop(current,"found") is Bool(true)) { return Err("This station no longer owns the Hub connector thread") }
-          hub_thread_set(stop,plane,out.ws,connect,channel,thread,out.to,prop(current,"revision"))?
+    let home_fallback = if out.home != "" { out.home } else { here_of(plane).1 }
+    handover_routes_with(
+      out,
+      db,
+      home_fallback,
+      fn(ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        plane.connector_ask(stop, ws, "connect.route", req)
+      },
+      fn(ws : String, connect : String, channel : String, thread : String, to : String, rev : base_codec::Json) -> Result[Unit, String] {
+        hub_thread_set(stop, plane, ws, connect, channel, thread, to, rev)
+      },
+      fn(ws : String, station : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        ask_station(out.lang, plane, ws, station, req, None)
+      },
+    )
+  }
+}
+
+fn handover_routes_with(
+  out : host_upkeep::HandOut,
+  db : sql_db::Db,
+  home_fallback : String,
+  ask_hub_route : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  set_hub_thread : (String, String, String, String, String, base_codec::Json) -> Result[Unit, String],
+  ask_peer : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+) -> Result[Unit, String] {
+  let keys = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(out.keys)))
+  let rows = match db.all("SELECT DISTINCT s.connect,t.channel,t.thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread WHERE s.session IN (SELECT value FROM json_each(?1)) LIMIT 10001", [keys]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  if rows.length() > 10000 { return Err("This chat has too many connector routes for one move") }
+  let eff_home = if out.home != "" { out.home } else { home_fallback }
+  for row in rows {
+    let local = text_column(row, "connect")
+    let channel = text_column(row, "channel")
+    let thread = text_column(row, "thread_ts")
+    if local == "" || channel == "" || thread == "" { continue }
+    match remote_connect_of(out.data, local) {
+      Some((station, desc)) if station == station_mesh::HUB_PEER && field(desc, "workspace") == out.ws => {
+        let connect = remote_hub_wire_id(out.data, local)
+        let read = base_codec::json_obj([
+          ("connectId", base_codec::json_str(connect)),
+          ("channel", base_codec::json_str(channel)),
+          ("threadTs", base_codec::json_str(thread)),
+          ("read", base_codec::json_bool(true)),
+        ])
+        let current = ask_hub_route(out.ws, read)?
+        if field(current, "station") == out.to { continue }
+        if field(current, "station") != out.here || !(prop(current, "found") is Bool(true)) {
+          return Err("This station no longer owns the Hub connector thread")
+        }
+        set_hub_thread(out.ws, connect, channel, thread, out.to, prop(current, "revision"))?
+      }
+      Some((station, desc)) if station != "" && station != station_mesh::HUB_PEER && field(desc, "workspace") == out.ws && is_routed_station_connect_kind(field(desc, "kind"), field(desc, "mode")) => {
+        let (id, origin) = connect_known_of(local, out.here)
+        let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+        let read_req = base_codec::json_obj([
+          ("method", base_codec::json_str("connect.route")),
+          ("workspace", base_codec::json_str(out.ws)),
+          ("connect", connect_ref),
+          ("channel", base_codec::json_str(channel)),
+          ("threadTs", base_codec::json_str(thread)),
+          ("read", base_codec::json_bool(true)),
+        ])
+        let current = ask_peer(out.ws, station, read_req)?
+        let cur_st = field(current, "station")
+        if cur_st == out.to { continue }
+        if cur_st != out.here {
+          return Err("This station no longer owns the Station connector thread")
+        }
+        let cas_req = base_codec::json_obj([
+          ("method", base_codec::json_str("connect.route")),
+          ("workspace", base_codec::json_str(out.ws)),
+          ("connect", connect_ref),
+          ("channel", base_codec::json_str(channel)),
+          ("threadTs", base_codec::json_str(thread)),
+          ("expectedStation", base_codec::json_str(out.here)),
+          ("station", base_codec::json_str(out.to)),
+        ])
+        let _ = ask_peer(out.ws, station, cas_req)?
+      }
+      None => match local_connect_entry(out.data, local) {
+        Some(entry) if connect_effective_ws(entry, home_ws_opt(eff_home)) == out.ws && is_routed_station_connect_kind(entry.kind, entry.mode) => {
+          let read_req = base_codec::json_obj([("read", base_codec::json_bool(true))])
+          let current = handle_connect_route_cas_or_read_db(db, out.here, local, channel, thread, read_req)?
+          let cur_st = field(current, "station")
+          if cur_st == out.to { continue }
+          if cur_st != out.here {
+            return Err("This station no longer owns the Station connector thread")
+          }
+          let cas_req = base_codec::json_obj([
+            ("expectedStation", base_codec::json_str(out.here)),
+            ("station", base_codec::json_str(out.to)),
+          ])
+          let _ = handle_connect_route_cas_or_read_db(db, out.here, local, channel, thread, cas_req)?
         }
         _ => ()
       }
+      _ => ()
     }
-    Ok(())
   }
+  Ok(())
 }
