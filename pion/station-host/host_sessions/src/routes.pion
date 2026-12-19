@@ -189,6 +189,7 @@ pub enum Request {
   // Quoted Feishu parent message fetched off-actor on `connect_pool` (connect_peer_forward.pion):
   // (inflight_key, ev, parent_id, quoted_text, quoted_files_json).
   FeishuQuotedDone(String, host_connects::ConnectInboundEvent, String, String, String)
+  SelfStarted(String,String,Channel[Option[WarmTurn]])
   WarmClosed(String,String,Bool)
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.

@@ -367,15 +367,49 @@ fn warm_session_run(
 fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent, told : Channel[String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool, Bool) {
   let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let wait = match reactor { Ok(r) => r; Err(err) => { let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err(err)), false, exited) } }
-  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err("cannot register warm runner")), false, exited) }
+  if !wait.add(w,box.fd,1,net::EV_READ) || (agent.idle.is_some() && !wait.add(w,link.fd,2,net::EV_READ)) { wait.close(w); let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err("cannot register warm runner")), false, exited) }
+  let mut admitted : Option[WarmTurn] = None
+  let await_turn = fn() -> Bool {
+    let idle = match agent.idle { Some(i) => i; None => return wait.wait(w,-1).is_ok() }
+    let input = RunnerInput::{ ..first.input, stop: stop }
+    while !host_runtime::cancelled(stop) {
+      if idle.scanner.pending.length() == 0 && link.queue.is_empty() {
+        let mut output = false
+        for event in match wait.wait(w,-1) { Ok(events) => events; Err(_) => return false } {
+          match event {
+            Cancelled => return false
+            Source(2,_) => output = true
+            _ => ()
+          }
+        }
+        // A stdout line or a runner envelope split across reads must be
+        // classified before a ready mailbox can write the next prompt.
+        if !output && idle.scanner.pending_bytes() == 0L && link.parts.size == 0 { return true }
+      }
+      match idle.follow(w,input,fn() -> Option[WarmTurn] { request_self_turn(input) }) {
+        Err(_) => return false
+        Ok(Some(t)) => {
+          admitted = Some(WarmTurn::{ ..t, input: RunnerInput::{ ..t.input, profile_home: input.profile_home } })
+          return true
+        }
+        Ok(None) => ()
+      }
+    }
+    false
+  }
   let res = warm_session_run(
     stop,
     leave,
     first,
     agent,
     told,
-    fn() -> Bool { wait.wait(w, -1).is_ok() },
-    fn() -> Option[WarmTurn] { box.receive() },
+    await_turn,
+    fn() -> Option[WarmTurn] {
+      match admitted {
+        Some(t) => { admitted = None; Some(t) }
+        None => box.receive()
+      }
+    },
     fn() -> Unit { box.stop() },
     fn(inbox : host_runtime::Mailbox[String]) -> Unit { inbox.release(w) },
     fn() -> Unit { link.leave(w) },
