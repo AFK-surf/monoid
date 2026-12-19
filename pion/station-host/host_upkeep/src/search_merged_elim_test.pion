@@ -419,6 +419,8 @@ test "search merged: a store with no edit reads no merged, asks no thread for an
   host_native::release_shell()
 }
 
+// Each copy has a distinct path, unlinked before its first write and opened only after close.
+// The fixture never overwrites a database observed by either connection.
 fn sme_template_bytes(dir : String, name : String, count : Int, size : Int, edited : Array[Int]) -> Bytes {
   let tpl = dir + "/" + name + ".tpl.db"
   let _ = station_sys::unlink(tpl)
@@ -444,7 +446,7 @@ test "search merged: an edit or a letter written while a page paused is read by 
           let path = dir + "/p1-" + prefilter.to_string() + bounded.to_string() + other.to_string() + write.replace(" ", "-") + ".db"
           let _ = station_sys::unlink(path)
           let tpl = if write == "edit of an edited" { edited_tpl } else { plain_tpl }
-          debug_assert(station_sys::write_file_atomic(path, tpl), "write template " + what)
+          debug_assert(station_sys::write_file_mode(path, tpl), "write template " + what)
           let db = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
           let writer = if other { match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) } } else { db }
           // Messages each page reads after the first pause: unbounded pages go up (n 300 is read later), bounded ones
@@ -537,7 +539,7 @@ test "search merged: an edit index dropped while a page paused reads the later p
         let what = "prefilter " + prefilter.to_string() + " bounded " + bounded.to_string() + " other " + other.to_string()
         let path = dir + "/drop-" + prefilter.to_string() + bounded.to_string() + other.to_string() + ".db"
         let _ = station_sys::unlink(path)
-        debug_assert(station_sys::write_file_atomic(path, drop_tpl), "write template " + what)
+        debug_assert(station_sys::write_file_mode(path, drop_tpl), "write template " + what)
         let db = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
         let writer = if other { match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) } } else { db }
         // With the index kept, no page asks the schema (`PRAGMA schema_version`, told to the timing hook alone): what

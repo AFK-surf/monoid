@@ -1126,10 +1126,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
@@ -1255,10 +1255,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
@@ -1340,10 +1340,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
@@ -1424,10 +1424,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
@@ -1498,10 +1498,10 @@ jobs:
     steps:
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with: { fetch-depth: 0, fetch-tags: false }
@@ -2252,10 +2252,10 @@ jobs:
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -2705,10 +2705,10 @@ jobs:
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         if: runner.os == 'macOS'
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *check-station-paths
@@ -3055,10 +3055,10 @@ jobs:
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -3174,10 +3174,10 @@ jobs:
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -3285,10 +3285,10 @@ jobs:
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -4269,10 +4269,10 @@ jobs:
     steps:
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *tui-paths
@@ -4595,10 +4595,10 @@ jobs:
           git config --global http.lowSpeedTime 20
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &pipeline-desktop-updater-mac-paths |
@@ -4684,10 +4684,10 @@ jobs:
           fi
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
@@ -4924,10 +4924,10 @@ jobs:
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &pipeline-desktop-paths |

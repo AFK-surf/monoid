@@ -39,13 +39,18 @@ fn spx_seed(count : Int, every : Int, holes : Bool) -> sql_db::Db {
   let db = spd_open_mem()
   let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     spx_thread(t, 1)?
-    for i in 1..=count {
-      let n = if holes { (3 * i).to_int64() } else { i.to_int64() }
-      spx_put(t, 1, n, "message", spx_text(i, every))?
-      if holes && i % 5 == 0 { spx_put(t, 1, n + 1L, "notice", "needle notice")? }
-      if holes && i % 11 == 0 { spx_put(t, 1, n + 2L, "edit", "needle edited " + i.to_string(), target=Some(n))? }
-      if holes && i % 13 == 0 && i % 11 != 0 { spx_put(t, 1, n + 2L, "edit", "plain edited", target=Some(n))? }
-    }
+    // Emit each message and its optional notice/edit in the same key order as spx_put.
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ?1), " +
+      "rows(n,kind,target,text) AS (" +
+      "SELECT i * ?2, 'message', NULL, CASE WHEN i % ?3 = 0 THEN 'needle ' ELSE 'plain ' END || i FROM seq " +
+      "UNION ALL SELECT 3*i+1, 'notice', NULL, 'needle notice' FROM seq WHERE ?2 = 3 AND i % 5 = 0 " +
+      "UNION ALL SELECT 3*i+2, 'edit', 3*i, CASE WHEN i % 11 = 0 THEN 'needle edited ' || i ELSE 'plain edited' END " +
+      "FROM seq WHERE ?2 = 3 AND (i % 11 = 0 OR i % 13 = 0)) " +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at,letter) " +
+      "SELECT 1,n,kind,target,'person','p',text,1000+n%100000,NULL FROM rows ORDER BY n",
+      [base_codec::json_int(count), base_codec::json_int(if holes { 3 } else { 1 }), base_codec::json_int(every)],
+    )?
     let tail = if holes { (3 * count + 3).to_int64() } else { (count + 1).to_int64() }
     spx_put(t, 1, tail, "notice", "needle tail notice")?
     Ok(())
@@ -175,13 +180,14 @@ fn spx_letter_seed(at : Int) -> sql_db::Db {
   let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for id in [1, 2] {
       spx_thread(t, id)?
-      for i in 1..=600 {
-        if id == 2 && i == at {
-          spx_put(t, id, i.to_int64(), "message", "needle letter " + i.to_string(), letter=true)?
-        } else {
-          spx_put(t, id, i.to_int64(), "message", spx_text(i, 7))?
-        }
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 600) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,letter) " +
+        "SELECT ?1,i,'message','person','p', " +
+        "CASE WHEN ?1 = 2 AND i = ?2 THEN 'needle letter ' WHEN i % 7 = 0 THEN 'needle ' ELSE 'plain ' END || i, " +
+        "1000+i, CASE WHEN ?1 = 2 AND i = ?2 THEN 'l' END FROM seq",
+        [base_codec::json_int(id), base_codec::json_int(at)],
+      )?
     }
     Ok(())
   })

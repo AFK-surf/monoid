@@ -500,11 +500,16 @@ test "w4-share-skills: binary, 200+conflict+link, lenient base64, replace/empty 
   }
   debug_assert(r_empty.contains("\"hasSkillMd\":false") && !r_empty.contains("\"tooLarge\":true"), "empty dir ok")
 
+  // Seed distinct files once, before skill_read opens the tree. The roundtrip still
+  // goes through skill_write, including its replacement and cleanup paths.
+  let seed_file = fn(path : String, body : String) -> Unit {
+    debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
+  }
   let c200 = root + "/c200"
   debug_assert(station_sys::mkdir_p(c200 + "/f"), "mkdir c200")
-  mb2_up_write(c200 + "/SKILL.md", "0")
-  for i in 1..<200 { mb2_up_write(c200 + "/f/" + i.to_string() + ".md", i.to_string()) }
-  mb2_up_write(c200 + "/SKILL.conflict-a.md", "x")
+  seed_file(c200 + "/SKILL.md", "0")
+  for i in 1..<200 { seed_file(c200 + "/f/" + i.to_string() + ".md", i.to_string()) }
+  seed_file(c200 + "/SKILL.conflict-a.md", "x")
   debug_assert(station_sys::symlink(c200 + "/SKILL.md", c200 + "/l"), "symlink l")
   let r_c200 = match memory::skill_read(host, "/", c200, 524288.0, 200, false) {
     Ok(j) => sql_db::stringify_json(j)
@@ -642,7 +647,7 @@ test "w4-share-skills: binary, 200+conflict+link, lenient base64, replace/empty 
       }
       let sz = next_u() % 64
       let body = w4_up_repeat("k", sz)
-      mb2_up_write(full, body)
+      seed_file(full, body)
       let base_name = if use_sub { rel.split("/")[1] } else { rel }
       if !base_name.starts_with("SKILL.conflict-") {
         expected_files.push((rel, body))
