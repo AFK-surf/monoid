@@ -1290,6 +1290,7 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.woke.sql_failed_in_stream = false
   self.woke.sql_replay_wait_ms = 0
   self.link.forget()
+  self.note_back_state()
   self.paused_for_admission = false
   self.sessions.clear()
   self.session_order.clear()

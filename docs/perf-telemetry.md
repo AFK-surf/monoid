@@ -25,7 +25,7 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 
 - **`mesh.wake`** (`always` sampled on every suspect wake):
   - `stillfail.away_ms`, `stillfail.network`, `stillfail.retry`, `stillfail.reconnect_relays`
-  - `stillfail.links_open`, `stillfail.links_main`, `stillfail.links_raced`, `stillfail.pinned_endpoints`
+  - `stillfail.links_open`, `stillfail.links_main`, `stillfail.links_raced`, `stillfail.links_restarted`, `stillfail.pinned_endpoints`
   - `stillfail.dead_relays_cleared`, `stillfail.stuck_preserved`, `stillfail.hot_relays`
 - **`mesh.race`** (enriched):
   - `stillfail.race` (`old|new|neither`), `stillfail.wake`, `stillfail.main_timed_out`, `stillfail.pinned`, `stillfail.via`
@@ -44,7 +44,7 @@ Real mobile flash I/O stalls on fragmented large SQLite files, Hermes GC pauses,
 
 - **`station.back`** (enriched):
   - Existing: `stillfail.back.away_ms`, `network`, `stream_open`, `opened_ms`, `resumed`, `heard_ms`, `event_ms`, `end` (`event|quiet|again`)
-  - Added: `stillfail.back.requests`, `stillfail.back.bytes` (HTTP fanout during wake window), `stillfail.back.path`, `stillfail.back.via`
+  - Added: `stillfail.back.requests`, `stillfail.back.bytes` (HTTP fanout during wake window), `stillfail.back.path`, `stillfail.back.via`, `stillfail.back.end_state`
 - **`app.fresh` / `station.fresh`** (1:1 TS `station/fresh.ts` + Pion `cc_station_fresh.pion`, verified by `shared/fixtures/fresh-cases.json`):
   - End-to-end monotonic-clock freshness spans from visible/wake/drop/retry until active workspace stations are `online` and `catching == null` (or `held` / `left` / `timeout` at 120 s), with `online_ms`, `tallied_ms`, `fresh_ms`, `stale_ms`, `tries`, `backoff_ms`, `seldom`, `presumed_off`, and dual-check `frozen` (wall-vs-monotonic drift > 5 s or unhidden sleep wake).
 - **`station.first_round`** (1:1 TS `station/first-round.ts` + Pion `station_first_round.pion`): what a station's first round of sync cost, from its stream opening after the device was away (`stillfail.resumed`) until `catching == null` (`stillfail.cut` where a new round or a lost link ended it first). It gives `stillfail.round.{requests,bytes,sent_bytes,unchanged,events_bytes}` and, for each kind answered (`overview`, `marks`, `shared` with `/changed/shared`, `jobs`, `sessions` and `threads` with their `/changed/*`, `changed`, `batch`, `other`), `stillfail.round.<kind>.{requests,bytes,sent_bytes,unchanged}` (`unchanged`: 304). `bytes` are those `http.response.body.size` counts, `sent_bytes` those of `http.request.body.size`. The cloud sums whole rounds' totals as `round_*` client metrics, and cut rounds apart (`round_cut`, `round_cut_bytes`).

@@ -159,6 +159,7 @@ pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
     return false
   }
   self.link.network_back()
+  self.note_back_state()
   self.attempts = 0
   self.wake_back_wait()
   true
@@ -334,6 +335,7 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.woke.missed_in_stream = false
   self.woke.replay_ended_head = None
   self.link.forget()
+  self.note_back_state()
   let persisted = store::heard_read(self.db, self.workspace, self.heard_address())
   let c = store::EventCursor::new(persisted)
   if persisted.is_some() || was_structured_cursor {
@@ -883,6 +885,7 @@ fn StationEvents::schedule_reconnect_k(
         // (taken out of its wait by a UI wake or back signal: `#retrying`; UI wake also clears streaks and waits `#behindInView`)
         if ui_woken || back_woken {
           self.link.woken()
+          self.note_back_state()
         }
         if ui_woken {
           self.woke.brief_streak = 0
