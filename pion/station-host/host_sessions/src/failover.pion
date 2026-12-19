@@ -860,7 +860,7 @@ fn spend_profile_commit(
   // (a subscription's session goes to another station's subscription first; a session already on a billed-per-use
   // key picks as before)
   let on_subscription = subscription_first && !handoff_profile_is_billed_api(w, cfg, owner.data, failed_profile, runtime)
-  let only_paid = on_subscription && handoff_auto_eligible(owner, row, key, false, now_ms)
+  let only_paid = on_subscription && handoff_auto_eligible(db, owner, row, key, false, now_ms)
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)

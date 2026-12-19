@@ -35,7 +35,7 @@ let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
   "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "letter_deliveries", "opened_chats",
   "session_creators",
 ]
-let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over"]
+let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"]
 
 pub struct NativeChatHandoffJob {
   pub token : Int64
@@ -59,6 +59,9 @@ pub struct NativeChatHandoffJob {
   pub origin_message_count : Int64
   /// An agent opened it and still hears of it (`opened_chats` led): handed only to a target that keeps that.
   pub agent_led : Bool
+  /// The stations it may be handed to by itself (`session_stations_wire`): a station picked for it is one of them, and
+  /// its target keeps them.
+  pub station_scope_json : String
   pub candidates : ImmArray[(String, String)]
   pub now_ms : Int64
   pub stop : host_runtime::CancelToken
@@ -260,6 +263,11 @@ fn try_submit_native_chat_handoff(
   subscription_only~ : Bool = false,
 ) -> Result[Int64, String] {
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws)?
+  // (only a person moves a chat its opener put on one station: never a limit, a spent account or a failover)
+  let kept_to = session_stations_read(db, key)
+  if reason != "manual" && !session_stations_allow_auto(kept_to) {
+    return Err("chat stays on the station it was opened on: only a person moves it")
+  }
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
     Err(e) => return Err("scheduling policy unavailable: " + e)
@@ -277,6 +285,7 @@ fn try_submit_native_chat_handoff(
     workspace_path: text_column(elig.row, "workspace"),
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
     origin_message_count: elig.origin_message_count, agent_led: elig.agent_led,
+    station_scope_json: base_codec::json_stringify(session_stations_wire(kept_to)),
     candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only,
   }
@@ -555,6 +564,15 @@ fn execute_native_chat_handoff_with(
   } else {
     None
   }
+  // (a station picked for it by itself is one its opener left it to: any where it was left to automatic assignment)
+  let kept_to = match base_codec::json_parse(job.station_scope_json) {
+    Ok(j) => session_stations_of_wire(j)
+    Err(_) => session_stations_none()
+  }
+  // (fail closed whatever asked it: only a person moves a chat its opener put on one station)
+  if job.reason != "manual" && !session_stations_allow_auto(kept_to) {
+    return fail("chat stays on the station it was opened on: only a person moves it", false)
+  }
   let cand_names : Map[String, String] = Map::new()
   let probed : Array[(String, base_codec::Json)] = []
   let scored : Array[(Int, StationCandidate, String)] = []
@@ -565,6 +583,8 @@ fn execute_native_chat_handoff_with(
       if c.0 != job.explicit_to { continue }
       explicit_found = true
     } else if c.0 == job.here || (cooldown_origin != "" && c.0 == cooldown_origin) {
+      continue
+    } else if job.reason != "manual" && !session_stations_admits(kept_to, job.here, c.0) {
       continue
     }
     cand_names.set(c.0, c.1)
@@ -717,6 +737,7 @@ fn execute_native_chat_handoff_with(
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+      ("stationScope", session_stations_wire(kept_to)),
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {

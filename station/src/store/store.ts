@@ -35,7 +35,7 @@ import {
 } from "./rows.ts";
 import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
 import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
@@ -921,6 +921,7 @@ export class Store {
       addDeferredFileColumns(db);
       addCloudArchive(db);
       addReadBack(db);
+      addSessionStations(db);
       addUsageColumns(db);
       installUsageSpan(db);
       addUsageTotals(db);
@@ -3560,6 +3561,7 @@ export class Store {
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
         this.#run("DELETE FROM session_compactions WHERE session = ?", key);
         this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+        this.#run("DELETE FROM session_stations WHERE session = ?", key);
         this.#capAdmittedOf.delete(key);
         // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
         for (const r of this.#all("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ? AND led IS NOT 0 RETURNING child_station, child", key)) {

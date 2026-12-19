@@ -14,11 +14,13 @@ struct HandoffParkedRun {
 }
 
 /// Whether session `row` may be handed to another station by itself (spent subscriptions): a pool to do it, not pinned
-/// nor kept to listed accounts, a routed connect's or a native chat's.
-fn handoff_session_eligible(owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
+/// nor kept to listed accounts, a routed connect's, or a native chat its opener left to automatic assignment or to
+/// several stations (`session_stations.pion`): one opened on one station stays there.
+fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
   let conn = text_column(row, "connect")
   if owner.failover.handoff_pool.is_none() || pinned || parse_session_profiles(row).length() > 0 { return false }
-  handoff_connect_is_routed(owner.data, conn) || conn == "chat" || conn == "stillfail" || conn == "ember"
+  if handoff_connect_is_routed(owner.data, conn) { return true }
+  session_is_native_connect(row) && session_stations_allow_auto(session_stations_read(db, text_column(row, "key")))
 }
 
 /// Whether a handoff of session `key` failed in the last 30 s. A mark from a clock since set back is let go, never
@@ -31,8 +33,8 @@ fn handoff_in_cooldown(owner : TurnOwner, key : String, now_ms : Int64) -> Bool 
   }
 }
 
-fn handoff_auto_eligible(owner : TurnOwner, row : Map[String, base_codec::Json], key : String, pinned : Bool, now_ms : Int64) -> Bool {
-  handoff_session_eligible(owner, row, pinned) && !handoff_in_cooldown(owner, key, now_ms)
+fn handoff_auto_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, pinned : Bool, now_ms : Int64) -> Bool {
+  !handoff_in_cooldown(owner, key, now_ms) && handoff_session_eligible(db, owner, row, pinned)
 }
 
 /// The rate-limited turn of session `key` goes on here on any account left, a billed-per-use key included, once no
@@ -151,7 +153,7 @@ fn refill_failover(
 ) -> (String, String) {
   let rt = text_column(row, "runtime")
   let prof = text_column(row, "profile")
-  let sub_first = handoff_session_eligible(owner, row, pinned) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof, rt)
+  let sub_first = handoff_session_eligible(db, owner, row, pinned) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof, rt)
   let (rt_w, prof_w) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof, pinned, only_paid=sub_first)
   if sub_first && failover_profile_config(w_opt, cfg, owner.data, prof_w, rt_w).is_err() {
     return maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_w, prof_w, pinned)

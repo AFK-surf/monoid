@@ -22,6 +22,11 @@ pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_c
 // counted only while their runtime session is none: few and brief, kept beside `sessions` rather than widening it.
 pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;"
 
+// The stations a native chat may be handed to by itself (host_sessions `session_stations.pion`, store.ts
+// `addSessionStations`): `auto` 1 for one its opener left to automatic assignment, else `stations` its JSON list of two
+// or more. A chat with no row stays on the station it is on unless a person moves it.
+pub let SESSION_STATIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;"
+
 // Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
 pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
 
@@ -38,6 +43,7 @@ pub fn core_schema_ddl() -> String {
   ");" +
   SESSION_COMPACTIONS_DDL +
   SESSION_READ_BACK_DDL +
+  SESSION_STATIONS_DDL +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +

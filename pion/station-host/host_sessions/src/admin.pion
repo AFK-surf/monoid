@@ -109,6 +109,8 @@ struct OpenLocalOptions {
   tui : Bool
   preset_id : String
   preset_to_write : Option[base_codec::Json]
+  // (the stations it may be handed to by itself: `session_stations.pion`)
+  stations : SessionStations
 }
 
 struct OpenLocalErr {
@@ -237,6 +239,7 @@ fn normalize_preset_for_save(copy : base_codec::Json, here_station : String, is_
   if model is Obj(_) { fields.push(("model", model)) }
   let stations = prop(copy, "stations")
   if stations is Arr(_) { fields.push(("stations", stations)) }
+  if prop(copy, "autoStation") is Bool(true) { fields.push(("autoStation", base_codec::json_bool(true))) }
   Ok(base_codec::json_obj(fields))
 }
 
@@ -296,7 +299,8 @@ fn parse_open_local_options(
   }
   let tui = mode == "claude" && prop(asked, "tui") is Bool(true)
   let effective_preset_id = if preset_id != "" { preset_id } else { field(raw_preset_copy, "id").trim() }
-  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_to_write })
+  let stations = session_stations_asked(asked, raw_preset)
+  Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_to_write, stations })
 }
 
 fn apply_open_local_options(
@@ -326,6 +330,7 @@ fn apply_open_local_options(
     context_val,
     base_codec::json_int(if opts.tui { 1 } else { 0 }),
   ])?
+  session_stations_write_in_tx(t, key, opts.stations)?
   let sub_clean = creator_sub.trim()
   if sub_clean != "" {
     let _ = t.run("INSERT OR IGNORE INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)", [
