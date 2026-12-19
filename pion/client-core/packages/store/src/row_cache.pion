@@ -376,6 +376,37 @@ fn row_cache_on_workspace_upsert(
 
 // --- `workspace_pref` ---
 
+// Leave room for point reads after startup without evicting the whole cache.
+let PREF_PRELOAD_CACHE_CEILING : Int = ROW_CACHE_MAX - 128
+
+fn row_cache_workspace_pref_len(db : sql::Sql, gen : Int64) -> Int {
+  match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((g, m)) if g == gen => m.length()
+    _ => 0
+  }
+}
+
+fn row_cache_keep_pref_many(db : sql::Sql, gen : Int64, groups : Map[String, Map[String, Option[String]]]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || gen != pref_table_gen(db) { return }
+  let map = match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  let tag = Some(row_cache_batch_tag(db))
+  for workspace in groups.keys() {
+    if let Some(entries) = groups.get(workspace) {
+      for key in entries.keys() {
+        let value = match entries.get(key) {
+          Some(Some(j)) => (tag, j)
+          _ => (None, "")
+        }
+        row_cache_bounded_set(map, row_cache_pref_key(workspace, key), value)
+      }
+    }
+  }
+  db.row_caches.set(CACHE_WORKSPACE_PREF, (gen, map))
+}
+
 // Publish only once all chunks succeeded. Missing rows use the same encoding as point reads.
 fn row_cache_keep_pref_batch(db : sql::Sql, gen : Int64, workspace : String, entries : Map[String, Option[String]]) -> Unit {
   if db.is_closed() || !row_cache_trusted(db) || gen != db.table_generation("workspace_pref") { return }
