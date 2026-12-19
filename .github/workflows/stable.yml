@@ -1023,7 +1023,9 @@ jobs:
           key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
       # (pdf-worker.wasm the pipeline's app-web saved under the same key, read alone here; a miss builds it)
       - run: |
-          "$PIONC" fetch pion/app > /dev/null
+          git cat-file -e "$GITHUB_SHA:scripts/pion-fetch-retry.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:scripts/pion-fetch-retry.sh" > "$RUNNER_TEMP/pion-fetch-retry.sh"
+          bash "$RUNNER_TEMP/pion-fetch-retry.sh" "$PIONC" pion/app > /dev/null
           PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
           if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh

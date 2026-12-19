@@ -1213,6 +1213,8 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
+    "scripts/pion-fetch-retry.sh",
+    "scripts/pion-fetch-retry.test.mjs",
     "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",
     "scripts/pion-station-words.allow",

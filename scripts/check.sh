@@ -516,6 +516,10 @@ if part ts; then
   if touches '^scripts/git-sparse-expand'; then
     step "CI: sparse checkout widening retries" node --test scripts/git-sparse-expand.test.mjs
   fi
+  # A networked pionc fetch, bounded by per-attempt timeout and retried so one stalled git-remote-https cannot hang a job.
+  if touches '^scripts/pion-fetch-retry'; then
+    step "CI: pionc fetch timeout and retries" node --test scripts/pion-fetch-retry.test.mjs
+  fi
   if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
     step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs
   fi

@@ -2597,7 +2597,7 @@ jobs:
         run: |
           set -eu
           (pnpm install --frozen-lockfile --prefer-offline > /dev/null) & deps=$!
-          "$PIONC" fetch pion/app > /dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app > /dev/null
           PION_NO_WASM_OPT=1 STILLFAIL_WEB_JS_MINIFY=0 STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           wait "$deps"
       - name: Cold start (the real core, the pure-Pion web app) to the sign-in page
@@ -2762,7 +2762,7 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           if [ "$GITHUB_REF" = refs/heads/main ] && [ "${PION_CAS_GIT_HIT:-}" != true ]; then
-            pionc fetch --locked pion/station-host >/dev/null || echo "pion-cas: fetch failed, git save will be skipped"
+            bash scripts/pion-fetch-retry.sh pionc --locked pion/station-host >/dev/null || echo "pion-cas: fetch failed, git save will be skipped"
           fi
           # Keep SQLite test files on a private tmpfs when it has space and permits execution.
           unit_tmp=""
@@ -3337,6 +3337,7 @@ jobs:
             .github/workflows
             scripts/native.ts
             scripts/download-artifact.sh
+            scripts/pion-fetch-retry.sh
             pion/ui
             pion/app
             pion/client-core
@@ -3499,8 +3500,8 @@ jobs:
       - name: Build web bundle locally (fallback)
         if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
         run: |
-          "$PIONC" fetch pion/app > /dev/null
-          "$PIONC" fetch pion/client-core > /dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app > /dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core > /dev/null
           PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
           if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh

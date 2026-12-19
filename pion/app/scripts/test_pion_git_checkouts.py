@@ -276,7 +276,9 @@ class WorkflowTest(unittest.TestCase):
             job = self.wf.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
             job = re.split(r"^  [a-z]", job, maxsplit=1, flags=re.M)[0]
             phases = ["id: invar", "win_git_cache.py start", "id: toolchain-cache", "id: git-cache",
-                      "id: cas-cache", "win_git_cache.py join", "fetch --locked pion/app", "fetch --locked pion/ui",
+                      "id: cas-cache", "win_git_cache.py join",
+                      'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app',
+                      'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui',
                       'left="$(LEFT)"', 'timeout "$left" sh pion/app/scripts/check-native-host.sh windows']
             positions = [job.index(p) for p in phases]
             self.assertEqual(positions, sorted(positions))

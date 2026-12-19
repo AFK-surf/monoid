@@ -82,6 +82,7 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/check-toolchain.sh",
     "pion/app/scripts/ci_build_pion_toolchain.sh",
     "pion/app/scripts/ci_plan_pion_ui.py",
+    "scripts/pion-fetch-retry.sh",
 })
 
 SCHED_INPUTS = (
@@ -958,6 +959,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
+    "scripts/pion-fetch-retry.test.mjs",
     "scripts/pion-station-e2e-gate.mjs",
     "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",

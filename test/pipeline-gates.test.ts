@@ -1279,7 +1279,7 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
 // Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
 // runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
 type Step = { if?: string; uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
-const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
@@ -1643,4 +1643,30 @@ test("a sparse checkout widened over the network retries its lazy blob fetch", (
     }
   }
   assert.ok(wrapped >= 4, `expected the four widened sparse checkouts to use git-sparse-expand.sh, saw ${wrapped}`);
+});
+
+test("core workflows bound Git HTTP low-speed stalls at workflow level", () => {
+  for (const name of ["pipeline.yml", "pion-ui.yml", "pion-station.yml", "pion-station-main.yml", "beta-station.yml"]) {
+    const env = docs[`.github/workflows/${name}`]?.env;
+    assert.ok(env, `${name}: missing top-level env block`);
+    assert.ok(Number(env.GIT_HTTP_LOW_SPEED_LIMIT) > 0, `${name}: missing positive top-level env.GIT_HTTP_LOW_SPEED_LIMIT`);
+    assert.ok(Number(env.GIT_HTTP_LOW_SPEED_TIME) > 0, `${name}: missing positive top-level env.GIT_HTTP_LOW_SPEED_TIME`);
+  }
+});
+
+test("networked pionc fetch calls in workflows go through scripts/pion-fetch-retry.sh", () => {
+  // Bare `pionc fetch` has no per-attempt timeout or retry, so one stalled git-remote-https connection hangs past a
+  // 3m Pion job limit. Route networked fetches through scripts/pion-fetch-retry.sh; only explicit --offline calls stay direct.
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const bare = /(?:^|[\s"'/;(&|])(?:\$PIONC|\$\{PIONC\}|[\w./$-]*pionc(?:\.exe)?)["']?\s+fetch\b/;
+  let wrapped = 0;
+  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+    const lines = readFileSync(new URL(name, dir), "utf8").split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
+    for (const [i, line] of lines.entries()) {
+      if (/\bbash\s+(?:"?\$RUNNER_TEMP\/|scripts\/)pion-fetch-retry\.sh\b/.test(line)) wrapped++;
+      if (!bare.test(line) || /\s--offline\b/.test(line)) continue;
+      assert.fail(`${name}:${i + 1}: use bash scripts/pion-fetch-retry.sh instead: ${line.trim()}`);
+    }
+  }
+  assert.ok(wrapped >= 15, `expected at least 15 workflow pionc fetches to use pion-fetch-retry.sh, saw ${wrapped}`);
 });
