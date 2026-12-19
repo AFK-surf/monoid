@@ -224,7 +224,7 @@ fn Workbench::draw_chat(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
   if stop == start && title != "" {
     widgets::label(screen, messages, 0, tui_words::tr("tui.ui.chat.empty"), widgets::style(theme.muted, theme.background, 0))
   }
-  if !inline { self.scroll.hint(screen, messages, theme) }
+  if !inline { self.scroll.hint(screen, messages, theme, text=tui_words::tr_count("tui.ui.chat.newBelow", self.scroll.unseen, [])) }
   self.composer.draw(screen, box, theme, self.chat_focus)
   if self.chat_focus && self.composer.text() == "" && self.composer.quote == "" {
     let _ = screen.draw(box.x + 3, box.y, box.right(), tui_words::tr("tui.ui.chat.composerPlaceholder"), widgets::style(theme.muted, theme.panel, 0))

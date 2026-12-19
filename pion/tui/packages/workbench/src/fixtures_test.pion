@@ -615,3 +615,98 @@ test "a language change says again the placeholder of the input that is open" {
   let _ = ui.relabel()
   need(ui.field.placeholder == tui_words::tr_in(tui_words::Lang::Ko, "tui.ui.cmd.findPlaceholder"), "the find input's placeholder after a change to Korean: " + ui.field.placeholder)
 }
+
+test "the jump hint of unread messages is worded in each language, and said singular in English for one" {
+  let ui = zh_demo()
+  ui.scroll.locked = true
+  let hints = [
+    (tui_words::Lang::Zh, "↓ 3 条新消息 (G)", "↓ 1 条新消息 (G)"),
+    (tui_words::Lang::ZhTw, "↓ 3 則新訊息 (G)", "↓ 1 則新訊息 (G)"),
+    (tui_words::Lang::En, "↓ 3 new messages (G)", "↓ 1 new message (G)"),
+    (tui_words::Lang::Ja, "↓ 新着メッセージ 3 件（G）", "↓ 新着メッセージ 1 件（G）"),
+    (tui_words::Lang::Ko, "↓ 새 메시지 3개 (G)", "↓ 새 메시지 1개 (G)")
+  ]
+  for item in hints {
+    let (lang, many, one) = item
+    let _ = tui_words::set_lang(lang)
+    let _ = ui.relabel()
+    ui.scroll.unseen = 3
+    need(plain(ui, 120, 40).contains(many), "the plural hint in " + lang.code())
+    ui.scroll.unseen = 1
+    need(plain(ui, 120, 40).contains(one), "the singular hint in " + lang.code())
+    if lang.code() != "zh" { need(!plain(ui, 120, 40).contains("条新消息"), "Chinese hint left in " + lang.code()) }
+  }
+  ui.scroll.unseen = 0
+  need(!plain(ui, 120, 40).contains("(G)"), "no hint without unseen messages")
+}
+
+test "the folded paste capsule is worded in each language, and a language change words it again with the input kept" {
+  let ui = zh_demo()
+  ui.composer.insert("head ")
+  ui.composer.paste("a\nb\nc\nd\ne", fold=true)
+  ui.composer.paste("solo", fold=true)
+  let capsules = [
+    (tui_words::Lang::Zh, "[已粘贴 #1 · 5 行]", "[已粘贴 #2 · 1 行]"),
+    (tui_words::Lang::ZhTw, "[已貼上 #1 · 5 行]", "[已貼上 #2 · 1 行]"),
+    (tui_words::Lang::En, "[Pasted #1 · 5 lines]", "[Pasted #2 · 1 line]"),
+    (tui_words::Lang::Ja, "[貼り付け #1 · 5 行]", "[貼り付け #2 · 1 行]"),
+    (tui_words::Lang::Ko, "[붙여넣기 #1 · 5줄]", "[붙여넣기 #2 · 1줄]")
+  ]
+  // zh -> en -> ja -> zh-TW -> ko, then back to zh: each change shows at once
+  for lang in [tui_words::Lang::Zh, tui_words::Lang::En, tui_words::Lang::Ja, tui_words::Lang::ZhTw, tui_words::Lang::Ko, tui_words::Lang::Zh] {
+    let _ = tui_words::set_lang(lang)
+    let _ = ui.relabel()
+    let screen = plain(ui, 120, 40)
+    for item in capsules {
+      let (other, five, one) = item
+      if other.code() == lang.code() {
+        need(screen.contains(five) && screen.contains(one), "the capsules in " + lang.code() + " on " + screen)
+      } else {
+        need(!screen.contains(five) && !screen.contains(one), "the capsules of " + other.code() + " stayed after a change to " + lang.code())
+      }
+    }
+    need(screen.contains("head "), "the typed text is kept in " + lang.code())
+    need(ui.composer.text() == "head a\nb\nc\nd\nesolo", "the pasted text is kept in " + lang.code() + ": " + ui.composer.text())
+  }
+  need(!plain(ui, 120, 40).contains("Pasted"), "the English capsule stayed")
+}
+
+test "the paste capsule wording stays after the input is reset, from the callback and not the upstream fallback" {
+  let ui = zh_demo()
+  ui.composer.paste("a\nb", fold=true)
+  ui.composer.reset()
+  ui.composer.paste("x\ny\nz", fold=true)
+  let zh = plain(ui, 120, 40)
+  need(zh.contains("[已粘贴 #1 · 3 行]") && !zh.contains("[Pasted #"), "the Chinese capsule after reset: " + zh)
+  let _ = tui_words::set_lang(tui_words::Lang::En)
+  let _ = ui.relabel()
+  ui.composer.paste("solo", fold=true)
+  let en = plain(ui, 120, 40)
+  need(en.contains("[Pasted #1 · 3 lines]") && en.contains("[Pasted #2 · 1 line]"), "the English capsules after reset: " + en)
+}
+
+test "the unread hint and the folded capsule keep whole cells at 40x16 in each language" {
+  problems.clear()
+  let ui = zh_demo()
+  ui.scroll.locked = true
+  ui.scroll.unseen = 3
+  ui.composer.paste("a\nb\nc\nd\ne", fold=true)
+  let expected = [
+    (tui_words::Lang::Zh, "↓ 3 条新消息 (G)", "[已粘贴 #1 · 5 行]"),
+    (tui_words::Lang::ZhTw, "↓ 3 則新訊息 (G)", "[已貼上 #1 · 5 行]"),
+    (tui_words::Lang::En, "↓ 3 new messages (G)", "[Pasted #1 · 5 lines]"),
+    (tui_words::Lang::Ja, "↓ 新着メッセージ 3 件（G）", "[貼り付け #1 · 5 行]"),
+    (tui_words::Lang::Ko, "↓ 새 메시지 3개 (G)", "[붙여넣기 #1 · 5줄]")
+  ]
+  for item in expected {
+    let (lang, hint, capsule) = item
+    let _ = tui_words::set_lang(lang)
+    let _ = ui.relabel()
+    let screen = cellbuf::ScreenBuf::new(40, 16)
+    let out = roundtrip(ui, screen, tuitest::Terminal::new(40, 16))
+    whole_cells(screen, "the hint and capsule in " + lang.code() + " at 40x16")
+    need(out.contains(hint), "the hint in " + lang.code() + " at 40x16: " + out)
+    need(out.contains(capsule), "the capsule in " + lang.code() + " at 40x16: " + out)
+  }
+  report()
+}
