@@ -687,6 +687,8 @@ pub struct StationEvents {
   mut rows_told_chat_writes : Int64
   // `chat_opened`'s generation as the rows a burst tells began, as its puts' writes leave it, and their split lists' keys
   mut rows_told_opened : (Int64, Int64, Array[String])
+  rows_told_opened_named : OpenedNamedLog
+  mut committed_opened_named : Option[(Int64, Int64, Array[(String, store::ChatNamed)])]
   mut untracked_opened : (Int64, Int64, Array[(String, store::ChatNamed)])
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
@@ -883,6 +885,8 @@ pub fn StationEvents::new(
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
     rows_told_opened: (-1L, -1L, []),
+    rows_told_opened_named: OpenedNamedLog::new(),
+    committed_opened_named: None,
     untracked_opened: (-1L, -1L, []),
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
@@ -1479,10 +1483,11 @@ fn StationEvents::tell_untracked(
   gen_before : Int64,
   gen_after : Int64,
   observed_writes : Int64,
+  opened_named : (Int64, Int64, Array[(String, store::ChatNamed)]),
 ) -> Unit {
   let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
   let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
-  self.untracked_opened = if known { committed_opened(rows, archived) } else { (-1L, -1L, []) }
+  self.untracked_opened = if known { opened_named } else { (-1L, -1L, []) }
   (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
   self.untracked_opened = (-1L, -1L, [])
 }

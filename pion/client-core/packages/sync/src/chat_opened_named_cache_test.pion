@@ -674,6 +674,10 @@ test "T5: fail-closed matrix on external SQL, flush rollback, non-contiguous com
   }
   let (nb, na, nr) = committed_opened([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
   onc_must(nb == -1L && na == -1L && nr.length() == 0, "t5 non-contiguous committed_opened fail-closed")
+  let log = OpenedNamedLog::new()
+  for row in [r1, r2] { if row.opened is Some(w) { log.note_write(row.id, w) } }
+  let span = log.finish([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
+  onc_must(span.0 == nb && span.1 == na && span.2.length() == 0, "burst log rejects discontinuous generations")
   let g_nc = db.table_generation("chat")
   onc_run(db, "UPDATE chat SET title = 'NC' WHERE station = 'ws/a' AND id = 'sub-0'")
   onc_run(db, "DELETE FROM chat_opened_named WHERE station = 'ws/a' AND req_id = 'sub-0'")
@@ -755,4 +759,43 @@ test "T6: 4 stations x 50 targets benchmark across guarded flush, mixed burst, a
   onc_must(k1 == 0 && c1 == 0 && q1 == 0 && k2 == 0 && c2 == 0 && q2 == 0 && k3 == 0 && c3 == 0 && q3 == 0,
     "bench 150 cross-station targets must stay 0 SQL across all 3 events: " + q1.to_string() + "/" + q2.to_string() + "/" + q3.to_string())
   s.dispose()
+}
+
+test "opened named spans survive repeated chat writes, removal and mention marks in one SSE batch" {
+  for last in ["adjacent", "interleaved", "removed", "mentioned"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = co_open(rt, s, "opened-span-" + last, 0)
+    let other = onc_seed_station(core, rt, "ws/b", "sb-", 3)
+    let target = [(CO_ST, "sub-0")]
+    let all = other.copy()
+    all.push(target[0])
+    all.push((CO_ST, "sub-1"))
+    let p = core.opened_meta
+    let _ = onc_read(core.db, all, p)
+    onc_flush(core.db, p)
+    let events = [wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-0", "sub-0", 100, "version1")) }]
+    if last == "interleaved" {
+      events.push(wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-1", "sub-1", 101, "other update")) })
+    }
+    events.push(match last {
+      "removed" => wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"sub-0\"}" }
+      "mentioned" => wire::Event::{ id: None, name: "mentioned", data: "{\"thread\":100,\"n\":999}" }
+      _ => wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-0", "sub-0", 100, "version2")) }
+    })
+    let _ = dns_ok(core.events.apply_sse_batch(events))
+    let from = s.ran.length()
+    let _ = onc_read(core.db, other, p)
+    onc_must(s.ran.length() == from, last + ": other station asked SQLite")
+    let at = s.ran.length()
+    let said = onc_read(core.db, target, p)
+    if last == "adjacent" || last == "interleaved" {
+      onc_must(s.ran.length() == at && said.contains("|version2|"), last + ": latest row must already be held: " + said)
+    } else {
+      onc_must(co_ran(s, at, store::sql_chat_opened_named_station()) == 1, last + ": target must be reread")
+      if last == "removed" { onc_must(said.contains("=none"), "deleted target: " + said) }
+    }
+    onc_must(said == onc_read(core.db, target, store::OpenedMetaPending::new()), last + ": differs from cold read")
+    s.dispose()
+  }
 }

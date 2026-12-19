@@ -327,7 +327,9 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   self.touch_shared_slice(put.id)
   self.rows_told_chat_writes += put.chat_writes.to_int64()
   self.note_opened_put(put)
+  if put.opened is Some(w) { self.rows_told_opened_named.note_write(put.id, w) }
   if put.archived && (put.changed || put.chat_writes > 0) {
+    self.rows_told_opened_named.note_drop(put.id, put.before, Some(put.after))
     self.rows_told_archived.touched = true
     self.note_archived_key(put.id)
     self.note_archived_session(put.before)
@@ -338,23 +340,6 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   }
   if put.changed && !put.archived {
     self.tell_row(put.id, put.before, Some(put.after), put.counts, opened=put.opened)
-  }
-}
-
-/// An archived row's key (its id or session) this burst wrote.
-fn StationEvents::note_archived_key(self : StationEvents, key : String) -> Unit {
-  if key.length() > 0 {
-    self.rows_told_archived.keys.push(key)
-  }
-}
-
-fn StationEvents::note_archived_session(self : StationEvents, doc : Option[base_codec::Json]) -> Unit {
-  match doc {
-    Some(d) => match base_codec::json_get(d, "session") {
-      Some(base_codec::Json::Str(s)) => self.note_archived_key(s)
-      _ => ()
-    }
-    None => ()
   }
 }
 
@@ -392,6 +377,7 @@ fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnrea
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
 fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None) -> Unit {
   self.touch_shared_slice(id)
+  if opened.is_none() { self.rows_told_opened_named.note_drop(id, before, after) }
   match self.rows_told_at.get(id) {
     Some(i) => {
       let row = self.rows_told[i]
@@ -428,6 +414,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.rd.on_written_alone = fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit { }
   self.rows_told_chat_gen = -1L
   self.rows_told_chat_writes = 0L
+  self.rows_told_opened_named.clear()
   self.untracked_opened = (-1L, -1L, [])
 }
 
@@ -445,6 +432,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_db_gen = self.db.table_generation("chat")
   self.rd.told_any_gen = self.db.table_generation(ANY_TABLE)
   self.rows_told_opened = (opened_table_gen(self.db), opened_table_gen(self.db), [])
+  self.rows_told_opened_named.clear()
   self.untracked_opened = (-1L, -1L, [])
   self.rows_told_chat_gen = match self.chat_gen_of { Some(f) => f(); None => -1L }
 }
@@ -511,6 +499,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let tracked_writes = self.rows_told_chat_writes
   let gen_after = match self.chat_gen_of { Some(f) => f(); None => -1L }
   let rows = self.rows_told.copy()
+  let opened_named = self.rows_told_opened_named.finish(rows, archived)
   let opened = self.rows_told_opened
   self.rows_told_clear()
   self.tell_opened_written(opened)
@@ -523,9 +512,11 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   if known && db_after > db_before && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
-    self.tell_untracked(known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes)
+    self.tell_untracked(known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
   } else if known && observed_writes > 0L {
+    self.committed_opened_named = Some(opened_named)
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
+    self.committed_opened_named = None
   }
   if rows.length() > 0 {
     let cb = self.on_rows_changed
