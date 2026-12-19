@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone service restart notice stays readable at large system text sizes" {
+  let t = screen_in("service-restart", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let text = "Attempt 2 · Reloads when it's back"
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains("「Attempt 2 ·") && (f.contains("cut short") || f.contains("cut off"))
+  })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(text) is Option::None { panic("The full label should be present") }
+}
