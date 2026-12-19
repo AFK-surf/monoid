@@ -459,12 +459,18 @@ pub fn S3StreamUploader::new(
   })
 }
 
+fn S3StreamUploader::take_chunk(self : S3StreamUploader, n : Int) -> Bytes {
+  let all = concat_bytes(self.buf)
+  let head = if n >= all.length() { all } else { station_common::bytes_slice(all, 0, n) }
+  let rest = station_common::bytes_slice(all, n, all.length())
+  self.buf = if rest.length() > 0 { [rest] } else { [] }
+  self.buf_len = rest.length()
+  if self.digest is Some(hash) { hash.update(head) }
+  head
+}
+
 fn S3StreamUploader::take_buf(self : S3StreamUploader) -> Bytes {
-  let out = concat_bytes(self.buf)
-  if self.digest is Some(hash) { hash.update(out) }
-  self.buf = []
-  self.buf_len = 0
-  out
+  self.take_chunk(self.buf_len)
 }
 
 fn S3StreamUploader::abort_if_started(self : S3StreamUploader) -> Unit {
@@ -475,14 +481,22 @@ fn S3StreamUploader::abort_if_started(self : S3StreamUploader) -> Unit {
   }
 }
 
-fn S3StreamUploader::flush_part(self : S3StreamUploader) -> Result[Unit, S3ErrorKind] {
-  if self.buf_len == 0 { return Ok(()) }
+fn S3StreamUploader::flush_chunk(self : S3StreamUploader, body : Bytes) -> Result[Unit, S3ErrorKind] {
+  if body.length() == 0 { return Ok(()) }
   if self.upload_id == "" {
     self.upload_id = self.client.start_multipart(self.key)?
   }
   let number = self.parts.length() + 1
-  let tag = self.client.upload_part(self.key, self.upload_id, number, self.take_buf())?
+  let tag = self.client.upload_part(self.key, self.upload_id, number, body)?
   self.parts.push((number, tag))
+  Ok(())
+}
+
+// R2 requires equal non-final parts even when an SFB1 frame crosses a part boundary.
+fn S3StreamUploader::flush_full_parts(self : S3StreamUploader) -> Result[Unit, S3ErrorKind] {
+  while self.buf_len >= self.part_bytes {
+    self.flush_chunk(self.take_chunk(self.part_bytes))?
+  }
   Ok(())
 }
 
@@ -496,11 +510,9 @@ pub fn S3StreamUploader::push_plain(self : S3StreamUploader, chunk : Bytes) -> R
     self.buf.push(f)
     self.buf_len = self.buf_len + f.length()
     self.total_sealed = self.total_sealed + f.length().to_int64()
-    if self.buf_len >= self.part_bytes {
-      match self.flush_part() {
-        Ok(_) => ()
-        Err(e) => { self.abort_if_started(); return Err("S3 multipart upload failed: " + s3_error_kind_msg(e)) }
-      }
+    match self.flush_full_parts() {
+      Ok(_) => ()
+      Err(e) => { self.abort_if_started(); return Err("S3 multipart upload failed: " + s3_error_kind_msg(e)) }
     }
   }
   Ok(())
@@ -521,6 +533,12 @@ pub fn S3StreamUploader::finish_tracked(self : S3StreamUploader) -> Result[S3Wri
   Ok(S3Write::{ size: self.total_sealed, sha256: hash.finalize_hex(), etag: tag })
 }
 
+fn S3StreamUploader::finish_parts(self : S3StreamUploader) -> Result[(Bytes, Option[String]), S3ErrorKind] {
+  self.flush_full_parts()?
+  if self.buf_len > 0 { self.flush_chunk(self.take_buf())? }
+  self.client.complete_multipart(self.key, self.upload_id, self.parts)
+}
+
 fn S3StreamUploader::finish_upload(self : S3StreamUploader) -> Result[Option[String], String] {
   if self.aborted { return Err("S3 upload aborted") }
   let frames = match self.sealer.finish() {
@@ -535,10 +553,7 @@ fn S3StreamUploader::finish_upload(self : S3StreamUploader) -> Result[Option[Str
   let result = if self.upload_id == "" {
     self.client.put_body(self.key, self.take_buf())
   } else {
-    match self.flush_part() {
-      Ok(_) => self.client.complete_multipart(self.key, self.upload_id, self.parts)
-      Err(e) => Err(e)
-    }
+    self.finish_parts()
   }
   match result {
     Ok((_, tag)) => { self.upload_id = ""; Ok(tag) }
