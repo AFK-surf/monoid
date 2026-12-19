@@ -22,6 +22,26 @@ extern char **environ;
 
 const char *monoid_tui_version(void) { return MONOID_TUI_VERSION; }
 
+/* The operating system as `client.device` names it in `userAgent`. */
+const char *monoid_tui_user_agent(void) {
+#ifdef __APPLE__
+    return "Macintosh; Mac OS X";
+#else
+    return "Linux";
+#endif
+}
+
+/* The locale of the person's messages, by POSIX precedence: LC_ALL, then LC_MESSAGES, then LANG, the first that is
+ * set and not empty ("" when none is). The pointer is the environment's own; the caller copies it. */
+const char *monoid_tui_locale(void) {
+    static const char *const names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const char *value = getenv(names[i]);
+        if (value && *value) return value;
+    }
+    return "";
+}
+
 enum { LIMIT = 4 * 1024 * 1024 };
 static char *buffer;
 static int download_fd = -1;

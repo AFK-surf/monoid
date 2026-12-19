@@ -1,5 +1,6 @@
 import "core"
 import "codec"
+import "tui_words"
 
 pub enum PairState {
   Waiting
@@ -32,13 +33,13 @@ pub fn begin_pairing(workspace : String, done : (Result[codec::Json, codec::Json
 
 pub fn submit_pairing_code(workspace : String, code : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   if code.length() != 6 {
-    done(Err(error("pair_code", "Enter the six-digit code shown on a trusted device.")))
+    done(Err(error("pair_code", tui_words::tr("tui.ui.safeMode.pairCodeSixDigits"))))
     return
   }
   for i in 0..<6 {
     let digit = code.code_unit_at(i)
     if digit < 48 || digit > 57 {
-      done(Err(error("pair_code", "Enter the six-digit code shown on a trusted device.")))
+      done(Err(error("pair_code", tui_words::tr("tui.ui.safeMode.pairCodeSixDigits"))))
       return
     }
   }

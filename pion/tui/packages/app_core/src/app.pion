@@ -2,6 +2,7 @@ import "cellbuf"
 import "input"
 import "codec"
 import "surfaces"
+import "tui_words"
 import "widgets"
 import "workbench"
 
@@ -17,6 +18,10 @@ pub struct App {
   pub mut graphics : surfaces::Graphics
   view : String
   origin : String
+  /// The POSIX locale the process runs in (LC_ALL, LC_MESSAGES or LANG), as `lang_of_posix` and `locale_of_posix` read it.
+  locale : String
+  env_lang : tui_words::Lang
+  user_agent : String
   pages : Array[Mounted]
   mut side : Option[Mounted]
   mut side_name : String
@@ -34,18 +39,56 @@ pub struct App {
   notices : Map[String, Bool]
 }
 
-pub fn App::new(options : Options, view : String, origin : String) -> App {
+/// `locale` is the process's POSIX locale value and `user_agent` the operating system as `client.device` names it
+/// ("Macintosh; Mac OS X", "Linux"): the host reads both (app_core does no I/O). The words are said in the language of
+/// the locale from the first frame, and until the core says another (`prefs`).
+pub fn App::new(options : Options, view : String, origin : String, locale? : String, user_agent? : String) -> App {
   let workbench = if options.demo { workbench::demo_workbench() } else { workbench::Workbench::new(view) }
-  App::{workbench, options, view, origin, pages: [], side: None, side_name: "History", side_key: "", next_owner: 1, next_upload: 1,
+  let locale = match locale { Some(value) => value; None => "" }
+  let user_agent = match user_agent { Some(value) => value; None => "" }
+  let env_lang = tui_words::lang_of_posix(locale)
+  let _ = tui_words::set_lang(env_lang)
+  App::{workbench, options, view, origin, locale, env_lang, user_agent, pages: [], side: None, side_name: "History", side_key: "", next_owner: 1, next_upload: 1,
     cols: 80, rows: 24, graphics: surfaces::Graphics::Text, surface_leader: false, interrupted: false, startup: true, startup_link: false, pending_paste: "",
     editor_target: None, notices: Map::new()}
 }
 
+/// What `client.device` tells the core of this device, before anything is subscribed: the core words its own text in the
+/// device's language, as the TUI does.
+fn App::device_params(self : App) -> codec::Json {
+  let fields = [("app", str("desktop")), ("client", str("Monoid TUI"))]
+  if self.user_agent != "" { fields.push(("userAgent", str(self.user_agent))) }
+  fields.push(("locale", str(tui_words::locale_of_posix(self.locale))))
+  obj(fields)
+}
+
 pub fn App::start(self : App, paste : String) -> Array[HostEffect] {
   self.pending_paste = paste
-  let tasks = self.work(self.workbench.start())
+  let tasks = [HostEffect::Call(0, "client.device", "device", self.device_params(), None)]
+  append(tasks, self.work(self.workbench.start()))
   tasks.push(HostEffect::Subscribe(0, "notify", obj([])))
   tasks
+}
+
+/// The language the words are said in for the `prefs` the core gave: the one chosen on this device (`language`); else
+/// the core's own (`lang`), once it knows this device's locale (`device.locale`, which `client.device` set: before that
+/// `lang` is only the core's default, Chinese, and is not taken); else the process's.
+fn effective_language(prefs : codec::Json, env : tui_words::Lang) -> tui_words::Lang {
+  if tui_words::lang_of_code(words(prefs, "language")) is Some(chosen) { return chosen }
+  if words(field(prefs, "device"), "locale") != "" {
+    if tui_words::lang_of_code(words(prefs, "lang")) is Some(known) { return known }
+  }
+  env
+}
+
+/// Say the words in `lang` from the next frame: what is on screen is relabelled in place (its scroll, selection and
+/// drafts stay), and a palette that is open asks the core for its rows again, in the new language.
+pub fn App::set_language(self : App, lang : tui_words::Lang) -> Array[HostEffect] {
+  if !tui_words::set_lang(lang) { return [] }
+  let out = self.work(self.workbench.relabel())
+  for page in self.pages { page.surface.relabel() }
+  if let Some(side) = self.side { side.surface.relabel() }
+  out
 }
 
 pub fn App::background(self : App, rgb : Int) -> Unit {
@@ -146,7 +189,7 @@ pub fn App::open(self : App, name : String, params : codec::Json) -> Array[HostE
       append(out, self.work(actions))
       out
     }
-    None => { self.workbench.status("无法打开这个页面。请用 Ctrl+P 搜索可用页面。"); [] }
+    None => { self.workbench.status(tui_words::tr("tui.ui.status.pageUnavailable")); [] }
   }
 }
 
@@ -164,7 +207,7 @@ fn App::open_card_in_web(self : App, seq : Int64) -> Array[HostEffect] {
       "/" + surfaces::encode_component(session) + "?message=" + seq.to_string()
     }
   }
-  self.open("WebPage", obj([("url", str(url)), ("title", str("Continue this request in the Monoid app"))]))
+  self.open("WebPage", obj([("url", str(url)), ("title", str(tui_words::tr("tui.ui.card.openInWebTitle")))]))
 }
 
 fn chat_target(params : codec::Json, anchor_field : String = "seq") -> (workbench::ChatTarget, Option[Int64]) {
@@ -438,7 +481,7 @@ pub fn App::demo_effect(self : App, effect : HostEffect) -> Array[HostEffect] {
       let out = self.stream_value(owner, ticket, json("{\"state\":{\"id\":\"sample\",\"phase\":\"running\",\"types\":false,\"cols\":120,\"rows\":38}}"), None)
       append(out, self.stream_value(owner, ticket, json("{\"screen\":true}"), Some(
         ("\x1b[1;36mlin@maple\x1b[0m ~/workbench $ make verify\r\n" +
-          "\x1b[32m✓\x1b[0m  终端网格校验通过\r\n\x1b[33m→\x1b[0m  比较 release.toml\r\n" +
+          "\x1b[32m✓\x1b[0m  终端网格校验通过\r\n\x1b[33m→\x1b[0m  比较 release.toml\r\n" + // non-ui: demo fixture
           "\x1b[31m- version = 1\x1b[0m\r\n\x1b[32m+ version = 2\x1b[0m\r\n\r\n" +
           "\x1b[1;36mlin@maple\x1b[0m ~/workbench $ ").to_bytes())))
       out
