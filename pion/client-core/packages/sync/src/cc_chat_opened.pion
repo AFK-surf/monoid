@@ -362,6 +362,8 @@ fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::Cha
   self.job_chats_memo.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, agent, agent, drop_station_all=c.legacy > 0)
   self.opened_meta.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
   self.opened_pack.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
+  // (a read moves `unread` and `tone`, which the marks count: all of `st`'s kept marks go, the other stations' stand)
+  if st.length() > 0 { self.workspace_marks.advance_over_chat_writes(self.db, st, keys, c.gen_before, c.gen_after, drop_station_all=true) }
   self.advance_opened_lists(station, keys, c.legacy > 0, (c.gen_before, c.gen_after), (before, self.chat_gen_now()), c.writes, drop_raw_station=c.legacy > 0)
 }
 
@@ -397,6 +399,7 @@ fn ClientCore::opened_chats_committed(
     self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, named_gen_before=before, named_gen_after=after, rewritten~)
   }
   self.opened_pack.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
+  self.workspace_marks.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
   let deleted : Map[String, Bool] = Map::new()
   // tell_row folds a delete and reinsert into one row. Restoring a split list writes chat_opened, so raw_current fails.
   for row in rows {
