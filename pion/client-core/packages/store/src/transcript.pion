@@ -774,6 +774,10 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
             _ => ()
           }
         }
+        match session_detail_meta_put(b, st, key, json, fields=Some(fields)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
       }
       match jobs {
         Some(text) => write_jobs(b, st, key, text, slots && !replace)
@@ -1136,6 +1140,7 @@ fn detail_jobs_patched(
   if has_session_detail_jobs(b.db) { return patch_split_jobs(b, st, key, edit) }
   let sess_gen = b.db.table_generation("session")
   let detail_gen = b.db.table_generation("session_detail")
+  let jobs_gen = jobs_generation(b.db)
   let has_sd = has_session_detail(b.db)
   let (has_legacy, raw) = if has_sd {
     match row_typed(
@@ -1201,6 +1206,12 @@ fn detail_jobs_patched(
         sql::SqlResult::Ok(_) => ()
       }
     }
+    match session_detail_meta_put(b, st, key, json, fields=Some(out)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    // (this session's cards and jobs let go of alone, the others' kept: its statements moved no other session's)
+    preserve_projections(b.db, st, key, sess_gen, detail_gen, jobs_gen, if has_legacy { 1L } else { 0L }, 1L, 0L)
     session_detail_no_jobs_on_write(b.db, sess_gen, detail_gen, if has_legacy { 1L } else { 0L }, st, key)
     return sql::SqlResult::Ok(true)
   }

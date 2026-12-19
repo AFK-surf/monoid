@@ -908,6 +908,10 @@ fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    match session_detail_meta_put(sql::Burst::in_step(db), st, key, detail) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     // The insert trigger discarded the overlay. Restore it in this step.
     match sql::col_opt_text(r, 3) {
       Some(jobs) => match write_jobs(sql::Burst::in_step(db), st, key, jobs, false) {
