@@ -252,7 +252,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   let mut ran_turns = 0
   let mut left_calls = 0
   let mut close_calls = 0
-  let agent = WarmAgent::{
+  let agent = WarmAgent::{ idle: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran_turns = ran_turns + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "stale-idle-snap" } else { "" } },

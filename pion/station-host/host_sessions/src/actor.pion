@@ -1397,6 +1397,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
               Some(ProfilesConfigChanged) => retire_withdrawn_profiles_from_disk(w, db, owner)
+              Some(SelfStarted(key,stamp,reply)) => { let _ = reply.send(self_started(w,engine,db,owner,key,stamp)) }
               Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
               Some(ModelServerEvent(ev)) => handle_model_server_event(w,s,engine,db,owner,ev,publish)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)

@@ -237,10 +237,46 @@ fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : Stri
   }
 }
 
+fn claude_refresh(w : Option[World], input : RunnerInput, credential : ActiveCredential, frame : base_codec::Json, write : (String) -> Result[Unit,String], oauth : Option[(String, Bool, String) -> Option[String]]) -> Result[Bool,String] {
+  let id = field(frame,"request_id")
+  let response = if credential.token.is_some() || !credential.known {
+    let refreshed = match claude_login_renewal(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
+      // (the machine's login, or a local subscription's that renews: renewed as Claude Code's own refresh does
+      // it, the token the process was refused named, agents/claude.ts `renewer`)
+      LocalOAuth(dir, machine, pid) => {
+        let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
+        match oauth {
+          Some(renew) => renew(dir, machine, rejected)
+          None => match w {
+            Some(world) => claude_renewed_token(world, input.stop, input.data, dir, machine, rejected, profile_id=pid)
+            None => None
+          }
+        }
+      }
+      // (a subscription borrowed from another station: asked of its host via `share.lend`, agents/claude.ts
+      // `renewer` -> `lent.token(profile, rejected)`)
+      Borrowed(profile_id) => {
+        let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
+        claude_renewed_borrowed_token(input.share, input.stop, profile_id, input.ws, rejected)
+      }
+      // (a setup token's login: its file's token, as before)
+      SetupToken => match w {
+        Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
+        None => match setup_token_at(input.profile_home, host_shim::wall_ms()) { Ok(value) => value; Err(_) => None }
+      }
+    }
+    credential.renewal(refreshed)
+  } else { None }
+  let refused = response.is_none()
+  let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
+  let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
+  write(answer.to_json()+"\n")?
+  Ok(refused)
+}
+
 // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
-// of stdout were taken in, whole lines alone, as each chunk of them is done; `scanner` holds what came of a line not
-// whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
+// of stdout were taken in, whole lines alone, through the result only. Later lines stay on the scanner.
 fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
   stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind)
 }
@@ -267,137 +303,106 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         write(interrupt_request(input.turn))?
       } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
     }
-    match input.inbox.receive() {
-      Some(line) => {
-        write(line)?
-        if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
-        awaiting_request = true
+    // A status already in the batch cannot acknowledge a later steer.
+    // Finish the batch before writing input that arrived during the read.
+    if scanner.pending.length() == 0 {
+      match input.inbox.receive() {
+        Some(line) => {
+          write(line)?
+          if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+          awaiting_request = true
+        }
+        None => ()
       }
-      None => ()
     }
-    match read()? {
-      ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
-      Out(bytes) => {
-        let (lines,taken) = scanner.push(bytes)
-        for item in lines {
-          let line = match item {
-            Whole(b) => b
-            Skipped(_,head,_) => {
-              let kind = field(rpc_head(head),"type")
-              if kind == "assistant" || kind == "stream_event" {
-                let _ = slide_mid_turn_wait_by_data(input.data,input.key)
-              } else if kind == "result" {
-                consumed(taken)
-                if refused {
-                  if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
-                  return Err("Failed to authenticate")
-                }
-                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Other }
-                return Err("other: oversized agent reply")
-              }
-              continue
-            }
-          }
-          let raw = line.to_string()
-          let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
-          let kind = field(frame,"type")
-          if kind == "assistant" || kind == "stream_event" {
-            let _ = slide_mid_turn_wait_by_data(input.data, input.key)
-          }
-          if kind == "rate_limit_event" {
-            match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
-              (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
-              _ => ()
-            }
-          }
-          if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
-            let id = field(frame,"request_id")
-            let response = if credential.token.is_some() || !credential.known {
-              let refreshed = match claude_login_renewal(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
-                // (the machine's login, or a local subscription's that renews: renewed as Claude Code's own refresh does
-                // it, the token the process was refused named, agents/claude.ts `renewer`)
-                LocalOAuth(dir, machine, pid) => {
-                  let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
-                  match oauth {
-                    Some(renew) => renew(dir, machine, rejected)
-                    None => match w {
-                      Some(world) => claude_renewed_token(world, input.stop, input.data, dir, machine, rejected, profile_id=pid)
-                      None => None
-                    }
-                  }
-                }
-                // (a subscription borrowed from another station: asked of its host via `share.lend`, agents/claude.ts
-                // `renewer` -> `lent.token(profile, rejected)`)
-                Borrowed(profile_id) => {
-                  let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
-                  claude_renewed_borrowed_token(input.share, input.stop, profile_id, input.ws, rejected)
-                }
-                // (a setup token's login: its file's token, as before)
-                SetupToken => match w {
-                  Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
-                  None => match setup_token_at(input.profile_home, host_shim::wall_ms()) { Ok(value) => value; Err(_) => None }
-                }
-              }
-              credential.renewal(refreshed)
-            } else { None }
-            refused = response.is_none()
-            let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
-            let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
-            write(answer.to_json()+"\n")?
-            continue
-          }
-          let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
-          if id != "" && id != session_id {
-            if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
-            session_id = id
-          }
-          if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
-            awaiting_request = false
-            if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
-          }
-          match js_json::parse(raw) {
-            Ok(parsed) => {
-              let now_fn = fn() -> Double { match w { Some(world) => clock_now_ms(world).to_double(); None => (clock_monotonic_us() / 1000L).to_double() } }
-              for ev in live.feed(parsed, now_fn) {
-                let raw_event = js_json::stringify(ev)
-                let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
-                let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
-                let payload = "{\"session\":"+key_json+",\"event\":"+event+"}"
-                // (a stream following the session is told it as events.ts `live` tells a step: sessions/live.ts
-                // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
-                let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
-                let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
-                // The agents HTTP door may be full or already closed while sessions still owns this turn.
-                let _ = input.events.try_send(host_http::Publication::{name:"live",data:payload})
-              }
-            }
-            _ => ()
-          }
-          match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
-            Ok(true) => {
-              consumed(taken)
+    match scanner.claude_read(read)? {
+      Stderr(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
+      Line(item) => {
+        let line = match item {
+          Whole(b) => b
+          Skipped(_,head,_) => {
+            let kind = field(rpc_head(head),"type")
+            if kind == "assistant" || kind == "stream_event" {
+              let _ = slide_mid_turn_wait_by_data(input.data,input.key)
+            } else if kind == "result" {
+              scanner.ack_line(consumed)
               if refused {
                 if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
                 return Err("Failed to authenticate")
               }
-              return Ok(())
+              if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Other }
+              return Err("other: oversized agent reply")
             }
-            Ok(false) => ()
-            Err((kind, err_msg)) => {
-              consumed(taken)
-              if refused {
-                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
-                return Err("Failed to authenticate")
-              }
-              if fail_kind.length() > 0 { fail_kind[0] = kind }
-              return Err(err_msg)
-            }
+            scanner.ack_line(consumed); continue
           }
         }
-        consumed(taken)
+        let raw = line.to_string()
+        let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => { scanner.ack_line(consumed); continue } }
+        let kind = field(frame,"type")
+        if kind == "assistant" || kind == "stream_event" {
+          let _ = slide_mid_turn_wait_by_data(input.data, input.key)
+        }
+        if kind == "rate_limit_event" {
+          match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
+            (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
+            _ => ()
+          }
+        }
+        if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
+          refused = claude_refresh(w,input,credential,frame,write,oauth)?
+          scanner.ack_line(consumed); continue
+        }
+        let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
+        if id != "" && id != session_id {
+          if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
+          session_id = id
+        }
+        if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+          awaiting_request = false
+          if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
+        }
+        match js_json::parse(raw) {
+          Ok(parsed) => {
+            let now_fn = fn() -> Double { match w { Some(world) => clock_now_ms(world).to_double(); None => (clock_monotonic_us() / 1000L).to_double() } }
+            for ev in live.feed(parsed, now_fn) {
+              let raw_event = js_json::stringify(ev)
+              let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
+              let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
+              let payload = "{\"session\":"+key_json+",\"event\":"+event+"}"
+              // (a stream following the session is told it as events.ts `live` tells a step: sessions/live.ts
+              // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
+              let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
+              let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
+              // The agents HTTP door may be full or already closed while sessions still owns this turn.
+              let _ = input.events.try_send(host_http::Publication::{name:"live",data:payload})
+            }
+          }
+          _ => ()
+        }
+        match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
+          Ok(true) => {
+            scanner.ack_line(consumed)
+            if refused {
+              if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+              return Err("Failed to authenticate")
+            }
+            return Ok(())
+          }
+          Ok(false) => ()
+          Err((kind, err_msg)) => {
+            scanner.ack_line(consumed)
+            if refused {
+              if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+              return Err("Failed to authenticate")
+            }
+            if fail_kind.length() > 0 { fail_kind[0] = kind }
+            return Err(err_msg)
+          }
+        }
+        scanner.ack_line(consumed)
       }
-      Idle => ()
-      Closed => {
+      Pause => ()
+      Disconnected => {
         if refused {
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
           return Err("Failed to authenticate")
