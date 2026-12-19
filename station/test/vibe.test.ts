@@ -517,6 +517,102 @@ test("vibe borrowed session only arms live-renew during active turns, backs off 
   }
 });
 
+test("vibe borrowed session clears LOGIN_OVER on next turn and throws when expired pre-turn re-borrow fails", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-login-over-recover-"));
+  try {
+    mkdirSync(vibeHome(home), { recursive: true });
+    let nowMs = 1_800_000_000_000;
+    const t1Until = nowMs + 15 * 60_000;
+    const t2Until = nowMs + 30 * 60_000;
+    const writeTokens = (access: string, idExpMs: number) => {
+      writeFileSync(
+        vibeTokensFile(home),
+        JSON.stringify({
+          version: 1,
+          entries: {
+            [VIBE_OIDC_ENTRY]: JSON.stringify({
+              access_token: access,
+              refresh_token: null,
+              expires_at: Math.floor((idExpMs + 45 * 60_000) / 1000),
+              id_token_expires_at: Math.floor(idExpMs / 1000),
+            }),
+          },
+        }),
+      );
+    };
+    writeTokens("acc-initial", t1Until);
+
+    let mode: "over" | "recover" | "offline" = "over";
+    let writeCalls = 0;
+    const profile: Profile = {
+      id: "vibe-borrowed-recover",
+      name: "Mistral Borrowed",
+      runtime: "vibe",
+      access: { kind: "subscription" },
+      home,
+      env: { PATH: fakePath },
+    };
+    const driver = new VibeDriver({
+      data,
+      now: () => nowMs,
+      lent: {
+        borrowed: (p) => p.id === profile.id,
+        write: async () => {
+          writeCalls++;
+          if (mode === "over") throw new ProfileLoginOver("the host's login has expired: invalid_grant");
+          if (mode === "offline") throw new Error("the host did not lend it");
+          writeTokens("acc-recovered", t2Until);
+          return t2Until;
+        },
+      },
+    });
+    drivers.push(driver);
+    const options: OpenOptions = { key: "vibe-recover-test", profile, cwd: home, instructions: "", mcpToken: "tok", mcpUrl: "http://127.0.0.1:1/mcp", route: "r1" };
+    let ended = 0;
+    let resolveEnd: (() => void) | null = null;
+    const waitEnd = () => new Promise<void>((r) => { resolveEnd = r; });
+
+    const session = await driver.open(options, (ev) => {
+      if (ev.type === "turnEnded") {
+        ended++;
+        resolveEnd?.();
+      }
+    });
+    try {
+      // Turn 1: token has 6m left (< minMs 10m, not yet expired); pre-turn write throws LOGIN_OVER ->
+      // sets #loginOver for this turn, does not abort because token is still valid, turn succeeds.
+      nowMs = t1Until - 6 * 60_000;
+      const done1 = waitEnd();
+      await session.prompt("turn-1");
+      await done1;
+      assert.equal(writeCalls, 1);
+      assert.equal(ended, 1);
+
+      // Host signs back in; Turn 2 clears #loginOver at prompt() start and re-borrows cleanly.
+      mode = "recover";
+      const done2 = waitEnd();
+      await session.prompt("turn-2");
+      await done2;
+      assert.equal(writeCalls, 2);
+      assert.equal(ended, 2);
+      assert.equal(vibeTokensIn(readFileSync(vibeTokensFile(home), "utf8"))?.access_token, "acc-recovered");
+      assert.equal(session.credentialLease!().expiresAtMs, t2Until);
+
+      // P2-2: idle past t2Until (expired on disk) and host unreachable -> prompt() throws borrow error directly
+      // without dispatching the turn to vibe-acp.
+      nowMs = t2Until + 60_000;
+      mode = "offline";
+      await assert.rejects(() => session.prompt("turn-3-expired"), /the host did not lend it/);
+      assert.equal(writeCalls, 3);
+      assert.equal(ended, 2);
+    } finally {
+      await session.dispose();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("vibe pool purgeLent removes oidc_tokens.json and auth_mechanism.json, and pool login allows vibe", async () => {
   assert.equal((POOL_LOGIN_RUNTIMES as readonly string[]).includes("vibe"), true);
   const deviceUrl = "https://auth.mistral.ai/oauth2/device/verify?user_code=ABCD-1234";

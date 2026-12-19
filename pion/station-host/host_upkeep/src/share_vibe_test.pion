@@ -97,4 +97,11 @@ test "share_vibe: vibe_lease_until picks min(expires_at, id_token_expires_at), a
   debug_assert(th5.ttl_ms == 300000L && th5.lend_ms == 240000L && th5.min_ms == 200000L && th5.live_lead_ms == 60000L && th5.keep_ms == 45000L, "5m jwt thresholds")
   let th_def = vibe_thresholds(base_codec::json_obj([]))
   debug_assert(th_def.ttl_ms == 900000L && th_def.lend_ms == 720000L, "missing id_token defaults to 15m")
+
+  // lend_failed respects dynamic vibe_keep_ms (e.g. 45s for a 5m JWT vs 120s default).
+  let is_use = fn(r : LendFailed) -> Bool { match r { UseKept => true; _ => false } }
+  debug_assert(is_use(lend_failed("offline", true, "vibe", false, false, 45000L, vibe_keep_ms=th5.keep_ms)), "dynamic 45s keep_ms allows UseKept")
+  debug_assert(!is_use(lend_failed("offline", true, "vibe", false, false, 44999L, vibe_keep_ms=th5.keep_ms)), "below dynamic keep_ms refuses UseKept")
+  debug_assert(!is_use(lend_failed("offline", true, "vibe", false, false, 60000L)), "default 120s keep_ms refuses 60s")
+  debug_assert(is_use(lend_failed("offline", true, "vibe", false, false, 120000L)), "default 120s keep_ms allows 120s")
 }

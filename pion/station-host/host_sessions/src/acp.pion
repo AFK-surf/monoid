@@ -68,9 +68,15 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
 // Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn
 // (or before a turn starts when remaining lease is below `min_ms`). Matches TS `vibe.ts` `#refreshLentInPlace`:
 // - if the returned expiry does not advance past `max(prev_until, now) + lead_ms`, back off 30 s to avoid spinning;
-// - if the host reports `LOGIN_OVER`, stop retrying for this session.
+// - if the host reports `LOGIN_OVER`, stop retrying for this turn; `before_turn=true` clears the flag on the next turn
+//   so a still-live borrowed process recovers after the host signs back in.
 fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profile_home : String, before_turn~ : Bool = false) -> Unit {
-  if self.runtime != "vibe" || self.profile_id == "" || self.warm.vibe_login_over { return }
+  if self.runtime != "vibe" || self.profile_id == "" { return }
+  if before_turn {
+    self.warm.vibe_login_over = false
+    self.warm.vibe_renew_retry_at = 0L
+  }
+  if self.warm.vibe_login_over { return }
   let share = match self.warm.vibe_share { Some(sh) => sh; None => return }
   let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   let disk_tokens = match w {
