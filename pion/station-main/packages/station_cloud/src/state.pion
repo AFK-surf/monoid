@@ -1734,6 +1734,7 @@ pub struct CloudStore {
   pub mut person_chains_aside : Option[form::Json]
   pub mut person_chains_room : Option[form::Json]
   pub mut person_chains_granted : Option[form::Json]
+  person_chains_loaded : Bool
   mut lock_bodies : Map[String, LockBodies]
   pub bootstrap_staged_logs : Map[String, Map[String, Array[base_codec::Json]]]
   mut in_force_cache : Map[String, InForceCacheEntry]
@@ -1772,6 +1773,9 @@ pub fn CloudStore::open(
   fs : CloudFs,
   sep : String = "/",
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  // (false for a store read for its state, roster or home alone: its person chains are left empty, never read, and
+  // never written back; a store judging a lock or a membership needs them)
+  load_person_chains : Bool = true,
 ) -> CloudStore {
   // Best-effort former host migration (read cloud.json once for migration, parsing, and raw snapshot)
   let sp = state_path(data, sep=sep)
@@ -1822,7 +1826,11 @@ pub fn CloudStore::open(
     None => ()
   }
   let lock = read_lock_from_state(lp, initial_lock_raw, fs, verify_fn=verify_fn)
-  let pdoc = read_person_chains_doc(data, fs, sep=sep)
+  let pdoc = if load_person_chains {
+    read_person_chains_doc(data, fs, sep=sep)
+  } else {
+    PersonChainsDoc::{ chains: [], heard: None, aside: None, room: None, granted: None }
+  }
   let store = CloudStore::{
     data: data,
     sep: sep,
@@ -1847,6 +1855,7 @@ pub fn CloudStore::open(
     person_chains_aside: pdoc.aside,
     person_chains_room: pdoc.room,
     person_chains_granted: pdoc.granted,
+    person_chains_loaded: load_person_chains,
     lock_bodies: Map::new(),
     bootstrap_staged_logs: Map::new(),
     in_force_cache: Map::new(),
@@ -2672,6 +2681,8 @@ fn compute_web_window(
 }
 
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
+  // (a store opened without them never writes over the chains kept on disk)
+  if !self.person_chains_loaded { return Err("person chains not loaded") }
   let res = write_person_chains_doc(
     self.data,
     PersonChainsDoc::{

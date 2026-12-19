@@ -287,6 +287,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/plugins-install-sched.test.ts",
     "pion/station-host/tests/e2e/rescue.test.ts",
     "pion/station-host/tests/e2e/scheduling-policy-stations.test.ts",
+    "pion/station-host/tests/e2e/steady-mesh-budget.test.ts",
     "pion/station-host/tests/e2e/vault-plain.test.ts",
     "pion/station-host/tests/e2e/ways-told.test.ts",
     "pion/station-host/tests/e2e/whole-move.test.ts",

@@ -1,4 +1,4 @@
-"""Count opens of the private fixture's files and directory, without tracing the host."""
+"""Count opens of the private fixture's files and directories, without tracing the host."""
 import ctypes
 import json
 import os
@@ -40,9 +40,25 @@ def drain():
             i += 16 + size
 
 
-root, config = sys.argv[1:]
-watch("directory", root)
-watch("config", config)
+# `root config` (the incoming directory and config.json), then any `--watch name=path` more.
+args = sys.argv[1:]
+plain = []
+named = []
+while args:
+    arg = args.pop(0)
+    if arg == "--watch":
+        if not args or "=" not in args[0]:
+            raise SystemExit("usage: opens.py [root config] [--watch name=path ...]")
+        named.append(args.pop(0).split("=", 1))
+    else:
+        plain.append(arg)
+if len(plain) not in (0, 2) or not (plain or named):
+    raise SystemExit("usage: opens.py [root config] [--watch name=path ...]")
+if plain:
+    watch("directory", plain[0])
+    watch("config", plain[1])
+for name, path in named:
+    watch(name, path)
 print("ready", flush=True)
 while True:
     ready, _, _ = select.select([fd, sys.stdin], [], [])

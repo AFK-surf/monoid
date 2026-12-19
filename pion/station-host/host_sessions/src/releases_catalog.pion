@@ -876,7 +876,8 @@ fn run_catalog_and_feed_watcher(
     if maybe_refresh_model_servers_bg(w, stop, now_ms) {
       let _ = on_change.send(true)
     }
-    let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
+    // (its presence alone: a look a round, never an open and read of it)
+    let mcp_ready = station_sys::lstat_raw(data + "/run/mcp.json").is_some()
     let cloud_now = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
     let (should_yield, cloud_changed) = step_rig_watch(
       rig_watch,
