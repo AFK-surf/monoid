@@ -75,16 +75,34 @@ test "mesh records cache: repeated reads hit the store once, every write and ros
   let e = st.dir.records_cache[sid]
   st.dir.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: e.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
   debug_assert(mrc_rev(st.dir, sid, p2) == 2L, "same revision at expiry")
-  debug_assert(checks == 1 && reads == 0, "unchanged file checked once without a scan")
-  debug_assert(writer.run("INSERT INTO ws_records VALUES('w','k','s','o','i','','{}',1,'a',1,NULL)", []).is_ok(), "outside unrelated write")
-  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 1 && reads == 0, "no SQL after unrelated commit")
+  debug_assert(checks == 0 && reads == 0, "unchanged file verified via stq_file_stamp with 0 PRAGMA data_version and 0 scan")
+  for i in 0..<10 {
+    debug_assert(
+      writer.run(
+        "INSERT INTO ws_records VALUES('w',?1,'s','o','i','','{}',1,'a',1,NULL)",
+        [base_codec::json_str("k-" + i.to_string())],
+      ).is_ok(),
+      "outside unrelated write",
+    )
+  }
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "no SQL after unrelated commits")
   writer.close()
   debug_assert(sql_db::outflow_chats_write_gen() == chat_gen, "unrelated writer close keeps chat generation")
   debug_assert(sql_db::mesh_announcements_write_gen() == mesh_gen, "unrelated writer close keeps announcement generation")
-  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 1 && reads == 0, "no SQL after unrelated writer closes")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "no SQL after unrelated writer closes")
   let refreshed = st.dir.records_cache[sid]
   st.dir.records_cache.set(sid, KeptAnnouncements::{ ..refreshed, at_ms: refreshed.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
-  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks > 1 && reads == 1, "changed file read once at expiry")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "in-process unrelated writes keep cache alive at expiry")
+  // External raw sqlite_ffi write (followed by an in-process write) must be caught at expiry.
+  let raw_ext = match sqlite_ffi::Db::open(mrc_path("records-cache"), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("raw open")
+  }
+  debug_assert(raw_ext.exec("INSERT INTO ws_records VALUES('w','ext-k','s','o','i','','{}',1,'a',1,NULL)").is_ok(), "raw external write")
+  let _ = raw_ext.close()
+  let after_unrel = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..after_unrel, at_ms: after_unrel.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 1, "external write caught at expiry without PRAGMA data_version")
   st.dir.db.set_timing_hook(None)
   let other = match sql_db::Db::attach(mrc_path("records-cache")) { Ok(d) => d; Err(e) => panic(e.message) }
   let gen_before = st.dir.records_gen

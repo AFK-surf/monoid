@@ -78,9 +78,9 @@ test "projects-live-cache: a second ask runs no statement and gives its own copy
   let (_,_,reads) = plc_ran(db,fn() -> Unit { let _ = plc_ask(db,ws,now_ms=later) })
   debug_assert(reads == 0,"past the window, the same version: no read")
   debug_assert(plc_live_reads(db,ws,now_ms=later + 1L) == 0,"looked at again: kept from then")
-  // Another connection's version counts on its own: it reads again.
+  // Another in-process sql_db connection past the window inherits the hot cache via stq_file_stamp.
   let other = match sql_db::Db::attach(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(plc_live_reads(other,ws,now_ms=later + 20000L) == 1,"another connection past the window reads")
+  debug_assert(plc_live_reads(other,ws,now_ms=later + 20000L) == 0,"another connection past the window inherits hot cache")
   other.close()
   db.close()
   clone_rm_rf(root)

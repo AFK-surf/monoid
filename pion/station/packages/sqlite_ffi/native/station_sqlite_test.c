@@ -1320,6 +1320,116 @@ int main(void) {
         REQUIRE(stq_close(dst) == 0);
     }
 
+    // stq_file_stamp: Rollback mode, WAL mode, WAL missing -shm (no fallback), -shm mismatch, bad magic/version.
+    {
+        char dir_tmpl[] = "/tmp/stq_stamp_test_XXXXXX";
+        char *dir = mkdtemp(dir_tmpl);
+        REQUIRE(dir != NULL);
+        char db_path[256];
+        char shm_path[264];
+        snprintf(db_path, sizeof(db_path), "%s/test.db", dir);
+        snprintf(shm_path, sizeof(shm_path), "%s/test.db-shm", dir);
+
+        int64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+        REQUIRE(stq_file_stamp("", &w0, &w1, &w2, &w3) == 0);
+        REQUIRE(stq_file_stamp(NULL, &w0, &w1, &w2, &w3) == 0);
+
+        // Bad magic
+        uint8_t hdr[100];
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "Not SQLite hdr!", 16);
+        hdr[18] = 1;
+        hdr[19] = 1;
+        FILE *fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // Mode 1 (Rollback journal)
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "SQLite format 3", 16);
+        hdr[18] = 1;
+        hdr[19] = 1;
+        // change=0x01020304, db_size=0x00000010, fl_trunk=0x00000005, fl_cnt=0x00000002, schema=0x00000007
+        hdr[24] = 0x01; hdr[25] = 0x02; hdr[26] = 0x03; hdr[27] = 0x04;
+        hdr[31] = 0x10;
+        hdr[35] = 0x05;
+        hdr[39] = 0x02;
+        hdr[43] = 0x07;
+        fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+        REQUIRE(w0 == (int64_t)((1ULL << 32) | 0x01020304ULL));
+        REQUIRE(w1 == (int64_t)((0x10ULL << 32) | 0x07ULL));
+        REQUIRE(w2 == (int64_t)((0x05ULL << 32) | 0x02ULL));
+        REQUIRE(w3 == 0);
+
+        // Mode 2 (WAL) without -shm: MUST return 0, never fall back to Mode 1!
+        hdr[18] = 2;
+        hdr[19] = 2;
+        fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // Mode 2 (WAL) with valid -shm
+        uint8_t shm[96];
+        memset(shm, 0, sizeof(shm));
+        uint32_t i_ver = 3007000u, i_chg = 42u, mx_fr = 7u, n_pg = 12u;
+        uint32_t ck0 = 0x11223344u, ck1 = 0x55667788u, s0 = 0xAABBCCDDu, s1 = 0x13579BDFu;
+        uint16_t sz_pg = 4096u;
+        memcpy(shm + 0, &i_ver, 4);
+        memcpy(shm + 8, &i_chg, 4);
+        shm[12] = 1u;
+        shm[13] = 0u;
+        memcpy(shm + 14, &sz_pg, 2);
+        memcpy(shm + 16, &mx_fr, 4);
+        memcpy(shm + 20, &n_pg, 4);
+        memcpy(shm + 24, &ck0, 4);
+        memcpy(shm + 28, &ck1, 4);
+        memcpy(shm + 32, &s0, 4);
+        memcpy(shm + 36, &s1, 4);
+        memcpy(shm + 48, shm, 48);
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+        REQUIRE(w0 == (int64_t)((2ULL << 32) | 42ULL));
+        REQUIRE(w1 == (int64_t)((7ULL << 32) | 12ULL));
+        REQUIRE(w2 == (int64_t)(((uint64_t)ck0 << 32) | (uint64_t)ck1));
+        REQUIRE(w3 == (int64_t)(((uint64_t)s0 << 32) | (uint64_t)s1));
+
+        // -shm double-buffer mismatch -> 0
+        shm[48 + 8] ^= 0xFF;
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // -shm bad iVersion -> 0
+        uint32_t bad_ver = 1234u;
+        memcpy(shm + 0, &bad_ver, 4);
+        memcpy(shm + 48, shm, 48);
+        fp = fopen(shm_path, "wb");
+        REQUIRE(fp != NULL && fwrite(shm, 1, sizeof(shm), fp) == sizeof(shm));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        // Unsupported header version -> 0
+        hdr[18] = 3;
+        hdr[19] = 3;
+        fp = fopen(db_path, "wb");
+        REQUIRE(fp != NULL && fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr));
+        fclose(fp);
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 0);
+
+        unlink(shm_path);
+        unlink(db_path);
+        rmdir(dir);
+    }
+
     printf("station_sqlite_test: ALL PASSED\n");
     return 0;
 }

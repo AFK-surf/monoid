@@ -36,8 +36,11 @@ typedef SRWLOCK stq_lock_t;
 static void stq_lock(stq_lock_t *l) { AcquireSRWLockExclusive(l); }
 static void stq_unlock(stq_lock_t *l) { ReleaseSRWLockExclusive(l); }
 #else
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <unistd.h>
 typedef pthread_mutex_t stq_lock_t;
 #define STQ_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
 static void stq_lock(stq_lock_t *l) { pthread_mutex_lock(l); }
@@ -74,6 +77,131 @@ int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino) {
     *out_ino = (int64_t)st.st_ino;
 #endif
     return 1;
+}
+
+static int stq_read_head_exact(const char *path, uint8_t *buf, size_t len) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    size_t got = 0;
+    while (got < len) {
+        DWORD chunk = 0;
+        if (!ReadFile(h, buf + got, (DWORD)(len - got), &chunk, NULL) || chunk == 0) {
+            CloseHandle(h);
+            return 0;
+        }
+        got += (size_t)chunk;
+    }
+    CloseHandle(h);
+    return 1;
+#else
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(path, flags);
+    if (fd < 0) return 0;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return 0;
+        }
+        if (n == 0) {
+            close(fd);
+            return 0;
+        }
+        got += (size_t)n;
+    }
+    close(fd);
+    return 1;
+#endif
+}
+
+static uint32_t stq_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3) {
+    if (path == NULL || path[0] == '\0' || out_w0 == NULL || out_w1 == NULL || out_w2 == NULL || out_w3 == NULL) {
+        return 0;
+    }
+    uint8_t hdr[100];
+    if (!stq_read_head_exact(path, hdr, sizeof(hdr))) {
+        return 0;
+    }
+    static const char k_magic[16] = "SQLite format 3";
+    if (memcmp(hdr, k_magic, sizeof(k_magic)) != 0) {
+        return 0;
+    }
+    uint8_t write_ver = hdr[18];
+    uint8_t read_ver = hdr[19];
+    if (write_ver == 1u && read_ver == 1u) {
+        uint32_t change = stq_be32(hdr + 24);
+        uint32_t db_size = stq_be32(hdr + 28);
+        uint32_t fl_trunk = stq_be32(hdr + 32);
+        uint32_t fl_cnt = stq_be32(hdr + 36);
+        uint32_t schema_cookie = stq_be32(hdr + 40);
+        *out_w0 = (int64_t)((1ULL << 32) | (uint64_t)change);
+        *out_w1 = (int64_t)(((uint64_t)db_size << 32) | (uint64_t)schema_cookie);
+        *out_w2 = (int64_t)(((uint64_t)fl_trunk << 32) | (uint64_t)fl_cnt);
+        *out_w3 = 0;
+        return 1;
+    }
+    if (write_ver == 2u && read_ver == 2u) {
+        size_t plen = strlen(path);
+        char stack_shm[512];
+        char *shm_path = stack_shm;
+        int heap_shm = 0;
+        if (plen + 5u > sizeof(stack_shm)) {
+            shm_path = (char *)malloc(plen + 5u);
+            if (shm_path == NULL) return 0;
+            heap_shm = 1;
+        }
+        memcpy(shm_path, path, plen);
+        memcpy(shm_path + plen, "-shm", 5u);
+        uint8_t shm[96];
+        int ok = stq_read_head_exact(shm_path, shm, sizeof(shm));
+        if (heap_shm) free(shm_path);
+        if (!ok) return 0;
+        if (memcmp(shm, shm + 48, 48u) != 0) return 0;
+        uint32_t i_version = 0, i_change = 0, mx_frame = 0, n_page = 0;
+        uint32_t f_cksum0 = 0, f_cksum1 = 0, salt0 = 0, salt1 = 0;
+        uint16_t sz_page = 0;
+        memcpy(&i_version, shm + 0, 4u);
+        memcpy(&i_change, shm + 8, 4u);
+        uint8_t is_init = shm[12];
+        uint8_t big_end_cksum = shm[13];
+        memcpy(&sz_page, shm + 14, 2u);
+        memcpy(&mx_frame, shm + 16, 4u);
+        memcpy(&n_page, shm + 20, 4u);
+        memcpy(&f_cksum0, shm + 24, 4u);
+        memcpy(&f_cksum1, shm + 28, 4u);
+        memcpy(&salt0, shm + 32, 4u);
+        memcpy(&salt1, shm + 36, 4u);
+        if (i_version != 3007000u || is_init != 1u || big_end_cksum > 1u || sz_page == 0u) {
+            return 0;
+        }
+        *out_w0 = (int64_t)((2ULL << 32) | (uint64_t)i_change);
+        *out_w1 = (int64_t)(((uint64_t)mx_frame << 32) | (uint64_t)n_page);
+        *out_w2 = (int64_t)(((uint64_t)f_cksum0 << 32) | (uint64_t)f_cksum1);
+        *out_w3 = (int64_t)(((uint64_t)salt0 << 32) | (uint64_t)salt1);
+        return 1;
+    }
+    return 0;
 }
 
 typedef struct sqlite3 sqlite3;

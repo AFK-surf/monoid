@@ -50,6 +50,7 @@ struct AnswersFile {
   /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
+  ext_token : Option[(String, Int)]
   checked_at_ms : Int64
   /// When it was begun, against the others (the oldest let go first once `ANSWERS_MAX_FILES` are).
   seq : Int
@@ -119,12 +120,20 @@ fn thread_id(t : base_codec::Json) -> Option[Int64] {
   }
 }
 
-fn empty_answers(gen : Int, ring_seq : Int, conn : Int64, dv : Int64, now_ms : Int64) -> AnswersFile {
+fn empty_answers(
+  gen : Int,
+  ring_seq : Int,
+  conn : Int64,
+  dv : Int64,
+  ext_token : Option[(String, Int)],
+  now_ms : Int64,
+) -> AnswersFile {
   AnswersFile::{
     gen: gen,
     ring_seq: ring_seq,
     conn: conn,
     dv: dv,
+    ext_token: ext_token,
     checked_at_ms: now_ms,
     seq: ANSWERS_SEQ.fetch_add(1),
     by_thread: Map::new(),
@@ -168,13 +177,40 @@ fn answers_standing(db : sql_db::Db, gen0 : Int, ring0 : Int, now_ms : Int64) ->
     _ => ()
   }
   let _ = ANSWERS_DV_CHECKS.fetch_add(1)
-  let dv0 = match db.data_version() {
-    Ok(v) => v
-    Err(_) => return None
-  }
+  let mut dv_read : Option[Int64] = None
   match kept {
-    Some(f) if f.conn == db.handle_id() && f.dv == dv0 => Some((AnswersFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq)))
-    _ => Some((empty_answers(gen0, ring0, db.handle_id(), dv0, now_ms), None))
+    Some(f) =>
+    match f.ext_token {
+      Some((fk, eg)) =>
+      if db.external_unchanged(fk, eg) {
+        return Some((AnswersFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq)))
+      }
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+        dv_read = Some(dv0)
+        if f.conn == db.handle_id() && f.dv == dv0 {
+          return Some((AnswersFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq)))
+        }
+      }
+    }
+    None => ()
+  }
+  match db.external_write_token() {
+    Some(tok) => Some((empty_answers(gen0, ring0, db.handle_id(), 0L, own_ext_token(Some(tok)), now_ms), None))
+    None => {
+      let dv0 = match dv_read {
+        Some(v) => v
+        None =>
+        match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+      }
+      Some((empty_answers(gen0, ring0, db.handle_id(), dv0, None, now_ms), None))
+    }
   }
 }
 

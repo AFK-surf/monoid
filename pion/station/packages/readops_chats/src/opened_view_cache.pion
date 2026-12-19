@@ -40,6 +40,13 @@ fn own_str(s : String) -> String {
   sb.to_string()
 }
 
+fn own_ext_token(tok : Option[(String, Int)]) -> Option[(String, Int)] {
+  match tok {
+    Some((fk, eg)) => Some((own_str(fk), eg))
+    None => None
+  }
+}
+
 fn cached_atom(v : base_codec::Json) -> CachedAtom {
   match v {
     base_codec::Json::Null => CachedAtom::Null
@@ -95,6 +102,7 @@ struct OpenedViewFile {
   /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
+  ext_token : Option[(String, Int)]
   checked_at_ms : Int64
   /// When it was begun, against the others (the oldest let go first once `OPENED_VIEW_MAX_FILES` are).
   seq : Int
@@ -379,29 +387,40 @@ fn apply_opened_view_touches(
   Some(OpenedViewFile::{ ..pruned, gen: gen0, ring_seq: ring0, checked_at_ms: checked_ms, total_opened_rows: total, waiting_led_all: waiting_led_all })
 }
 
+fn opened_view_new_anchor(db : sql_db::Db, dv_read : Option[Int64]) -> Option[(Int64, Option[(String, Int)])] {
+  match db.external_write_token() {
+    Some(tok) => Some((0L, own_ext_token(Some(tok))))
+    None =>
+    match dv_read {
+      Some(v) => Some((v, None))
+      None => {
+        let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
+        match db.data_version() {
+          Ok(v) => Some((v, None))
+          Err(_) => None
+        }
+      }
+    }
+  }
+}
+
 /// What kept view, if any, stands for `db` now: one at `(gen0, ring0)` (or incrementally pruned via
-/// `opened_view_touched_since`), still within its window or told by the connection's data_version to be.
-/// Returns `Ok((view, moved, (old_seq, old_gen, old_ring)))` or `Err(dv_opt)`.
+/// `opened_view_touched_since`), still within its window or told by the file stamp / data_version to be.
+/// Returns `Ok((view, moved, (old_seq, old_gen, old_ring)))` or `Err(anchor_opt)`.
 fn opened_view_standing(
   db : sql_db::Db,
   path : String,
   gen0 : Int,
   ring0 : Int,
   now_ms : Int64,
-) -> Result[(OpenedViewFile, Bool, (Int, Int, Int)), Option[Int64]] {
+) -> Result[(OpenedViewFile, Bool, (Int, Int, Int)), Option[(Int64, Option[(String, Int)])]] {
   let mut hit : Option[OpenedViewFile] = None
   OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit {
     hit = m.get(path)
   })
   let f = match hit {
     Some(v) => v
-    None => {
-      let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
-      return match db.data_version() {
-        Ok(v) => Err(Some(v))
-        Err(_) => Err(None)
-      }
-    }
+    None => return Err(opened_view_new_anchor(db, None))
   }
   let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OPENED_VIEW_RECHECK_MS
   if f.gen == gen0 && f.ring_seq == ring0 {
@@ -409,11 +428,19 @@ fn opened_view_standing(
       return Ok((f, false, (f.seq, f.gen, f.ring_seq)))
     }
     let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
-    let dv0 = match db.data_version() {
-      Ok(v) => v
-      Err(_) => return Err(None)
+    let mut dv_read : Option[Int64] = None
+    let unchanged = match f.ext_token {
+      Some((fk, eg)) => db.external_unchanged(fk, eg) && db.opened_view_cache_gens() == Some((gen0, ring0))
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return Err(None)
+        }
+        dv_read = Some(dv0)
+        f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
+      }
     }
-    if f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0)) {
+    if unchanged {
       let again = OpenedViewFile::{ ..f, checked_at_ms: now_ms }
       OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit {
         match m.get(path) {
@@ -423,19 +450,25 @@ fn opened_view_standing(
       })
       return Ok((again, false, (again.seq, again.gen, again.ring_seq)))
     }
-    return Err(Some(dv0))
+    return Err(opened_view_new_anchor(db, dv_read))
   }
   let mut checked_ms = f.checked_at_ms
   let mut dv_read : Option[Int64] = None
   if !in_window {
     let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
-    let dv0 = match db.data_version() {
-      Ok(v) => v
-      Err(_) => return Err(None)
+    let unchanged = match f.ext_token {
+      Some((fk, eg)) => db.external_unchanged(fk, eg) && db.opened_view_cache_gens() == Some((gen0, ring0))
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return Err(None)
+        }
+        dv_read = Some(dv0)
+        f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
+      }
     }
-    dv_read = Some(dv0)
-    if !(f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))) {
-      return Err(Some(dv0))
+    if !unchanged {
+      return Err(opened_view_new_anchor(db, dv_read))
     }
     checked_ms = now_ms
   }
@@ -448,16 +481,7 @@ fn opened_view_standing(
     }
     None => ()
   }
-  match dv_read {
-    Some(v) => Err(Some(v))
-    None => {
-      let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
-      match db.data_version() {
-        Ok(v) => Err(Some(v))
-        Err(_) => Err(None)
-      }
-    }
-  }
+  Err(opened_view_new_anchor(db, dv_read))
 }
 
 /// Keeps `f` for `path`, in place of what was kept of it (or, if none, the oldest once `OPENED_VIEW_MAX_FILES` are).
@@ -612,12 +636,13 @@ fn first_seen_keys(arr : Array[String]) -> Array[String] {
   out
 }
 
-fn empty_view(gen : Int, ring_seq : Int, conn : Int64, dv : Int64, now_ms : Int64) -> OpenedViewFile {
+fn empty_view(gen : Int, ring_seq : Int, conn : Int64, dv : Int64, ext_token : Option[(String, Int)], now_ms : Int64) -> OpenedViewFile {
   OpenedViewFile::{
     gen: gen,
     ring_seq: ring_seq,
     conn: conn,
     dv: dv,
+    ext_token: ext_token,
     checked_at_ms: now_ms,
     seq: OPENED_VIEW_SEQ.fetch_add(1),
     by_parent: Map::new(),
@@ -662,9 +687,12 @@ fn view_copy(f : OpenedViewFile) -> OpenedViewFile {
   }
 }
 
-/// Where the view stands for `db` at `now_ms`: a kept one (`Ok((view, moved, from))`), or the `(gen, ring_seq, dv)`
-/// a new one is begun with (`Err(Some(..))`), or none to read or keep (`Err(None)`).
-fn opened_view_for(db : sql_db::Db, now_ms : Int64) -> Result[(OpenedViewFile, Bool, (Int, Int, Int)), Option[(Int, Int, Int64)]] {
+/// Where the view stands for `db` at `now_ms`: a kept one (`Ok((view, moved, from))`), or the
+/// `(gen, ring_seq, dv, ext_token)` a new one is begun with (`Err(Some(..))`), or none (`Err(None)`).
+fn opened_view_for(
+  db : sql_db::Db,
+  now_ms : Int64,
+) -> Result[(OpenedViewFile, Bool, (Int, Int, Int)), Option[(Int, Int, Int64, Option[(String, Int)])]] {
   if OPENED_VIEW_OFF.load() != 0 {
     return Err(None)
   }
@@ -674,7 +702,7 @@ fn opened_view_for(db : sql_db::Db, now_ms : Int64) -> Result[(OpenedViewFile, B
   }
   match opened_view_standing(db, db.path(), gen0, ring0, now_ms) {
     Ok(v) => Ok(v)
-    Err(Some(dv)) => Err(Some((gen0, ring0, dv)))
+    Err(Some((dv, tok))) => Err(Some((gen0, ring0, dv, tok)))
     Err(None) => Err(None)
   }
 }
@@ -691,7 +719,7 @@ pub fn openers_of_ordered_at(db : sql_db::Db, ids : Option[Array[String]], now_m
   let keys = sorted_keys(arr)
   let (base, moved, from) = match opened_view_for(db, now_ms) {
     Ok((f, m, fr)) => (f, m, Some(fr))
-    Err(Some((gen0, ring0, dv))) => (empty_view(gen0, ring0, db.handle_id(), dv, now_ms), false, None)
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), false, None)
     Err(None) => return openers_of_ordered_uncached(db, ids)
   }
   let missing : Array[String] = []
@@ -750,7 +778,7 @@ pub fn openers_opened_ordered_at(
   let keys = first_seen_keys(arr)
   let (base, moved, from) = match opened_view_for(db, now_ms) {
     Ok((f, m, fr)) => (f, m, Some(fr))
-    Err(Some((gen0, ring0, dv))) => (empty_view(gen0, ring0, db.handle_id(), dv, now_ms), false, None)
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), false, None)
     Err(None) => return Ok((openers, opened_uncached(db, ids)))
   }
   let missing : Array[String] = []
@@ -835,7 +863,7 @@ fn waiting_led_all_read(db : sql_db::Db) -> Result[Array[String], readops_core::
 pub fn waiting_led_all_at(db : sql_db::Db, now_ms : Int64) -> Result[Array[String], readops_core::ReadError] {
   let (base, moved, from) = match opened_view_for(db, now_ms) {
     Ok((f, m, fr)) => (f, m, Some(fr))
-    Err(Some((gen0, ring0, dv))) => (empty_view(gen0, ring0, db.handle_id(), dv, now_ms), false, None)
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), false, None)
     Err(None) => return waiting_led_all_read(db)
   }
   match base.waiting_led_all {

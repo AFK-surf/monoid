@@ -39,6 +39,7 @@ struct OutflowThreadsFile {
   /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
+  ext_token : Option[(String, Int)]
   checked_at_ms : Int64
   /// When it was begun or last used, against the others (the oldest let go first).
   seq : Int
@@ -125,12 +126,27 @@ fn outflow_threads_key(db : sql_db::Db, data : String, sep : String, plan : Outf
   sb.to_string()
 }
 
-fn outflow_threads_empty(gen : Int, ring_seq : Int, conn : Int64, dv : Int64, now_ms : Int64) -> OutflowThreadsFile {
+fn own_ext_token_outflow(tok : Option[(String, Int)]) -> Option[(String, Int)] {
+  match tok {
+    Some((fk, eg)) => Some((own_text(fk), eg))
+    None => None
+  }
+}
+
+fn outflow_threads_empty(
+  gen : Int,
+  ring_seq : Int,
+  conn : Int64,
+  dv : Int64,
+  ext_token : Option[(String, Int)],
+  now_ms : Int64,
+) -> OutflowThreadsFile {
   OutflowThreadsFile::{
     gen,
     ring_seq,
     conn,
     dv,
+    ext_token,
     checked_at_ms: now_ms,
     seq: OUTFLOW_THREADS_SEQ.fetch_add(1),
     by_thread: Map::new(),
@@ -183,19 +199,46 @@ fn outflow_threads_standing(
     }
     None => None
   }
-  // (this process's commits move data_version on every other connection too, told by the ring: it is looked at once
-  // a window)
+  // (this process's commits move data_version on every other connection too, told by the ring: external
+  // writers are verified once per window via `external_unchanged`, falling back to `data_version`)
   match kept {
     Some(f) if now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OUTFLOW_THREADS_RECHECK_MS => return Some((f, Some(f.seq), moved))
     _ => ()
   }
-  let dv0 = match db.data_version() {
-    Ok(v) => v
-    Err(_) => return None
-  }
+  let mut dv_read : Option[Int64] = None
   match kept {
-    Some(f) if f.conn == db.handle_id() && f.dv == dv0 => Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
-    _ => Some((outflow_threads_empty(gen0, ring0, db.handle_id(), dv0, now_ms), None, true))
+    Some(f) =>
+    match f.ext_token {
+      Some((fk, eg)) =>
+      if db.external_unchanged(fk, eg) {
+        return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+      }
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+        dv_read = Some(dv0)
+        if f.conn == db.handle_id() && f.dv == dv0 {
+          return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+        }
+      }
+    }
+    None => ()
+  }
+  match db.external_write_token() {
+    Some(tok) => Some((outflow_threads_empty(gen0, ring0, db.handle_id(), 0L, own_ext_token_outflow(Some(tok)), now_ms), None, true))
+    None => {
+      let dv0 = match dv_read {
+        Some(v) => v
+        None =>
+        match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+      }
+      Some((outflow_threads_empty(gen0, ring0, db.handle_id(), dv0, None, now_ms), None, true))
+    }
   }
 }
 
