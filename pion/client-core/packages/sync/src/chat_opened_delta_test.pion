@@ -1,0 +1,202 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn od_count(db : sql::Sql) -> Int {
+  sql::col_int(mt_rows(db, "SELECT count(*) FROM chat_opened_delta")[0], 0)
+}
+
+fn od_wire(n : Int, active : Bool = false) -> String {
+  let xs = w140_list(n)
+  let flag = base_codec::json_bool(active)
+  xs[0] = j_set_field(j_set_field(j_set_field(xs[0], "led", base_codec::json_bool(true)), "active", flag), "asks", flag)
+  base_codec::json_stringify(base_codec::json_arr(xs))
+}
+
+fn od_put(c : ClientCore, at : Int, wire : String) -> Unit {
+  let result = csh_burst([csh_shared(oct_row(1, at, "d" + at.to_string(), wire))])
+  oct_must(!result(c).starts_with("failed "), "apply delta")
+  let _ = c.drain_pending_wire_events()
+  let row = nr_json("{\"id\":\"c1\",\"~opened\":[1,0,0]}")
+  oct_must(base_codec::json_stringify(base_codec::json_arr(c.chat_opened_raw(CO_ST, row))) == wire, "read at " + at.to_string())
+}
+
+test "opened delta: revert, shrink, two statements, carry and compact after 32 appended items" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "od-append", [])
+  let base = od_wire(100)
+  od_put(c, 1, base)
+  od_put(c, 2, od_wire(100, active=true))
+  oct_must(od_count(c.db) == 1, "single flag edit")
+  od_put(c, 3, base)
+  oct_must(od_count(c.db) == 0, "back to base")
+  od_put(c, 4, od_wire(102))
+  oct_must(od_count(c.db) == 3, "length and two items")
+  let gen = opened_table_gen(c.db)
+  od_put(c, 5, od_wire(101, active=true))
+  oct_must(od_count(c.db) == 3 && opened_table_gen(c.db) == gen + 2L, "drop tail, change item and size")
+  od_put(c, 6, od_wire(98))
+  oct_must(od_count(c.db) == 1, "length only")
+  od_put(c, 7, base)
+  oct_must(od_count(c.db) == 0, "length restored")
+  for i in 1..<34 {
+    od_put(c, 10 + i, od_wire(100 + i))
+    oct_must(od_count(c.db) == (if i <= 32 { i + 1 } else { 0 }), "append " + i.to_string())
+  }
+  oct_must(sql::col_text(mt_rows(c.db, "SELECT json FROM chat_opened")[0], 0) == od_wire(133), "compacted")
+  sh.dispose()
+}
+
+test "opened delta: cold projection and writing the original base over an edit" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "od-cold", [])
+  od_put(c, 1, od_wire(100))
+  od_put(c, 2, od_wire(101, active=true))
+  let _ = c.db.flush_soon()
+  let db = ofo_read_only(rt, sh, "od-cold")
+  oct_must(db.is_read_only() && store::has_chat_opened_delta(db), "verified reader")
+  let cold = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  cold.membership.set_unauthenticated(false)
+  let _ = cold.membership.bind_station(CO_WS, CO_ST)
+  let _ = raw_compare(c, cold, nr_json("{\"id\":\"c1\",\"~opened\":[101,1,1]}"))
+  db.close()
+  oct_let_go(c)
+  od_put(c, 3, od_wire(100))
+  oct_must(od_count(c.db) == 0, "equal primary cleared stale edits")
+  sh.dispose()
+}
+
+test "opened delta: four cleanup triggers work without recursive triggers" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = css_real_db(sh, "od-external")
+  mt_exec(db, "PRAGMA recursive_triggers=OFF")
+  oct_must(mt_rows(db, "SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='chat' AND name='chat_drop_opened_delta'").length() == 1, "parent cleanup")
+  om_run(db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','p',0,0,'{}')")
+  om_run(db, "INSERT INTO chat_opened VALUES ('ws/a','p',0,'[0]')")
+  for stmt in ["UPDATE chat_opened SET json=json", "INSERT OR REPLACE INTO chat_opened VALUES ('ws/a','p',0,'[0]')", "DELETE FROM chat_opened", "DELETE FROM chat WHERE id='p'"] {
+    om_run(db, "INSERT INTO chat_opened_delta VALUES ('ws/a','p',0,0,'1')")
+    om_run(db, stmt)
+    oct_must(od_count(db) == 0, stmt)
+  }
+  sh.dispose()
+}
+
+test "opened delta: archive choice, rollback and malformed gaps" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  let archived = j_set_field(row, "archived", base_codec::json_bool(true))
+  om_run(c.db, "INSERT INTO chat_opened VALUES ('ws/a','p',1,'[0]')")
+  om_run(c.db, "INSERT INTO chat_opened_delta VALUES ('ws/a','p',1,0,'2'),('ws/a','p',0,0,'1')")
+  let _ = raw_compare(c, cold, row)
+  oct_must(base_codec::json_stringify(c.chat_opened_raw(CO_ST, archived)[0]) == "2", "archived edit")
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = dns_ok(c.db.run_soon("UPDATE chat_opened_delta SET item='3' WHERE archived=0", [], schedule))
+  oct_must(base_codec::json_stringify(c.chat_opened_raw(CO_ST, row)[0]) == "3", "pending")
+  let losses = c.db.soon_rollback_count()
+  let _ = c.db.run("INSERT INTO no_such_table_here VALUES (1)")
+  oct_must(c.db.soon_rollback_count() == losses + 1L && base_codec::json_stringify(c.chat_opened_raw(CO_ST, row)[0]) == "1", "rollback")
+  om_run(c.db, "INSERT INTO chat_opened_delta VALUES ('ws/a','p',0,-1,'3'),('ws/a','p',0,2,'4')")
+  oct_must(c.chat_opened_raw(CO_ST, row).length() == 0, "no holes")
+  sh.dispose()
+}
+
+test "opened delta: only matching definitions enable reads and trigger repair discards orphaned edits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  for mode in ["missing", "drift", "future"] {
+    let db = css_real_db(sh, mode)
+    om_run(db, "INSERT INTO chat_opened_delta VALUES ('ws/a','p',0,0,'1')")
+    match mode {
+      "missing" => mt_exec(db, "DROP TABLE chat_opened_delta")
+      "drift" => mt_exec(db, "DROP TRIGGER chat_opened_delta_ins; CREATE TRIGGER chat_opened_delta_ins AFTER INSERT ON chat_opened BEGIN SELECT 1; END")
+      _ => mt_exec(db, "ALTER TABLE chat_opened_delta ADD COLUMN future TEXT")
+    }
+    db.close()
+    let ro = ofo_read_only(rt, sh, mode)
+    oct_must(!store::has_chat_opened_delta(ro), "reader rejects " + mode)
+    ro.close()
+    let rw = pcb_ok(store::open_account_db(sh.sh, mode)).db
+    oct_must(store::has_chat_opened_delta(rw) == (mode != "future"), "writer " + mode)
+    oct_must(od_count(rw) == (if mode == "future" { 1 } else { 0 }), "repair " + mode)
+    rw.close()
+  }
+  sh.dispose()
+}
+
+test "opened delta: restore unordered edits and reject duplicate or missing slots" {
+  let base = (0, -2L, "[1,2]")
+  let size = (0, -1L, "4")
+  let item = (0, 2L, "3")
+  let last = (0, 3L, "4")
+  let plain = opened_restore([base], 1).unwrap_or([])
+  oct_must(base_codec::json_stringify(base_codec::json_arr(plain)) == "[1,2]", "no edits")
+  let items = opened_restore([last, (0, 0L, "0"), item, size, base], 0).unwrap_or([])
+  oct_must(base_codec::json_stringify(base_codec::json_arr(items)) == "[0,2,3,4]", "unordered edits")
+  for rows in [[base, base], [base, size, size, item, last], [base, size, item, item, last], [base, size, last], [base, item], [size, item], [base, (0, -1L, "-1")]] {
+    oct_must(opened_restore(rows, 0).is_none(), "invalid edits")
+  }
+}
+
+test "opened delta: changed spacing writes a new baseline and holds it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "od-space", [])
+  let base = od_wire(100)
+  od_put(c, 1, base)
+  let spaced = "[ " + base.slice(1, base.length())
+  let start = sh.ran.length()
+  for i in 2..<4 {
+    let apply = csh_burst([csh_shared(oct_row(1, i, "spacing" + i.to_string(), spaced))])
+    oct_must(!apply(c).starts_with("failed "), "apply")
+  }
+  oct_must(co_ran(sh, start, "INSERT INTO chat_opened (") == 1, "one rebase")
+  oct_must(sql::col_text(mt_rows(c.db, "SELECT json FROM chat_opened")[0], 0) == spaced, "stored exact text")
+  sh.dispose()
+}
+
+test "opened delta: each archive owns its base and edits" {
+  let rows = [(1, 0L, "4"), (0, -2L, "[1,2]"), (0, 1L, "3"), (1, -2L, "[0]")]
+  for arch in 0..<2 {
+    let items = opened_restore(rows, arch).unwrap_or([])
+    oct_must(base_codec::json_stringify(base_codec::json_arr(items)) == (if arch == 0 { "[1,3]" } else { "[4]" }), "selected archive")
+  }
+  rows.push((0, -2L, "[]"))
+  oct_must(opened_restore(rows, 1).is_none(), "duplicate base in fallback archive")
+}
+
+fn od_string(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(ch) }
+  base_codec::json_stringify(base_codec::json_str(sb.to_string()))
+}
+
+test "opened delta: edits over 512 UTF-8 bytes rebase before SQLite checks the item" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "od-limit", [])
+  let base = od_wire(100)
+  let tail = base.slice(base.index_of("},") + 1, base.length())
+  let ascii = od_string("a", 511)
+  let wide = od_string("中", 200)
+  oct_must(ascii.to_bytes().length() == 513 && wide.to_bytes().length() > 512, "byte lengths")
+  od_put(c, 1, base)
+  od_put(c, 2, "[" + od_string("b", 510) + tail)
+  oct_must(od_count(c.db) == 1, "512 bytes fit")
+  od_put(c, 3, "[" + ascii + tail)
+  oct_must(od_count(c.db) == 0, "513 bytes rebase")
+  od_put(c, 4, "[" + wide + tail)
+  oct_must(od_count(c.db) == 0, "wide item rebases")
+  let _ = c.db.flush_soon()
+  match c.db.run("INSERT INTO chat_opened_delta VALUES ('ws/a','c1',0,0,?)", params=[base_codec::json_str(ascii)]) {
+    sql::SqlResult::Err(e) => oct_must(e.message.contains("CHECK"), "item constraint")
+    _ => panic("oversized item accepted")
+  }
+  sh.dispose()
+}

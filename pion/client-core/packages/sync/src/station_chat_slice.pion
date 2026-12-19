@@ -1,6 +1,7 @@
 // Split large arrays before projecting an event. A queued event owns its wire slice even after eviction.
 // The private tag is compared by identity, so no JSON sent by a station can impersonate a slice.
 import "views"
+import "store"
 import "sql"
 import "base_codec"
 
@@ -18,6 +19,9 @@ let SLICE_TAG : base_codec::Json = base_codec::json_obj([("slice", base_codec::j
 struct OpenedText {
   wire : String
   slice : base_codec::Json
+  mut prior : Option[OpenedText]
+  mut base : Option[Array[String]]
+  mut active : Map[Int, String]
   mut written : Option[(Int, Int, Int64, Int64, Int64)]
 }
 
@@ -41,10 +45,13 @@ fn OpenedTexts::carry(self : OpenedTexts, db_id : Int, chat : Bool, skip : Strin
   if before >= after { return }
   for k in self.order {
     match self.by_id.get(k) {
-      Some(h) if k != skip => match h.written {
-        Some((wid, arch, og, cg, rb)) if wid == db_id && rb == losses && (if chat { cg } else { og }) == before =>
-        h.written = Some((wid, arch, if chat { og } else { after }, if chat { after } else { cg }, rb))
-        _ => ()
+      Some(h) if k != skip => {
+        let t = match h.prior { Some(prev) => prev; None => h }
+        match t.written {
+          Some((wid, arch, og, cg, rb)) if wid == db_id && rb == losses && (if chat { cg } else { og }) == before =>
+          t.written = Some((wid, arch, if chat { og } else { after }, if chat { after } else { cg }, rb))
+          _ => ()
+        }
       }
       _ => ()
     }
@@ -367,7 +374,13 @@ fn ocs_read_value(texts : OpenedTexts, t : String, from : Int, to : Int, id : St
     }
   }
   let slice = base_codec::json_arr([SLICE_TAG, base_codec::json_str(wire), summary])
-  texts.put(id, OpenedText::{ wire, slice, written: None })
+  // A refused move or another queued event must not replace the last committed baseline.
+  let prior = match texts.by_id.get(id) {
+    Some(prev) if prev.written.is_some() => Some(prev)
+    Some(prev) => prev.prior
+    None => None
+  }
+  texts.put(id, OpenedText::{ wire, slice, prior, base: None, active: Map::new(), written: None })
   Some(slice)
 }
 
@@ -490,7 +503,7 @@ fn opened_summary(xs : Array[base_codec::Json]) -> base_codec::Json {
 }
 
 fn opened_table_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("chat_opened")
+  db.table_generation("chat_opened") + store::chat_opened_delta_gen(db)
 }
 
 // (`chat_drop_opened` deletes `chat_opened` rows as their `chat` rows go, moving `chat`'s generation alone)
@@ -525,12 +538,149 @@ fn opened_parts(db : sql::Sql, id : String, arch : Int, row : base_codec::Json, 
   (marked, Some(raw))
 }
 
-fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Option[String]) -> sql::SqlResult[Int] {
-  let raw = match array { Some(v) => v; None => return sql::SqlResult::Ok(0) }
+// A full write keeps only its wire. Split it lazily on the first edit and reuse its
+// items until compaction. ord -1 holds the length, separate from the item budget.
+let OPENED_DELTA_MAX : Int = 32
+let OPENED_DELTA_ITEM_MAX : Int = 512
+
+struct OpenedDelta {
+  base : Array[String]
+  active : Map[Int, String]
+  puts : Array[(Int, String)]
+  drops : Array[base_codec::Json]
+}
+
+// Only called on arrays validated by ocs_read_value.
+fn ocs_item_spans(wire : String) -> Option[Array[(Int, Int)]] {
+  if wire.length() < 2 || wire.code_unit_at(0) != 91 { return None }
+  let spans : Array[(Int, Int)] = []
+  let mut i = ocs_skip(wire, 1)
+  while i < wire.length() {
+    let end = ocs_value_end(wire, i).0
+    if end <= i { return None }
+    spans.push((i, end))
+    let stop = ocs_skip(wire, end)
+    if stop >= wire.length() { return None }
+    if wire.code_unit_at(stop) == 93 && stop == wire.length() - 1 { return Some(spans) }
+    if wire.code_unit_at(stop) != 44 { return None }
+    i = ocs_skip(wire, stop + 1)
+  }
+  None
+}
+
+fn opened_diff(h : OpenedText, prev : OpenedText) -> Option[OpenedDelta] {
+  let spans = match ocs_item_spans(h.wire) { Some(xs) => xs; None => return None }
+  let base = match prev.base {
+    Some(xs) => xs
+    None => {
+      let cuts = match ocs_item_spans(prev.wire) { Some(xs) => xs; None => return None }
+      let items : Array[String] = Array::with_capacity(cuts.length())
+      for cut in cuts { items.push(prev.wire.slice(cut.0, cut.1)) }
+      items
+    }
+  }
+  if spans.length() * 2 < base.length() { return None }
+  let active : Map[Int, String] = Map::new()
+  let puts : Array[(Int, String)] = []
+  let drops : Array[base_codec::Json] = []
+  for i in 0..<spans.length() {
+    let (a, b) = spans[i]
+    let part = h.wire.view(a, b)
+    if i < base.length() && part.eq_str(base[i]) { continue }
+    if active.length() >= OPENED_DELTA_MAX { return None }
+    match prev.active.get(i) {
+      Some(old) if part.eq_str(old) => active.set(i, old)
+      _ => {
+        let item = h.wire.slice(a, b)
+        if item.to_bytes().length() > OPENED_DELTA_ITEM_MAX { return None }
+        active.set(i, item)
+        puts.push((i, item))
+        if puts.length() > 16 { return None }
+      }
+    }
+  }
+  if spans.length() != base.length() {
+    let size = spans.length().to_string()
+    active.set(-1, size)
+    if prev.active.get(-1) != Some(size) { puts.push((-1, size)) }
+  }
+  for i in prev.active.keys() {
+    if !active.contains(i) { drops.push(base_codec::json_int(i)) }
+  }
+  if puts.length() == 0 && drops.length() == 0 { return None }
+  if puts.length() + drops.length() > 16 { return None }
+  Some(OpenedDelta::{ base, active, puts, drops })
+}
+
+fn opened_delta_write(b : sql::Burst, keys : Array[sql::SqlParam], d : OpenedDelta) -> sql::SqlResult[(Int, Int64)] {
+  let mut changed = 0
+  let mut steps = 0L
+  if d.drops.length() > 0 {
+    let args = keys.copy()
+    args.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(d.drops))))
+    match b.run_typed("DELETE FROM chat_opened_delta WHERE station=? AND id=? AND archived=? AND ord IN (SELECT value FROM json_each(?))", params=args) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+    steps += 1L
+  }
+  if d.puts.length() > 0 {
+    let stmt = if d.puts.length() <= 2 {
+      for p in d.puts {
+        keys.push(sql::SqlParam::Int(p.0))
+        keys.push(sql::SqlParam::Text(p.1))
+      }
+      if d.puts.length() == 1 { store::CHAT_OPENED_DELTA_PUT } else { store::CHAT_OPENED_DELTA_PUT2 }
+    } else {
+      let rows : Array[base_codec::Json] = []
+      for p in d.puts { rows.push(base_codec::json_arr([base_codec::json_int(p.0), base_codec::json_str(p.1)])) }
+      keys.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(rows))))
+      store::CHAT_OPENED_DELTA_BATCH
+    }
+    match b.run_typed(stmt, params=keys) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+    steps += 1L
+  }
+  sql::SqlResult::Ok((changed, steps))
+}
+
+let OPENED_PUT : String = "INSERT INTO chat_opened (station,id,archived,json) VALUES (?,?,?,?) ON CONFLICT(station,id,archived) DO UPDATE SET json=excluded.json WHERE chat_opened.json IS NOT excluded.json"
+let OPENED_REBASE : String = OPENED_PUT + " OR EXISTS (SELECT 1 FROM chat_opened_delta WHERE station = excluded.station AND id = excluded.id AND archived = excluded.archived)"
+
+fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Option[String], held : Option[OpenedText] = None) -> sql::SqlResult[(Int, Int64)] {
+  let raw = match array { Some(v) => v; None => return sql::SqlResult::Ok((0, 0L)) }
   let keys = [sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Int(arch)]
-  if raw == "" { return b.run_typed("DELETE FROM chat_opened WHERE station=? AND id=? AND archived=?", params=keys) }
-  keys.push(sql::SqlParam::Text(raw))
-  b.run_typed("INSERT INTO chat_opened (station,id,archived,json) VALUES (?,?,?,?) ON CONFLICT(station,id,archived) DO UPDATE SET json=excluded.json WHERE chat_opened.json IS NOT excluded.json", params=keys)
+  let delta = store::has_chat_opened_delta(b.db)
+  if delta && raw.length() >= OPENED_TEXT_MIN && held is Some(h) {
+    if h.prior is Some(prev) && prev.written == Some(opened_version(b.db, arch)) {
+      if opened_diff(h, prev) is Some(d) {
+        match opened_delta_write(b, keys, d) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(counts) => {
+            h.base = Some(d.base)
+            h.active = d.active
+            return sql::SqlResult::Ok(counts)
+          }
+        }
+      }
+    }
+  }
+  let stmt = if raw == "" { "DELETE FROM chat_opened WHERE station=? AND id=? AND archived=?" } else {
+    keys.push(sql::SqlParam::Text(raw))
+    if delta { OPENED_REBASE } else { OPENED_PUT }
+  }
+  match b.run_typed(stmt, params=keys) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      if held is Some(h) {
+        h.base = None
+        h.active.clear()
+      }
+      sql::SqlResult::Ok((n, 1L))
+    }
+  }
 }
 
 // `chat_before`: `chat`'s generation as the put began; `finish_chat_change` deletes no `chat` row (`OpenedTexts::carry`).
@@ -543,20 +693,26 @@ fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload :
   // A moved session refuses the parent write. Never create an orphan or change the old array in that case.
   if put.chat_writes > 0 && !put.changed { return sql::SqlResult::Ok(put) }
   let og_before = opened_table_gen(b.db)
-  let n = match write_opened(b, st, id, arch, array) {
+  let held = match (texts, base_codec::json_get(payload, "opened")) {
+    (Some(t), Some(v)) if !b.db.is_read_only() => match t.by_id.get(id) {
+      Some(h) if physical_equal(h.slice, v) => Some(h)
+      _ => None
+    }
+    _ => None
+  }
+  let (n, steps) = match write_opened(b, st, id, arch, array, held=held) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(count) => count
   }
   let og_after = opened_table_gen(b.db)
-  match texts { Some(t) if og_after == og_before + 1L => t.carry(b.db.id, false, id, og_before, og_before + 1L, losses); _ => () }
-  match (texts, base_codec::json_get(payload, "opened")) {
-    (Some(t), Some(v)) => match t.by_id.get(id) {
-      Some(h) if !b.db.is_read_only() && physical_equal(h.slice, v) => h.written = Some(opened_version(b.db, arch))
-      _ => ()
+  if steps > 0L && og_after == og_before + steps {
+    if texts is Some(t) { t.carry(b.db.id, false, id, og_before, og_after, losses) }
+    if held is Some(h) {
+      h.prior = None
+      h.written = Some(opened_version(b.db, arch))
     }
-    _ => ()
   }
-  let opened_table_writes = if og_after > og_before { og_after - og_before } else { 0L }
+  let opened_table_writes = steps
   if n == 0 || put.changed { return sql::SqlResult::Ok(ChatPut::{ ..put, opened_table_writes }) }
   let before = match existing { Some(r) => r.held(); None => None }
   sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before, opened_table_writes })

@@ -4,7 +4,7 @@ import "sql"
 import "sqlite_shell"
 import "store"
 
-let RAW_SELECT : String = "SELECT json FROM chat_opened WHERE"
+let RAW_SELECT : String = "FROM chat_opened WHERE"
 
 fn raw_parent() -> base_codec::Json { nr_json("{\"id\":\"p\",\"~opened\":[1,0,0]}") }
 

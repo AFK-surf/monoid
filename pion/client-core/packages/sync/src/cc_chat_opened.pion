@@ -548,7 +548,7 @@ fn ClientCore::opened_entry_valid(
   moved_gen : Int64,
   workspace_gen : Int64,
 ) -> Bool {
-  if entry.opened_gen != self.db.table_generation("chat_opened") || entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen {
+  if entry.opened_gen != self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db) || entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen {
     return false
   }
   for auth in entry.dep_station_auth {
@@ -694,7 +694,7 @@ fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : 
 }
 
 fn OpenedKeptState::raw_current(self : OpenedKeptState, db : sql::Sql, chat : Int64) -> Bool {
-  self.raw_db_id == db.id && self.raw_chat_gen == chat && self.raw_opened_gen == db.table_generation("chat_opened") && self.raw_rollback == db.soon_rollback_count()
+  self.raw_db_id == db.id && self.raw_chat_gen == chat && self.raw_opened_gen == db.table_generation("chat_opened") + store::chat_opened_delta_gen(db) && self.raw_rollback == db.soon_rollback_count()
 }
 
 fn opened_raw_key(station : String, id : String, archived : Int) -> String {
@@ -703,6 +703,65 @@ fn opened_raw_key(station : String, id : String, archived : Int) -> String {
 
 fn opened_raw_cache_key(station : String, row : base_codec::Json) -> String {
   opened_raw_key(station, j_str(row, "id"), chat_archive_key(row))
+}
+
+// Read each key range once in the same snapshot. Sorting or looking up
+// the parent twice can read its overflow pages twice.
+fn opened_merged(db : sql::Sql, params : Array[sql::SqlParam], preferred : Int) -> Option[Array[base_codec::Json]] {
+  let stmt = "SELECT archived, -2, json FROM chat_opened WHERE station=? AND id=? UNION ALL SELECT archived, ord, item FROM chat_opened_delta WHERE station=? AND id=?"
+  match store::rows_typed(db, stmt, [params[0], params[1], params[0], params[1]], fn(r : sql::SqlRow) -> (Int, Int64, String) { (r.col_int(0), r.col_int64(1), r.col_text(2)) }) {
+    sql::SqlResult::Err(_) => None
+    sql::SqlResult::Ok(rows) => opened_restore(rows, preferred)
+  }
+}
+
+fn opened_restore(rows : Array[(Int, Int64, String)], preferred : Int) -> Option[Array[base_codec::Json]] {
+  if rows.length() == 0 { return Some([]) }
+  let mut chosen = -1
+  let mut seen = 0
+  for i in 0..<rows.length() {
+    let (arch, ord, _) = rows[i]
+    if ord != -2L { continue }
+    if arch != 0 && arch != 1 { return None }
+    let bit = if arch == 0 { 1 } else { 2 }
+    if (seen & bit) != 0 { return None }
+    seen = seen | bit
+    if chosen < 0 || arch == preferred { chosen = i }
+  }
+  if chosen < 0 { return None }
+  let (archive, _, wire) = rows[chosen]
+  let items = match parse_lineage_json(wire) { base_codec::Json::Arr(xs) => xs; _ => return None }
+  let mut size = -1
+  let mut edits : Option[Map[Int, base_codec::Json]] = None
+  for row in rows {
+    let (arch, ord, text) = row
+    if arch != archive || ord == -2L { continue }
+    if ord == -1L {
+      if size >= 0 { return None }
+      size = text.to_int().unwrap_or(-1)
+      if size < 0 || size.to_string() != text { return None }
+      continue
+    }
+    if ord < 0L || ord > 2147483647L { return None }
+    let map = match edits { Some(m) => m; None => { let m : Map[Int, base_codec::Json] = Map::new(); edits = Some(m); m } }
+    if map.contains(ord.to_int()) { return None }
+    match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(v) => map.set(ord.to_int(), v)
+      _ => return None
+    }
+  }
+  if size < 0 { size = items.length() }
+  while items.length() > size { let _ = items.pop() }
+  if edits is Some(map) {
+    for i in map.keys() {
+      if i >= size { return None }
+      if i < items.length() { items[i] = map.get(i).unwrap_or(base_codec::json_null()) }
+    }
+    while items.length() < size {
+      match map.get(items.length()) { Some(item) => items.push(item); None => return None }
+    }
+  }
+  if items.length() == size { Some(items) } else { None }
 }
 
 fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_codec::Json) -> Array[base_codec::Json] {
@@ -721,16 +780,20 @@ fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_c
       k.raw_rows.clear()
       k.raw_db_id = db.id
       k.raw_chat_gen = chat
-      k.raw_opened_gen = db.table_generation("chat_opened")
+      k.raw_opened_gen = db.table_generation("chat_opened") + store::chat_opened_delta_gen(db)
       k.raw_rollback = db.soon_rollback_count()
     }
     match k.raw_rows.get(key) { Some(xs) => return xs; None => () }
   }
   let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(j_str(row, "id")), sql::SqlParam::Int(chat_archive_key(row))]
-  let result = match store::row_typed(self.db, "SELECT json FROM chat_opened WHERE station=? AND id=? ORDER BY archived=? DESC LIMIT 1", params, fn(r : sql::SqlRow) -> base_codec::Json { parse_lineage_json(r.col_text(0)) }) {
-    sql::SqlResult::Ok(Some(base_codec::Json::Arr(xs))) => xs
-    sql::SqlResult::Err(_) => return []
-    _ => []
+  let result = if store::has_chat_opened_delta(db) {
+    match opened_merged(db, params, chat_archive_key(row)) { Some(xs) => xs; None => return [] }
+  } else {
+    match store::row_typed(self.db, "SELECT json FROM chat_opened WHERE station=? AND id=? ORDER BY archived=? DESC LIMIT 1", params, fn(r : sql::SqlRow) -> base_codec::Json { parse_lineage_json(r.col_text(0)) }) {
+      sql::SqlResult::Ok(Some(base_codec::Json::Arr(xs))) => xs
+      sql::SqlResult::Err(_) => return []
+      _ => []
+    }
   }
   if trusted {
     if k.raw_rows.length() >= 64 { k.raw_rows.clear() }
@@ -812,7 +875,7 @@ fn ClientCore::chat_opened_cached(
     Some(entry) => {
       // The fresh array proved the entire signature equal, even if a conditional UPSERT wrote no rows.
       if exact {
-        entry.opened_gen = self.db.table_generation("chat_opened")
+        entry.opened_gen = self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db)
         entry.split_raw = split_raw
       }
       if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
@@ -1184,7 +1247,7 @@ fn ClientCore::chat_opened_cached(
       parent_key,
       split_raw,
       raw_prefix: raw_sigs,
-      opened_gen: self.db.table_generation("chat_opened"), chat_gen: cur_chat_gen,
+      opened_gen: self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db), chat_gen: cur_chat_gen,
       moved_gen: cur_moved_gen,
       workspace_gen: cur_ws_gen,
       dirty: false,

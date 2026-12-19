@@ -261,7 +261,7 @@ fn ClientCore::read_opened_pack(
   let entry = OpenedKeptEntry::{
     pack_persisted: true, pack_dirty, pack_tail: 0, pack_edges_len: asked.length(), pack_updated_at: sql::col_int64(row, 6),
     split_raw: "",
-    id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened"), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
+    id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
     dirty: false, from_pack: true, dep_stations: stations, dep_station_auth: [], dep_targets: NamedFacts::new(),
     asked, places: Map::new(), items_by_idx: [], ranks_by_idx: [], dirty_targets: dirty,
     items: [], items_json: base_codec::json_null(),
