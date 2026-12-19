@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { freePort } from "../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
 import { Store } from "../../../station/src/store/store.ts";
 
@@ -99,16 +100,6 @@ function ask(port: number, path: string, o: { method?: string; body?: string } =
     });
     req.on("error", reject);
     req.end(o.body);
-  });
-}
-
-async function freePort(): Promise<number> {
-  return await new Promise<number>((resolve, reject) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const p = (s.address() as AddressInfo).port;
-      s.close((err) => (err ? reject(err) : resolve(p)));
-    });
   });
 }
 
