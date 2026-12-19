@@ -31,15 +31,18 @@ let SAID_AFTER_HELD : Int = 512
 pub fn answered_after(db : sql::Sql, memo : MarksMemo, station : String, thread : Int, seq : Int, sending : Bool) -> Bool {
   if sending || memo.sent_in_of(station, thread) > seq { return true }
   let key = said_after_key(station, thread, seq)
-  match memo.said_held(db, key) {
+  match memo.said_held(db, station, thread, key) {
     Some(said) => return said
     None => ()
   }
+  let losses = db.soon_rollback_count()
+  let gens = answer_gens(db, station, thread)
   let said = match store::person_said_after(db, station, thread, seq) {
     sql::SqlResult::Ok(b) => b
     sql::SqlResult::Err(_) => return false
   }
-  memo.said_keep(db, key, said)
+  if memo.said_after.length() >= SAID_AFTER_HELD { memo.said_after.clear() }
+  memo.said_keep(db, station, thread, key, losses, gens, said)
   said
 }
 
@@ -54,14 +57,19 @@ pub fn answered_ahead(db : sql::Sql, memo : MarksMemo, asked : Array[(String, In
   for a in asked {
     if memo.sent_in_of(a.0, a.1) > a.2 { continue }
     let key = said_after_key(a.0, a.1, a.2)
-    if seen.contains(key) || memo.said_held(db, key).is_some() { continue }
+    if seen.contains(key) || memo.said_held(db, a.0, a.1, key).is_some() { continue }
     seen.set(key, true)
     unknown.push(a)
   }
   if unknown.length() == 0 { return }
+  let losses = db.soon_rollback_count()
+  let gens : Array[(Int64, Int64)] = []
+  for a in unknown { gens.push(answer_gens(db, a.0, a.1)) }
   match store::person_said_after_many(db, unknown) {
     sql::SqlResult::Ok(said) => {
-      for i, a in unknown { memo.said_after.set(said_after_key(a.0, a.1, a.2), (db.id, db.table_generation("entry"), db.table_generation("thread"), said.contains(i))) }
+      for i, a in unknown {
+        memo.said_keep(db, a.0, a.1, said_after_key(a.0, a.1, a.2), losses, gens[i], said.contains(i))
+      }
     }
     sql::SqlResult::Err(_) => ()
   }
@@ -71,18 +79,26 @@ fn said_after_key(station : String, thread : Int, seq : Int) -> String {
   station + "\u{1}" + thread.to_string() + "\u{1}" + seq.to_string()
 }
 
-/// What `person_said_after` answered of `key`, where `entry` and `thread` stand as they were then.
-fn MarksMemo::said_held(self : MarksMemo, db : sql::Sql, key : String) -> Option[Bool] {
+fn answer_gens(db : sql::Sql, station : String, thread : Int) -> (Int64, Int64) {
+  (store::entry_answer_gen_sync(db, station, thread), store::thread_surface_gen_sync(db, station, thread))
+}
+
+fn answer_stands(db : sql::Sql, station : String, thread : Int, losses : Int64, e : Int64, t : Int64) -> Bool {
+  losses == db.soon_rollback_count() && e >= 0L && store::row_cache_trusted(db) &&
+  e == store::entry_answer_gen_sync(db, station, thread) && t == store::thread_surface_gen_sync(db, station, thread)
+}
+
+fn MarksMemo::said_held(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String) -> Option[Bool] {
   match self.said_after.get(key) {
-    Some((id, e, t, said)) if id == db.id && e == db.table_generation("entry") && t == db.table_generation("thread") && e >= 0L &&
-    store::row_cache_trusted(db) => Some(said)
+    Some((id, losses, e, t, said)) if id == db.id && answer_stands(db, station, thread, losses, e, t) => Some(said)
     _ => None
   }
 }
 
-fn MarksMemo::said_keep(self : MarksMemo, db : sql::Sql, key : String, said : Bool) -> Unit {
-  if self.said_after.length() >= SAID_AFTER_HELD { self.said_after.clear() }
-  self.said_after.set(key, (db.id, db.table_generation("entry"), db.table_generation("thread"), said))
+fn MarksMemo::said_keep(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String, losses : Int64, gens : (Int64, Int64), said : Bool) -> Unit {
+  if answer_stands(db, station, thread, losses, gens.0, gens.1) {
+    self.said_after.set(key, (db.id, losses, gens.0, gens.1, said))
+  }
 }
 
 /// `row` as its station says it once it took the answer: what it asked gone, and the agent that asked it (the author of

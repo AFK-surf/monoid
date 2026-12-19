@@ -244,3 +244,22 @@ pub fn keyed_gen_write(db : sql::Sql, cache : String, before_gen : Int64, cur_ge
 pub fn keyed_gen_preserve(db : sql::Sql, cache : String, before_gen : Int64, cur_gen : Int64, exact_step~ : Bool = true) -> Unit {
   let _ = keyed_gen_step(db, cache, before_gen, cur_gen, exact_step~)
 }
+
+/// Take the guard from the source table at the read or just after the statement.
+fn keyed_gen_for_table(db : sql::Sql, cache : String, table : String, key : String) -> Int64 {
+  keyed_gen_sync(db, cache, db.table_generation(table), key)
+}
+
+fn keyed_gen_step_table(db : sql::Sql, cache : String, table : String, before : Int64, exact_step~ : Bool) -> Option[(Int64, Map[String, (Option[Int64], String)])] {
+  let now = db.table_generation(table)
+  if now <= before { return None }
+  match keyed_gen_step(db, cache, before, now, exact_step~) {
+    Some(map) => Some((now, map))
+    None => None
+  }
+}
+
+fn keyed_gen_preserve_table(db : sql::Sql, cache : String, table : String, before : Int64, exact_step~ : Bool) -> Unit {
+  let now = db.table_generation(table)
+  if now > before { keyed_gen_preserve(db, cache, before, now, exact_step~) }
+}

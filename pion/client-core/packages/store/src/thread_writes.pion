@@ -96,6 +96,9 @@ pub fn thread_missing_read(db : sql::Sql, st : String, id : Int, n : Int) -> Uni
 }
 
 fn thread_written(db : sql::Sql, st : String, id : Int, kind : String, before : Int64, result : sql::SqlResult[Int]) -> Unit {
+  if result is sql::SqlResult::Ok(_) {
+    if kind == "water" { thread_surface_gen_preserved(db, before) } else { thread_surface_gen_written(db, before, st, [id]) }
+  }
   if !db.has_table_watch("thread") { return }
   let known = thread_list_trusted(db) && result is sql::SqlResult::Ok(_)
   let records = match db.watch_written("thread", st, before, known) { Some(r) => r; None => return }
@@ -125,6 +128,9 @@ pub fn thread_run_batch(b : sql::Burst, st : String, ids : Array[Int], kind : St
 }
 
 fn threads_written(db : sql::Sql, st : String, ids : Array[Int], kind : String, before : Int64, result : sql::SqlResult[Int]) -> Unit {
+  if result is sql::SqlResult::Ok(_) {
+    if kind == "water" { thread_surface_gen_preserved(db, before) } else { thread_surface_gen_written(db, before, st, ids) }
+  }
   if !db.has_table_watch("thread") { return }
   let known = thread_list_trusted(db) && result is sql::SqlResult::Ok(_)
   let records = match db.watch_written("thread", st, before, known) { Some(r) => r; None => return }

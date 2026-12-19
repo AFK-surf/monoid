@@ -48,3 +48,36 @@ pub fn person_said_after_many(db : sql::Sql, asked : Array[(String, Int, Int)]) 
     }
   }
 }
+
+// The two inputs to the answer query move independently. A write outside the
+// reported range leaves the guard behind, so the next read forgets every key.
+let ENTRY_ANSWER_GEN : String = "entry_answer_gen"
+let THREAD_SURFACE_GEN : String = "thread_surface_gen"
+
+fn answer_thread_key(station : String, thread : Int) -> String {
+  station + "\u{1}" + thread.to_string()
+}
+
+pub fn entry_answer_gen_sync(db : sql::Sql, station : String, thread : Int) -> Int64 {
+  keyed_gen_for_table(db, ENTRY_ANSWER_GEN, "entry", answer_thread_key(station, thread))
+}
+
+pub fn entry_answer_gen_written(db : sql::Sql, before_gen : Int64, after_gen : Int64, station : String, threads : Array[Int]) -> Unit {
+  if keyed_gen_step(db, ENTRY_ANSWER_GEN, before_gen, after_gen, exact_step=false) is Some(map) {
+    for th in threads { row_cache_bounded_set(map, answer_thread_key(station, th), (Some(after_gen), "")) }
+  }
+}
+
+pub fn thread_surface_gen_sync(db : sql::Sql, station : String, thread : Int) -> Int64 {
+  keyed_gen_for_table(db, THREAD_SURFACE_GEN, "thread", answer_thread_key(station, thread))
+}
+
+pub fn thread_surface_gen_preserved(db : sql::Sql, before_gen : Int64, exact_step~ : Bool = true) -> Unit {
+  keyed_gen_preserve_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~)
+}
+
+pub fn thread_surface_gen_written(db : sql::Sql, before_gen : Int64, station : String, threads : Array[Int], exact_step~ : Bool = true) -> Unit {
+  if keyed_gen_step_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~) is Some((now, map)) {
+    for th in threads { row_cache_bounded_set(map, answer_thread_key(station, th), (Some(now), "")) }
+  }
+}
