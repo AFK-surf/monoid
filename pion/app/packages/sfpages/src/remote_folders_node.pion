@@ -770,13 +770,29 @@ pub fn remote_drag_ghost_node(v : view::View) -> Unit {
         _ => v.placed_window_now()
       }
     }
-    // (where before a bookmark it would go: the same 2pt accent rule and dot as the chat sidebar's folder drag)
+    // (drawn on `layer`, not inside `t.node`: bookmark rows live inside `fold_part_node`, which clips above y=0)
     layer.switch_by(fn() { rdrag.over.get() }, fn(p, key) {
       guard key != "" else { return }
       guard collections::ordered_map_get_mapkey(rdrag.targets, key) is Some(t) && t.kind == "item" && t.node.alive() else { return }
+      let (_, top, _, sh) = bounds()
+      let (_, ty, tw, _) = t.node.placed_window_now()
+      guard ty >= top && ty <= top + sh && tw > 0.0 else { return }
+      let holder = layer.box(fn(_) { }, loc="src/sfpages/remote_folders_node.pion@stillfail").lives_with(p)
+      holder
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/remote_folders_node.pion@stillfail")
+      .offset(.By(fn() {
+        let (x, y, _, _) = t.node.placed_window_now()
+        let (ox, oy) = origin()
+        (x - ox, y - oy)
+      }), loc="src/sfpages/remote_folders_node.pion@stillfail")
+      .width(.By(fn() { Some(t.node.placed_window_now().2) }), loc="src/sfpages/remote_folders_node.pion@stillfail")
+      .height(.Is(Some(0.0)), loc="src/sfpages/remote_folders_node.pion@stillfail")
+      .points(.Is(false))
+      .presses(.Is(false))
+      |> ignore
       let end = sf::list_line_in(.Side)
       let start = end + folder_row_in
-      drag_seam_node(p, t.node, (Some(start), Some(-fdrag_seam_dot / 2.0), Some(end), Option::None))
+      drag_seam_node(p, holder, (Some(start), Some(-fdrag_seam_dot / 2.0), Some(end), Option::None))
     }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     let what = fn() { rdrag.what.get() }
     let title = fn() {
