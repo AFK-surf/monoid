@@ -609,9 +609,9 @@ jobs:
     steps: &hosted-build-steps
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      # Only a standalone station-pion build has this input set. Mixed slots keep the full checkout.
+      # The reader's inputs are already in the station-pion checkout. Keep other combinations on a full checkout.
       - uses: actions/checkout@v7
-        if: matrix.parts != format('station-pion:{0}', matrix.target)
+        if: matrix.parts != format('station-pion:{0}', matrix.target) && matrix.parts != format('pion-reader:{0} station-pion:{0}', matrix.target)
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &station-pion-native-paths |
@@ -629,17 +629,17 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools/codecgen
-        if: matrix.parts == format('station-pion:{0}', matrix.target)
+        if: matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
-      - if: matrix.parts == format('station-pion:{0}', matrix.target) && steps.checkout.outcome != 'success'
+      - if: (matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)) && steps.checkout.outcome != 'success'
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *station-pion-native-paths
-        if: matrix.parts == format('station-pion:{0}', matrix.target) && steps.checkout.outcome != 'success'
+        if: (matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)) && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
