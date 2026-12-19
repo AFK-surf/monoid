@@ -337,6 +337,15 @@ fn release_of(program : String) -> String {
   ""
 }
 
+// The version of the release holding `program` (`<app>/BUILD` -> `"0.1.<n>"`); "" for none or invalid.
+fn release_version(w : World, program : String) -> String {
+  let rel = release_of(program)
+  if rel == "" { return "" }
+  let build = read(w, rel + "BUILD").trim()
+  if whole(build) < 0 { return "" }
+  "0.1." + build
+}
+
 // How long `stillfail-station-pion --version` may take: a new release's first run on a loaded Mac pages in its whole
 // image and waits on code-signing checks, which took over 3 s, so it fell back to Node. As long as the front's probe.
 let version_probe_ms : Int = 10000

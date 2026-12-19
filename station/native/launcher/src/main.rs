@@ -708,6 +708,18 @@ fn pion_program(app: &Path) -> PathBuf {
     std::env::var_os(STATION_PION_VAR).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| app.join(PION_STATION_IN_APP))
 }
 
+/// Best-effort identity of the release's installed `stillfail-station-pion` from its release `BUILD` and file metadata
+/// stamp, used when `pion_status()` is `Unavailable` (probe failed/timed out or role mismatch).
+pub fn installed_pion_identity(app: &Path) -> Option<data::PionIdentity> {
+    let pion_path = pion_program(app);
+    let version = data::release_version(&pion_path).unwrap_or_default();
+    let stamp = ProbeStamp::of(&pion_path).map(|s| s.key());
+    if version.is_empty() && stamp.is_none() {
+        return None;
+    }
+    Some(data::PionIdentity { version, stamp })
+}
+
 /// The last known good Pion (`<data>/run/pion-last-good/`, data.rs) where it is usable: kept whole (meta.json and the
 /// binary), its `--version` probe passing with the version it was kept as and this station's role (`whole`, `rig`),
 /// not `failing` and, given `want` (what the breaker fell back to), that one. Its path and identity, else why not.

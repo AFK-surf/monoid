@@ -1,0 +1,87 @@
+test "direct pion-prev crash-loop records installed BUILD version and stamp and trips to node" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-direct-prev-" + pid().to_string()
+  let app = base + "/app"
+  let data = base + "/data"
+  let run = data + "/run/"
+  let installed = app + "/station/" + pion_file
+  debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
+  debug_assert(put(app + "/BUILD", "16399\n") && put(installed, "broken-pion\n"), "write app")
+  let expected_stamp = stamp(installed).split("/")[0]
+  debug_assert(expected_stamp != "", "installed stamp")
+
+  let s = fixture()
+  let cfg = Config::{
+    app : app,
+    data : data,
+    run : run,
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  let state = initial(cfg, s.ports, s.times, "", never)
+  let prev = Engine::{
+    program : run + "pion-last-good/station/" + pion_file,
+    script : "",
+    kind : "pion-prev",
+    version : "0.1.16351",
+    key : "prev-stamp-1"
+  }
+  let a = child(101, -1, prev, never)
+  debug_assert(!crash(w, state, a, 1000L, 1), "crash 1")
+  debug_assert(!crash(w, state, a, 2000L, 1), "crash 2")
+  debug_assert(crash(w, state, a, 3000L, 1), "crash 3 trips")
+
+  let disk = read(w, run + "engine-circuit-breaker.json")
+  let rec = breaker(disk)
+  debug_assert(str(rec, "fallbackEngine") == "node", "fallback node")
+  debug_assert(str(rec, "pionVersion") == "0.1.16399", "installed BUILD version")
+  debug_assert(str(rec, "pionStamp") == expected_stamp, "installed stamp recorded")
+
+  let same_installed = Engine::{
+    program : installed,
+    script : "",
+    kind : "pion",
+    version : "0.1.16399",
+    key : expected_stamp
+  }
+  debug_assert(holds(rec, same_installed), "holds when broken installed version recovers probe")
+
+  let upgraded = Engine::{
+    program : installed,
+    script : "",
+    kind : "pion",
+    version : "0.1.16400",
+    key : "stamp-16400"
+  }
+  debug_assert(!holds(rec, upgraded), "clears on upgrade to 0.1.16400")
+
+  // Without BUILD or installed binary, falls back to non-empty e.version / e.key, never empty strings.
+  forget(app + "/BUILD")
+  forget(installed)
+  let state2 = initial(
+    Config::{
+      app : app,
+      data : data,
+      run : run,
+      raw : [],
+      cache : [],
+      latch : "",
+      durable : false
+    },
+    s.ports,
+    s.times,
+    "",
+    never
+  )
+  debug_assert(!crash(w, state2, a, 1000L, 1), "fallback crash 1")
+  debug_assert(!crash(w, state2, a, 2000L, 1), "fallback crash 2")
+  debug_assert(crash(w, state2, a, 3000L, 1), "fallback crash 3")
+  let rec2 = breaker(read(w, run + "engine-circuit-breaker.json"))
+  debug_assert(str(rec2, "fallbackEngine") == "node", "fallback2 node")
+  debug_assert(str(rec2, "pionVersion") == "0.1.16351", "fallback2 e.version")
+  debug_assert(str(rec2, "pionStamp") == "prev-stamp-1", "fallback2 e.key")
+
+  forget(run + "engine-circuit-breaker.json")
+  forget(run + "launcher-events.jsonl")
+}

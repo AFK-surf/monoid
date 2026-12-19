@@ -25,8 +25,15 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
   if s.history.length() < 3 { return false }
   let prev = if e.kind == "pion" { previous(w, s.c, e.key, role(parse(read(w, s.c.data + "/mesh/cloud.json")))) } else { empty_engine() }
   let old = parse(s.c.latch)
-  let version = if e.kind == "pion" { e.version } else { str(old, "pionVersion") }
-  let key = if e.kind == "pion" { e.key } else { str(old, "pionStamp") }
+  let mut version = if e.kind == "pion" { e.version } else { str(old, "pionVersion") }
+  let mut key = if e.kind == "pion" { e.key } else { str(old, "pionStamp") }
+  if e.kind != "pion" && version == "" {
+    let installed = env(w, "STATION_PION", s.c.app + "/station/" + pion_file)
+    let build_ver = release_version(w, installed)
+    version = if build_ver != "" { build_ver } else if e.version != "" { e.version } else { "unknown" }
+    let installed_key = stamp(installed).split("/")[0]
+    key = if installed_key != "" { installed_key } else { e.key }
+  }
   let mut fields = "\"trippedAtMs\":" + at + ",\"reason\":\"three crashes within 300 seconds\",\"pionVersion\":" + quote(version) + ",\"pionStamp\":" + quote(key) + ",\"crashes\":[" + s.history[0].detail + "," + s.history[1].detail + "," + s.history[2].detail + "]"
   if prev.kind != "" {
     fields = fields + ",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":" + quote(prev.version) + ",\"fallbackPionStamp\":" + quote(prev.key)
