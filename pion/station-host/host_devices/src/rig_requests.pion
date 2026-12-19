@@ -549,13 +549,10 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
     ) -> Unit {
       match (r.target_station, rev) {
         (Some(ts), None) => {
-          let _ = forward_rig_rpc_raw(store.rig_host_bridge, r.ws, ts, [
-            ("method", base_codec::json_str("rig.delegate.release")),
-            ("workspace", base_codec::json_str(r.ws)),
-            ("session", base_codec::json_str(r.session)),
-            ("rig", base_codec::json_str(r.rig)),
-            ("request", base_codec::json_str(r.id)),
-          ])
+          match outbox.async_delegate_release {
+            Some(send) => send(r.ws, ts, r.session, r.rig, r.id)
+            None => release_delegate(store.rig_host_bridge, r.ws, ts, r.session, r.rig, r.id)
+          }
           return
         }
         _ => ()
@@ -582,6 +579,8 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       let _ = rig_outbox_queue(store.db, r.ws, r.rig, kind, body_str)
       if defer_release_flush[0] {
         rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
+      } else if outbox.async_flush is Some(flush) && store.rig_host_bridge.is_some() {
+        flush(r.ws, r.rig)
       } else if !rig_outbox_drain_rows(store, r.ws, r.rig) {
         rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
       }
