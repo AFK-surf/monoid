@@ -784,7 +784,6 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
-  p.members.allow_moved=env_get(w,"STILLFAIL_ALLOW_MOVED_FOR_TESTS")==Some("1")
   p.ways_sync.relay.load(data,clock_now_ms(w))
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)

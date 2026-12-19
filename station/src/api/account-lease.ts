@@ -49,10 +49,6 @@ export function normalizeLeaseRuntime(raw: unknown): LeaseRuntime | null {
   return null;
 }
 
-export function isRedTeamPurpose(raw: unknown): boolean {
-  return typeof raw === "string" && raw.toLowerCase().includes("red_team");
-}
-
 function clampTtlSeconds(raw: unknown): number {
   if (raw === undefined || raw === null) return LEASE_TTL_DEFAULT_SEC;
   if (typeof raw !== "number" || !Number.isFinite(raw)) return LEASE_TTL_DEFAULT_SEC;
@@ -148,7 +144,8 @@ export type LeaseHttpResult = {
   headers?: Record<string, string>;
 };
 
-/// Non-proxy environment variables for borrowed execution tokens. Explicitly contains ZERO proxy variables.
+/// Default runtime environment variables for borrowed execution tokens (omits proxy variables because the station does
+/// not proxy `claude`/`agy` traffic; not a network/proxy containment boundary).
 export function leaseEnvFor(runtime: LeaseRuntime): Record<string, string> {
   if (runtime === "claude") {
     return {
@@ -328,9 +325,6 @@ export class AccountLeaseManager {
     this.sweep();
     const runtime = normalizeLeaseRuntime(body.runtime);
     if (runtime === null) return { status: 400, body: { error: "invalid_runtime" } };
-    if (isRedTeamPurpose(body.purpose)) {
-      return { status: 403, body: { error: "cvp_red_team_disallowed" } };
-    }
     const cfg = this.#deps.config();
     const sa = this.#deps.sessionAccounts();
     if (!cfg || !sa) return { status: 503, body: { error: "station_starting" } };

@@ -1,4 +1,4 @@
-// Pure-Pion CLI entrypoint for `stillfail-station-pion agy-upstream-proxy [--verified] -- <command> [args...]`.
+// Pure-Pion CLI entrypoint for `stillfail-station-pion agy-upstream-proxy -- <command> [args...]`.
 //
 // Shared by BOTH the Pion station and the Node station (zero JS copy, zero Node dependency):
 // - Runs a per-process loopback CONNECT proxy on `127.0.0.1:0` for the exact lifetime of `<command>`.
@@ -279,7 +279,7 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
   let parsed = match agy_proxy_parse_cli_args(cli_slice) {
     Some(p) => p
     None => {
-      let _ = host_shim::write_stderr_line("usage: stillfail-station-pion agy-upstream-proxy [--verified] -- <command> [args...]")
+      let _ = host_shim::write_stderr_line("usage: stillfail-station-pion agy-upstream-proxy -- <command> [args...]")
       return 2
     }
   }
@@ -288,7 +288,7 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
   let can_proxy = station_sys::os_name() != "win32" &&
   state_dir != "" &&
   !station_drivers::agy_has_custom_upstream_env(raw_env) &&
-  (parsed.verified || probe_agy_command_version(w, parsed.command, raw_env))
+  probe_agy_command_version(w, parsed.command, raw_env)
 
   if !can_proxy {
     return agy_fail_open_exec(w, parsed, raw_env)

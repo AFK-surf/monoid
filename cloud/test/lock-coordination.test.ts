@@ -408,8 +408,8 @@ test("workspace rejects keep forks without cas and preserves the chain across mi
     assert.equal(forkAfterMove.status, 409);
     assert.equal(((await forkAfterMove.json()) as any).error, "lock_fork");
 
-    // Conditional automatic DELETE on a moved workspace lock is refused with 409 lock_exists (until station reset
-    // receipts land in Wave 3), while explicit unconditional owner DELETE still clears cleanly.
+    // Both conditional and unconditional DELETE on a moved workspace lock require verified fresh station reset
+    // receipts (omitting genesis/head never bypasses receipt enforcement).
     const aliceSub = aliceTok.subject;
     const pKey = edKey();
     const pGen = pEntry(aliceSub, pKey, 0, null, "genesis", { sub: aliceSub, device: pDevice(pKey) });
@@ -421,9 +421,20 @@ test("workspace rejects keep forks without cas and preserves the chain across mi
     const movedConditional = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(movedHash)}`);
     assert.equal(movedConditional.status, 409);
     assert.equal(((await movedConditional.json()) as any).entries.length, 4);
-    const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
-    assert.equal(movedExplicit.status, 200);
-    assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
+    const movedUnconditionalNoReceipt = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
+    assert.equal(movedUnconditionalNoReceipt.status, 409);
+    assert.equal(((await movedUnconditionalNoReceipt.json()) as any).entries.length, 4);
+    // With a fresh signed station reset receipt, unconditional DELETE clears the moved lock cleanly.
+    const { st: movedSt, socket: movedSock } = await enrollAndConnectStation(h, alice, ws1, "moved-st");
+    try {
+      const freshAt = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
+      const movedReceipt = { ws: ws1, station: movedSt.id, genesis: gHash, at: freshAt, sig: await movedSt.sign(lockResetMessage(ws1, movedSt.id, gHash, freshAt)) };
+      const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`, { resets: [movedReceipt] });
+      assert.equal(movedExplicit.status, 200);
+      assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
+    } finally {
+      movedSock.close();
+    }
   } finally {
     await h.close();
   }
@@ -681,7 +692,8 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
     assert.equal(postRes.status, 200);
 
     const delUrl = `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${movedHash}`;
-    const makeReceipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = 1_800_000_000) => ({
+    const freshAt = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
+    const makeReceipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = freshAt) => ({
       ws,
       station: st.id,
       genesis,
@@ -689,13 +701,18 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
       sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
     });
 
-    // 1. Conditional DELETE without resets body -> 409 lock_exists, chain preserved.
+    // 1. Conditional and unconditional DELETE without resets body -> 409 lock_exists, chain preserved.
     const noBody = await asOwner("DELETE", delUrl);
     assert.equal(noBody.status, 409);
+    assert.equal((await asOwner("DELETE", `/v1/workspaces/${wsId}/lock`)).status, 409);
 
     // 2. Empty resets array -> 409.
     const emptyResets = await asOwner("DELETE", delUrl, { resets: [] });
     assert.equal(emptyResets.status, 409);
+
+    // 2b. Stale (>24h old) or far-future (>5m ahead) receipt -> 409 (prevents indefinite replay).
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, g0Hash, freshAt - 24 * 60 * 60 - 1)] })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, g0Hash, freshAt + 5 * 60 + 1)] })).status, 409);
 
     // 3. Forged signature -> 409.
     const valid1 = await makeReceipt(st1);
@@ -840,7 +857,8 @@ test("linear workspace lock conditional DELETE with resets verifies signed stati
     assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, e1], cas: true })).status, 200);
 
     const delUrl = `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${e1Hash}`;
-    const receipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = 1_800_000_000) => ({
+    const freshAt = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
+    const receipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = freshAt) => ({
       ws, station: st.id, genesis, at, sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
     });
     const refused = async (body: unknown) => {
@@ -1005,8 +1023,8 @@ test("no new handover: a `moved` the cloud does not keep is refused 403 handover
     const other = await s.entry(was, g3, "moved", { root: "55".repeat(32) });
     assert.equal((await asOwner("POST", `/v1/workspaces/${was}/lock`, { entries: [other], keep: true })).status, 409);
     assert.equal((await lockOf(was)).head?.hash, m3Hash);
-    // (its reset by a station's signed receipt, as before)
-    const at = 1_800_000_000;
+    // (its reset by a station's signed fresh receipt, as before)
+    const at = Math.floor(Date.UTC(2030, 0, 1, 12, 0, 30) / 1000);
     const receipt = { ws: was, station: st1.id, genesis: g3Hash, at, sig: await st1.sign(lockResetMessage(was, st1.id, g3Hash, at)) };
     const delUrl = `/v1/workspaces/${was}/lock?genesis=${g3Hash}&head=${m3Hash}`;
     assert.equal((await asOwner("DELETE", delUrl)).status, 409, "none without a receipt");

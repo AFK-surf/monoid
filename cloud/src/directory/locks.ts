@@ -48,6 +48,18 @@ const LOCK_REQUESTS_MOST = 200;
 const LOCK_READY_KEPT_SEC = 10 * 60;
 const PUSHED_CAP = 10_000;
 
+/**
+ * Test-only hook for accepting new `moved` lock entries in Miniflare/dev harnesses.
+ * Production Workers (`src/index.ts`) never override this, so no runtime env var can bypass `handover_disabled`.
+ */
+export const testMovedPolicy: { isAllowed: (env: unknown) => boolean } = {
+  isAllowed: () => false,
+};
+
+/** Maximum age (24 h) and future clock skew (5 min) accepted for a station lock-reset receipt `r.at`. */
+const LOCK_RESET_RECEIPT_MAX_AGE_SECS = 24 * 60 * 60;
+const LOCK_RESET_RECEIPT_MAX_FUTURE_SECS = 5 * 60;
+
 export class DirectoryLocks {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -347,8 +359,8 @@ export class DirectoryLocks {
     }
     const { restart, adding, states } = plan!;
     if (states) {
-      // Replays of an existing moved entry add nothing. Only test clouds can accept a new one.
-      if (this.#db.env.ALLOW_MOVED_FOR_TESTS !== "1" && adding.some(({ e }) => e.kind === "moved")) fail(403, "handover_disabled");
+      // Replays of an existing moved entry add nothing. Production refuses new `moved` entries unconditionally.
+      if (!testMovedPolicy.isAllowed(this.#db.env) && adding.some(({ e }) => e.kind === "moved")) fail(403, "handover_disabled");
       if (capStations) this.#withinStationCap(workspace, states.after, states.before);
       this.#db.ctx.storage.transactionSync(() => {
         if (restart) {
@@ -472,7 +484,6 @@ export class DirectoryLocks {
     this.#db.role(sub, workspace, ["owner"]);
     const hex64 = /^[0-9a-f]{64}$/;
     const conflict = () => ({ refused: "lock_exists", status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) });
-    const conditional = genesis !== undefined || head !== undefined;
     if (genesis !== undefined && (typeof genesis !== "string" || !hex64.test(genesis))) return conflict();
     if (head !== undefined && (typeof head !== "string" || !hex64.test(head))) return conflict();
 
@@ -501,34 +512,34 @@ export class DirectoryLocks {
       return allowed;
     };
 
-    // Whether a conditional delete of this head needs verified reset receipts: always for a moved lock, and for a linear
-    // one whenever the caller sent `resets` (a client that has them is held to them).
+    // Whether deleting this head needs verified, fresh reset receipts: ALWAYS for a moved lock (even when `genesis`
+    // and `head` are omitted), and for a linear lock whenever the caller sent `resets`.
     const needsReceipts = (entryJson: unknown): boolean => isMovedEntry(entryJson) || resets !== undefined;
 
     // Pre-verify Ed25519 reset receipts outside `transactionSync`.
     let verifiedForGenesis: string | null = null;
     const verifiedStations = new Set<string>();
-    if (conditional) {
-      const preHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
-      const preGen = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
-      if (preHead !== undefined && preHead !== null && needsReceipts(preHead.entry)) {
-        const curGenesis = typeof preGen?.hash === "string" ? preGen.hash : "";
-        if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
-        if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
-        const allowed = allowedResetStations();
-        const parsed: LockResetReceipt[] = [];
-        for (const item of resets) {
-          const r = parseLockResetReceipt(item);
-          if (r === null || r.ws !== workspace || r.genesis !== curGenesis || !allowed.has(r.station)) return conflict();
-          parsed.push(r);
-        }
-        const ok = await Promise.all(
-          parsed.map((r) => verifyKeySignature(r.station, r.sig, lockResetMessage(workspace, r.station, curGenesis, r.at))),
-        );
-        if (ok.includes(false)) return conflict();
-        verifiedForGenesis = curGenesis;
-        for (const r of parsed) verifiedStations.add(r.station);
+    const preHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
+    const preGen = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
+    if (preHead !== undefined && preHead !== null && needsReceipts(preHead.entry)) {
+      const curGenesis = typeof preGen?.hash === "string" ? preGen.hash : "";
+      if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
+      if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
+      const allowed = allowedResetStations();
+      const now = nowSeconds();
+      const parsed: LockResetReceipt[] = [];
+      for (const item of resets) {
+        const r = parseLockResetReceipt(item);
+        if (r === null || r.ws !== workspace || r.genesis !== curGenesis || !allowed.has(r.station)) return conflict();
+        if (r.at > now + LOCK_RESET_RECEIPT_MAX_FUTURE_SECS || now - r.at > LOCK_RESET_RECEIPT_MAX_AGE_SECS) return conflict();
+        parsed.push(r);
       }
+      const ok = await Promise.all(
+        parsed.map((r) => verifyKeySignature(r.station, r.sig, lockResetMessage(workspace, r.station, curGenesis, r.at))),
+      );
+      if (ok.includes(false)) return conflict();
+      verifiedForGenesis = curGenesis;
+      for (const r of parsed) verifiedStations.add(r.station);
     }
 
     let mismatch = false;
@@ -545,7 +556,7 @@ export class DirectoryLocks {
         mismatch = true;
         return;
       }
-      if (conditional && hasLock && needsReceipts(curHead.entry)) {
+      if (hasLock && needsReceipts(curHead.entry)) {
         const curGenesis = typeof curGen?.hash === "string" ? curGen.hash : "";
         const allowedNow = allowedResetStations();
         if (

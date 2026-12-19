@@ -169,7 +169,7 @@ test("resolveLeaseWorkspace matches explicit workspace, garden binding, rejects 
   });
 });
 
-test("leaseEnvFor contains ZERO proxy environment variables", () => {
+test("leaseEnvFor omits proxy environment variables", () => {
   for (const rt of ["claude", "agy"] as const) {
     const env = leaseEnvFor(rt);
     for (const k of Object.keys(env)) {
@@ -178,24 +178,6 @@ test("leaseEnvFor contains ZERO proxy environment variables", () => {
   }
   assert.equal(leaseEnvFor("claude").CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH, "1");
   assert.equal(leaseEnvFor("agy").AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
-});
-
-test("CVP Defense Access hard-blocks red_team leases", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "al-cvp-"));
-  try {
-    const { mgr } = makeHarness({
-      data: dir,
-      profiles: [makeProfile({ id: "cc-1", runtime: "claude" }), makeProfile({ id: "agy-1", runtime: "agy" })],
-    });
-    const r1 = await mgr.acquire({ runtime: "claude_code", purpose: "garden_security_red_team" });
-    assert.equal(r1.status, 403);
-    assert.equal(r1.body.error, "cvp_red_team_disallowed");
-    const r2 = await mgr.acquire({ runtime: "agy", purpose: "RED_TEAM_VERIFY" });
-    assert.equal(r2.status, 403);
-    assert.equal(r2.body.error, "cvp_red_team_disallowed");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 });
 
 test("excludes paid API / env / machine profiles and enforces workspace scope", async () => {

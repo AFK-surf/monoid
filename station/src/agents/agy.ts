@@ -1963,7 +1963,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
       }
       return {
         command: proxyBin,
-        args: ["agy-upstream-proxy", "--verified", "--", this.command, ...args],
+        args: ["agy-upstream-proxy", "--", this.command, ...args],
         env,
         opening: agyOpening(options.instructions),
         mcpUrl: mcpUnixUrl(this.data),

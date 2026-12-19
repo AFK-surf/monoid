@@ -1971,8 +1971,8 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       stub,
       [
         "#!/bin/sh",
-        'if [ "$1" != "agy-upstream-proxy" ] || [ "$2" != "--verified" ] || [ "$3" != "--" ]; then exit 99; fi',
-        "shift 3",
+        'if [ "$1" != "agy-upstream-proxy" ] || [ "$2" != "--" ]; then exit 99; fi',
+        "shift 2",
         "export AGY_LLM_GATEWAY_PROXY_URL=http://p:0123456789abcdef0123456789abcdef0123456789abcdef@127.0.0.1:1",
         'exec "$@"',
         "",
@@ -2464,7 +2464,7 @@ exec "$@"
 
 describe("agy-lifecycle parallel 2", { concurrency: 4 }, () => {
 test("agyRunnerIsProxied classifies proxied and direct runners", () => {
-  assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--verified", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--", "agy"] }), true);
   assert.equal(agyRunnerIsProxied({ program: "node", args: ["/app/assets/agents/agy-upstream-proxy.mjs", "--", "agy"] }), true);
   assert.equal(agyRunnerIsProxied({ program: "node", args: ["C:\\stillfail\\agy-upstream-proxy.mjs", "--", "agy"] }), true);
   assert.equal(agyRunnerIsProxied({ program: "agy", args: ["acp", "--", "agy-upstream-proxy.mjs"] }), false);

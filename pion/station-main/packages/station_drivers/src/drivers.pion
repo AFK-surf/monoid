@@ -294,7 +294,6 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     settings_entries.push(("skillOverrides", base_codec::json_obj(skill_overrides)))
   }
   if !bare {
-    settings_entries.push(("disableAllHooks", base_codec::json_bool(false)))
     let hook_entries : Array[(String, base_codec::Json)] = []
     if ours {
       hook_entries.push((
@@ -1040,7 +1039,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       scrubbed.push(pair)
     }
     env = scrubbed
-    let wrapped : Array[String] = ["agy-upstream-proxy", "--verified", "--", "agy"]
+    let wrapped : Array[String] = ["agy-upstream-proxy", "--", "agy"]
     for a in args {
       wrapped.push(a)
     }

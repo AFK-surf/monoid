@@ -157,10 +157,6 @@ fn normalize_lease_runtime(raw : String) -> Option[String] {
   None
 }
 
-fn is_red_team_purpose(raw : String) -> Bool {
-  http::ascii_lower(raw).contains("red_team")
-}
-
 fn clamp_lease_ttl(raw : base_codec::Json) -> Int {
   match raw {
     Num(n, _) => {
@@ -194,7 +190,8 @@ fn valid_lease_id_segment(id : String) -> Bool {
   true
 }
 
-/// Non-proxy environment variables for borrowed execution tokens. Explicitly contains ZERO proxy variables.
+/// Default runtime environment variables for borrowed execution tokens (omits proxy variables because the station does
+/// not proxy `claude`/`agy` traffic; not a network/proxy containment boundary).
 fn lease_env_json(runtime : String) -> base_codec::Json {
   if runtime == "claude" {
     base_codec::json_obj([
@@ -945,10 +942,6 @@ fn handle_account_lease_command(
     let rt = match normalize_lease_runtime(field(body, "runtime")) {
       Some(r) => r
       None => { send_lease_json(done, 400, lease_err_json("invalid_runtime")); return }
-    }
-    if is_red_team_purpose(field(body, "purpose")) {
-      send_lease_json(done, 403, lease_err_json("cvp_red_team_disallowed"))
-      return
     }
     let req_ws = non_empty_lease_str(prop(body, "workspace"))
     let req_origin = non_empty_lease_str(prop(body, "garden_origin"), max_len=512)

@@ -288,7 +288,7 @@ test "AgyState proxy reset signals advance monotonically, ignore malformed paylo
 test "Antigravity CLI opened gates ListExperiments on consumer subscriptions while retries remain, degrades when retries exhaust, and reads --log-file from direct or proxied args" (w : World) {
   station_sys::set_world(w)
   debug_assert(agy_log_file_from_args(["acp", "--gemini-dir", "/g", "--log-file", "/s/acp.log"]) == Some("/s/acp.log"), "direct args")
-  debug_assert(agy_log_file_from_args(["agy-upstream-proxy", "--verified", "--", "agy", "acp", "--log-file", "C:\\s\\acp.log"]) == Some("C:\\s\\acp.log"), "proxied Windows args")
+  debug_assert(agy_log_file_from_args(["agy-upstream-proxy", "--", "agy", "acp", "--log-file", "C:\\s\\acp.log"]) == Some("C:\\s\\acp.log"), "proxied Windows args")
   debug_assert(agy_log_file_from_args(["acp", "--gemini-dir", "/g"]) is None, "absent --log-file")
 
   let dir = scratch("acp-agy-exp")

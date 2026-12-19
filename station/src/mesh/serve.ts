@@ -474,8 +474,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
   // chain that did not move is pinned (`Cloud.cloudLevel`), a `moved` this station does not keep already, on the chain
   // or aside, is refused before anything is read of it, whoever signed it. Taken, it would make the chain the
   // stations' own to keep level again and part this station from the cloud, which refuses that entry.
-  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` is scripts/e2e-local.sh's stations' alone, for the moved rounds.
-  if (cloud.cloudLevel?.(ws, false) === true && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+  if (cloud.cloudLevel?.(ws, false) === true) {
     const had = new Set(cloud.lockKept(ws).map(hashOf));
     if ((entries as Entry[]).some((e) => e.kind === "moved" && !had.has(hashOf(e)))) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
   }
@@ -497,7 +496,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
         // is that very `moved` (a chain that moved stays at it for good, so a station new to a moved workspace is
         // still pinned). One the plane never said (it has no lock there, another chain, or said nothing yet) is a
         // chain handed over round the cloud, which takes none (`handover_disabled`): refused, nothing pinned.
-        if (cloud.provider() === "stillfail" && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+        if (cloud.provider() === "stillfail") {
           const said = cloud.planeLockHashes?.get(ws ?? "");
           const movedAt = (entries as Entry[]).filter((e) => e.kind === "moved").map(hashOf);
           if (said === undefined || !movedAt.includes(said)) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
