@@ -28,7 +28,7 @@ function page() {
     worker, receive: (data: unknown) => received.push(data),
     onProgress: (loaded: number, total?: number) => progress.push([loaded, total]),
     onReady: () => ready.push(received.length),
-    BUILT_AT: 7, BroadcastChannel: Channel, document,
+    Date: { now: () => 1010 }, BUILT_AT: 7, BroadcastChannel: Channel, document,
     addEventListener: window.addEventListener.bind(window), AbortController,
   });
   return {
@@ -112,4 +112,17 @@ test("workerPage reports initial core readiness and reports rejoin before it is 
   p.say({ rejoin: true });
   assert.deepEqual(p.ready, [0, 1]);
   assert.deepEqual(p.received, [{ auth: true }, { rejoin: true }]);
+});
+
+test("the page timestamps only core requests and keeps the payload intact", () => {
+  const p = page();
+  for (const control of [{ join: true }, { bye: true }]) {
+    p.port.postMessage(control);
+    assert.equal(p.sent.pop(), control);
+  }
+  const payload = Object.freeze({ id: 1, subscribe: "chat" });
+  const wrapped = Object.freeze({ withBytes: payload, bytes: Uint8Array.of(7), pickedFiles: [[1, new Blob()]] });
+  p.port.postMessage(payload);
+  p.port.postMessage(wrapped);
+  assert.deepEqual(structuredClone(p.sent), [{ withBytes: payload, sentAt: 1010 }, { ...wrapped, sentAt: 1010 }]);
 });

@@ -18,7 +18,7 @@ export type PickedFileEntry = readonly [number, Blob];
 export interface PionWebCore {
   connect(): number;
   disconnect(client: number): void;
-  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void;
+  receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void;
   stop(): Promise<void>;
 }
 
@@ -362,9 +362,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     throw error;
   }
 
-  function sendToCore(payload: unknown, bytes?: Uint8Array) {
+  function sendToCore(payload: unknown, bytes?: Uint8Array, sentAt?: number) {
     if (closed) return;
-    void core.send(JSON.stringify(payload), bytes).then(() => runWake(), failed);
+    void core.send(JSON.stringify(payload), bytes, sentAt).then(() => runWake(), failed);
   }
 
   function registerPicked(client: number, composerOwned: boolean, pickedFiles?: ReadonlyArray<PickedFileEntry>): number[] {
@@ -453,10 +453,10 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         sendToCore({ id: subMux.allocate(), call: "client.focus", params: { window: coreWin, closed: true } });
       }
     },
-    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>): void {
+    receive(client: number, message: unknown, bytes?: Uint8Array, pickedFiles?: ReadonlyArray<PickedFileEntry>, sentAt?: number): void {
       if (closed || !connected.has(client)) return;
       if (typeof message !== "object" || message === null) {
-        sendToCore(message, bytes);
+        sendToCore(message, bytes, sentAt);
         return;
       }
       const rawMsg = message as Record<string, unknown>;
@@ -467,12 +467,12 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
       const msg = focusMux.rewrite(client, rewritten.msg);
       if (typeof msg.id !== "number") {
-        sendToCore(msg, bytes);
+        sendToCore(msg, bytes, sentAt);
         return;
       }
       const out = subMux.inbound(client, msg, rewritten.composerPickedIds);
-      // (the message itself, last, carries the bytes; a replaced subscription let go of before it does not)
-      out.forEach((payload, i) => sendToCore(payload, i === out.length - 1 ? bytes : undefined));
+      // Only the final request carries the bytes and timestamp. Count any prior unsubscribe in its wait.
+      out.forEach((payload, i) => i === out.length - 1 ? sendToCore(payload, bytes, sentAt) : sendToCore(payload));
     },
     stop,
   };
