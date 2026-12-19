@@ -489,6 +489,10 @@ fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base
     Some(cs) if connects && present::cj_get(o, "connects").is_some() => o = present::cj_with(o, "connects", cs)
     _ => ()
   }
+  match self.overview_readings.updates_of(self.db.id, station) {
+    Some(us) if whole && present::cj_get(o, "updates").is_some() => o = present::cj_with(o, "updates", us)
+    _ => ()
+  }
   if self.puts.shown.length() == 0 || !present::cj_is_obj(o) {
     return o
   }
