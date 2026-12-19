@@ -75,7 +75,7 @@ test "a hand-over names every account its chat runs on, keeps to or ran on, one 
   ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
   ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profiles,workspace,token,created_at,last_active_at) VALUES('s1','chat','s1','claude','green','[\"green\",\"teal\"]','/w','t',1,1)", []).is_ok(), "session")
   ho_check(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','r1','blue',1,'claude'),('s1','r0','mach',0,'claude')", []).is_ok(), "runtime sessions")
-  let (accounts, nowhere, machines) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (accounts, nowhere, machines, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   let names = match accounts { Obj(fs) => { let out : Array[String] = []; for kv in fs { let (k, _) = kv; out.push(k) }; out }; _ => [] }
   ho_check(names.length() == 4 && names.contains("green") && names.contains("teal") && names.contains("blue") && names.contains("mach"), "every account: " + base_codec::json_stringify(accounts))
   ho_check(nowhere.length() == 2 && nowhere.contains("blue") && nowhere.contains("mach"), "past-only runtime_sessions logins (historical blue and machine mach) are nowhere: " + nowhere.join(","))
@@ -83,7 +83,7 @@ test "a hand-over names every account its chat runs on, keeps to or ran on, one 
   ho_check(base_codec::json_stringify(jget(accounts, "green")) == "{\"share\":\"S-B\",\"name\":\"Green\"}", "the one it runs on as before: " + base_codec::json_stringify(jget(accounts, "green")))
   // (the machine's own login it runs on now: said in machines, as before)
   ho_check(db.run("UPDATE sessions SET profile='mach' WHERE key='s1'", []).is_ok(), "on the machine's own")
-  let (_, nowhere2, machines2) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (_, nowhere2, machines2, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   ho_check(!nowhere2.contains("mach"), "the one it runs on is no past one")
   ho_check(match jget(machines2, "mach") { Str(r) => r == "claude"; _ => false }, "said in machines: " + base_codec::json_stringify(machines2))
   db.close()
@@ -104,7 +104,7 @@ test "a hand-over sends an account removed here as the identity kept of it, whic
   ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
   ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','chat','s1','claude','green','/w','t',1,1)", []).is_ok(), "session")
   ho_check(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','r1','blue',1,'claude')", []).is_ok(), "runtime session")
-  let (accounts, nowhere, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (accounts, nowhere, _, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   let blue = jget(accounts, "blue")
   ho_check(jstr(blue, "share") == "S-A", "the kept identity: " + base_codec::json_stringify(accounts))
   ho_check(nowhere.contains("blue") && !nowhere.contains("green"), "nowhere here: " + nowhere.join(","))

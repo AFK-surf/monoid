@@ -58,58 +58,206 @@ fn profiles_in(data : String, home : String, ws : String) -> Result[Array[String
   Ok(out)
 }
 
+fn move_rest_should_move_accounts(peer_accounts : Option[base_codec::Json], peer_accounts_err : String) -> Bool {
+  if peer_accounts_err != "" { return false }
+  match peer_accounts {
+    Some(ans) if prop(ans, "consoleOnly") is Bool(true) => false
+    _ => true
+  }
+}
+
+fn raw_connect_entry(w : World, data : String, id : String) -> Option[base_codec::Json] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  match base_codec::json_get(cfg, "connects") {
+    Some(Arr(cs)) => {
+      for c in cs {
+        if field(c, "id") == id { return Some(c) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn connect_refusal_words(peer_accounts_err : String, lang : host_upkeep::Words) -> String {
+  if peer_accounts_err != "" {
+    move_words(lang, "station.move.sched.unanswered", [])
+  } else {
+    move_words(lang, "station.refused.profile.consoleManaged", [])
+  }
+}
+
+fn ensure_connect_peer_accounts(
+  ws : String,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  ask_fn : (base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail],
+) -> (Option[base_codec::Json], String) {
+  if !(peer_accounts is None) || peer_accounts_err != "" {
+    return (peer_accounts, peer_accounts_err)
+  }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("move.accounts")),
+    ("workspace", base_codec::json_str(ws)),
+    ("accounts", base_codec::json_obj([])),
+    ("machines", base_codec::json_obj([])),
+  ])
+  match ask_fn(req) {
+    Ok(ans) => (Some(ans), "")
+    Err(e) => {
+      let msg = e.words()
+      (None, if msg != "" { msg } else { "peer did not answer move.accounts" })
+    }
+  }
+}
+
+fn connect_has_unmoved_chats(data : String, home : String, ws : String, connect_id : String) -> Result[Bool, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let r = db.first(
+    "SELECT 1 FROM sessions s WHERE s.connect=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",
+    [base_codec::json_str(connect_id), base_codec::json_str(home), base_codec::json_str(ws)],
+  )
+  db.close()
+  match r {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
+}
+
 // Once a whole station's chats went to `to`: the hosts of the logins its chats run on and of its service accounts (one
 // plan, `whole_accounts`; move/accounts.ts `moveProfile`), then its connects (move/connects.ts), each bound to its login
 // as that station names it now (`p` there may be another's, this one's `p-2`); each said in `done`; the first that
 // does not go, and why.
 // `stopped`: the connects stopped taking messages for it, each with the secret it had then (`pause_connects`).
-fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, stopped : Map[String,String], done : Array[base_codec::Json]) -> base_codec::Json {
+fn MoveHandle::move_rest(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  to : String,
+  ws : String,
+  stopped : Map[String,String],
+  done : Array[base_codec::Json],
+  peer_accounts~ : Option[base_codec::Json] = None,
+  peer_accounts_err~ : String = "",
+  refused~ : Array[base_codec::Json] = [],
+  share_send~ : Option[(host_upkeep::ShareMsg) -> Bool] = None,
+  peer_ask~ : Option[(base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail]] = None,
+) -> base_codec::Json {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
+  let ask_fn : (base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] = match peer_ask {
+    Some(f) => f
+    None => fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }
+  }
   // (each login moved: its id here and there, kept till the move is done, for a connect moved after it asked again)
-  match self.share {
-    Some(share) => {
-      let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return failed_item_say(lang,"accounts",ws,e) }
-      // (this machine's own login never goes; one borrowed is its host's to move, there already where that is `to`)
-      let plan = match host_upkeep::whole_accounts(w,data,here,home,ws,to,used) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
-      for p in plan {
-        if self.stopping() { return base_codec::json_null() }
-        let (pid,label,item) = p
-        self.set("moving",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item)),("label",base_codec::json_str(label)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
-        let ch : Channel[Result[(String,String),String]] = Channel::new(1)
-        if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ws,ch,"")) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
-        match ch.recv_timeout(120000L) {
-          Ok(Some(Ok(_))) => {
-            done.push(base_codec::json_str("accounts " + item))
-            // (what waited there for it goes on: scheduler.ts `tellArrived`, whatever that station answers)
-            let _ = ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.arrived")),("workspace",base_codec::json_str(ws)),("item",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item))]))]),None)
+  let send_share : Option[(host_upkeep::ShareMsg) -> Bool] = match share_send {
+    Some(f) => Some(f)
+    None => match self.share { Some(sh) => Some(fn(m : host_upkeep::ShareMsg) -> Bool { sh.send(move m) }); None => None }
+  }
+  let cfg_obj = base_codec::json_obj(read_config_obj(w, data))
+  let (eff_pa, eff_pa_err) = if host_upkeep::config_has_bound_connect_in_ws(cfg_obj, home, ws) {
+    ensure_connect_peer_accounts(ws, peer_accounts, peer_accounts_err, ask_fn)
+  } else {
+    (peer_accounts, peer_accounts_err)
+  }
+  let accounts_moved = move_rest_should_move_accounts(eff_pa, eff_pa_err)
+  let mut has_refused_chats = false
+  for rf in refused {
+    if field(prop(rf, "item"), "module") == "chats" { has_refused_chats = true; break }
+  }
+  if accounts_moved {
+    match send_share {
+      Some(do_send) => {
+        let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return failed_item_say(lang,"accounts",ws,e) }
+        // (this machine's own login never goes; one borrowed is its host's to move, there already where that is `to`)
+        let plan = match host_upkeep::whole_accounts(w,data,here,home,ws,to,used) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
+        for p in plan {
+          if self.stopping() { return base_codec::json_null() }
+          let (pid,label,item) = p
+          self.set("moving",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item)),("label",base_codec::json_str(label)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
+          let ch : Channel[Result[(String,String),String]] = Channel::new(1)
+          if !do_send(host_upkeep::ShareMsg::MoveHost(pid,to,ws,ch,"")) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
+          match ch.recv_timeout(120000L) {
+            Ok(Some(Ok(_))) => {
+              done.push(base_codec::json_str("accounts " + item))
+              // (what waited there for it goes on: scheduler.ts `tellArrived`, whatever that station answers)
+              let _ = ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.arrived")),("workspace",base_codec::json_str(ws)),("item",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item))]))]),None)
+            }
+            Ok(Some(Err(e))) => return failed_item("accounts",item,e)
+            Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
+            Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))
           }
-          Ok(Some(Err(e))) => return failed_item("accounts",item,e)
-          Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
-          Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))
         }
       }
+      None => ()
     }
-    None => ()
+  } else {
+    let used = match profiles_in(data, home, ws) { Ok(u) => u; Err(e) => return failed_item_say(lang, "accounts", ws, e) }
+    let plan = match host_upkeep::whole_accounts(w, data, here, home, ws, to, used) { Ok(o) => o; Err(e) => return failed_item("accounts", ws, e) }
+    let acct_why = connect_refusal_words(eff_pa_err, lang)
+    for p in plan {
+      let (_, _, item) = p
+      refused.push(base_codec::json_obj([
+        ("item", base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item))])),
+        ("why", base_codec::json_str(acct_why)),
+      ]))
+    }
   }
   if self.stopping() { return base_codec::json_null() }
-  let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(e) => return failed_item("connects",ws,e) }
-  // (and the logins its connects are bound to that are copies of the station it goes to: as that station names them)
-  // (as that station says now, over what a move before kept of them)
-  match host_upkeep::hosted_there(w,data,home,ws,to,there,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) }) {
-    Ok(_) => ()
-    Err(e) => return failed_item("connects",ws,e)
+  let there : Map[String, String] = if accounts_moved {
+    let m = match host_upkeep::mapped_of(w, data, ws, to) { Ok(m) => m; Err(e) => return failed_item("connects", ws, e) }
+    // (and the logins its connects are bound to that are copies of the station it goes to: as that station names them)
+    // (as that station says now, over what a move before kept of them)
+    match host_upkeep::hosted_there(w, data, home, ws, to, m, ask_fn) {
+      Ok(_) => ()
+      Err(e) => return failed_item("connects", ws, e)
+    }
+    m
+  } else {
+    Map::new()
   }
   let connects = match host_upkeep::connects_in(w,data,home,ws) { Ok(c) => c; Err(e) => return failed_item("connects",ws,e) }
   for c in connects {
     if self.stopping() { return base_codec::json_null() }
     let id = field(c,"id")
     let item = if id.contains("@") { id } else { id + "@" + here }
+    if has_refused_chats {
+      match connect_has_unmoved_chats(data, home, ws, id) {
+        Ok(true) => {
+          refused.push(base_codec::json_obj([
+            ("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item))])),
+            ("why", base_codec::json_str("connect still has chats that did not move")),
+          ]))
+          continue
+        }
+        Ok(false) => ()
+        Err(e) => return failed_item("connects", item, e)
+      }
+    }
+    if !accounts_moved {
+      let is_bound = match raw_connect_entry(w, data, id) {
+        None => true
+        Some(entry) => host_upkeep::connect_has_binding(entry)
+      }
+      if is_bound {
+        refused.push(base_codec::json_obj([
+          ("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item))])),
+          ("why", base_codec::json_str(connect_refusal_words(eff_pa_err, lang))),
+        ]))
+        continue
+      }
+    }
     if !host_upkeep::connect_asking_begin(data,id) {
       return failed_item("connects",item,"connect " + id + " is moving already")
     }
     self.set("moving",base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(item)),("label",base_codec::json_str(field(c,"name"))),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
-    let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
+    let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),ask_fn,tell_of(plane),stations_in(plane,ws))
     host_upkeep::connect_asking_end(data,id)
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
@@ -119,7 +267,9 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
   let (went,stayed) = self.move_plugin_connects(w,data,plane,box,ws,to)
   for id in went { done.push(base_codec::json_str("connects " + id)) }
   if stayed.length() > 0 { return failed_item("connects",stayed[0].0,stayed[0].1) }
-  match host_upkeep::mapped_clear(w,data,ws,to) { Err(e) => io_eprintln(w,"move: what a move kept of its logins' ids there not let go: " + e); Ok(_) => () }
+  if accounts_moved && refused.length() == 0 {
+    match host_upkeep::mapped_clear(w,data,ws,to) { Err(e) => io_eprintln(w,"move: what a move kept of its logins' ids there not let go: " + e); Ok(_) => () }
+  }
   base_codec::json_null()
 }
 
@@ -297,12 +447,12 @@ fn settle_connects(w : World, data : String, plane : host_mesh::PlaneInbox, box 
 
 // Another station's `connect.*` (connects/workspace.ts): a connect moved here, whether one is held here, one moved
 // between others (nothing of another station's connects is kept here: answered).
-fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest, method : String) -> Result[base_codec::Json,String] {
+fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest, method : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("no such connect") }
   let (here,home) = here_of(plane)
   if req.workspace == "" || here == "" { return Err("no such connect") }
   if method == "connect.take" {
-    let r = host_upkeep::connect_take(w,data,here,home,req.peer,req.workspace,request)?
+    let r = host_upkeep::connect_take(w,data,here,home,req.peer,req.workspace,request,console_only=console_only)?
     if box.send(Request::ConnectsChanged) { wake() }
     // (the taker tells the workspace it holds it: a station pushes only claims it holds)
     let known = base_codec::json_get(request,"connect").unwrap_or(base_codec::json_null())

@@ -33,8 +33,16 @@ import { stopBytes } from "../mesh/files.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { PREVIOUS_LIMIT_MS } from "../ops/previous.ts";
-import { knownOf } from "../connects/remote.ts";
+import { knownOf, localOf } from "../connects/remote.ts";
 import type { Described, Known } from "../connects/remote.ts";
+import {
+  consolePoolExactMatch,
+  consolePoolProfileForRuntime,
+  consolePoolProfiles,
+  formatRuntimeLabel,
+  parseRuntimesJson,
+  profileRuntimesOf,
+} from "../move/console-pool.ts";
 import { CHAT_TABLES, BY_N, LET_BE, MARKS, MENTION_MARKS, SHOWN_MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
 import { usageNow } from "../read/usage.ts";
 import type { Store } from "../store/store.ts";
@@ -240,6 +248,8 @@ export type HandoverDeps = {
     learnOf(known: Known, station: string, described: Described): void;
     kindOf(id: string): { kind: string; mode: string } | null;
     own(): string[];
+    /// Connectors hosted on this station in workspace `ws` (used to validate return-to-host handovers within `ws`).
+    ownIn?(ws: string): { id: string; name: string; kind: string; mode: string; boundProfiles?: string[] }[];
     /// The station connect `id` runs on (null: this one, or not known).
     runsOn(id: string): string | null;
   } | null;
@@ -253,6 +263,8 @@ export type HandoverDeps = {
   /// station's own login of that tool, signed in (its profile's id; null: none), which a chat on another machine's own
   /// login goes on as it comes (move/accounts.ts `machineThere`).
   accounts: { of(id: string): AccountOf | null; here(a: AccountOf): string | null; present?(id: string): boolean; machineOf?(id: string): string | null; machineHere?(runtime: string): string | null };
+  consoleOnly?: () => boolean;
+  profiles?: () => Json[];
   reposDir: string;
   room?: () => Promise<{ free: number | null; total?: number | null }>;
   hasGit?: () => Promise<boolean>;
@@ -1278,7 +1290,33 @@ export class Handover {
       const runtime = a === null && !left.has(pid) ? (d.accounts.machineOf?.(pid) ?? null) : null;
       if (runtime !== null) machines[pid] = runtime;
     }
-    const answer = await ask({ method: "handover.begin", keys: o.keys, ws: o.ws, dataDir: d.data, accounts, nowhere, machines, connects, described, stoppedFor, bindings: this.#bindingsOf(o.keys), runtimeSessions: this.#storeRuntimeSessions(o.keys) });
+    const accountRuntimes: Record<string, string[]> = {};
+    const sessionRuntimes: string[] = [];
+    const addAccountRt = (pid: string, rt: string) => {
+      if (pid === "" || rt === "") return;
+      const list = accountRuntimes[pid] ?? [];
+      if (!list.includes(rt)) list.push(rt);
+      accountRuntimes[pid] = list;
+    };
+    for (const k of o.keys) {
+      const s = d.store.getSession(k);
+      if (s === null || typeof s.runtime !== "string" || s.runtime === "") continue;
+      if (!sessionRuntimes.includes(s.runtime)) sessionRuntimes.push(s.runtime);
+      if (typeof s.profile === "string" && s.profile !== "") addAccountRt(s.profile, s.runtime);
+      if (Array.isArray(s.profiles)) {
+        for (const p of s.profiles) if (typeof p === "string" && p !== "") addAccountRt(p, s.runtime);
+      }
+    }
+    const activeAccounts = Object.keys(accounts).filter((pid) => !left.has(pid));
+    const localProfiles = d.profiles?.() ?? [];
+    for (const pid of Object.keys(accounts)) {
+      if ((accountRuntimes[pid]?.length ?? 0) === 0) {
+        const p = localProfiles.find((x) => x?.id === pid);
+        const rts = p ? profileRuntimesOf(p) : [];
+        if (rts.length > 0) accountRuntimes[pid] = rts;
+      }
+    }
+    const answer = await ask({ method: "handover.begin", keys: o.keys, ws: o.ws, dataDir: d.data, accounts, ...(Object.keys(accountRuntimes).length > 0 ? { accountRuntimes } : {}), nowhere, activeAccounts, sessionRuntimes, machines, connects, described, stoppedFor, bindings: this.#bindingsOf(o.keys), runtimeSessions: this.#storeRuntimeSessions(o.keys) });
     if (described.some((entry) => entry.hubConnectId !== undefined) && answer?.hubConnectors !== true) {
       throw new Refused("Update the destination station to move a chat served by a Hub connector");
     }
@@ -1973,27 +2011,89 @@ export class Handover {
       if (old.id !== id && old.origin === origin && old.step === "coming") await this.#dropSoon(old).marked;
     }
     // Its accounts as they are here: each the profile of the same share, or of the same key; one not here refused,
-    // named.
+    // named. Under `console_only`, only pool-borrowed profiles serving `ws` are eligible and `machineHere` is never used.
     const profiles: Record<string, string> = {};
+    const consoleRebound: string[] = [];
+    const consoleRuntimeProfiles: Record<string, string> = {};
     const missing: string[] = [];
     const nowhere = new Set<string>(Array.isArray(request.nowhere) ? request.nowhere.filter((x: unknown): x is string => typeof x === "string") : []);
     const machines = (request.machines ?? {}) as Record<string, unknown>;
-    for (const [pid, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf | null>)) {
-      let here = a === null ? null : this.#d.accounts.here(a);
-      // (a login of no station's, here neither: no need of the chat's, which goes on as one whose account is missing)
-      if (here === null && nowhere.has(pid)) continue;
-      // (that machine's own login: this station's own of the same tool, signed in, is the one it goes on here)
-      const runtime = machines[pid];
-      if (here === null && a === null && typeof runtime === "string") here = this.#d.accounts.machineHere?.(runtime) ?? null;
-      if (here === null) missing.push(a?.name || pid);
-      else profiles[pid] = here;
-    }
     const stoppedFor = request.stoppedFor !== null && typeof request.stoppedFor?.module === "string" && typeof request.stoppedFor?.id === "string" ? { module: request.stoppedFor.module, id: request.stoppedFor.id, ...(typeof request.stoppedFor.label === "string" ? { label: request.stoppedFor.label } : {}) } as Need : null;
-    // (one that arrives stopped, waiting for its account, goes on its ids as they are until it comes)
-    if (missing.length > 0 && stoppedFor === null) throw new Refused(why("accountsMissing", { names: missing.join(", ") }));
+    if (this.#d.consoleOnly?.() === true) {
+      const home = this.#d.home() ?? "";
+      const effProfiles = consolePoolProfiles(this.#d.profiles?.() ?? [], ws, home);
+      const accountRuntimes = (request.accountRuntimes !== null && typeof request.accountRuntimes === "object" ? request.accountRuntimes : {}) as Record<string, unknown>;
+      const hasActiveField = Array.isArray(request.activeAccounts);
+      const activeAccounts = new Set<string>(hasActiveField ? request.activeAccounts.filter((x: unknown): x is string => typeof x === "string") : []);
+      const sessionRuntimes: string[] = Array.isArray(request.sessionRuntimes) ? request.sessionRuntimes.filter((x: unknown): x is string => typeof x === "string" && x !== "") : [];
+      const missingConsole: string[] = [];
+      const hereId = this.#d.here() ?? "";
+      for (const [pid, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf | null>)) {
+        let rts = parseRuntimesJson(accountRuntimes[pid]);
+        if (rts.length === 0 && a === null && typeof machines[pid] === "string" && machines[pid] !== "") {
+          rts = [machines[pid] as string];
+        }
+        const isActive = hasActiveField ? activeAccounts.has(pid) : rts.length > 0;
+        const exact = a !== null ? consolePoolExactMatch(effProfiles, hereId, a, rts) : null;
+        if (exact !== null) {
+          profiles[pid] = exact;
+          continue;
+        }
+        if (nowhere.has(pid) && !isActive) continue;
+        if (rts.length > 0) {
+          let first: string | null = null;
+          const resolved: [string, string][] = [];
+          const missingRts: string[] = [];
+          for (const rt of rts) {
+            const matched = consolePoolProfileForRuntime(effProfiles, ws, home, rt);
+            if (matched !== null) {
+              if (first === null) first = matched;
+              resolved.push([rt, matched]);
+            } else {
+              missingRts.push(formatRuntimeLabel(rt));
+            }
+          }
+          if (missingRts.length === 0 && first !== null) {
+            profiles[pid] = first;
+            consoleRebound.push(pid);
+            for (const [rt, poolPid] of resolved) consoleRuntimeProfiles[rt] = poolPid;
+          } else {
+            for (const label of missingRts) if (!missingConsole.includes(label)) missingConsole.push(label);
+          }
+        } else {
+          const fallback = a?.name || pid;
+          if (!missingConsole.includes(fallback)) missingConsole.push(fallback);
+        }
+      }
+      for (const rt of sessionRuntimes) {
+        const matched = consolePoolProfileForRuntime(effProfiles, ws, home, rt);
+        if (matched !== null) {
+          if (consoleRuntimeProfiles[rt] === undefined) consoleRuntimeProfiles[rt] = matched;
+        } else {
+          const label = formatRuntimeLabel(rt);
+          if (!missingConsole.includes(label)) missingConsole.push(label);
+        }
+      }
+      if (missingConsole.length > 0) throw new Refused(why("consolePoolMissing", { runtimes: missingConsole.join(", ") }));
+    } else {
+      for (const [pid, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf | null>)) {
+        let here = a === null ? null : this.#d.accounts.here(a);
+        // (a login of no station's, here neither: no need of the chat's, which goes on as one whose account is missing)
+        if (here === null && nowhere.has(pid)) continue;
+        // (that machine's own login: this station's own of the same tool, signed in, is the one it goes on here)
+        const runtime = machines[pid];
+        if (here === null && a === null && typeof runtime === "string") here = this.#d.accounts.machineHere?.(runtime) ?? null;
+        if (here === null) missing.push(a?.name || pid);
+        else profiles[pid] = here;
+      }
+      // (one that arrives stopped, waiting for its account, goes on its ids as they are until it comes)
+      if (missing.length > 0 && stoppedFor === null) throw new Refused(why("accountsMissing", { names: missing.join(", ") }));
+    }
     const strings = (v: Json) => Object.fromEntries(Object.entries(v ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
     const connects = strings(request.connects);
     let hubConnectors = false;
+    let stationConnectors = false;
+    const isRoutedKind = (k: unknown) => k === "slack" || k === "feishu";
     for (const x of Array.isArray(request.described) ? request.described : []) {
       if (!x?.known || typeof x.station !== "string" || !x.described) continue;
       if (x.station === "hub") {
@@ -2001,7 +2101,57 @@ export class Handover {
         const sourceId = x.known.origin === origin ? x.known.id : `${x.known.id}@${x.known.origin}`;
         connects[sourceId] = await this.#d.connects.learnHubOf(x.known, ws, x.described, x.hubConnectId);
         hubConnectors = true;
-      } else this.#d.connects?.learnOf(x.known, x.station, x.described);
+      } else {
+        if (
+          x.station === ""
+          || typeof x.known.id !== "string" || x.known.id === ""
+          || typeof x.known.origin !== "string" || x.known.origin === ""
+          || x.described.workspace !== ws
+        ) {
+          throw new Refused("Invalid Station connector handover");
+        }
+        const sourceId = x.known.origin === origin ? x.known.id : `${x.known.id}@${x.known.origin}`;
+        const targetId = localOf(x.known, this.#d.here() ?? "");
+        const routed = isRoutedKind(x.described.kind) && x.described.mode !== "single-session";
+        if (x.station === this.#d.here()) {
+          if (this.#d.connects?.ownIn !== undefined) {
+            const localEntry = this.#d.connects.ownIn(ws).find((c) => c.id === targetId);
+            if (routed) {
+              if (localEntry === undefined || !isRoutedKind(localEntry.kind) || localEntry.mode === "single-session") {
+                throw new Refused("Local connector for incoming chat is missing or outside this workspace");
+              }
+            } else if (stoppedFor?.module !== "connects" && localEntry === undefined) {
+              throw new Refused("Local connector for incoming chat is missing or outside this workspace");
+            }
+          } else if (this.#d.connects !== null && this.#d.connects !== undefined) {
+            const isOwn = this.#d.connects.own().includes(targetId);
+            const k = this.#d.connects.kindOf !== undefined ? this.#d.connects.kindOf(targetId) : undefined;
+            if (routed) {
+              if (!isOwn || (k !== undefined && (k === null || !isRoutedKind(k.kind) || k.mode === "single-session"))) {
+                throw new Refused("Local connector for incoming chat is missing or outside this workspace");
+              }
+            } else if (stoppedFor?.module !== "connects" && (!isOwn || (k !== undefined && k === null))) {
+              throw new Refused("Local connector for incoming chat is missing or outside this workspace");
+            }
+          }
+          connects[sourceId] = targetId;
+          if (routed) stationConnectors = true;
+        } else {
+          if (!routed) {
+            if (stoppedFor?.module === "connects") {
+              this.#d.connects?.learnOf(x.known, x.station, x.described);
+              continue;
+            }
+            throw new Refused("Invalid Station connector handover");
+          }
+          if (this.#d.connects?.own?.().includes(targetId)) {
+            throw new Refused("A local connector already uses the incoming connector's ID");
+          }
+          this.#d.connects?.learnOf(x.known, x.station, x.described);
+          connects[sourceId] = targetId;
+          stationConnectors = true;
+        }
+      }
     }
     const bindings: Record<string, string> = {};
     for (const [c, k] of Object.entries((request.bindings ?? {}) as Record<string, string>)) if (typeof k === "string") bindings[connects[c] ?? c] = k;
@@ -2023,14 +2173,17 @@ export class Handover {
       id, origin, keys, ws, at: this.#d.fibers.now(), step: "coming", carry: null, error: null, stoppedFor, bindings, boot: (this.#d.boot ?? bootHere)(),
       ...(runtimeSessions.length > 0 ? { runtimeSessions } : {}),
       ...(hasRuntimeSessions ? { hasRuntimeSessions: true } : {}),
-      ctx: newCtx({ from: origin, here: this.#d.here() ?? undefined, fromData: String(request.dataDir ?? ""), toData: this.#d.data, connects, profiles, ws: comingWs(ws) }),
+      ctx: newCtx({
+        from: origin, here: this.#d.here() ?? undefined, fromData: String(request.dataDir ?? ""), toData: this.#d.data, connects, profiles, ws: comingWs(ws),
+        ...(consoleRebound.length > 0 ? { consoleRebound, consoleRuntimeProfiles } : {}),
+      }),
     };
     this.#keepIn(i);
     this.#holdIn(i);
     await this.#saveIn(i);
     const [room, git] = await Promise.all([(this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null, total: null })), (this.#d.hasGit ?? (async () => true))().catch(() => false)]);
     // (`usage`: its calls are taken with its rows, and a chat's handed before as `handover.usage` brings them)
-    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, threadMentions: true, cutOffLetBe: true, ...(hubConnectors ? { hubConnectors } : {}) };
+    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, threadMentions: true, cutOffLetBe: true, ...(hubConnectors ? { hubConnectors } : {}), ...(stationConnectors ? { stationConnectors: true } : {}) };
   }
 
   #storeRuntimeSessions(keys: readonly string[]): { key: string; runtime: string; id: string; profile: string | null }[] {

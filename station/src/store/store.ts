@@ -5367,6 +5367,26 @@ export class Store {
     this.#run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (connect, channel, thread_ts) DO UPDATE SET station = ?4", connect, channel, threadTs, station);
   }
 
+  /// Atomically update a connect thread's routed station only when its current owner equals `expectedStation`
+  /// (absent row means owned by `here`). Passing `nextStation === null || nextStation === here` clears the row.
+  casConnectThreadStation(
+    connect: string,
+    channel: string,
+    threadTs: string,
+    expectedStation: string,
+    here: string,
+    nextStation: string | null,
+  ): { ok: true } | { ok: false; current: string } {
+    return this.#tx(() => {
+      const raw = this.connectThreadStation(connect, channel, threadTs);
+      const current = raw === null || raw === "" ? here : raw;
+      if (current !== expectedStation) return { ok: false as const, current };
+      if (nextStation === null || nextStation === "" || nextStation === here) this.dropConnectThreadStation(connect, channel, threadTs);
+      else this.setConnectThreadStation(connect, channel, threadTs, nextStation);
+      return { ok: true as const };
+    });
+  }
+
   /// A connect's threads whose chats run on other stations, as a move hands them on; and taken off this station.
   connectThreads(connect: string, limit = -1): { channel: string; threadTs: string; station: string }[] {
     return this.#all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string, station: r.station as string }));

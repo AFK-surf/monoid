@@ -413,6 +413,13 @@ fn is_console_only_mode(share : Option[host_upkeep::ShareHandle]) -> Bool {
   match share { Some(sh) => sh.profile_mode_console_only(); None => false }
 }
 
+fn effective_console_only(share : Option[host_upkeep::ShareHandle], data : String) -> Bool {
+  match share {
+    Some(sh) => sh.profile_mode_console_only()
+    None => workspace_pool_console_only(data)
+  }
+}
+
 fn has_console_pool_config(share : Option[host_upkeep::ShareHandle]) -> Bool {
   match share { Some(sh) => sh.has_console_pool_config(); None => false }
 }

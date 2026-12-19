@@ -165,6 +165,7 @@ export const MovesLive = Layer.effectDiscard(
           stopNamedIn(store, (jid) => (id !== undefined ? agents.jobs.drainScheduled(jid) : agents.jobs.stop(jid)), session, name, id, op),
       },
       profiles: () => (Array.isArray(agents.config.raw()?.profiles) ? agents.config.raw().profiles : []),
+      consoleOnly: () => agents.sharing.isConsoleOnly(),
       // (not read yet: as its profile says)
       machineSignedIn: (runtime) => agents.accounts.machineLogins().find((l) => l.runtime === runtime)?.loggedIn ?? true,
       moveProfile: (id, to) => agents.sharing.moveProfile(id, to),

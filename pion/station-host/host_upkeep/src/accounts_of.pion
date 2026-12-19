@@ -157,3 +157,210 @@ fn machine_here(profiles : Array[base_codec::Json], runtime : String, known : Ma
   }
   None
 }
+
+// Whether profile `p` is borrowed from a Monoid Console account pool (`share.borrowed == true && share.origin == "pool"`).
+pub fn is_pool_borrowed_profile(p : base_codec::Json) -> Bool {
+  let sh = jget(p, "share")
+  jtrue(sh, "borrowed") && jstr(sh, "origin") == "pool"
+}
+
+// Whether pool profile `p` is enabled and allowed in workspace `ws` (defaulting to `home` when `ws` is empty).
+pub fn pool_profile_serves_ws(p : base_codec::Json, ws : String, home : String) -> Bool {
+  if jtrue(p, "disabled") || jget(p, "enabled") is Bool(false) { return false }
+  let eff_ws = if ws != "" { ws } else { home }
+  match jget(jget(p, "share"), "workspaces") {
+    Arr(xs) => {
+      if eff_ws == "" { return false }
+      for x in xs { match x { Str(s) if s == eff_ws => return true; _ => () } }
+      false
+    }
+    _ => true
+  }
+}
+
+// Deduplicated non-empty runtimes supported by profile `p` (`p.runtimes` array if non-empty, else `[p.runtime]`).
+pub fn profile_runtimes_of(p : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match jget(p, "runtimes") {
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(r) if r != "" && !out.contains(r) => out.push(r)
+          _ => ()
+        }
+      }
+      if out.length() > 0 { return out }
+    }
+    _ => ()
+  }
+  let rt = jstr(p, "runtime")
+  if rt != "" { out.push(rt) }
+  out
+}
+
+// Build canonical `station_drivers::Profile` from config.json object (1:1 with `profiles_pace.pion` `driver_profile_of_json`).
+fn upkeep_driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
+  let id = jstr(p, "id")
+  let raw_rt = jstr(p, "runtime").trim()
+  let access = jget(p, "access")
+  let kind = jstr(access, "kind").trim()
+  let eff_rt = if raw_rt != "" {
+    station_drivers::runtime_kind_from_str(raw_rt)
+  } else if kind == "openai-api" {
+    Some(station_drivers::RuntimeKind::Codex)
+  } else {
+    None
+  }
+  let base = station_drivers::Profile::default(id, eff_rt, jstr(p, "home"))
+  let opt_field = fn(k : String) -> Option[String] {
+    let v = jstr(access, k).trim()
+    if v == "" { None } else { Some(v) }
+  }
+  let svc = jstr(p, "service").trim()
+  station_drivers::Profile::{
+    ..base,
+    acp: station_drivers::acp_spec(jget(p, "acp")),
+    models: json_strings(jget(p, "models")),
+    allowed_models: station_drivers::profile_allowed_models(p),
+    borrowed: jtrue(jget(p, "share"), "borrowed"),
+    access_kind: station_drivers::access_kind_from_str(kind),
+    access_key: jstr(access, "key"),
+    access_provider: opt_field("provider"),
+    access_endpoint: opt_field("endpoint"),
+    access_protocol: opt_field("protocol"),
+    access_service: if svc == "" { opt_field("service") } else { Some(svc) },
+    access_login: jget(access, "login") is Bool(true),
+    access_plan: opt_field("plan"),
+  }
+}
+
+// Canonical chat runtimes supported by a console pool profile (1:1 with Node `poolProfileRuntimes`).
+pub fn pool_profile_runtimes(p : base_codec::Json) -> Array[String] {
+  let raw_rt = jstr(p, "runtime").trim()
+  let kind = jstr(jget(p, "access"), "kind").trim()
+  if raw_rt == "mar" || kind == "service" { return [] }
+  let out : Array[String] = []
+  for rk in station_drivers::profile_runtimes(upkeep_driver_profile_of_json(p)) {
+    let s = station_drivers::runtime_kind_to_str(rk)
+    if s != "" && s != "acp" && !out.contains(s) { out.push(s) }
+  }
+  match jget(p, "runtimes") {
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(r) if r != "" && r != "acp" && r != "mar" && !out.contains(r) => out.push(r)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+// Pool-borrowed profiles eligible to serve workspace `ws` on a `console_only` station.
+pub fn console_pool_profiles(profiles : Array[base_codec::Json], ws : String, home : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for p in profiles {
+    if is_pool_borrowed_profile(p) && pool_profile_serves_ws(p, ws, home) {
+      out.push(p)
+    }
+  }
+  out
+}
+
+// Deduplicated union of chat runtimes covered by eligible pool profiles on a `console_only` station.
+pub fn console_pool_runtimes(profiles : Array[base_codec::Json], ws : String, home : String) -> Array[String] {
+  let out : Array[String] = []
+  for p in profiles {
+    if is_pool_borrowed_profile(p) && pool_profile_serves_ws(p, ws, home) {
+      for rt in pool_profile_runtimes(p) {
+        if !out.contains(rt) { out.push(rt) }
+      }
+    }
+  }
+  out
+}
+
+// First eligible console pool profile id serving `(ws, home)` and supporting `runtime` (empty or `"acp"` returns None).
+pub fn console_pool_profile_for_runtime(profiles : Array[base_codec::Json], ws : String, home : String, runtime : String) -> Option[String] {
+  if runtime == "" || runtime == "acp" { return None }
+  for p in profiles {
+    let pid = jstr(p, "id")
+    if pid != "" && is_pool_borrowed_profile(p) && pool_profile_serves_ws(p, ws, home) && pool_profile_runtimes(p).contains(runtime) {
+      return Some(pid)
+    }
+  }
+  None
+}
+
+// Exact match for `console_only` targets: requires all requested `rts` to be supported (never `"acp"`),
+// and only matches `a.own` when it explicitly belongs to `here` (`<id>@<here>`), preventing cross-station ID collisions.
+pub fn console_pool_exact_match(
+  eff_profiles : Array[base_codec::Json],
+  here : String,
+  a : base_codec::Json,
+  rts : Array[String],
+) -> Option[String] {
+  if rts.contains("acp") { return None }
+  let share = jstr(a, "share")
+  let key = jstr(a, "key")
+  let own = jstr(a, "own")
+  for p in eff_profiles {
+    let id = jstr(p, "id")
+    if id == "" || jtrue(p, "machine") { continue }
+    if rts.length() > 0 {
+      let supported = pool_profile_runtimes(p)
+      let mut all_ok = true
+      for rt in rts {
+        if !supported.contains(rt) { all_ok = false; break }
+      }
+      if !all_ok { continue }
+    }
+    let it = match account_of(p, here) { Some(x) => x; None => continue }
+    if share != "" && (jstr(it, "share") == share || id == share) { return Some(id) }
+    if key != "" && jstr(it, "key") == key { return Some(id) }
+    if own != "" && here != "" && own == id + "@" + here { return Some(id) }
+  }
+  None
+}
+
+// Parses a `runtimes` JSON field (`Str(r)` -> `[r]`, `Arr(xs)` -> deduplicated non-empty strings).
+pub fn parse_runtimes_json(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match v {
+    Str(r) if r != "" => out.push(r)
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(r) if r != "" && !out.contains(r) => out.push(r)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+// Display name for a runtime id, falling back to the raw runtime name.
+pub fn format_runtime_label(rt : String) -> String {
+  match station_drivers::runtime_kind_from_str(rt) {
+    Some(rk) => {
+      let label = station_drivers::runtime_label(rk)
+      if label != "" { label } else { rt }
+    }
+    None => rt
+  }
+}
+
+// Formats a deduplicated runtime list for user-facing error messages.
+pub fn format_runtimes_list(rts : Array[String]) -> String {
+  let labels : Array[String] = []
+  for rt in rts {
+    if rt == "" { continue }
+    let label = format_runtime_label(rt)
+    if !labels.contains(label) { labels.push(label) }
+  }
+  labels.join(", ")
+}

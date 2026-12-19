@@ -218,6 +218,8 @@ export type ImportCtx = {
   toData: string;
   connects: Record<string, string>;
   profiles: Record<string, string>;
+  consoleRebound?: string[];
+  consoleRuntimeProfiles?: Record<string, string>;
   ws: string;
   threads: Record<string, ThreadThere>;
   made: Made;
@@ -411,12 +413,31 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           r.began_on = began;
           r.came_from = ctx.from;
         }
-        if (typeof r.profile === "string" && ctx.profiles[r.profile] !== undefined) r.profile = ctx.profiles[r.profile];
-        if (typeof r.profiles === "string") {
-          try {
-            const list = JSON.parse(r.profiles);
-            if (Array.isArray(list)) r.profiles = JSON.stringify(list.map((p) => ctx.profiles[p] ?? p));
-          } catch {}
+        const reboundSet = Array.isArray(ctx.consoleRebound) && ctx.consoleRebound.length > 0 ? new Set(ctx.consoleRebound) : null;
+        const srcProf = typeof r.profile === "string" ? r.profile : null;
+        const srcRt = typeof r.runtime === "string" ? r.runtime : "";
+        const reboundActive = srcProf !== null && reboundSet !== null && reboundSet.has(srcProf);
+        if (reboundActive) {
+          const mapped = (srcRt !== "" ? ctx.consoleRuntimeProfiles?.[srcRt] : undefined) ?? ctx.profiles[srcProf!];
+          if (mapped !== undefined) r.profile = mapped;
+          r.profile_pinned = 0;
+          r.profiles = null;
+        } else {
+          if (srcProf !== null && ctx.profiles[srcProf] !== undefined) r.profile = ctx.profiles[srcProf];
+          if (typeof r.profiles === "string") {
+            try {
+              const list = JSON.parse(r.profiles);
+              if (Array.isArray(list)) {
+                if (reboundSet !== null && list.some((p) => typeof p === "string" && reboundSet.has(p))) {
+                  r.profiles = null;
+                  const hasRemaining = list.some((p) => typeof p === "string" && !reboundSet.has(p) && ctx.profiles[p] !== undefined);
+                  if (Number(r.profile_pinned ?? 0) === 1 && !hasRemaining) r.profile_pinned = 0;
+                } else {
+                  r.profiles = JSON.stringify(list.map((p) => ctx.profiles[p] ?? p));
+                }
+              }
+            } catch {}
+          }
         }
         const before = db.prepare("SELECT * FROM sessions WHERE key = ?").get(r.key as string) as Row | undefined;
         if (before === undefined) insert(db, "sessions", r);
@@ -533,10 +554,29 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         break;
       }
       case "runtime_sessions": {
-        if (typeof r.profile === "string" && ctx.profiles[r.profile] !== undefined) r.profile = ctx.profiles[r.profile];
+        let explicitClear = false;
+        if (typeof r.profile === "string") {
+          const srcRt = typeof r.runtime === "string" ? r.runtime : "";
+          const rebound = Array.isArray(ctx.consoleRebound) && ctx.consoleRebound.includes(r.profile);
+          if (rebound && srcRt !== "") {
+            const mapped = ctx.consoleRuntimeProfiles?.[srcRt];
+            if (mapped !== undefined) {
+              r.profile = mapped;
+            } else {
+              r.profile = null;
+              explicitClear = true;
+            }
+          } else if (ctx.profiles[r.profile] !== undefined) {
+            r.profile = ctx.profiles[r.profile];
+          }
+        }
         if (insert(db, "runtime_sessions", r, " OR IGNORE").changes > 0) keep({ session_key: r.session_key, id: r.id });
         else {
-          db.prepare("UPDATE runtime_sessions SET profile = COALESCE(?, profile) WHERE session_key = ? AND id = ?").run(r.profile as string | null, r.session_key as string, r.id as string);
+          if (explicitClear) {
+            db.prepare("UPDATE runtime_sessions SET profile = NULL WHERE session_key = ? AND id = ?").run(r.session_key as string, r.id as string);
+          } else {
+            db.prepare("UPDATE runtime_sessions SET profile = COALESCE(?, profile) WHERE session_key = ? AND id = ?").run(r.profile as string | null, r.session_key as string, r.id as string);
+          }
           ctx.counts.rows.runtime_sessions = (ctx.counts.rows.runtime_sessions ?? 0) + 1;
         }
         break;

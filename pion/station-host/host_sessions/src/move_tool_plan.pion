@@ -496,9 +496,26 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
 
 // Single-item move of a `connects` item: pauses ONLY that connect (not every connect in the workspace).
 // Qualified `<id>@<station>` items match strictly by exact full ID (never falling back to bare short ID).
-fn MoveHandle::move_single_connect(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, item : String, done : Array[base_codec::Json]) -> base_codec::Json {
+fn MoveHandle::move_single_connect(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  to : String,
+  ws : String,
+  item : String,
+  done : Array[base_codec::Json],
+  peer_accounts~ : Option[base_codec::Json] = None,
+  peer_accounts_err~ : String = "",
+  peer_ask~ : Option[(base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail]] = None,
+) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
+  let ask_fn : (base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] = match peer_ask {
+    Some(f) => f
+    None => fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }
+  }
   let connects = match host_upkeep::connects_in(w, data, home, ws) { Ok(c) => c; Err(e) => return failed_item("connects", item, e) }
   let mut matched = base_codec::json_null()
   let mut matched_id = ""
@@ -513,6 +530,18 @@ fn MoveHandle::move_single_connect(self : MoveHandle, w : World, data : String, 
   }
   if !(prop(matched, "routed") is Bool(true)) {
     return failed_item("connects", item, "this station does not move a " + field(matched, "kind") + " connect or a single-session one yet")
+  }
+  let raw_entry = raw_connect_entry(w, data, matched_id)
+  let is_bound = match raw_entry { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
+  let mut eff_pa = peer_accounts
+  let mut eff_pa_err = peer_accounts_err
+  if is_bound {
+    let (pa1, err1) = ensure_connect_peer_accounts(ws, eff_pa, eff_pa_err, ask_fn)
+    eff_pa = pa1
+    eff_pa_err = err1
+    if !move_rest_should_move_accounts(eff_pa, eff_pa_err) {
+      return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
+    }
   }
   if !host_upkeep::connect_asking_begin(data, matched_id) {
     return failed_item("connects", item, "connect " + matched_id + " is moving already")
@@ -535,16 +564,34 @@ fn MoveHandle::move_single_connect(self : MoveHandle, w : World, data : String, 
     host_upkeep::connect_asking_end(data, matched_id)
     return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
   }
-  let there = match host_upkeep::mapped_of(w, data, ws, to) {
-    Ok(m) => m
-    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
+  let raw_after = raw_connect_entry(w, data, matched_id)
+  let after_bound = match raw_after { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
+  if after_bound {
+    let (pa2, err2) = ensure_connect_peer_accounts(ws, eff_pa, eff_pa_err, ask_fn)
+    eff_pa = pa2
+    eff_pa_err = err2
+    if !move_rest_should_move_accounts(eff_pa, eff_pa_err) {
+      if box.send(Request::ConnectsResume) { wake() }
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
+    }
   }
-  match host_upkeep::hosted_there(w, data, home, ws, to, there, fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }) {
-    Ok(_) => ()
-    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
+  let accounts_moved = move_rest_should_move_accounts(eff_pa, eff_pa_err)
+  let there : Map[String, String] = if accounts_moved {
+    let m = match host_upkeep::mapped_of(w, data, ws, to) {
+      Ok(m) => m
+      Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
+    }
+    match host_upkeep::hosted_there(w, data, home, ws, to, m, ask_fn) {
+      Ok(_) => ()
+      Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
+    }
+    m
+  } else {
+    Map::new()
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }, tell_of(plane), stations_in(plane, ws))
+  let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws))
   if box.send(Request::ConnectsChanged) { wake() }
   if box.send(Request::ConnectsResume) { wake() }
   host_upkeep::connect_asking_end(data, matched_id)

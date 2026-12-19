@@ -318,9 +318,9 @@ pub fn chat_sessions_page_of_ws(
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let home_too = ws == home && ws.length() > 0
   let handed_ws = "handed:" + ws
-  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, workspace, last_active_at, archived_at, conv", "", home_too, true, include_archived=true)
+  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, runtime, workspace, last_active_at, archived_at, conv", "", home_too, true, include_archived=true)
   let ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = u.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))"
-  let sql = "SELECT u.key, u.title, u.ws, u.connect, u.profile, u.profiles, u.workspace, u.last_active_at, u.archived_at, u.conv, h.station, " + ran + " AS h_ran FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
+  let sql = "SELECT u.key, u.title, u.ws, u.connect, u.profile, u.profiles, u.runtime, u.workspace, u.last_active_at, u.archived_at, u.conv, h.station, " + ran + " AS h_ran FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
   db.all(
     sql,
     [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws), base_codec::json_str(handed_ws)],

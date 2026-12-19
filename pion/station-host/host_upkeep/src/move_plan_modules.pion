@@ -286,9 +286,16 @@ fn connect_items_of(
   last : base_codec::Json,
   connects : Array[base_codec::Json],
   chats_by_connect : Map[String, Array[String]] = Map::new(),
+  lang : Option[Words] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
+  let peer_console_only = match peer_accounts {
+    Some(ans) => jget(ans, "consoleOnly") is Bool(true)
+    None => false
+  }
   for c in connects {
     let id = jstr(c, "id")
     let item = if id.contains("@") { id } else { id + "@" + here }
@@ -296,6 +303,7 @@ fn connect_items_of(
     // Only routed connects (Slack/Feishu non-single-session) depend on their chats; non-routed connects go first
     // and would stop their live chats here if moved alone (Node `connects.ts` + `scheduler.ts:363-367`).
     let routed = match jget(c, "routed") { Bool(b) => b; _ => false }
+    let bound = match jget(c, "bound") { Bool(b) => b; _ => false }
     let needs = if routed { connect_chat_needs(db, home, ws, id)? } else { [] }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(item)),
@@ -303,6 +311,19 @@ fn connect_items_of(
       ("state", base_codec::json_str("here")),
       ("needs", base_codec::json_arr(needs)),
     ]
+    if to != "" && bound {
+      match lang {
+        Some(l) => {
+          if peer_accounts_err != "" {
+            fields.push(("cannot", base_codec::json_str(l.tr("station.move.sched.unanswered", []))))
+            fields.push(("again", base_codec::json_bool(true)))
+          } else if peer_console_only {
+            fields.push(("cannot", base_codec::json_str(l.tr("station.refused.profile.consoleManaged", []))))
+          }
+        }
+        None => ()
+      }
+    }
     if !routed {
       let dep = chats_by_connect.get(item).unwrap_or([])
       if dep.length() > 0 {
