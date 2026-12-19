@@ -73,12 +73,12 @@ export const NOTIFY_BODY_LIMIT = 64 * 1024;
 export const WRAPPER = `trap 'exit 143' TERM; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`;
 export const WINDOWS_UTF8_WRAPPER = `trap 'exit 143' TERM; command -v chcp.com >/dev/null 2>&1 && chcp.com 65001 >/dev/null 2>&1 || true; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`;
 
-export function jobWrapperFor(win32 = platform.os === "windows"): string {
-  return win32 ? WINDOWS_UTF8_WRAPPER : WRAPPER;
+export function jobWrapperFor(windows = platform.os === "windows"): string {
+  return windows ? WINDOWS_UTF8_WRAPPER : WRAPPER;
 }
 
-export function withWindowsUtf8Env(env: NodeJS.ProcessEnv, win32 = platform.os === "windows"): NodeJS.ProcessEnv {
-  if (!win32) return env;
+export function withWindowsUtf8Env(env: NodeJS.ProcessEnv, windows = platform.os === "windows"): NodeJS.ProcessEnv {
+  if (!windows) return env;
   const has = (name: string) => Object.keys(env).some((k) => k.toLowerCase() === name.toLowerCase());
   const out: NodeJS.ProcessEnv = { ...env };
   if (!has("PYTHONUTF8")) out.PYTHONUTF8 = "1";
