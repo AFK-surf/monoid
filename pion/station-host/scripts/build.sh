@@ -139,7 +139,17 @@ cat > "$work/cc.sh" <<EOF
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
 chmod +x "$work/cc.sh"
-CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
+# pionc keys C objects by the driver name. Keep the wrapper private to this
+# build, but give identical Linux compiler commands the same name across runs.
+driver="$work/cc.sh"
+driver_path=$PATH
+if [[ "$target" == linux-* && "$work" != *:* ]] && command -v sha256sum >/dev/null; then
+  digest=$(sha256sum < "$driver")
+  driver="station-cc-${digest%% *}"
+  mv "$work/cc.sh" "$work/$driver"
+  driver_path="$work:$PATH"
+fi
+PATH="$driver_path" CC="$driver" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
 # pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
 # or lld takes MinGW's own main for the program's.
 if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libhost.a"; fi

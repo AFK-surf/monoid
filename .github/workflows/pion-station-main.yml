@@ -916,6 +916,7 @@ jobs:
             mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
           fi
       - name: Restore Zig sysroot cache
+        id: zig-sysroot
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -1036,6 +1037,20 @@ jobs:
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      # pion-station.yml warms the x64 sysroot. This job builds the arm64 glibc target.
+      - id: arm64-zig-budget
+        if: github.ref == 'refs/heads/main' && matrix.target == 'linux-arm64' && steps.zig-sysroot.outputs.cache-hit != 'true'
+        run: |
+          if [ "$(( JOB_END - $(date +%s) ))" -ge 65 ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Save Zig arm64 sysroot cache
+        if: steps.arm64-zig-budget.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/zig
+          key: pion-station-zig-sysroot-v1-linux-arm64-0.16.0
+
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
