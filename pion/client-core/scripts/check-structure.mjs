@@ -338,7 +338,7 @@ const R20_REPLACE_MOST = {
   "packages/sync/src/station_events.pion#job": 1,
   "packages/sync/src/station_events.pion#thread": 1,
   "packages/sync/src/station_thread_list.pion#thread": 1,
-  "packages/views/src/kept_chat_rows.pion#chat_row": 2,
+  "packages/views/src/kept_chat_rows.pion#chat_row": 1,
   "packages/views/src/kept_profiles.pion#profile_row": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.

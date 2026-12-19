@@ -190,6 +190,16 @@ fn ikb_count(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int 
   n
 }
 
+/// `ikb_count` of a lookup as either way reads it: of the records alone (`store`), or beside the states kept of them
+/// where `chat_row` stands (`views::sql_marks_kept_by_*`).
+fn ikb_count_by(s : sqlite_shell::SqliteShell, from : Int, by : String) -> Int {
+  match by {
+    "keys" => ikb_count(s, from, store::sql_chats_by_keys()) + ikb_count(s, from, views::sql_marks_kept_by_keys())
+    "threads" => ikb_count(s, from, store::sql_chats_by_threads()) + ikb_count(s, from, views::sql_marks_kept_by_threads())
+    _ => ikb_count(s, from, store::sql_chats_by_sessions()) + ikb_count(s, from, views::sql_marks_kept_by_sessions())
+  }
+}
+
 test "marks_kept_read_items asks as many statements for 50 kept chats as for 5, none of them one row's" {
   let rt = effect::Runtime::new()
   let counts : Array[Int] = []
@@ -203,8 +213,8 @@ test "marks_kept_read_items asks as many statements for 50 kept chats as for 5, 
     let got = ikb_many(core, entries)
     let asked = s.ran.length() - from
     ikb_must(got.length() == n - n / 4, "each found but the missing: " + got.length().to_string())
-    ikb_must(ikb_count(s, from, store::sql_chats_by_keys()) == 1 && ikb_count(s, from, store::sql_chats_by_threads()) == 1, "one statement by key, one by thread")
-    ikb_must(ikb_count(s, from, store::sql_chats_by_sessions()) == 1 && ikb_count(s, from, store::sql_moved_has_any()) == 1, "one by session, one asking whether anything moved")
+    ikb_must(ikb_count_by(s, from, "keys") == 1 && ikb_count_by(s, from, "threads") == 1, "one statement by key, one by thread")
+    ikb_must(ikb_count_by(s, from, "sessions") == 1 && ikb_count(s, from, store::sql_moved_has_any()) == 1, "one by session, one asking whether anything moved")
     ikb_must(ikb_count(s, from, store::sql_chat_by_key()) == 0 && ikb_count(s, from, store::sql_chat_by_thread()) == 0 && ikb_count(s, from, store::sql_chat_by_session()) == 0, "no one-row read")
     ikb_must(ikb_count(s, from, "FROM moved WHERE station = ?") == 0 && ikb_count(s, from, "WITH RECURSIVE") == 0, "no move followed where none is")
     counts.push(asked)
@@ -250,7 +260,7 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   match core.own_workspace_marks(summary=false) { Ok(_) => (); Err(e) => panic(e) }
   let from_unrelated = s.ran.length()
   ikb_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)), "an unrelated write or marks made again of the same names keep it")
-  ikb_must(ikb_count(s, from_unrelated, store::sql_chats_by_keys()) == 0, "nothing read again")
+  ikb_must(ikb_count_by(s, from_unrelated, "keys") == 0, "nothing read again")
   let moves : Array[(String, () -> Unit, String)] = [
     ("a chat renamed", fn() { ikb_chat(core, 1, "c1", "c1", 11, 1.0, extra=",\"title\":\"Renamed\"") }, "Renamed"),
     ("a chat archived", fn() { ikb_chat(core, 1, "x2", "s2", 12, 2.0, extra=",\"archived\":true") }, "-x2"),
@@ -312,7 +322,7 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   let from_ro = s.ran.length()
   let _ = core.inbox_kept_items(OPS_WS, state2)
   let _ = core.inbox_kept_items(OPS_WS, state2)
-  ikb_must(ikb_count(s, from_ro, store::sql_chats_by_keys()) == 2, "read-only: read each time")
+  ikb_must(ikb_count_by(s, from_ro, "keys") == 2, "read-only: read each time")
   core.db.set_read_only(false)
   // (nothing kept: none, and nothing held)
   ikb_must(core.inbox_kept_items(OPS_WS, inbox_empty()).length() == 0 && !core.inbox_memo.kept.contains(OPS_WS), "none kept, none held")
@@ -510,8 +520,8 @@ test "kept moves: cold routes and destination rows take a fixed number of statem
     let cold = ikb_many(core, entries)
     ikb_must(cold.length() == n, "two hops, no cycle: " + cold.length().to_string())
     ikb_must(ikb_count(s, start, store::sql_moved_edges()) == 1 && ikb_count(s, start, store::sql_moved_threads_many()) == 1, "one route query and one thread query")
-    for stmt in [store::sql_chats_by_keys(), store::sql_chats_by_threads(), store::sql_chats_by_sessions()] {
-      ikb_must(ikb_count(s, start, stmt) == 2, "one source and one destination batch: " + stmt)
+    for by in ["keys", "threads", "sessions"] {
+      ikb_must(ikb_count_by(s, start, by) == 2, "one source and one destination batch: " + by)
     }
     for stmt in [store::sql_moved_get(), store::sql_moved_by_thread(), store::sql_chat_by_thread(), store::sql_chat_by_key(), store::sql_chat_by_session()] {
       ikb_must(ikb_count(s, start, stmt) == 0, "no individual reads: " + stmt)
