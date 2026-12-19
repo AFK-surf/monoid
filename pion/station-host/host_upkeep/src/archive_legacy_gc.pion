@@ -217,6 +217,18 @@ fn CloudArchive::finish_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog
   Ok(())
 }
 
+fn compact_needed_locally(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String, now : Int64) -> Result[Bool, String] {
+  let row = catalog_sql(db.first(
+    "SELECT pending_legacy, pending_compaction, swept_at FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
+    [base_codec::json_str(delete_target_scope(t)), base_codec::json_str(ws), base_codec::json_str(origin)]))?
+  let r = match row { Some(v) => v; None => return Ok(true) }
+  if row_i64_opt_j(r, "pending_legacy") != Some(0L) || row_i64_opt_j(r, "pending_compaction") != Some(0L) { return Ok(true) }
+  match row_i64_opt_j(r, "swept_at") {
+    Some(at) => Ok(now < at || now - at >= CLOUD_DAY_MS)
+    None => Ok(true)
+  }
+}
+
 fn sweep_due(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Bool,String] {
   let row = catalog_sql(db.first("SELECT swept_at FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
     [base_codec::json_str(delete_target_scope(cat.client.target)),base_codec::json_str(cat.ws),base_codec::json_str(cat.origin)]))?
