@@ -293,3 +293,54 @@ test "Qoder labels and reasoning follow the model and account in both pickers" {
   }
   acp_must(effort_default(both,"acp",Some("dfmodel"),Some(["global"])) == Some("medium"),"profile default")
 }
+
+test "Kimi Code short IDs have a maker only for the right provider" {
+  let ids = ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "kimi-for-coding", "kimi-for-coding-highspeed"]
+  let base = unknown_json("{\"id\":\"p\",\"name\":\"My account\",\"runtimes\":[\"claude\",\"codex\",\"mar\"],\"enabled\":true}")
+  let session = unknown_json("{\"runtime\":\"claude\",\"profile\":\"p\",\"model\":\"k3\"}")
+  for provider in ["kimi-code", "kimi-code-global", "other"] {
+    let access = base_codec::json_obj([("kind",base_codec::json_str("api-provider")),("provider",base_codec::json_str(provider))])
+    let p = cj_with(cj_with(base, "models", ch_str_arr(ids)), "access", access)
+    let ov = base_codec::json_obj([("profiles",base_codec::json_arr([p]))])
+    let now = 1700000000000L
+    let shown = present_profile(p, "en")
+    for options in [station_models(ov, now, "en"), session_choices(ov, session, now, "en")] {
+      for id in ids {
+        let opt = option_of_by_runtime(options, id, Some("claude")).unwrap_or(base_codec::json_null())
+        let expected = if provider == "other" && id.starts_with("k3") { None } else { Some("kimi") }
+        acp_must(cj_text(opt, "model") == Some(id), "retain ID " + id)
+        acp_must(cj_text(cj_at(opt, "maker"), "id") == expected, provider + " picker " + id)
+        acp_must(cj_text(cj_at(cj_at(shown, "makers"), id), "id") == expected, provider + " profile " + id)
+      }
+    }
+    let said = cj_with(ov, "modelMakers", unknown_json("{\"k3\":{\"maker\":\"alibaba\"}}"))
+    let row = option_of_by_runtime(station_models(said, now, "en"), "k3", Some("claude")).unwrap_or(base_codec::json_null())
+    acp_must(cj_text(cj_at(row, "maker"), "id") == Some("qwen"), "station maker wins")
+  }
+}
+
+test "Qoder shows one title per name and uses only the selected account on a button" {
+  let cn = unknown_json("{\"id\":\"cn\",\"runtime\":\"acp\",\"acp\":{\"builtin\":\"qodercn\"},\"models\":[\"qmodel_latest\"],\"check\":{\"acpModelNames\":{\"qmodel_latest\":\"Qwen4-Max (default)\"}}}")
+  let global = cj_with(cj_with(cn,"id",base_codec::json_str("global")),"acp",unknown_json("{\"builtin\":\"qoder\"}"))
+  let diff = cj_with(global, "check", unknown_json("{\"acpModelNames\":{\"qmodel_latest\":\"Qwen Next\"}}"))
+  let custom = cj_with(cj_with(cn,"id",base_codec::json_str("custom")), "acp", unknown_json("{\"command\":\"third-party\"}"))
+  let model = "qmodel_latest"
+  let title = acp_model_name(model, [cn, global])
+  acp_must(title == "Qwen4-Max · Qoder CN / Qoder", "one title shared by two editions")
+  acp_must(acp_model_name(model, [cn, diff]) == "Qwen4-Max · Qoder CN / Qwen Next · Qoder", "different titles")
+  let overview = base_codec::json_obj([("profiles",base_codec::json_arr([cn,diff,custom]))])
+  let opt = base_codec::json_obj([("model",base_codec::json_str(model)),("name",base_codec::json_str(title))])
+  let catalogs = ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() }
+  for pair in [(cn,"Qwen4-Max"),(diff,"Qwen Next"),(custom,model)] {
+    let (p, name) = pair
+    let v = cj_with(unknown_json("{\"model\":\"qmodel_latest\",\"runtime\":\"acp\",\"effort\":\"xhigh\"}"),"profile",cj_at(p,"id"))
+    let selected = selected_option(opt, v, overview)
+    acp_must(cj_text(selected,"name") == Some(name) && cj_text(selected,"model") == Some(model), "closed picker " + name)
+    acp_must(cj_text(opt,"name") == Some(title), "search label unchanged")
+    let shown = present_profile_core(p, "en", true, catalogs=Some(catalogs))
+    acp_must(cj_text(cj_at(shown,"names"),model) == Some(name), "profile " + name)
+    let preset : Array[(String,base_codec::Json)] = []
+    preset_meta(preset,base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
+    acp_must(cj_text(base_codec::json_obj(preset),"summary") == Some(name + " Extra high"), "preset " + name)
+  }
+}

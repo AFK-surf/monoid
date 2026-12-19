@@ -75,7 +75,7 @@ fn ClientCore::chats_project(
     lang=a.host.lang,
     syncing=self.history_syncing(brief_addresses(a.briefs)),
     filter=filter,
-    row_openers=Some(fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] { self.chat_list_openers(rows, a.host.lang) }),
+    row_openers=Some(fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] { self.chat_list_openers(self.chat_list_models(rows, a.host.lang), a.host.lang) }),
     failed_sends=self.local_outbox.failed_chat_sends(),
     going_firsts=self.local_outbox.going_firsts(),
     made_here=self.local_outbox.made_here,

@@ -63,6 +63,15 @@ fn pp_put_catalog(entry : ProfileCatalog, selected : String, lang : String, cata
 }
 
 fn pp_models(o : base_codec::Json, lang : String, allowlist : Bool, key_of : (String) -> String, catalogs : Option[ProfileCatalogs], put : (String, base_codec::Json) -> Unit) -> Unit {
+  // The shared cache keys only on IDs. Two profiles with the same IDs
+  // can report different names or manufacturers.
+  let qoder = qoder_profile_edition(o).is_some()
+  let kimi = kimi_code_profile(o)
+  let catalogs = if qoder || kimi { None } else { catalogs }
+  let display_name = fn(id : String) -> base_codec::Json {
+    if qoder && qoder_model_title(o, id) is Some(name) { return base_codec::json_str(name) }
+    pp_model_name(id, lang, catalogs)
+  }
   let enabled = pp_strs(cj_at(o, "models"))
   let disabled = pp_strs(cj_at(o, "disabledModels"))
   // The index can collide (including separators in IDs). Check both lists before sharing.
@@ -99,7 +108,8 @@ fn pp_models(o : base_codec::Json, lang : String, allowlist : Bool, key_of : (St
   let makers_index : Map[String, Int] = Map::new()
   let makers : Array[(String, base_codec::Json)] = []
   for i in 0..<all.length() {
-    pp_index_set(makers, makers_index, all[i], pp_maker(all[i], lang, catalogs))
+    let id = all[i]
+    pp_index_set(makers, makers_index, id, pp_maker(if kimi && kimi_code_model(id) { "kimi" } else { id }, lang, catalogs))
   }
   let models_text = if allowlist {
     i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
@@ -116,13 +126,13 @@ fn pp_models(o : base_codec::Json, lang : String, allowlist : Bool, key_of : (St
   for id in all {
     if id != "" && !index.contains(id) {
       index.set(id, names.length())
-      names.push((id, pp_model_name(id, lang, catalogs)))
+      names.push((id, display_name(id)))
     }
   }
   match catalogs {
     None => {
       if selected != "" && !index.contains(selected) {
-        names.push((selected, pp_model_name(selected, lang, catalogs)))
+        names.push((selected, display_name(selected)))
       }
       put("makers", base_codec::json_obj(makers))
       put("names", base_codec::json_obj(names))

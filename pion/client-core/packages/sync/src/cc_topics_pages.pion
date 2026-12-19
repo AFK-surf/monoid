@@ -213,7 +213,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
   }
   let shown_of = fn(c : present::PresentClock) -> (base_codec::Json) -> base_codec::Json {
-    fn(x : base_codec::Json) -> base_codec::Json { present::present_times(self.session_shown_of(x, c), c) }
+    fn(x : base_codec::Json) -> base_codec::Json { present::present_times(self.session_shown_of(x, c, fn(pid) { present::overview_profile(overview, pid) }), c) }
   }
   if topic.name == "connectCandidates" {
     let c = self.station_clock()

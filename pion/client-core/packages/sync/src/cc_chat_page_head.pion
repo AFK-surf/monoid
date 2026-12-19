@@ -43,8 +43,10 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
     self.page_overview_read(target, self.chat_overview(target), ["slackUsers", "connects", "features", "move"])
   }
   let lang = self.lang
+  let profile = self.chat_profile_reader(target)
   let reads = views::ChatReads::{
     ..views::ChatReads::none(),
+    model_display: fn(raw) { present::agent_model_display(raw, profile, lang) },
     model_short: fn(model : String) -> Option[String] { present::short_if_shorter(model, lang) },
   }
   let (head, row, read, active) = match views::project_chat_head(self.db, target, n, lang, reads) {

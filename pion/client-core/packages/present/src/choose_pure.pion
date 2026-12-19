@@ -256,13 +256,13 @@ pub fn choose_scope_of(address : String) -> String {
 }
 
 /// `presetMeta`: a preset's summary, model mark and first folder, for the preset picker's rows.
-pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String) -> Unit {
+pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String, title : Option[String] = None) -> Unit {
   let parts : Array[String] = []
   let pm = cj_at(p, "model")
   let model_id = if cj_is_obj(pm) { cj_text(pm, "model") } else { None }
   match model_id {
     Some(mid) => {
-      let m_parts : Array[String] = [model_name(mid, lang)]
+      let m_parts : Array[String] = [match title { Some(n) => n; None => model_name(mid, lang) }]
       match cj_text(pm, "effort") {
         Some(e) => m_parts.push(effort_label(e, lang))
         None => ()

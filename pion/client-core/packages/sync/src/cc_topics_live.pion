@@ -233,10 +233,11 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in
 /// words (`decorate`'s `times`).
-fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : present::PresentClock, profile : (String) -> base_codec::Json) -> base_codec::Json {
   let lang = self.lang
   let reads = views::ChatReads::{
     ..views::ChatReads::none(),
+    model_display: fn(raw) { present::agent_model_display(raw, profile, lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
   }
   match raw {
@@ -269,7 +270,7 @@ fn ClientCore::evaluate_session_topic(self : ClientCore, id : Int64, topic : pro
       // (`decorate`'s `session`: its session as the clients show it, its times in words; through `SessionDetail`)
       let c = self.station_clock()
       let shown = match base_codec::json_get(d, "session") {
-        Some(s) => present::cj_with(d, "session", self.session_shown_of(s, c))
+        Some(s) => present::cj_with(d, "session", self.session_shown_of(s, c, self.chat_profile_reader(st)))
         None => d
       }
       Some(protocol::CoreEvent::Value(id, present::as_shaped("SessionDetail", present::present_times(shown, c)), None))
@@ -291,8 +292,9 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
   }
   let c = self.station_clock()
   let out : Array[base_codec::Json] = []
+  let profile = self.chat_profile_reader(st)
   for s in store::sessions_listed(self.db, st) {
-    out.push(present::as_shaped("Session", present::present_times(self.session_shown_of(s, c), c)))
+    out.push(present::as_shaped("Session", present::present_times(self.session_shown_of(s, c, profile), c)))
   }
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(out), None))
 }

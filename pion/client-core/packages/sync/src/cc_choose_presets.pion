@@ -70,6 +70,17 @@ fn own_preset_cmp(a : OwnPresetKey, b : OwnPresetKey) -> Int {
   if a.id < b.id { -1 } else if b.id < a.id { 1 } else { 0 }
 }
 
+// Resolve a preset against the station where it was saved. A preset
+// without a bound ACP account cannot identify an edition.
+fn ClientCore::preset_model_title(self : ClientCore, station : String, preset : base_codec::Json) -> Option[String] {
+  let pm = present::cj_at(preset, "model")
+  if cj_string(pm, "runtime") != Some("acp") { return None }
+  let id = match present::cj_text(pm, "profile") { Some(p) => p; None => return None }
+  let m = match present::cj_text(pm, "model") { Some(s) => s; None => return None }
+  let profile = present::overview_profile(self.choose_model_overview_or_null(station), id)
+  present::qoder_model_title(profile, m)
+}
+
 /// `#ownPresets`: live records ordered by use and creation, with their stations' addresses and names.
 fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, usage : Map[String, (Double, Double)], names : Map[String, String]) -> Array[(base_codec::Json, String, String)] {
   // (read once a text: the records not deleted listed apart, so deletions are never walked again)

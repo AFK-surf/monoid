@@ -3,9 +3,10 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// The built-in Qoder profiles use one edition's CLI and the default ACP arguments.
-fn qoder_profile_edition(profile : base_codec::Json) -> Option[String] {
+pub fn qoder_profile_edition(profile : base_codec::Json) -> Option[String] {
   if cj_string(profile, "runtime") != Some("acp") { return None }
   let spec = cj_at(profile, "acp")
   if cj_string(spec, "builtin") is Some(id) && fm_is_qoder(id) { return Some(id) }
@@ -18,21 +19,61 @@ fn qoder_profile_edition(profile : base_codec::Json) -> Option[String] {
   }
 }
 
-// A single raw ID can be offered by both Qoder editions. Keep it as the key and
-// use the advertised names only for display and search.
-fn acp_model_name(model : String, profiles : Array[base_codec::Json]) -> String {
-  let names : Array[String] = []
+// Only the selected profile can name a concrete model. Never infer the ID
+// from a default or use a different account's name for a saved choice.
+pub fn qoder_model_title(profile : base_codec::Json, model : String) -> Option[String] {
+  if model == "" || qoder_profile_edition(profile).is_none() { return None }
+  let name = match cj_text(cj_at(cj_at(profile, "check"), "acpModelNames"), model) { Some(n) => n; None => return None }
   let suffix = " (default)"
+  if name.length() > suffix.length() && name.ends_with(suffix) {
+    Some(name.slice(0, name.length() - suffix.length()))
+  } else { Some(name) }
+}
+
+// Keep the edition searchable in the list. Both editions may offer the
+// same ID under the same name or under different names.
+fn acp_model_name(model : String, profiles : Array[base_codec::Json]) -> String {
+  let titles : Array[String] = []
+  let editions : Map[String, Array[String]] = Map::new()
   for p in profiles {
-    let edition = match qoder_profile_edition(p) { Some(id) => id; None => continue }
-    let name = match cj_text(cj_at(cj_at(p, "check"), "acpModelNames"), model) { Some(n) => n; None => continue }
-    let title = if name.length() > suffix.length() && name.ends_with(suffix) {
-      name.slice(0, name.length() - suffix.length())
-    } else { name }
-    let label = title + " · " + runtime_label(edition)
-    if !names.contains(label) { names.push(label) }
+    let edition = match qoder_profile_edition(p) { Some(id) => runtime_label(id); None => continue }
+    let title = match qoder_model_title(p, model) { Some(n) => n; None => continue }
+    match editions.get(title) {
+      Some(labels) => if !labels.contains(edition) { labels.push(edition) }
+      None => { titles.push(title); editions.set(title, [edition]) }
+    }
   }
+  let names : Array[String] = []
+  for title in titles { names.push(title + " · " + editions.get(title).unwrap_or([]).join(" / ")) }
   if names.is_empty() { model } else { names.join(" / ") }
+}
+
+/// The closed picker shows the account separately. Keep its searchable
+/// option intact and use only the bound account's model name on the button.
+pub fn selected_option(option : base_codec::Json, value : base_codec::Json, overview : base_codec::Json) -> base_codec::Json {
+  if cj_string(value, "runtime") != Some("acp") || cj_true(option, "acpDefault") { return option }
+  let model = match cj_text(value, "model") { Some(m) => m; None => return option }
+  let id = match cj_text(value, "profile") { Some(p) => p; None => return option }
+  let title = qoder_model_title(overview_profile(overview, id), model).unwrap_or(model)
+  if cj_string(option, "name") == Some(title) { option } else { cj_with(option, "name", base_codec::json_str(title)) }
+}
+
+/// Short Kimi IDs and Qoder aliases need a profile. Do not read one for
+/// other agents, or infer a default model for a session with no ID.
+pub fn agent_model_display(raw : base_codec::Json, profile : (String) -> base_codec::Json, lang : String) -> Option[views::AgentModelDisplay] {
+  let model = match cj_text(raw, "model") { Some(m) => m; None => return None }
+  let acp = cj_string(raw, "runtime") == Some("acp")
+  if !acp && !kimi_code_model(model) { return None }
+  let pid = match cj_text(raw, "profile") { Some(id) => id; None => return None }
+  let p = profile(pid)
+  let effort = cj_text(raw, "effort")
+  if !acp {
+    if !kimi_code_profile(p) { return None }
+    return Some(views::AgentModelDisplay::{ name: views::model_display_name(model), label: views::format_agent_label(Some(model), effort, lang=lang), maker: views::maker_of_model("kimi", lang=lang) })
+  }
+  let name = match qoder_model_title(p, model) { Some(n) => n; None => return None }
+  let label = match effort { Some(e) => name + " · " + effort_label(e, lang); None => name }
+  Some(views::AgentModelDisplay::{ name, label, maker: views::maker_of_model(model, lang=lang) })
 }
 
 /// Match an option by exact `model` or `ids` filtered to `runtime` first (disambiguates ACP vs built-in model IDs).
