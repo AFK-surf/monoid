@@ -292,8 +292,11 @@ fn RevIndex::diff_active(self : RevIndex, rows : Array[(String, String)]) -> Res
 
 // The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says
 // (`scan`: false looks at none, a chats-only build's Stats rows: stats.ts `write(stats, () => false, () => [])`).
-// The rows looked at for tombstones are `each_candidate`'s when given (active rows read in this transaction, in rowid
-// order, each its key's hex and its body read only when asked), else `candidates`', else with `scan` every active row.
+// The rows looked at for tombstones are `scope_candidates`' when given (a cached scope's walk: told the keys given, it
+// hands a row's tombstone straight to its second argument where its station alone settles it, every other row to
+// `look`, and stops once the third says a row failed), else `each_candidate`'s (active rows read in this transaction,
+// in rowid order, each its key's hex and its body read only when asked), else `candidates`', else with `scan` every
+// active row.
 // Inside the caller's transaction; how many rows changed.
 //
 // Nothing of the whole index is held at once: the given rows are compared a batch at a time with what the index keeps
@@ -314,6 +317,7 @@ fn RevIndex::write(
   drop_err : Option[(base_codec::Json) -> Result[Bool, String]] = None,
   each_candidate : Option[((String, () -> String) -> Unit) -> Result[Unit, String]] = None,
   cache : Option[TableWriteCache] = None,
+  scope_candidates : Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]] = None,
 ) -> Result[Int, String] {
   let mut rev = self.rev()
   let mut changed = 0
@@ -404,14 +408,17 @@ fn RevIndex::write(
     }
     if should_drop { to_drop.push(hex) }
   }
-  match each_candidate {
-    Some(each) => each(look)?
-    None => match candidates {
-      Some(cs) => { for c in cs { let raw = c.1; look(c.0, fn() -> String { raw }) } }
-      None => if scan {
-        ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
-          look(cur.str(0), fn() -> String { cur.str(1) })
-        }))?
+  match scope_candidates {
+    Some(walk) => walk(keys, fn(hex : String) -> Unit { if first_err is None { to_drop.push(hex) } }, look, fn() -> Bool { first_err is Some(_) })?
+    None => match each_candidate {
+      Some(each) => each(look)?
+      None => match candidates {
+        Some(cs) => { for c in cs { let raw = c.1; look(c.0, fn() -> String { raw }) } }
+        None => if scan {
+          ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+            look(cur.str(0), fn() -> String { cur.str(1) })
+          }))?
+        }
       }
     }
   }

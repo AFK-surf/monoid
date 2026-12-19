@@ -30,6 +30,7 @@ fn wc_watch(db : sql_db::Db, counts : Map[String, Int]) -> Unit {
     }
     if sql.contains("FROM task_index WHERE removed IS 0 ORDER BY rowid") { wc_count(counts, "task:scan") }
     if sql.starts_with("SELECT json FROM") { wc_count(counts, "point") }
+    if sql.starts_with("SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN") { wc_count(counts, "batch") }
     if sql.starts_with("SELECT rowid AS id FROM") { wc_count(counts, "rowid") }
     if sql.starts_with("INSERT INTO comma_stats_age (id, generation, kind, day, station)") { wc_count(counts, "step") }
   }))
@@ -225,7 +226,7 @@ test "comma-index-write-cache: stations built in turn each keep their scope, and
   debug_assert(wc_n(cb, "rowid") > 0, "the new rows' places looked up")
   // st-A's build gives its new row none: it is tombstoned from the scope it was taken into, read by its key alone.
   let ca2 = wc_build(x, wc_rows("st-A", 0, 1500, Map::new()), [], a)
-  debug_assert(wc_n(ca2, "cands") == 0 && wc_n(ca2, "point") > 0, "rows not given read alone: " + wc_said(ca2))
+  debug_assert(wc_n(ca2, "cands") == 0 && wc_n(ca2, "point") == 0 && wc_n(ca2, "batch") == 1, "rows not given read by one statement: " + wc_said(ca2))
   wc_done(x)
 }
 
@@ -241,7 +242,7 @@ test "comma-index-write-cache: tombstones leave the scope in rowid order, keys w
   for i in 0..<3000 { if !gone.contains(i) { rows.push((wc_key("st-A", i), "usage", wc_body("st-A", i, if i % 500 == 3 { 9 } else { 0 }))) } }
   for i in 3000..<3005 { rows.push((wc_key("st-A", i), "usage", wc_body("st-A", i, 0))) }
   let c = wc_build(x, rows, [], sc_of)
-  debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "point") == 5 && wc_n(c, "diff:stats") == 1, "warm with tombstones: " + wc_said(c))
+  debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "point") == 0 && wc_n(c, "batch") == 1 && wc_n(c, "diff:stats") == 1, "warm with tombstones: " + wc_said(c))
   let s = match x.cache.stats.scopes.get(index_scope_key(WC_FROM, Some(["st-A"]))) { Some(v) => v; None => panic("scope kept") }
   debug_assert(s.order.length() == 3000 && !s.set.contains(bytes_hex_lower(wc_key("st-A", 17).to_bytes())), "the tombstoned left, the new taken")
   // The same again: nothing to read, nothing to drop.
@@ -254,7 +255,7 @@ test "comma-index-write-cache: tombstones leave the scope in rowid order, keys w
   let c4 = wc_build(x, rows, [], sc_of)
   debug_assert(wc_n(c4, "cands") == 1, "the next reads the scope again: " + wc_said(c4))
   let c5 = wc_build(x, wc_rows("st-A", 0, 2990, Map::new()), [], sc_of)
-  debug_assert(wc_n(c5, "cands") == 0 && wc_n(c5, "point") == 14, "tombstones in rowid order: " + wc_said(c5))
+  debug_assert(wc_n(c5, "cands") == 0 && wc_n(c5, "point") == 0 && wc_n(c5, "batch") == 1, "tombstones in rowid order: " + wc_said(c5))
   wc_done(x)
 }
 
@@ -542,11 +543,11 @@ test "comma-index-write-cache: a whole Task build asks SQLite of no row once war
     let c = wc_build(x, [], wc_tasks(500, ch), None)
     debug_assert(wc_n(c, "task:scan") == 0 && wc_n(c, "diff:task") == 0 && wc_n(c, "point") == 0, "warm: " + wc_said(c))
   }
-  // A Task row not given is tombstoned (its station read), read by its key alone; a new one is taken in.
+  // A Task row not given is tombstoned (its station read whole), its body never read; a new one is taken in.
   let fewer = wc_tasks(498, Map::new())
   fewer.push(("task\u{0}new", "task", "{\"station\":\"\",\"title\":\"n\"}"))
   let c = wc_build(x, [], fewer, None)
-  debug_assert(wc_n(c, "task:scan") == 0 && wc_n(c, "point") == 2 && wc_n(c, "diff:task") == 1, "tombstones: " + wc_said(c))
+  debug_assert(wc_n(c, "task:scan") == 0 && wc_n(c, "point") == 0 && wc_n(c, "batch") == 0 && wc_n(c, "diff:task") == 1, "tombstones: " + wc_said(c))
   let c2 = wc_build(x, [], fewer, None)
   debug_assert(wc_n(c2, "task:scan") == 0 && wc_n(c2, "point") == 0 && wc_n(c2, "diff:task") == 0, "steady: " + wc_said(c2))
   wc_done(x)
