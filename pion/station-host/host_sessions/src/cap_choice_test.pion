@@ -170,9 +170,7 @@ test "cap choice: consecutive refusals tell once and a later click can switch" (
   }
   debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountCapChoiceUnavailable%'"), "c") == 1L, "one refusal")
   let _ = owner.active.remove("other")
-  debug_assert(nac_run_deliver(db, owner, 130L).length() == 0, "no deferred authorization")
-  debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "try after release")
-  debug_assert(nac_run_deliver(db, owner, 140L).length() == 1 && owner.active["chat"].profile == "cc2", "later click succeeds")
+  debug_assert(nac_run_deliver(db, owner, 130L).length() == 1 && owner.active["chat"].profile == "cc2", "FB-185: remembered switch intent auto-switches when B opens")
   cap_close(store, owner)
 }
 
@@ -275,8 +273,8 @@ test "cap choice: last slot lost, stopped and stale profile keep the original no
   debug_assert(text_column(cap_row(db), "profile") == "cc" && cap_admitted(db, "chat") == "", "unchanged")
   debug_assert(text_column(ma_row(db, "SELECT notice FROM entries WHERE n=3"), "notice").contains("accountCapChoiceUnavailable"), "told once")
   debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%runAccountChanged%'"), "c") == 0L, "no switch notice")
-  let _ = owner.active.remove("other")
-  debug_assert(nac_run_deliver(db, owner, 120L).length() == 0, "no deferred permission")
+  debug_assert(nac_run_deliver(db, owner, 120L).length() == 0, "still waiting while B is full")
+  debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountCapChoiceUnavailable%'"), "c") == 1L, "no duplicate unavailable notice")
   debug_assert(db.exec("UPDATE sessions SET profile='cc2'").is_ok() && !request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "different profile")
   debug_assert(db.exec("UPDATE sessions SET profile='cc'").is_ok() && stop_waiting_session(db, owner, "chat"), "stop")
   debug_assert(!request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "stopped")

@@ -1316,6 +1316,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   Archive(key) => {
                     cancel_waiting(owner,key)
+                    let _ = owner.failover.overloaded_retries.remove(key)
                     match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
                   }
                   Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
@@ -1453,6 +1454,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
+              Some(OverloadNotice(key,turn)) => {
+                match owner.active.get(key) {
+                  Some(run) if run.turn == turn => {
+                    let words = host_upkeep::config_lang(w, data)
+                    let text = words.tr("station.notice.overloaded", [])
+                    let coded = station_store::EntryNotice::coded(station_ops::notice_code("station.notice.overloaded"))
+                    let _ = turn_notice(w, db, key, turn, text, bind_retry=false, notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=data)
+                  }
+                  _ => ()
+                }
+              }
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
                 match builders_core::record_session_compaction_in_db(db, key, now_ms, None) {

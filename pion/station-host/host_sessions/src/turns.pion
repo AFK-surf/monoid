@@ -804,6 +804,7 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   let _ = owner.nudging.remove(key)
   cancel_waiting(owner, key)
+  let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
     owner.borrow.release_slot(key)
     owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
