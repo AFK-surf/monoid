@@ -5,6 +5,7 @@ enum CountSource {
   Running
   ConnectRunning
   ConnectActive
+  MovedListed
   Tags
   Workspace
 }
@@ -12,6 +13,7 @@ enum CountSource {
 fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, String)] {
   match self {
     CountSource::ConnectRunning => connect_running_defs(filling)
+    CountSource::MovedListed => moved_listed_defs(filling)
     CountSource::ConnectActive => connect_active_defs(filling)
     CountSource::Running => run_count_defs(filling)
     CountSource::Tags => tag_count_defs(filling)
@@ -23,6 +25,7 @@ fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, Strin
 fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bool] {
   let (keys, cursor, table, slots, first) = match source {
     CountSource::ConnectRunning => ("station, key", "session_connect_running_fill", "session", "?, ?", "station")
+    CountSource::MovedListed => ("station, session", "moved_listed_fill", "moved", "?, ?", "station")
     CountSource::ConnectActive => ("station, key", "session_connect_active_fill", "session", "?, ?", "station")
     CountSource::Running => ("station, archived, id", "chat_running_counts_fill", "chat", "?, ?, ?", "station")
     CountSource::Tags => ("tag, archived, station, id", "chat_tag_counts_fill", "chat_tag", "?, ?, ?, ?", "tag")
@@ -42,6 +45,7 @@ fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bo
   if rows.length() > 0 {
     let put = match source {
       CountSource::ConnectRunning => connect_count_page(page)
+      CountSource::MovedListed => moved_listed_page(page)
       CountSource::ConnectActive => connect_active_page(page)
       CountSource::Workspace => if params.length() == 1 { CHAT_WS_FIRST } else { CHAT_WS_NEXT }
       CountSource::Running =>

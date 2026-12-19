@@ -207,7 +207,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   }
   self.ran.push(stmt)
 
-  if op == "sql.all" && stmt == "SELECT 1 FROM chat_counts WHERE station >= '' LIMIT 1" {
+  if op == "sql.all" && (stmt == "SELECT 1 FROM chat_counts WHERE station >= '' LIMIT 1" || stmt == sql_moved_has_any()) {
     return shell::AskResult::Ok(base_codec::json_arr([]))
   }
   if op == "sql.all" && stmt == schema_objects_sql() {
@@ -247,6 +247,12 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
     }
     for def in workspace_count_defs(false) {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, "match")
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
+    for def in moved_listed_defs(false) {
       if stmt == def.1 {
         self.entry_thing_schema.set(def.0, "match")
         return shell::AskResult::Ok(base_codec::json_null())

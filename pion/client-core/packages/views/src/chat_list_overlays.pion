@@ -11,6 +11,8 @@ import "store"
 
 let overlay_slots_max : Int = 8
 
+pub let MOVED_LISTED_TABLE : String = "SELECT station, session FROM moved_listed WHERE station IN (SELECT value FROM json_each(?1)) ORDER BY station, session"
+
 // The moved sessions with a listed row still on their origin: `moved` by its key, `chat` by `chat_session`.
 pub let MOVED_LISTED : String = "SELECT m.station, m.session FROM moved AS m WHERE m.station IN (SELECT value FROM json_each(?1)) " +
 "AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = m.station AND c.session = m.session AND c.archived = 0) ORDER BY m.station, m.session"
@@ -31,7 +33,7 @@ struct OverlaySlot {
   mut moved : Array[(String, String)]
   mut apart_moved_gen : Int64
   mut apart_chat_gen : Int64
-  /// Whether `apart` was read by `MOVED_LISTED` (else every move): an index made since moves no generation.
+  /// Whether `apart` was narrowed to listed rows (else every move): an index made since moves no generation.
   mut apart_narrowed : Bool
   mut apart : Array[String]
   mut pending_gen : Int64
@@ -147,7 +149,8 @@ fn moved_apart(db : sql::Sql, moved : Array[(String, String)], narrow : Bool) ->
   for i in 1..<moved.length() {
     if moved[i].0 != moved[i - 1].0 { stations.push(moved[i].0) }
   }
-  store::rows_typed(db, MOVED_LISTED, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
+  let query = if db.verified_tables.contains("moved_listed") { MOVED_LISTED_TABLE } else { MOVED_LISTED }
+  store::rows_typed(db, query, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
 }
 
 /// The side tables of `stations` for one read of the list, each read again only as its own table's generation moved
