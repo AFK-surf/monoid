@@ -103,7 +103,7 @@ config	host_sessions/src/claude_handed.pion	local_claude_login	config.json	path	
 config	host_sessions/src/claude_handed.pion	local_claude_login	read:disk_json	path	1
 config	host_sessions/src/cloud_notify.pion	CloudNotifier::take_due_with_cloud	cloud.json	path	1
 config	host_sessions/src/cloud_notify.pion	cloud_notify_billed_fallback_for	cloud.json	path	1
-config	host_sessions/src/cloud_notify.pion	post_cloud_notify_batch_with	cloud.json	path	1
+config	host_sessions/src/cloud_notify.pion	post_cloud_notify_batch_with	cloud.json	path	2
 config	host_sessions/src/cmft_dispatch.pion	cmft_dispatch	config.json	path	1
 config	host_sessions/src/cmft_dispatch.pion	cmft_dispatch	read:disk_json	path	1
 config	host_sessions/src/comma_indexes.pion	comma_build	home_workspace_gen	path	1
@@ -164,7 +164,6 @@ config	host_sessions/src/feedback.pion	feedback_send_tool	cloud.json	path	1
 config	host_sessions/src/feedback.pion	feedback_send_tool	read:disk_json	path	1
 config	host_sessions/src/feedback.pion	signed_cloud_post	cloud.json	path	1
 config	host_sessions/src/feedback.pion	signed_cloud_post	read:disk_json	path	1
-config	host_sessions/src/feedback.pion	signed_cloud_post	read:station_sys::read_file_strict	path	1
 config	host_sessions/src/feedback.pion	tell_fixed_for_station	cloud.json	path	1
 config	host_sessions/src/feedback.pion	tell_fixed_for_station	read:disk_json	path	1
 config	host_sessions/src/feishu_apps.pion	Registrations::read_disk	receiver-path	path	1

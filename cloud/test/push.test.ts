@@ -5,6 +5,9 @@ import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
+import { readFileSync } from "node:fs";
+import { pushNoticeCode } from "../src/pushCode.ts";
+import { workerScripts } from "./bundles.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
 import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from "../src/webpush.ts";
 
@@ -1284,6 +1287,143 @@ test("stationNotify sampling: sampled hit emits span, healthy miss emits 0 spans
   }
 });
 
+// ── A station's notice code, passed on as it is (src/pushCode.ts, withCode) ──
+
+const SESSION_CHARS = 150;
+const CODE = { key: "station.notice.failedWhy", args: { why: "upstream 500" } };
+const CODE_JSON = JSON.stringify(CODE);
+const golden: { cases: { name: string; input: unknown; output: string | null }[]; rawCases: { name: string; raw: string; output: string | null }[] } = JSON.parse(
+  readFileSync(new URL("../../station/test/notice-for-push-golden.json", import.meta.url), "utf8"),
+);
+
+test("every code a station's forPush gives is taken by the cloud and written as it is; what forPush does not give is not taken", () => {
+  let taken = 0;
+  for (const c of [...golden.cases.map((c) => ({ name: c.name, value: c.input, output: c.output })), ...golden.rawCases.map((c) => ({ name: c.name, value: JSON.parse(c.raw), output: c.output }))]) {
+    if (c.output === null) continue;
+    assert.equal(pushNoticeCode(JSON.parse(c.output)), c.output, c.name);
+    taken++;
+  }
+  assert.ok(taken >= 20, `${taken} vectors`);
+});
+
+test("a code beyond what a push carries is none, and the check never throws", () => {
+  const why = (v: unknown) => ({ key: "station.notice.failedWhy", args: { why: v } });
+  assert.equal(pushNoticeCode(CODE), CODE_JSON);
+  assert.equal(pushNoticeCode({ key: "station.context.busy" }), '{"key":"station.context.busy"}');
+  // (nested to 4 deep, a list of 20, a string of 280)
+  const deep = (n: number): unknown => (n === 1 ? { key: "station.a.b" } : { key: "station.a.b", args: { why: deep(n - 1) } });
+  assert.notEqual(pushNoticeCode(deep(4)), undefined);
+  assert.notEqual(pushNoticeCode(why({ list: Array.from({ length: 20 }, () => "a") })), undefined);
+  assert.notEqual(pushNoticeCode(why("s".repeat(280))), undefined);
+  const nan = why(NaN);
+  const loop: Record<string, unknown> = { key: "station.a.b" };
+  loop.args = { why: loop };
+  const proto = JSON.parse('{"key":"station.notice.failedWhy","args":{"__proto__":"x"}}');
+  for (const bad of [
+    { ...CODE, extra: 1 }, { ...CODE, failed: true }, { ...CODE, restAt: 3 }, proto, deep(5), why("s".repeat(281)), why({ list: Array.from({ length: 21 }, () => "a") }),
+    nan, why(Infinity), why("\ud800"), why("s".repeat(300)), { key: "cloud.notice.failed" }, { key: "station.x" }, { key: "station.a.b", args: {} }, { key: "station.a.b", args: { "1": "x" } },
+    { key: "station.a.b", args: { why: { list: ["a"], more: 1 } } }, { key: "station.a.b", args: { why: ["a"] } }, { key: "station.a.b", args: { why: null } }, { key: "station.a.b", args: { why: true } },
+    { key: "station.a.b", args: "x" }, { key: "station.a.b", args: [1] }, loop, null, undefined, 3, "x", [], [CODE],
+    { key: "station.notice.profileLogin", args: { a: "账".repeat(280), b: "账".repeat(280), c: "账".repeat(280) } },
+  ]) assert.equal(pushNoticeCode(bad), undefined, bad === loop ? "a loop" : JSON.stringify(bad)?.slice(0, 80));
+  // Rebuilt, never passed on: the members' order is key, args whatever order it came in.
+  assert.equal(pushNoticeCode({ args: { why: "x" }, key: "station.a.b" }), '{"key":"station.a.b","args":{"why":"x"}}');
+});
+
+test("the cloud has no catalog of a station's words: pushCode.ts imports nothing, and the API Worker carries no station key", async () => {
+  const source = readFileSync(new URL("../src/pushCode.ts", import.meta.url), "utf8");
+  assert.equal(/^\s*import\b/m.test(source), false, "no import at all");
+  assert.equal(/catalog/.test(source.replace(/^\/\/.*$/gm, "")), false);
+  const { api } = await workerScripts(null);
+  for (const key of ["station.notice.loginWithin", "station.notice.profileLogin", "station.notice.failedWhy"]) assert.equal(api.includes(key), false, key);
+});
+
+test("a code reaches only what shows what was said, as the station sent it trimmed: FCM and Web Push get it with the device's language, APNs and the hidden none", async () => {
+  const vapid = await vapidKeys();
+  const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
+  const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
+  const apns = await generateKeyPair("ES256", { extractable: true });
+  const apnsKey = { keyId: "KEY1234567", teamId: "TEAM123456", key: await exportPKCS8(apns.privateKey) };
+  const got: OutboundRequest[] = [];
+  const h = await harness({
+    vapid,
+    fcm: JSON.stringify(account),
+    apns: JSON.stringify(apnsKey),
+    push: (request) => {
+      got.push(request);
+      if (request.url === account.token_uri) return { status: 200, body: JSON.stringify({ access_token: "fcm-access", expires_in: 3600, token_type: "Bearer" }) };
+      if (request.url.includes("fcm.googleapis.com")) return { status: 200, body: JSON.stringify({ name: "projects/stillfail-test/messages/1" }) };
+      if (request.url.includes("push.apple.com")) return { status: 200, body: "" };
+      return { status: 201 };
+    },
+  });
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    const endpoint = "https://push.example/send/alice-code";
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth }, lang: "en" })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-fcm", lang: "ja" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ko" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "fcm", token: "bob-hidden", lang: "en", kinds: { wait: true, failed: true, done: "away", message: true }, preview: false })).status, 204);
+    const sentFcm = () => got.filter((r) => r.url.endsWith("messages:send")).map((r) => JSON.parse(new TextDecoder().decode(r.body)).message);
+    const both = ["alice@example.test", "bob@example.test"];
+    // A trimmed code is sent beside its text; the cloud writes it as the canonical JSON.
+    const sent = { ...CODE, args: { why: "upstream 500" } };
+    assert.deepEqual(await (await notify(h, station, [notice(both, { kind: "failed", text: "upstream 500", noticeCode: sent })])).json(), { sent: 4 });
+    const fcm = sentFcm();
+    const alice = fcm.find((m) => m.token === "alice-fcm")!;
+    assert.equal(alice.data.noticeCode, CODE_JSON);
+    assert.equal(alice.data.lang, "ja");
+    assert.equal(alice.data.body, "エラー · upstream 500", "the text the cloud made, in the device's language, the fallback, kept as it was");
+    assert.ok(Object.values(alice.data).every((v) => typeof v === "string"));
+    const hidden = fcm.find((m) => m.token === "bob-hidden")!;
+    assert.equal("noticeCode" in hidden.data || "lang" in hidden.data, false, "a device that shows no text gets no code");
+    const apple = got.find((r) => r.url.includes("push.apple.com"))!;
+    const wire = JSON.parse(new TextDecoder().decode(apple.body));
+    // (APNs is shut out by its kind, not by size: this payload is a small one a code would fit)
+    assert.ok(apple.body.length < 1024, `a small payload: ${apple.body.length}`);
+    assert.equal("noticeCode" in wire || "lang" in wire, false, "APNs gets none yet");
+    const web = JSON.parse(await decrypt(got.find((r) => r.url === endpoint)!.body, ua));
+    assert.equal(web.noticeCode, CODE_JSON);
+    assert.equal(web.lang, "en");
+    // A kind the station says no code for (a person's word, a turn's end, a bill), or a code of its own making: ignored.
+    for (const kind of ["message", "done", "billed"]) {
+      got.length = 0;
+      const response = await notify(h, station, [notice(["alice@example.test"], { kind, text: "x", noticeCode: CODE })]);
+      assert.equal(response.status, 200);
+      for (const m of sentFcm()) assert.equal("noticeCode" in m.data, false, kind);
+    }
+    // A code that is not of the shape: the push goes on, with no code, never refused.
+    for (const bad of [{ ...CODE, failed: true }, { ...CODE, restAt: 1 }, "x", [CODE], { key: "station.a.b", args: { why: "s".repeat(281) } }, { key: "station.a.b", args: { why: "账".repeat(280), b: "账".repeat(280), c: "账".repeat(280) } }]) {
+      got.length = 0;
+      const response = await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", noticeCode: bad })]);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { sent: 2 });
+      for (const m of sentFcm()) assert.equal("noticeCode" in m.data, false, JSON.stringify(bad).slice(0, 60));
+    }
+    // Over a channel's bytes: a session name whose repeats in the push's tag and url leave the text alone well under both
+    // budgets (the encrypted Web Push body under 4096 bytes), but not with a code of 1.7 KB beside it. The push goes
+    // without the code, its text not cut, to the FCM device and the Web Push one both.
+    got.length = 0;
+    const session = "账".repeat(SESSION_CHARS);
+    const big = { key: "station.notice.profileLogin", args: { profile: "账".repeat(280), runtime: "账".repeat(280) } };
+    const bigCode = pushNoticeCode(big);
+    assert.notEqual(bigCode, undefined);
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", session, noticeCode: big })])).json(), { sent: 2 });
+    const long = sentFcm().find((m) => m.token === "alice-fcm")!;
+    const longWeb = JSON.parse(await decrypt(got.find((r) => r.url === endpoint)!.body, ua));
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    for (const [said, room] of [[long.data, 3800], [longWeb, 3900]] as const) {
+      assert.equal("noticeCode" in said || "lang" in said, false);
+      assert.ok(bytes(said) < room, `the text alone fits: ${bytes(said)}`);
+      assert.ok(bytes({ ...said, noticeCode: bigCode, lang: "en" }) > room, "with its code it would not");
+    }
+    assert.equal(long.data.body, "エラー · x");
+  } finally {
+    await h.close();
+  }
+});
+
 test("only slow push spans suppress slow cloud.http, including when presence times out", () => {
   const fast = pushSampling(0, false, 999, () => true);
   assert.ok(fast);
@@ -1292,5 +1432,26 @@ test("only slow push spans suppress slow cloud.http, including when presence tim
     const timeout = pushSampling(0, true, ms, () => false);
     assert.deepEqual(timeout?.attributes, { "stillfail.sampled_reason": "presence_timeout", "stillfail.sample_rate": 1 });
     assert.equal(timeout?.notes?.["stillfail.push.traced"], ms >= 1000 ? 1 : undefined);
+  }
+});
+
+test("a code is kept nowhere: not logged, not in what activities, events or dismissals are made of", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-token" })).status, 204);
+    await h.takeLogs();
+    const secret = { key: "station.notice.failedWhy", args: { why: "SECRET-WORDS-7f3a" } };
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", noticeCode: secret })])).json(), { sent: 1 });
+    assert.equal(sent().at(-1)!.data.noticeCode, JSON.stringify(secret));
+    assert.equal(JSON.stringify(await h.takeLogs()).includes("SECRET-WORDS-7f3a"), false, "nothing logged of it");
+    // The code lives in the request: the parts that keep or tell anything read none of it.
+    const source = readFileSync(new URL("../src/push.ts", import.meta.url), "utf8");
+    const between = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+    assert.equal(between("async function updateActivities", "\n}\n").includes("noticeCode"), false, "not in Live Activities");
+    assert.equal(/noticeCode/.test(between("interface Dismiss", "\n}\n")), false, "not in dismissals");
+    assert.equal((source.match(/console\.(log|warn|error)[^\n]*noticeCode/g) ?? []).length, 0);
+  } finally {
+    await h.close();
   }
 });

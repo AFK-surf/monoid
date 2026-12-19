@@ -625,6 +625,202 @@ pub fn went_wrong(text : String) -> Option[String] {
   Some(jscase::trim(first))
 }
 
+/// The most UTF-16 units of a string a pushed code keeps, of one it takes, the most items of a pushed list and of one it
+/// takes, how many codes may nest (the code itself the first) and how many UTF-8 bytes a pushed code may be as JSON
+/// (Node `ops/notice-code.ts` `forPush`, which gives the same bytes).
+let PUSH_TEXT : Int = 280
+let PUSH_TAKE_TEXT : Int = 4000
+let PUSH_LIST : Int = 20
+let PUSH_TAKE_LIST : Int = 100
+let PUSH_DEPTH : Int = 4
+let PUSH_BYTES : Int = 2048
+
+/// `^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$`: the shape of a station catalog key. (The reader has no catalog, nor has the cloud: the
+/// cloud checks the shape and size alone, and the device says the words from its own catalog, or shows the text beside the
+/// code where it cannot.)
+fn push_key_shaped(k : String) -> Bool {
+  if !k.starts_with("station.") {
+    return false
+  }
+  let mut segments = 1
+  let mut seg_len = 0
+  for i in 8..<k.length() {
+    let c = k.code_unit_at(i)
+    if c == 46 {
+      if seg_len == 0 {
+        return false
+      }
+      segments = segments + 1
+      seg_len = 0
+    } else if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 {
+      seg_len = seg_len + 1
+    } else {
+      return false
+    }
+  }
+  seg_len > 0 && segments >= 2
+}
+
+/// `^[A-Za-z][A-Za-z0-9_]*$`: a name a code's values may have (Node `PUSH_NAME`).
+fn push_name_shaped(k : String) -> Bool {
+  if k.length() == 0 { return false }
+  for i in 0..<k.length() {
+    let c = k.code_unit_at(i)
+    let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    let word = letter || (c >= 48 && c <= 57) || c == 95
+    if (i == 0 && !letter) || !word { return false }
+  }
+  true
+}
+
+/// A pushed string value: the first 279 UTF-16 units and "…" when it is over 280 (a surrogate pair never cut).
+fn push_cut(s : String) -> String {
+  let u = js_json::utf16_units(s)
+  if u.length() <= PUSH_TEXT {
+    return s
+  }
+  let most = PUSH_TEXT - 1
+  let end = if u[most - 1] >= 0xD800 && u[most - 1] <= 0xDBFF { most - 1 } else { most }
+  js_json::utf16_slice(s, 0, end) + "…"
+}
+
+fn push_arg(v : base_codec::Json, depth : Int, fmt_num : (Double) -> String) -> Option[base_codec::Json] {
+  match v {
+    base_codec::Json::Str(s) => if js_json::utf16_len(s) <= PUSH_TAKE_TEXT { Some(base_codec::json_str(push_cut(s))) } else { None }
+    // finite: NaN and the infinities give NaN
+    // finite, written as JavaScript writes the number (-0 as 0, 1.0 as 1, 1e2 as 100)
+    base_codec::Json::Num(n, _) => if n - n == 0.0 {
+      let c = if n == 0.0 { 0.0 } else { n }
+      Some(base_codec::Json::Num(c, js_json::num_text_with(c, fmt_num)))
+    } else {
+      None
+    }
+    base_codec::Json::Obj(fields) => match base_codec::json_get(v, "list") {
+      Some(base_codec::Json::Arr(items)) => {
+        if fields.length() != 1 || items.length() > PUSH_TAKE_LIST {
+          return None
+        }
+        let kept : Array[base_codec::Json] = []
+        for i in 0..<items.length() {
+          match items[i] {
+            base_codec::Json::Str(s) if js_json::utf16_len(s) <= PUSH_TAKE_TEXT => {
+              if i < PUSH_LIST {
+                kept.push(base_codec::json_str(push_cut(s)))
+              }
+            }
+            _ => return None
+          }
+        }
+        Some(base_codec::json_obj([("list", base_codec::json_arr(kept))]))
+      }
+      Some(_) => None
+      None => push_code_at(v, depth, fmt_num)
+    }
+    _ => None
+  }
+}
+
+fn push_code_at(j : base_codec::Json, depth : Int, fmt_num : (Double) -> String) -> Option[base_codec::Json] {
+  if depth > PUSH_DEPTH {
+    return None
+  }
+  let fields = match j {
+    base_codec::Json::Obj(f) => f
+    _ => return None
+  }
+  let mut key : Option[String] = None
+  let mut args : Option[Array[(String, base_codec::Json)]] = None
+  let mut seen_failed = false
+  for i in 0..<fields.length() {
+    let (name, v) = fields[i]
+    if name == "key" {
+      match (key, v) {
+        (None, base_codec::Json::Str(k)) if push_key_shaped(k) => key = Some(k)
+        _ => return None
+      }
+    } else if name == "args" {
+      match (args, v) {
+        (None, base_codec::Json::Obj(a)) if a.length() > 0 => args = Some(a)
+        _ => return None
+      }
+    } else if depth > 1 {
+      return None
+    } else if name == "failed" {
+      // (twice: JSON.parse would take the last)
+      if seen_failed { return None }
+      seen_failed = true
+      match v {
+        base_codec::Json::Bool(true) => ()
+        _ => return None
+      }
+    } else if name == "restAt" {
+      // (a quoted tail a push cannot carry: said without it the words would lose what was quoted, so the code is void whole)
+      return None
+    } else {
+      return None
+    }
+  }
+  let k = match key {
+    Some(k) => k
+    None => return None
+  }
+  let out : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(k))]
+  match args {
+    Some(a) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for i in 0..<a.length() {
+        let (name, v) = a[i]
+        if !push_name_shaped(name) { return None }
+        // (twice: JSON.parse would take the last)
+        for e in 0..<i {
+          if a[e].0 == name {
+            return None
+          }
+        }
+        match push_arg(v, depth + 1, fmt_num) {
+          Some(x) => kept.push((name, x))
+          None => return None
+        }
+      }
+      out.push(("args", base_codec::json_obj(kept)))
+    }
+    None => ()
+  }
+  Some(base_codec::json_obj(out))
+}
+
+/// A station's code (`noticeCode`, client/i18n/notice-code.ts) as a push carries it, for still.fail cloud to say in each
+/// device's language: only `key` and its non-empty `args` (no `failed`; one with a `restAt` has none), each string over 280 UTF-16 units cut to
+/// 279 and "…", each list to its first 20, each nested code the same; none (never a null) for what is not a code of that
+/// shape (a string over 4,000 units, a list over 100, a member it has no place for, more than 4 codes deep) or whose JSON
+/// is over 2,048 UTF-8 bytes. Node `ops/notice-code.ts` `forPush` is this, byte for byte.
+pub fn notice_for_push(c : base_codec::Json) -> Option[base_codec::Json] {
+  notice_for_push_with(c, js_json::num_text)
+}
+
+/// `notice_for_push` with the number writer given, so a binary that links no SQLite C library (the pure unit tests) can run it.
+pub fn notice_for_push_with(c : base_codec::Json, fmt_num : (Double) -> String) -> Option[base_codec::Json] {
+  match push_code_at(c, 1, fmt_num) {
+    Some(out) => if base_codec::json_stringify(out).to_bytes().length() > PUSH_BYTES { None } else { Some(out) }
+    None => None
+  }
+}
+
+/// The pushed code of an entry's `noticeCode` (an object whose `key` is a string, as the store keeps it: `rows.ts`
+/// `withNoticeCode`), when it has one a push takes.
+fn entry_notice_for_push(e : base_codec::Json) -> Option[base_codec::Json] {
+  match readops_core::json_val(e, "noticeCode") {
+    Some(base_codec::Json::Obj(f)) => {
+      let c = base_codec::Json::Obj(f)
+      match base_codec::json_get(c, "key") {
+        Some(base_codec::Json::Str(_)) => notice_for_push(c)
+        _ => None
+      }
+    }
+    _ => None
+  }
+}
+
 /// `notices.ts` `notice`: a notice of one of the station's chats, to its people but `except` and those who muted it.
 pub fn notice(
   db : sql_db::Db,
@@ -640,6 +836,7 @@ pub fn notice(
   only : Option[String] = None,
   mentioned : Array[String] = [],
   only_mentioned : Bool = false,
+  notice_code : Option[base_codec::Json] = None,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   let t = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [thread]) {
     Ok(Some(r)) => r
@@ -768,21 +965,23 @@ pub fn notice(
     },
   )
   let title = if given != "" { given } else if auto != "" { auto } else { untitled }
-  Ok(
-    Some(
-      base_codec::json_obj([
-        ("to", base_codec::json_arr(to)),
-        ("kind", base_codec::json_str(kind)),
-        ("session", session),
-        ("thread", thread),
-        ("seq", seq),
-        ("title", base_codec::json_str(title)),
-        ("by", base_codec::json_str(by)),
-        ("text", base_codec::json_str(take_chars(text, NOTICE_TEXT))),
-        ("at", base_codec::json_num(known.now)),
-      ]),
-    ),
-  )
+  let fields : Array[(String, base_codec::Json)] = [
+    ("to", base_codec::json_arr(to)),
+    ("kind", base_codec::json_str(kind)),
+    ("session", session),
+    ("thread", thread),
+    ("seq", seq),
+    ("title", base_codec::json_str(title)),
+    ("by", base_codec::json_str(by)),
+    ("text", base_codec::json_str(take_chars(text, NOTICE_TEXT))),
+  ]
+  // (the code beside its text, before `at`; none left out, never a null)
+  match notice_code {
+    Some(c) => fields.push(("noticeCode", c))
+    None => ()
+  }
+  fields.push(("at", base_codec::json_num(known.now)))
+  Ok(Some(base_codec::json_obj(fields)))
 }
 
 fn starter_of(
@@ -1024,7 +1223,7 @@ pub fn said_notices(
   }
   let mut last_person : Option[(base_codec::Json, Array[String])] = None
   let person_mentions : Array[(base_codec::Json, Array[String])] = []
-  let mut wrong : Option[(base_codec::Json, String)] = None
+  let mut wrong : Option[(base_codec::Json, String, Option[base_codec::Json])] = None
   let agent_mentions : Array[(base_codec::Json, Array[String])] = []
   for i in 0..<entries.length() {
     let e = entries[i]
@@ -1046,7 +1245,7 @@ pub fn said_notices(
         match readops_core::json_val(e, "text") {
           Some(base_codec::Json::Str(t)) => {
             match went_wrong(t) {
-              Some(w) => wrong = Some((readops_core::json_val_or_null(e, "n"), w))
+              Some(w) => wrong = Some((readops_core::json_val_or_null(e, "n"), w, entry_notice_for_push(e)))
               None => ()
             }
           }
@@ -1152,10 +1351,10 @@ pub fn said_notices(
     None => ()
   }
   match wrong {
-    Some((n, what)) => {
+    Some((n, what, pushed)) => {
       match starter_of(known, t) {
         Ok(Some(starter)) => {
-          match notice(db, known, untitled, id, n, session, "failed", "", what, None, only=Some(starter)) {
+          match notice(db, known, untitled, id, n, session, "failed", "", what, None, only=Some(starter), notice_code=pushed) {
             Ok(Some(x)) => out.push(x)
             Ok(None) => ()
             Err(e) => return Err(e)
