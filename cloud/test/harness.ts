@@ -90,13 +90,16 @@ type WarmSlot = {
   outbound: ((request: any) => Promise<any>) | null;
   assets: ((request: Request) => Promise<Response> | Response) | null;
 };
+const DISPOSE_WARM_SLOT_KEY = Symbol.for("stillfail.cloud.disposeWarmSlot");
 let warmSlot: WarmSlot | null = null;
-if (process.env.NODE_TEST_CONTEXT) {
-  after(async () => {
-    const slot = warmSlot;
-    warmSlot = null;
-    if (slot) await slot.mf.dispose();
-  });
+export async function disposeWarmSlot(): Promise<void> {
+  const slot = warmSlot;
+  warmSlot = null;
+  if (slot) await slot.mf.dispose();
+}
+(globalThis as Record<symbol, unknown>)[DISPOSE_WARM_SLOT_KEY] = disposeWarmSlot;
+if (process.env.NODE_TEST_CONTEXT || process.env.STILLFAIL_CLOUD_POOL_WORKER) {
+  after(disposeWarmSlot);
 }
 
 function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): Miniflare {
@@ -568,7 +571,7 @@ export async function harness(
     );
 
   const reusable = Boolean(
-    process.env.NODE_TEST_CONTEXT &&
+    (process.env.NODE_TEST_CONTEXT || process.env.STILLFAIL_CLOUD_POOL_WORKER) &&
     !warmSlot?.busy &&
     !options.persist &&
     !options.port &&
@@ -581,20 +584,23 @@ export async function harness(
     oldOrigin === DEFAULT_OLD_ORIGIN &&
     oldAdminOrigin === DEFAULT_OLD_ADMIN_ORIGIN &&
     oldPreviewOrigin === DEFAULT_OLD_PREVIEW_ORIGIN &&
-    !options.afk &&
-    !options.oidc &&
-    !options.access &&
+    !options.afkDiscovery &&
     options.telemetry !== "real" &&
     !options.fcm &&
     !options.fcmMore &&
-    !options.apns &&
-    !options.vapid &&
     !options.statusRepoId,
   );
 
+  // Cap generations per warm workerd so accumulated SQLite DOs stay bounded in RAM across multi-file shards.
+  const MAX_WARM_GENS = 36;
   let mf: Miniflare;
   let closeHarness: () => Promise<void>;
   if (reusable) {
+    if (warmSlot && warmSlot.gen >= MAX_WARM_GENS) {
+      const stale = warmSlot;
+      warmSlot = null;
+      await stale.mf.dispose();
+    }
     if (!warmSlot) {
       const slot: WarmSlot = {
         mf: null as unknown as Miniflare,
