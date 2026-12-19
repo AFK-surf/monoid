@@ -822,10 +822,10 @@ fn capture_usage_15m_gens() -> Option[(Int, Int)] {
 // of its key (`usage_15m_session_add`): the reader looks those up (`usage_15m_sessions_since`). Kept apart from
 // `SHARED_USAGE_RANGES`, which every call added tells, so the few sessions made stay known for hours. Only the last
 // `USAGE_15M_SESSIONS_MOST` commits are kept.
-let USAGE_15M_SESSIONS_MOST : Int = 256
+let USAGE_15M_SESSIONS_MOST : Int = 512
 /// How many sessions one commit, or what is asked of since a generation, names at most: past them, every past usage
 /// group is taken as moved.
-pub let USAGE_15M_SESSIONS_PER_COMMIT : Int = 64
+pub let USAGE_15M_SESSIONS_PER_COMMIT : Int = 256
 
 struct Usage15mSessions {
   /// (generation, the sessions made in it, each after a NUL), oldest first.
@@ -1870,11 +1870,13 @@ fn opened_view_write_touches(tbl : String, sql : String) -> Bool {
 }
 
 /// Whether a write naming `tbl` alone can change past usage groups (`usage_15m_hist_gen`): any write to `usage`, the
-/// 15-minute tables, and to `sessions` all but a plain `UPDATE` whose `SET` names neither `key` nor `ws`.
+/// 15-minute tables, and to `sessions` all but a plain `UPDATE` whose `SET` names neither `key` nor `ws` and a plain
+/// single `DELETE FROM sessions` (no trigger on its delete writes `usage_15m`, whose rows keep their scope, and the
+/// groups read `usage_15m` alone, never `sessions`).
 fn usage_15m_hist_touches(tbl : String, sql : String) -> Bool {
   match tbl {
     "usage" | "usage_15m" | "usage_15m_meta" | "usage_quarter_totals" | "usage_scope_totals" | "usage_15m_replace" => true
-    "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
+    "sessions" => !is_plain_delete_sql(sql, "sessions") && update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
     _ => false
   }
 }
