@@ -202,7 +202,7 @@ fn ClientCore::call_workspace_rename(self : ClientCore, id : Int64, params : bas
   }
   let ws = present::cj_text(params, "workspace").unwrap_or("")
   // (another account's workspace, one not read here, or no cloud to send it to: as any cloud operation)
-  if self.cloud_op_exec.is_none() || ws.length() == 0 || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) || self.membership.has_pending_auth_confirm(ws) {
+  if self.cloud_op_exec.is_none() || ws.length() == 0 || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) || self.workspace_cloud_confirm_pending(ws) {
     return None
   }
   self.ws_renames.seq += 1

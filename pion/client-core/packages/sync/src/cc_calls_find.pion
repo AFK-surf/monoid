@@ -69,7 +69,7 @@ fn ClientCore::call_chat_find(self : ClientCore, id : Int64, params : base_codec
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let query = param_str(p, "query")

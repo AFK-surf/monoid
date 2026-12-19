@@ -368,7 +368,7 @@ fn ClientCore::station_op_readable(self : ClientCore, st : String, ws : String, 
   self.can_read_station(st) &&
   (!is_write || self.write_refused(st).is_none()) &&
   self.auth.workspace_auth_gen(ws) == gen &&
-  !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+  !self.station_confirm_pending(st)
 }
 
 fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String, is_write : Bool) -> protocol::CoreError {
@@ -378,7 +378,7 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
       None => ()
     }
   }
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
+  if self.station_confirm_pending(st) && self.can_read_station(st) {
     ClientCore::pending_confirm_err(lang=self.lang)
   } else {
     self.gate_err()
@@ -405,7 +405,7 @@ fn ClientCore::call_station_read(
     }
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err(lang=self.lang)))
   }
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)

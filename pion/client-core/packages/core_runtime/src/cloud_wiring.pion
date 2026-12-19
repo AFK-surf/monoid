@@ -73,7 +73,7 @@ fn wire_live_cloud_sync(
     sess.core.membership.next_cloud_seq()
   })
   cs.set_has_pending_auth_confirm_getter(fn(ws : String) -> Bool {
-    sess.core.membership.has_pending_auth_confirm(ws)
+    sess.core.workspace_cloud_confirm_pending(ws)
   })
   cs.set_on_socket_down(
     Some(fn(msg : String, retry_at : Int64) -> Unit {

@@ -1081,7 +1081,7 @@ fn ClientCore::xshare_tell_one(self : ClientCore, owner : ClientCore, owner_epoc
   let both = fn() -> Option[protocol::CoreError] {
     if self.account_epoch != epoch || owner.account_epoch != owner_epoch {
       Some(signed_out_error(self.lang))
-    } else if owner.membership.has_pending_auth_confirm(target.workspace) {
+    } else if owner.workspace_cloud_confirm_pending(target.workspace) {
       Some(ClientCore::pending_confirm_err())
     } else if owner.auth.workspace_auth_gen(target.workspace) != owner_gen {
       Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })

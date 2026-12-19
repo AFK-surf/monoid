@@ -225,7 +225,7 @@ fn ClientCore::project_write_live(self : ClientCore, w : ProjectWrite) -> Bool {
   if w.stage is ProjectStage::Done { return false }
   self.account_epoch == w.epoch && self.membership.effective_sub() == w.sub &&
   self.auth.workspace_auth_gen(w.ws) == w.gen && self.can_read_workspace(w.ws) &&
-  !self.membership.has_pending_auth_confirm(w.ws)
+  !self.workspace_cloud_confirm_pending(w.ws) && (w.station == "" || !self.station_confirm_pending(w.station))
 }
 
 fn ProjectWrite::project_move(self : ProjectWrite, to : String, totals : ProjectTotals, rows : views::ProjectRows, preparing : ProjectPreparation) -> Bool {

@@ -25,8 +25,7 @@ fn ClientCore::publish_preview(self : ClientCore, params : base_codec::Json) -> 
   if !self.can_read_station(st) {
     return Err(self.gate_err())
   }
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Err(ClientCore::pending_confirm_err())
   }
   let held : Array[base_codec::Json] = []

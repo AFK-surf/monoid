@@ -388,7 +388,7 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
   }
   if self.events.workspace == ws && self.is_station_admitted_for_pending(self.station) {
     self.events.resume_after_admission(self.rt)
-    if !self.membership.has_pending_auth_confirm(ws) &&
+    if !self.station_confirm_pending(self.station) &&
     self.events.link.state == "online" &&
     (self.events.heard_owes("threads") || self.events.heard_owes("sessions")) {
       self.history_stream_opened(self.station)
@@ -400,7 +400,7 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
     match self.extra_events.get(st) {
       Some(ev) => if ev.workspace == ws && self.is_station_admitted_for_pending(st) {
         ev.resume_after_admission(self.rt)
-        if !self.membership.has_pending_auth_confirm(ws) &&
+        if !self.station_confirm_pending(st) &&
         ev.link.state == "online" &&
         (ev.heard_owes("threads") || ev.heard_owes("sessions")) {
           self.history_stream_opened(st)

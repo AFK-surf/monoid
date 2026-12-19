@@ -541,8 +541,7 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(u) => u
     None => 0
   }
-  let ws = self.membership.station_workspace(target_st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(target_st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   // Legacy anonymous `SimStation` test (`sim_station_test.pion:3434`): no bound account `sub` and no `wire_sink`.

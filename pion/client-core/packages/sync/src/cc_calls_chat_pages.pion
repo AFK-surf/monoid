@@ -591,8 +591,7 @@ fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_cod
     return Err(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   // (as a station read waits: its workspace's permissions being confirmed again)
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Err(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   match proto_int(params, "thread") {
@@ -663,7 +662,7 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
     return
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return
   }
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)

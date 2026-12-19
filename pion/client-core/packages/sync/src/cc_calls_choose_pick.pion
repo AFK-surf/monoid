@@ -979,7 +979,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     if !self.choose_ws_held(scope_ws) {
       return Some(protocol::CoreEvent::Err(id, self.gate_err()))
     }
-    if self.membership.has_pending_auth_confirm(scope_ws) {
+    if self.workspace_cloud_confirm_pending(scope_ws) {
       return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
     }
     if station.length() > 0 && station != present::AUTO_STATION {
@@ -993,7 +993,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     if !self.choose_ws_held(scope_ws) {
       return Some(protocol::CoreEvent::Err(id, self.gate_err()))
     }
-    if self.membership.has_pending_auth_confirm(scope_ws) {
+    if self.workspace_cloud_confirm_pending(scope_ws) {
       return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
     }
     if station.length() > 0 {

@@ -335,9 +335,7 @@ fn ClientCore::wire_station_hooks(
     self.account_epoch
   })
   sync.set_on_resource_confirmed(fn(res_key : String, read_gen : Int64, admitted_ep : Int64) -> Unit {
-    if self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep) && res_key == "chats:" + station {
-      self.history_stream_opened(station)
-    }
+    let _ = self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep)
   })
   events.set_account_epoch_getter(fn() -> Int64 {
     self.account_epoch
@@ -1082,10 +1080,9 @@ fn ClientCore::drain_marks_wanted(
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
     let live_epoch = ev.live_epoch()
-    let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     let retry_stands = fn() -> Bool {
       !mw.gone && ev.marks_pending && !ev.stopped && ev.live_epoch() == live_epoch && ev.heard_epoch() == heard_epoch &&
-      self.is_station_admitted_for_pending(station) && !self.membership.has_pending_auth_confirm(ws) &&
+      self.is_station_admitted_for_pending(station) && self.can_read_station(station) &&
       ev.state is ConnectionState::Connected && (ev.active_stream_fiber.is_some() || ev.handing_over)
     }
     if want_whole {
