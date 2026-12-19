@@ -145,6 +145,10 @@ fn handoff_chat_insert_row_in_tx(
       "INSERT OR IGNORE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
       [tid_j, g("n"), sk_j, g("delivered_at")],
     )
+    "letter_deliveries" => t.run(
+      "INSERT OR IGNORE INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
+      [tid_j, g("n"), sk_j, g("delivered_at")],
+    )
     _ => return Err("unsupported handoff table " + table)
   }
   match res { Ok(_) => Ok(()); Err(e) => Err(e.message) }
@@ -497,6 +501,8 @@ fn handoff_chat_activate_db(
   meta : base_codec::Json,
   delta_entries : Array[base_codec::Json],
   delta_deliveries : Array[base_codec::Json],
+  delta_letters~ : Array[base_codec::Json] = [],
+  delta_letter_deliveries~ : Array[base_codec::Json] = [],
 ) -> Result[Unit, String] {
   let note = field(meta, "note")
   // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
@@ -509,6 +515,8 @@ fn handoff_chat_activate_db(
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     for r in delta_entries { handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, r)? }
     for r in delta_deliveries { handoff_chat_insert_row_in_tx(t, "deliveries", tid, session_key, r)? }
+    for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
+    for r in delta_letter_deliveries { handoff_chat_insert_row_in_tx(t, "letter_deliveries", tid, session_key, r)? }
     let _ = t.run(
       "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
       [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
@@ -527,32 +535,69 @@ fn handoff_chat_activate_db(
         Err(e) => return Err(e.message)
       }
     }
-    // P2-1: only fallback-queue the latest person message on `rate_limit` when unanswered (no later agent message).
+    // P2-1: only fallback-queue the latest person message or incoming letter on `rate_limit` when unanswered.
     let reason = field(meta, "reason")
     if reason == "rate_limit" {
       let has_pending = match t.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(session_key)]) {
         Ok(Some(_)) => true
         _ => false
+      } || match t.first("SELECT 1 FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(session_key)]) {
+        Ok(Some(_)) => true
+        _ => false
       }
       if !has_pending {
-        match t.first("SELECT n FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]) {
+        let mut person_n = 0L
+        let mut person_at = 0L
+        match t.first("SELECT n, at FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]) {
           Ok(Some(nr)) => {
-            let n = int_column(nr, "n")
-            let answered = match t.first(
-              "SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='agent' LIMIT 1",
-              [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
-            ) {
-              Ok(Some(_)) => true
-              _ => false
-            }
-            if !answered {
-              let _ = t.run(
-                "INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,NULL)",
-                [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(session_key)],
-              )
+            person_n = int_column(nr, "n")
+            person_at = int_column(nr, "at")
+          }
+          _ => ()
+        }
+        let mut letter_n = 0L
+        let mut letter_at = 0L
+        match t.all("SELECT n, at, letter FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 20", [sql_db::int64_to_json(tid)]) {
+          Ok(lrs) => {
+            for lr in lrs {
+              let meta_j = match base_codec::json_parse(text_column(lr, "letter")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+              if field(meta_j, "way") == "in" {
+                letter_n = int_column(lr, "n")
+                letter_at = int_column(lr, "at")
+                break
+              }
             }
           }
           _ => ()
+        }
+        if letter_n > 0L && (person_n == 0L || letter_at >= person_at) {
+          let answered = match t.first(
+            "SELECT 1 FROM entries WHERE thread=?1 AND at>?2 AND kind='message' AND author_kind='agent' LIMIT 1",
+            [sql_db::int64_to_json(tid), sql_db::int64_to_json(letter_at)],
+          ) {
+            Ok(Some(_)) => true
+            _ => false
+          }
+          if !answered {
+            let _ = t.run(
+              "INSERT OR REPLACE INTO letter_deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,NULL)",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(letter_n), base_codec::json_str(session_key)],
+            )
+          }
+        } else if person_n > 0L {
+          let answered = match t.first(
+            "SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='agent' LIMIT 1",
+            [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n)],
+          ) {
+            Ok(Some(_)) => true
+            _ => false
+          }
+          if !answered {
+            let _ = t.run(
+              "INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,NULL)",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n), base_codec::json_str(session_key)],
+            )
+          }
         }
       }
     }
@@ -614,6 +659,8 @@ fn handoff_handle_chat_activate(
   }
   let delta_entries = values(prop(request, "deltaEntries"))
   let delta_deliveries = values(prop(request, "deltaDeliveries"))
+  let delta_letters = values(prop(request, "deltaLetters"))
+  let delta_letter_deliveries = values(prop(request, "deltaLetterDeliveries"))
   if field(meta, "state") == "active" {
     // P1-1: already self-activated; only insert delta rows, never touch `sessions.ws`, `handed_over`, or `moved_notes`!
     let mut added_deliveries = 0
@@ -630,6 +677,18 @@ fn handoff_handle_chat_activate(
           Err(e) => return Err(e.message)
         }
       }
+      for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
+      for r in delta_letter_deliveries {
+        let n_j = handoff_json_opt_val(r, "n")
+        let d_j = handoff_json_opt_val(r, "delivered_at")
+        match t.run(
+          "INSERT OR IGNORE INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
+          [sql_db::int64_to_json(tid), n_j, base_codec::json_str(session_key), d_j],
+        ) {
+          Ok(changes) => { if changes > 0 && d_j is Null { added_deliveries = added_deliveries + 1 } }
+          Err(e) => return Err(e.message)
+        }
+      }
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
     tx_res?
@@ -638,7 +697,7 @@ fn handoff_handle_chat_activate(
     let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
     return Ok(ok_reply(added_deliveries > 0))
   }
-  handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries)?
+  handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries, delta_letters~, delta_letter_deliveries~)?
   let updated = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
   let _ = handoff_write_json(handoff_in_path(data, session_key), updated)
   let _ = owner.failover.handoff_prepared.remove(session_key)
@@ -732,6 +791,7 @@ fn handoff_chat_cleanup_prepared(
       )
       let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
       let _ = t.run("DELETE FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
+      let _ = t.run("DELETE FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
     if cleanup.is_ok() { host_upkeep::invalidate_archive_watermark(); enqueue_usage_maintenance() }
@@ -747,6 +807,7 @@ fn handoff_chat_cleanup_prepared(
   let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
     let _ = t.run("DELETE FROM deliveries WHERE session=?1", [k])
+    let _ = t.run("DELETE FROM letter_deliveries WHERE session=?1", [k])
     let _ = t.run("DELETE FROM pins WHERE session=?1", [k])
     // (what was staged of it alone: nothing here named it before it came)
     let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
