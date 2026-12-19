@@ -14,7 +14,8 @@ test("a workspace's last seen follows its machines as they are seen, go, move or
       plain(await directory.adminOverview());
       assert.deepEqual(plain(await directory.sqlRows("SELECT id FROM workspaces WHERE latest_seen IS NULL")), [], `${label}: all known once read`);
       assert.deepEqual(await drift(directory), [], `${label}: once read`);
-      for (const filter of ["all", "stale", "bare"]) await activeAsCore(h, directory, filter, 7, label);
+      const whole = { workspaces: plain(await directory.adminWorkspaces()) };
+      for (const filter of ["all", "stale", "bare"]) await activeAsCore(h, directory, filter, 7, label, whole);
     };
     await known("seeded");
     const [machine] = plain(await directory.sqlRows(`SELECT sm.workspace, sm.station FROM station_members sm JOIN stations s ON s.id = sm.station
@@ -78,7 +79,8 @@ test("workspaces by when last seen page by their index from any cursor, on the s
       await directory.sqlRun("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, 's', ?, 'x', ?)", id, `same-st${i}`, now - 3600, i % 2 ? 1 : null);
     }
     for (const id of ["WSSAMEBARE1", "WSSAMEBARE2"]) await directory.sqlRun("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'bare', 'x', ?)", id, now - 3600);
-    for (const filter of FILTERS.workspaces!) for (const limit of [1, 2, 5]) await activeAsCore(h, directory, filter, limit, "same second");
+    const whole = { workspaces: plain(await directory.adminWorkspaces()) };
+    for (const filter of FILTERS.workspaces!) for (const limit of [1, 2, 5]) await activeAsCore(h, directory, filter, limit, "same second", whole);
   } finally {
     await h.close();
   }

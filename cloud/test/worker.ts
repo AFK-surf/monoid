@@ -2,7 +2,9 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, OrgAudit as ProductionOrgAudit, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, OrgAudit as ProductionOrgAudit, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import { forgetChangelogFixes } from "../src/admin-isolate";
+import { resetNotedForTests } from "../src/admin-noted";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { seedScale, type ScaleSpec } from "./admin-scale-seed.ts";
 import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByActive, workspacesByMade, workspacesUnseenByMade, RUN_BY_MACHINE, RUN_VERSIONS, type Query } from "../src/directory/admin-pages";
@@ -16,12 +18,123 @@ import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
-export { LoginLimiter };
+// Generation-scoped isolation for reusing one workerd/Miniflare instance across sequential test harnesses
+// within a single test file process (test/harness.ts). Empty `testGen` leaves standalone harnesses untouched.
+const DO_BINDINGS = [
+  "ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS",
+  "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "ORG_AUDIT", "RELAY", "RELAY_BUDGET",
+] as const;
+let testGen = "";
+let envOverrides: Record<string, unknown> | null = null;
+let envDeletions: Set<string> | null = null;
+
+function wrapNamespace<T extends object>(ns: T, gen: string): T {
+  if (!gen || !ns) return ns;
+  const prefix = `${gen}:`;
+  return new Proxy(ns, {
+    get(target, prop, receiver) {
+      if (prop === "idFromName") {
+        return (name: string) => (target as unknown as DurableObjectNamespace).idFromName(prefix + name);
+      }
+      if (prop === "getByName") {
+        return (name: string, ...args: unknown[]) =>
+          (target as unknown as { getByName(name: string, ...args: unknown[]): unknown }).getByName(prefix + name, ...args);
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+function wrapBucket(bucket: R2Bucket, gen: string): R2Bucket {
+  if (!gen || !bucket) return bucket;
+  const prefix = `${gen}/`;
+  const strip = (key: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : key);
+  const wrapObj = <O extends R2Object>(obj: O): O =>
+    new Proxy(obj, {
+      get(target, prop, receiver) {
+        if (prop === "key") return strip(target.key);
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  return new Proxy(bucket, {
+    get(target, prop, receiver) {
+      if (prop === "get") {
+        return async (key: string, options?: R2GetOptions) => {
+          const obj = await target.get(prefix + key, options);
+          return obj ? wrapObj(obj) : null;
+        };
+      }
+      if (prop === "head") {
+        return async (key: string) => {
+          const obj = await target.head(prefix + key);
+          return obj ? wrapObj(obj) : null;
+        };
+      }
+      if (prop === "put") {
+        return async (key: string, value: Parameters<R2Bucket["put"]>[1], options?: R2PutOptions) => {
+          const obj = await target.put(prefix + key, value, options);
+          return obj ? wrapObj(obj) : null;
+        };
+      }
+      if (prop === "delete") {
+        return (keys: string | string[]) => target.delete(Array.isArray(keys) ? keys.map((k) => prefix + k) : prefix + keys);
+      }
+      if (prop === "list") {
+        return async (options?: R2ListOptions) => {
+          const listed = await target.list({ ...options, prefix: prefix + (options?.prefix ?? "") });
+          return {
+            ...listed,
+            objects: listed.objects.map(wrapObj),
+            delimitedPrefixes: listed.delimitedPrefixes.map(strip),
+          };
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+function isolatedEnv<E extends Env>(env: E): E {
+  if (!testGen && !envOverrides && !envDeletions) return env;
+  const out = { ...env } as Record<string, unknown>;
+  if (envDeletions) {
+    for (const key of envDeletions) delete out[key];
+  }
+  if (envOverrides) {
+    for (const [key, value] of Object.entries(envOverrides)) out[key] = value;
+  }
+  if (testGen) {
+    for (const binding of DO_BINDINGS) {
+      if (out[binding]) out[binding] = wrapNamespace(out[binding] as object, testGen);
+    }
+    if (out.RELEASES) out.RELEASES = wrapBucket(out.RELEASES as R2Bucket, testGen);
+  }
+  return out as E;
+}
+
+export class LoginLimiter extends ProductionLoginLimiter {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
+}
 
 export class OrgAudit extends ProductionOrgAudit {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
   /** A statement of a test's own run on this object's tables. */
   sqlRun(query: string, ...bindings: SqlStorageValue[]): null {
     this.ctx.storage.sql.exec(query, ...bindings);
+    return null;
+  }
+  /** Test helper: runs a batch of SQL statements in a single transaction/RPC. */
+  sqlBatch(statements: [string, ...SqlStorageValue[]][]): null {
+    this.ctx.storage.transactionSync(() => {
+      for (const [query, ...bindings] of statements) this.ctx.storage.sql.exec(query, ...bindings);
+    });
     return null;
   }
   /** A query of a test's own on this object's tables, its rows. */
@@ -56,6 +169,9 @@ class Losing {
 }
 
 export class TelemetryLimiter extends ProductionTelemetryLimiter {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
   #losing = new Losing();
   lose(times: number, overloaded?: boolean) {
     this.#losing.lose(times, overloaded);
@@ -70,6 +186,9 @@ export class TelemetryLimiter extends ProductionTelemetryLimiter {
 }
 
 export class RelayLoad extends ProductionRelayLoad {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
   /** A query of a test's own on this object's tables, its rows. */
   sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
     return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
@@ -188,7 +307,7 @@ const withTestMail = <E extends Env & { TEST_MAIL?: string }>(env: E): E => {
 };
 export class LoginAttempt extends ProductionLoginAttempt {
   constructor(ctx: DurableObjectState, env: Env & { TEST_MAIL?: string }) {
-    super(ctx, withTestMail(env));
+    super(ctx, withTestMail(isolatedEnv(env)));
   }
 }
 
@@ -224,6 +343,9 @@ class Saying {
 }
 
 export class Directory extends ProductionDirectory {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
   #losing = new Losing();
   /** The next calls of `isStation` fail. */
   lose(times: number, overloaded?: boolean) {
@@ -296,9 +418,61 @@ export class Directory extends ProductionDirectory {
     this.ctx.storage.sql.exec(query, ...bindings);
     return null;
   }
+  /** Test helper: runs a batch of SQL statements in a single transaction/RPC. */
+  sqlBatch(statements: [string, ...SqlStorageValue[]][]): null {
+    this.ctx.storage.transactionSync(() => {
+      for (const [query, ...bindings] of statements) this.ctx.storage.sql.exec(query, ...bindings);
+    });
+    return null;
+  }
   /** A query of a test's own on this object's tables, its rows. */
   sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
     return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
+  }
+  /** Test helper: drains all pages of an admin list in one RPC (identical calls and cursor walk to _admin-scale-helpers.ts). */
+  adminPagesAll(name: "users" | "workspaces" | "invite-codes", ask: { q?: string; filter?: string; sort?: string }, limit: number) {
+    const out: unknown[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 1000; i++) {
+      const asked = { limit, cursor, q: ask.q ?? "", filter: ask.filter ?? null, sort: ask.sort ?? null };
+      const page: any = name === "users"
+        ? this.adminUsersPage(asked)
+        : name === "workspaces"
+          ? this.adminWorkspacesPage(asked)
+          : this.adminInviteCodesPage(asked, false);
+      out.push(page);
+      if (!page.has_more) return out;
+      if (!page.next_cursor) throw new Error("pages: missing next_cursor");
+      cursor = page.next_cursor;
+    }
+    throw new Error("pages without end");
+  }
+  /** Test helper: settles pending deliveries and reads all oracle verification tables in one RPC. */
+  async orgOracleCheck(org: string, workspaces: string[]) {
+    await this.settled();
+    const sql = this.ctx.storage.sql;
+    const now = nowSeconds();
+    const teams = sql.exec<{ id: string }>("SELECT id FROM org_teams WHERE org = ? ORDER BY id", org).toArray().map((t) => t.id);
+    const orgTeams = sql.exec<{ id: string; parent_id: string | null }>("SELECT id, parent_id FROM org_teams WHERE org = ?", org).toArray();
+    const active = sql.exec<{ sub: string }>("SELECT sub FROM org_members WHERE org = ? AND status = 'active'", org).toArray().map((r) => r.sub);
+    const teamMembers = sql.exec<{ team_id: string; sub: string }>("SELECT team_id, sub FROM org_team_members WHERE org = ?", org).toArray();
+    const bindingsByWs: Record<string, Record<string, SqlStorageValue>[]> = {};
+    const iamByWs: Record<string, string[]> = {};
+    for (const ws of workspaces) {
+      bindingsByWs[ws] = sql.exec<Record<string, SqlStorageValue>>(
+        "SELECT principal_type, principal_id, CASE role_id WHEN 'ws_admin' THEN 'admin' ELSE 'member' END AS role, expires_at FROM org_role_bindings WHERE scope_type = 'workspace' AND scope_id = ?",
+        ws,
+      ).toArray();
+      iamByWs[ws] = sql.exec<{ sub: string; role: string }>(
+        "SELECT sub, role FROM members WHERE workspace = ? AND source = 'iam' ORDER BY sub",
+        ws,
+      ).toArray().map((r) => `${r.sub}:${r.role}`);
+    }
+    const paths = sql.exec<Record<string, SqlStorageValue>>(
+      "SELECT t.id, t.path, t.depth, p.path AS parent_path, p.depth AS parent_depth FROM org_teams t LEFT JOIN org_teams p ON p.org = t.org AND p.id = t.parent_id WHERE t.org = ?",
+      org,
+    ).toArray();
+    return { now, teams, orgTeams, active, teamMembers, bindingsByWs, iamByWs, paths };
   }
   /** What SQLite says refusing a statement of a test's own (null: it ran), as its checks refuse what may not be kept. */
   sqlRefusal(query: string, ...bindings: SqlStorageValue[]): string | null {
@@ -1027,6 +1201,9 @@ function socketsAt(where: "objects" | "primary") {
 }
 
 export class Station extends ProductionStation {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
   #losing = new Losing();
   /** The next calls of `isStation` fail. */
   lose(times: number, overloaded?: boolean) {
@@ -1145,6 +1322,9 @@ export class Station extends ProductionStation {
 }
 
 export class Account extends ProductionAccount {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
+  }
   #losing = new Losing();
   #liveLate = false;
   #liveLateAdvanceMs = 0;
@@ -1381,7 +1561,7 @@ async function waited(): Promise<void> {
 
 export class ServiceStatus extends ProductionServiceStatus {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, withDynamicFailingBucket(env));
+    super(ctx, withDynamicFailingBucket(isolatedEnv(env)));
   }
   override invalidateChangelog(): void {
     statusLosing.call();
@@ -1418,11 +1598,52 @@ export class ServiceStatus extends ProductionServiceStatus {
   }
 }
 
+const cachedDefaultUrls = new Set<string>();
+const defaultCache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+if (defaultCache) {
+  const origPut = defaultCache.put.bind(defaultCache);
+  defaultCache.put = (request: RequestInfo | URL, response: Response) => {
+    cachedDefaultUrls.add(typeof request === "string" ? request : request instanceof URL ? request.href : request.url);
+    return origPut(request, response);
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    env = withFailingBucket(withTestMail(env));
-    ctx = waitedOn(ctx);
     const path = new URL(request.url).pathname;
+    if (path === "/__test/reset") {
+      const body = (await readJson(request)) as { gen?: string; env?: Record<string, unknown>; clear?: string[] };
+      await waited();
+      testGen = body.gen ?? "";
+      envOverrides = body.env ?? null;
+      envDeletions = body.clear ? new Set(body.clear) : null;
+      later = 0;
+      if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS + later;
+      offline = false;
+      movingOverride = null;
+      loseRefreshResponse = false;
+      capturedLogs.length = 0;
+      googleCut = false;
+      googleFetchesCut = 0;
+      deviceRequests.length = 0;
+      bucketFails = null;
+      bucketCalls = [];
+      statusLosing.lose(0);
+      changelogStats = { calls: 0, notModified: 0, full: 0 };
+      fixesAsked = 0;
+      socketsAt("objects");
+      forgetEdgeChangelog();
+      forgetChangelogFixes();
+      resetNotedForTests();
+      if (defaultCache && cachedDefaultUrls.size > 0) {
+        const urls = [...cachedDefaultUrls];
+        cachedDefaultUrls.clear();
+        await Promise.all(urls.map((u) => defaultCache.delete(u)));
+      }
+      return reply({ ok: true });
+    }
+    env = withFailingBucket(withTestMail(isolatedEnv(env)));
+    ctx = waitedOn(ctx);
     if (path === "/__test/bucket") {
       // The next calls of the releases bucket fail, as many of each method as said; answers those asked since last set.
       const calls = bucketCalls;
@@ -1562,7 +1783,9 @@ export default {
     }
     return worker.fetch(request, env, ctx);
   },
-  scheduled: worker.scheduled,
+  scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    return worker.scheduled(controller, withFailingBucket(withTestMail(isolatedEnv(env))), waitedOn(ctx));
+  },
 };
 let offline = false;
 let movingOverride: boolean | null = null;

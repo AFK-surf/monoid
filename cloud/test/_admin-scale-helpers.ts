@@ -49,17 +49,7 @@ export const plain = (v: unknown): J => JSON.parse(JSON.stringify(v));
 /** Every page of `name` as asked, `limit` at a time, of the Directory itself (as many as the console's checks ask, more
  * than an account's requests a minute let through the API: what that adds is held by the tests after this). */
 export async function pages(directory: J, name: string, ask: { q?: string; filter?: string; sort?: string }, limit: number): Promise<Page[]> {
-  const out: Page[] = [];
-  let cursor: string | null = null;
-  for (let i = 0; i < 1000; i++) {
-    const asked = { limit, cursor, q: ask.q ?? "", filter: ask.filter ?? null, sort: ask.sort ?? null };
-    const page: Page = plain(name === "users" ? await directory.adminUsersPage(asked) : name === "workspaces" ? await directory.adminWorkspacesPage(asked) : await directory.adminInviteCodesPage(asked, false));
-    out.push(page);
-    if (!page.has_more) return out;
-    assert.ok(page.next_cursor);
-    cursor = page.next_cursor;
-  }
-  throw new Error("pages without end");
+  return plain(await directory.adminPagesAll(name, ask, limit)) as Page[];
 }
 
 export const FILTERS: Record<string, string[]> = {
@@ -80,9 +70,9 @@ export const drift = async (directory: J): Promise<J[]> => plain(await directory
   FROM workspaces WHERE latest_seen IS NOT NULL AND latest_seen IS NOT machines`));
 
 /** The workspaces' pages by activity (`filter`), `limit` at a time, are the console's list of the whole. */
-export async function activeAsCore(h: J, directory: J, filter: string, limit: number, label: string) {
+export async function activeAsCore(h: J, directory: J, filter: string, limit: number, label: string, cachedWhole?: J) {
   const now = h.now();
-  const whole = { workspaces: plain(await directory.adminWorkspaces()) };
+  const whole = cachedWhole ?? { workspaces: plain(await directory.adminWorkspaces()) };
   const expected = list("workspaces", whole, "", filter === "all" ? null : filter, null, 1_000_000, now);
   const read = await pages(directory, "workspaces", { filter }, limit);
   const made = pagedView(list("workspaces", pagesValue("workspaces", read), "", null, expected.sort, 1_000_000, now), read.at(-1)!);

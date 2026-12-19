@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { installScript } from "../src/install.ts";
 import { both, cli, launcher, machine, moving, running, services, uninstall } from "./_install-helpers.ts";
+
+describe("install-move", { concurrency: 4 }, () => {
 
 test("stillfail uninstall takes the station away for good, its data kept; installed again it is no longer said so and its service enabled", async () => {
   // (a short path: a Unix socket's is at most 104 bytes on a Mac)
@@ -118,7 +120,7 @@ test("stillfail uninstall of a data directory of its own leaves the person's sta
 });
 
 test("stillfail move takes the station's data to another disk, its name left a link to it, and back home again", async () => {
-  for (const os of ["mac", "linux"] as const) {
+  await Promise.all((["mac", "linux"] as const).map(async (os) => {
     const { m, data } = await moving(os);
     try {
       const disk = join(m.root, "disk");
@@ -162,7 +164,7 @@ test("stillfail move takes the station's data to another disk, its name left a l
     } finally {
       m.done();
     }
-  }
+  }));
 });
 
 test("stillfail move on the same disk renames it, nothing copied", async () => {
@@ -222,9 +224,9 @@ test("stillfail move refuses what it cannot do, and uninstall --purge takes the 
 });
 
 test("monoid's release command moves monoid's data and service, never still.fail's beside it, and brings it back", async () => {
-  for (const os of ["mac", "linux"] as const) {
-    // called by its path (as the app calls it), with no STILLFAIL_DATA and with the app's
-    for (const env of [{}, { STILLFAIL_DATA: "" }]) {
+  // called by its path (as the app calls it), with no STILLFAIL_DATA and with the app's
+  const cases = (["mac", "linux"] as const).flatMap((os) => ([{}, { STILLFAIL_DATA: "" }] as const).map((env) => ({ os, env })));
+  await Promise.all(cases.map(async ({ os, env }) => {
       const m = await both(os);
       const monoid = join(m.home, ".monoid");
       const stillfail = join(m.home, ".stillfail");
@@ -267,8 +269,7 @@ test("monoid's release command moves monoid's data and service, never still.fail
         mine.child.kill();
         m.done();
       }
-    }
-  }
+  }));
 });
 
 test("monoid's command with its data on a disk not connected, or with still.fail's named, never moves still.fail's", async () => {
@@ -472,4 +473,5 @@ test("stillfail uninstall of a data directory of its own takes away whichever pr
   } finally {
     m.done();
   }
+});
 });

@@ -10,30 +10,29 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
-// Files taking about 15 s or more with six at a time on four Linux x64 vCPUs (2026-12-18, 90 files).
-// Start them first so a late start does not leave the other workers idle.
+// Slowest files first with six at a time on four Linux x64 vCPUs, so a late start does not leave other workers idle.
 const SLOW_FIRST = [
-  "test/org-oracle.test.ts",
-  "test/relay-rollup.test.ts",
-  "test/install-move.test.ts",
-  "test/admin-scale.test.ts",
-  "test/admin-scale-last-seen.test.ts",
-  "test/feedback.test.ts",
-  "test/org-rbac.test.ts",
   "test/install-rollback.test.ts",
+  "test/org-oracle.test.ts",
   "test/lifecycle.test.ts",
-  "test/telemetry.test.ts",
-  "test/workspaces.test.ts",
-  "test/memberships.test.ts",
-  "test/lock-coordination.test.ts",
-  "test/events.test.ts",
-  "test/org-security.test.ts",
-  "test/sockets.test.ts",
-  "test/revoked-events.test.ts",
-  "test/admin.test.ts",
   "test/install.test.ts",
   "test/push.test.ts",
+  "test/feedback.test.ts",
+  "test/install-move.test.ts",
+  "test/relay-rollup.test.ts",
+  "test/events.test.ts",
+  "test/workspaces.test.ts",
+  "test/afk-login.test.ts",
+  "test/lock-coordination.test.ts",
+  "test/sockets.test.ts",
+  "test/memberships.test.ts",
+  "test/admin-scale-last-seen.test.ts",
+  "test/org-rbac.test.ts",
+  "test/key-revocation.test.ts",
+  "test/org-ui-config.test.ts",
+  "test/revoked-events.test.ts",
   "test/admin-scale-cursors.test.ts",
+  "test/org-security.test.ts",
 ];
 
 const args = process.argv.slice(2);
