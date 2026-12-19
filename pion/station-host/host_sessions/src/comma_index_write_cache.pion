@@ -441,12 +441,13 @@ fn TableWriteCache::each_of(
 }
 
 // The given row of key `key` (`hex`) was written active with body `json` (digest `d` when known): its digest kept, and
-// each scope that may now need it and lacks it takes it where its rowid comes after all it holds, or is let go.
-fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String, key : String, hex : String, json : String, d : Option[BodyDigest]) -> Result[Unit, String] {
+// each scope that may now need it and lacks it takes it where its rowid comes after all it holds, or is let go. Its
+// rowid is `known_rowid` when the write said it, else asked once.
+fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String, key : String, hex : String, json : String, d : Option[BodyDigest], known_rowid : Option[Int64] = None) -> Result[Unit, String] {
   self.keep_digest(hex, match d { Some(v) => v; None => self.digest_of(json) })
   if self.scopes.length() == 0 { return Ok(()) }
   let mut age : Option[(Int, String, String)] = None
-  let mut rowid : Option[Int64] = None
+  let mut rowid : Option[Int64] = known_rowid
   let gone : Array[String] = []
   for k in self.scopes.keys() {
     let s = self.scopes[k]
