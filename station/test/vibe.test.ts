@@ -32,6 +32,7 @@ import { ProfileLoginOver } from "../src/accounts/console.ts";
 import { fxContext, instructionsHash } from "../src/agents/fx.ts";
 import { accessKinds } from "../src/accounts/profiles.ts";
 import { LoginManager } from "../src/accounts/login.ts";
+import { tr } from "../src/ops/i18n.ts";
 import { profileEnv, profileRuntimes } from "../src/agents/profiles.ts";
 import { POOL_LOGIN_RUNTIMES, saidUrl } from "../src/share/pool-login.ts";
 import { Sharing } from "../src/share/index.ts";
@@ -120,7 +121,7 @@ test("vibe helpers: catalog, usage (cachedReadTokens), version, scrubbed env, Mi
   assert.equal(vibeVersionOk("3.2.3"), false);
   assert.equal(vibeVersionOk(undefined), false);
   assert.deepEqual(vibeScrubbed({ PATH: "/bin", VIBE_HOME: "/x", VIBE_MODEL: "a", MISTRAL_API_KEY: "secret" }), { PATH: "/bin" });
-  assert.deepEqual(vibeProbeEnv(), { VIBE_TOKEN_STORE: "file", VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true" });
+  assert.deepEqual(vibeProbeEnv(), { VIBE_TOKEN_STORE: "file", VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true", VIBE_CLI_OIDC_FLOW: "device" });
   assert.equal(isAbsolute(vibeHome(join("homes", "v1"))), true);
   assert.deepEqual(accessKinds("vibe"), ["subscription", "api-provider", "env"]);
   const mistralKeyProfile: Profile = { id: "m1", home: "/h", access: { kind: "api-provider", provider: "mistral", key: "mk-test" } };
@@ -144,6 +145,7 @@ test("vibe session: VIBE_HOME, scrubbed env, auto-approve mode, <stillfail-conte
     VIBE_ENABLE_TELEMETRY: "false",
     VIBE_ENABLE_UPDATE_CHECKS: "false",
     VIBE_ENABLE_AUTO_APPROVE: "true",
+    VIBE_CLI_OIDC_FLOW: null,
     MISTRAL_API_KEY: null,
     VIBE_ACTIVE_MODEL: null,
   });
@@ -212,6 +214,7 @@ test("vibe delegated OIDC login flow via LoginManager sends _meta fields, requir
   const loginDump = join(data, "vibe-login-dump");
   const states: string[] = [];
   let seenUrl: string | null = null;
+  let seenCode: string | null = null;
   const logins = new LoginManager(
     join(data, "login-run"),
     { claude: "claude", codex: "codex", vibe: join(fakeDir, "vibe-acp") },
@@ -223,17 +226,27 @@ test("vibe delegated OIDC login flow via LoginManager sends _meta fields, requir
     if (job) {
       states.push(job.state);
       if (job.url) seenUrl = job.url;
+      if (job.userCode) seenCode = job.userCode;
       if (id === "vibe-sub" && (job.state === "done" || job.state === "failed")) resolveDone();
     }
   });
-  const savedEnv = { FAKE_DUMP: process.env.FAKE_DUMP, FAKE_VIBE_AUTH_FAIL: process.env.FAKE_VIBE_AUTH_FAIL };
+  const savedEnv = {
+    FAKE_DUMP: process.env.FAKE_DUMP,
+    FAKE_VIBE_AUTH_FAIL: process.env.FAKE_VIBE_AUTH_FAIL,
+    FAKE_VIBE_DEVICE_FALLBACK: process.env.FAKE_VIBE_DEVICE_FALLBACK,
+    VIBE_CLI_OIDC_FLOW: process.env.VIBE_CLI_OIDC_FLOW,
+  };
   try {
     process.env.FAKE_DUMP = loginDump;
+    // (a station's own choice is overridden: the sign-in is always the device flow)
+    process.env.VIBE_CLI_OIDC_FLOW = "browser";
     delete process.env.FAKE_VIBE_AUTH_FAIL;
     await logins.start({ id: "vibe-sub", runtime: "vibe", home }, "en");
     if (logins.get("vibe-sub")?.state !== "done" && logins.get("vibe-sub")?.state !== "failed") await loginDone;
     assert.equal(logins.get("vibe-sub")?.state, "done");
-    assert.equal(seenUrl, "https://console.mistral.ai/auth/vibe?attempt=attempt-vibe-1");
+    assert.equal(seenUrl, "https://auth.mistral.ai/oauth2/device/verify?user_code=VIBE-1234");
+    assert.equal(seenCode, "VIBE-1234");
+    assert.equal(started(loginDump)[0]?.env?.VIBE_CLI_OIDC_FLOW, "device");
     assert.equal(states.includes("needs_approval"), true);
     assert.equal(existsSync(join(vibeHome(home), "oidc_tokens.json")), true);
     assert.equal(existsSync(join(vibeHome(home), "auth_mechanism.json")), true);
@@ -255,6 +268,26 @@ test("vibe delegated OIDC login flow via LoginManager sends _meta fields, requir
     await logins.start({ id: "vibe-incomplete", runtime: "vibe", home: join(data, "vibe-login-incomplete") }, "en");
     if (logins.get("vibe-incomplete")?.state !== "done" && logins.get("vibe-incomplete")?.state !== "failed") await failDone;
     assert.equal(logins.get("vibe-incomplete")?.state, "failed");
+
+    // A sign-in Vibe starts in any flow but the device one (its redirect at the station's own 127.0.0.1) fails at once,
+    // never showing that link.
+    let resolveBrowser!: () => void;
+    const browserDone = new Promise<void>((r) => { resolveBrowser = r; });
+    const browserUrls: string[] = [];
+    logins.changes((id) => {
+      const job = logins.get(id);
+      if (id !== "vibe-browser") return;
+      if (job?.url) browserUrls.push(job.url);
+      if (job?.state === "done" || job?.state === "failed") resolveBrowser();
+    });
+    delete process.env.FAKE_VIBE_AUTH_FAIL;
+    process.env.FAKE_VIBE_DEVICE_FALLBACK = "1";
+    await logins.start({ id: "vibe-browser", runtime: "vibe", home: join(data, "vibe-login-browser") }, "en");
+    if (logins.get("vibe-browser")?.state !== "done" && logins.get("vibe-browser")?.state !== "failed") await browserDone;
+    assert.equal(logins.get("vibe-browser")?.state, "failed");
+    assert.equal(logins.get("vibe-browser")?.error, tr("en", "station.vibe.notDeviceFlow"));
+    assert.equal(logins.get("vibe-browser")?.url, null);
+    assert.deepEqual(browserUrls, []);
   } finally {
     for (const [k, v] of Object.entries(savedEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     await logins.close();

@@ -4,7 +4,8 @@
 //   - `initialize`: advertises `loadSession: true`, `sessionCapabilities.resume`, `mcpCapabilities.http: true`,
 //     and when `clientCapabilities._meta["browser-auth-delegated"]` is true, `authMethods: [{ id: "browser-auth-delegated" }]`.
 //   - `authenticate` (`methodId: "browser-auth-delegated"`):
-//     - `action: "start"`: returns `_meta["browser-auth-delegated"]` with `attemptId`, `signInUrl`, `expiresAt`, `flow`.
+//     - `action: "start"`: returns `_meta["browser-auth-delegated"]` with `attemptId`, `signInUrl`, `expiresAt`, `flow`
+//       (`device` with `userCode` under `VIBE_CLI_OIDC_FLOW=device`, else the loopback `browser` flow).
 //     - `action: "complete"`: persists `oidc_tokens.json` + `auth_mechanism.json` into `VIBE_HOME` and returns `status: "completed"`.
 //   - `session/new` / `session/resume`: checks auth (FAKE_VIBE_AUTH=missing|expired -> -32000), returns `configOptions`
 //     (model with `_meta.thinking_levels`, thinking with category `thought_level`) and `modes`.
@@ -33,6 +34,7 @@ if (dump) {
         VIBE_ENABLE_TELEMETRY: process.env.VIBE_ENABLE_TELEMETRY ?? null,
         VIBE_ENABLE_UPDATE_CHECKS: process.env.VIBE_ENABLE_UPDATE_CHECKS ?? null,
         VIBE_ENABLE_AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE ?? null,
+        VIBE_CLI_OIDC_FLOW: process.env.VIBE_CLI_OIDC_FLOW ?? null,
         MISTRAL_API_KEY: process.env.MISTRAL_API_KEY ?? null,
         VIBE_ACTIVE_MODEL: process.env.VIBE_ACTIVE_MODEL ?? null,
       },
@@ -128,13 +130,28 @@ for await (const line of createInterface({ input: process.stdin })) {
         out({ id: m.id, error: { code: -32603, message: "OIDC sign-in failed to start." } });
         continue;
       }
-      const meta = {
-        attemptId: "attempt-vibe-1",
-        expiresAt: "2026-12-18T12:00:00Z",
-        signInUrl: "https://console.mistral.ai/auth/vibe?attempt=attempt-vibe-1",
-        flow: process.env.FAKE_VIBE_DEVICE_FLOW === "1" ? "device" : "browser",
-        ...(process.env.FAKE_VIBE_DEVICE_FLOW === "1" ? { userCode: "VIBE-1234" } : {}),
-      };
+      // As Vibe 3.2.7: `VIBE_CLI_OIDC_FLOW=device` starts the device flow; otherwise (`auto` on macOS or a Linux with a
+      // display) its loopback browser flow, redirecting to the agent host's own 127.0.0.1 and showing no code.
+      // (`FAKE_VIBE_DEVICE_FALLBACK=1`: the device flow unavailable, Vibe falls back to the browser flow)
+      const device = process.env.VIBE_CLI_OIDC_FLOW === "device" && process.env.FAKE_VIBE_DEVICE_FALLBACK !== "1";
+      const verify = "https://auth.mistral.ai/oauth2/device/verify";
+      const meta = device
+        ? {
+            attemptId: "attempt-vibe-1",
+            expiresAt: "2026-12-18T12:00:00Z",
+            signInUrl: `${verify}?user_code=VIBE-1234`,
+            flow: "device",
+            userCode: "VIBE-1234",
+            verificationUri: verify,
+            verificationUriComplete: `${verify}?user_code=VIBE-1234`,
+          }
+        : {
+            attemptId: "attempt-vibe-1",
+            expiresAt: "2026-12-18T12:00:00Z",
+            signInUrl: "https://auth.mistral.ai/oauth2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8766%2Fcallback",
+            flow: "browser",
+            ...(process.env.FAKE_VIBE_DEVICE_FALLBACK === "1" ? { fallbackReason: "device_flow_unavailable" } : {}),
+          };
       out({ id: m.id, result: { _meta: { "browser-auth-delegated": meta } } });
     } else if (action === "complete") {
       if (process.env.FAKE_VIBE_AUTH_FAIL === "complete") {

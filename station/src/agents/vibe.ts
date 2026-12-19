@@ -364,9 +364,17 @@ export function vibeEnv(options: Pick<OpenOptions, "profile" | "route" | "mcpUrl
   return env;
 }
 
-/// What the station sets on `vibe-acp` when probing version or signing in apart from a session.
+/// What the station sets on `vibe-acp` when probing version or signing in apart from a session. Sign-in is always the
+/// device flow: Vibe's `auto` picks its loopback browser flow on macOS or a Linux with a display, whose redirect to
+/// the station's own `127.0.0.1` no person's browser reaches, and which shows no code.
 export function vibeProbeEnv(): Record<string, string> {
-  return { VIBE_TOKEN_STORE: "file", VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true" };
+  return {
+    VIBE_TOKEN_STORE: "file",
+    VIBE_ENABLE_TELEMETRY: "false",
+    VIBE_ENABLE_UPDATE_CHECKS: "false",
+    VIBE_ENABLE_AUTO_APPROVE: "true",
+    VIBE_CLI_OIDC_FLOW: "device",
+  };
 }
 
 /// Auth failure phrases shared with `pion/station/packages/parse_acp/src/acp.pion` (`classify("vibe", ...)`).
