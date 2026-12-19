@@ -94,7 +94,7 @@ pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String,
     h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore }, loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
     h.box(fn(acts) {
       acts.row(.Is(true), loc="src/sfpages/folder_tree.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/folder_tree.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_tree.pion@stillfail").height(.Is(Some(if touch { size } else { folder_acts_h })), loc="src/sfpages/folder_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
-      acts.show(at_once=true, fn() { !grouped() || (!has_more() && !collections::arr_iter(days()).any(fn(d) { d.key == "unclassified" })) }, fn(slot) {
+      acts.show(at_once=true, fn() { !grouped() || !has_top.get() || (!has_more() && !collections::arr_iter(days()).any(fn(d) { d.key == "unclassified" })) }, fn(slot) {
         organize_entry_node(slot, src, ws, tips)
       }, loc="src/sfpages/folder_tree.pion@stillfail")
       let add_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

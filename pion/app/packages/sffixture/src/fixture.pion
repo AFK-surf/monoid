@@ -2793,7 +2793,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
   fixture_preview(mode)
   // (the Arc sidebar filtered to 我的: no 整理 there, the unclassified under the folders its rule alone, with its words
   // or, as a core may say it, none: projects-arc-bare-mine)
-  if f.mode == "projects-arc-mine" || f.mode == "projects-arc-bare-mine" {
+  if f.mode == "projects-arc-mine" || f.mode == "projects-arc-bare-mine" || f.mode == "projects-arc-bare-compact-mine" {
     f.filters.set("ws1", "mine")
   }
   if f.mode == "drive-motion" {

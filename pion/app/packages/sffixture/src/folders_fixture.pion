@@ -83,7 +83,7 @@ pub fn fx_folders_mode(mode : String) -> Unit {
   fx_arc_on.v = true
   if mode == "projects-arc-scroll" { return }
   fx_arc_zero.v = mode.starts_with("projects-arc-zero")
-  fx_arc_bare.v = mode == "projects-arc-bare-mine"
+  fx_arc_bare.v = mode.starts_with("projects-arc-bare")
   if !fx_arc_zero.v {
     let prompt = "设计评审：核对布局对齐、圆角层次与暗色模式细节，提交前附修改前后对比图。"
     fx_arc_folders.set("design-review", prompt)
@@ -107,7 +107,7 @@ pub fn fx_folders_mode(mode : String) -> Unit {
     let n = if mode == "projects-arc-order-long" { 198 } else { 16 }
     for i in 0..<n { fx_chat_project.set("ws1/st1:s-queue" + i.to_string(), Some("board")) }
   }
-  if mode == "projects-arc-compact" || mode.starts_with("projects-arc-order") {
+  if mode == "projects-arc-compact" || mode.starts_with("projects-arc-bare-compact") || mode.starts_with("projects-arc-order") {
     fx_list_display.v = "compact"
   }
   // (no new folder made by the stations: the moves into them never sent)

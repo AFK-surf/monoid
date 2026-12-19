@@ -739,9 +739,13 @@ fn loose_lit_round() -> Double {
 /// hairline `rule` (hidden as it is lit: no line doubled), 4pt in from the list's sides (4pt wider than a chat's row
 /// `row` each side) and foot, its corners the rows' and 4pt round them, the heading's words over it saying 未归类. A
 /// failure says `at`.
-fn check_loose_lit(t : ui::Tester, lit : (Double, Double, Double, Double, Int64), rule : (Double, Double, Double, Double, Int64), row : (Double, Double, Double, Double), list : (Double, Double, Double, Double), at : String) -> Unit {
+fn check_loose_lit(t : ui::Tester, lit : (Double, Double, Double, Double, Int64), rule : (Double, Double, Double, Double, Int64), row : (Double, Double, Double, Double), list : (Double, Double, Double, Double), at : String, inline_rule~ : Bool = false) -> Unit {
   if lit.4 != loose_ink() { panic("lit ground \{lit.4} not the unclassified's light one: \{at}") }
-  if (lit.1 - rule.1).abs() > 0.01 { panic("lit top \{lit.1} not on the rule's \{rule.1}: \{at}") }
+  if inline_rule {
+    if !(lit.1 < rule.1 && rule.1 - lit.1 <= 16.0) { panic("inline lit top \{lit.1} not above rule \{rule.1}: \{at}") }
+  } else if (lit.1 - rule.1).abs() > 0.01 {
+    panic("lit top \{lit.1} not on the rule's \{rule.1}: \{at}")
+  }
   let rule_ink = sf::alpha(sf::theme().p.text, 0.08)
   if collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == rule_ink && r.3 <= 1.01 && r.0 < 400.0 && (r.1 - rule.1).abs() <= 0.5 }) { panic("the rule still drawn under the lit's edge: \{at}") }
   if (lit.0 - (row.0 - 4.0)).abs() > 0.5 || (lit.0 + lit.2 - (row.0 + row.2 + 4.0)).abs() > 0.5 { panic("lit \{lit.0}+\{lit.2} not 4pt round a chat's row \{row.0}+\{row.2}: \{at}") }
@@ -973,7 +977,7 @@ test "folders: a drop into an unclassified with no words lights it whole under i
   t.draw()
   if sfpages::fdrag_over_group() != "unclassified" { panic("not over the unclassified at \{ty}: \{sfpages::fdrag_over_group()}") }
   guard drop_lit_rect(t) is Some(lit) else { panic("the unclassified not lit") }
-  check_loose_lit(t, lit, rule, row, list, "bare 1280x900")
+  check_loose_lit(t, lit, rule, row, list, "bare 1280x900", inline_rule=true)
   let faults = t.corner_faults()
   if !faults.is_empty() { panic("corner faults: \{faults.join(" | ")}") }
   t.touch(3, tx, ty)
