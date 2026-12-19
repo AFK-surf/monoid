@@ -201,34 +201,38 @@ jobs:
           STILLFAIL_NO_PREP: '1'
         run: |
           set -euo pipefail
+          p_tree="" p_stable="" p_changelog="" p_undone="" p_check=""
           # The whole tree, which plan's sparse checkout left out, by its tree alone: one want the server packs as it
           # does a checkout's, where 15,000 blob wants took half as long again (--refetch: the tree is here, its blobs
           # not; no maintenance repacking it after; a fetch of HEAD again, --depth=1, would cut the history
-          # git-history.sh fetched). Retried as a promisor's lazy fetch is not, then checked out with nothing more to
-          # fetch. Meanwhile what reads only Git and .github/ runs.
-          (
-            for i in 1 2 3; do
-              if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$(git rev-parse 'HEAD^{tree}')"; then break; fi
-              [ "$i" -lt 3 ] || exit 1
-              sleep $((i * 2))
-            done
-            GIT_NO_LAZY_FETCH=1 git sparse-checkout disable
-          ) > "$RUNNER_TEMP/plan-guard-tree.log" 2>&1 & p_tree=$!
-          p_stable="" p_changelog="" p_undone="" p_check=""
+          # git-history.sh fetched). Retried as a promisor's lazy fetch is not, then checked out in parallel with
+          # nothing more to fetch. Only check.sh needs the whole tree; check-base's inline guards read only Git and .github/.
+          if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
+            (
+              for i in 1 2 3; do
+                if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$(git rev-parse 'HEAD^{tree}')"; then break; fi
+                [ "$i" -lt 3 ] || exit 1
+                sleep $((i * 2))
+              done
+              GIT_NO_LAZY_FETCH=1 git -c checkout.workers=0 sparse-checkout disable
+            ) > "$RUNNER_TEMP/plan-guard-tree.log" 2>&1 & p_tree=$!
+          fi
           if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
             base=$(git merge-base HEAD origin/main)
             python3 -m unittest discover -s .github -p 'test_stable_plan.py' > "$RUNNER_TEMP/plan-guard-stable.log" 2>&1 & p_stable=$!
             sh scripts/undone.sh "$base" HEAD > "$RUNNER_TEMP/plan-guard-undone.log" 2>&1 & p_undone=$!
-          fi
-          if ! wait "$p_tree"; then cat "$RUNNER_TEMP/plan-guard-tree.log"; exit 1; fi
-          # (changelog reads docs/, check.sh the whole tree)
-          if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
             node scripts/changelog.ts --refuse "$base..HEAD" > "$RUNNER_TEMP/plan-guard-changelog.log" 2>&1 & p_changelog=$!
           fi
-          if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
-            sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!
-          fi
           failed=0
+          if [ -n "$p_tree" ]; then
+            if wait "$p_tree"; then
+              sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!
+            else
+              echo "=== tree-fetch (exit $?) ==="
+              cat "$RUNNER_TEMP/plan-guard-tree.log"
+              failed=1
+            fi
+          fi
           collect() {
             local name="$1" pid="$2" log="$3" rc=0
             [ -n "$pid" ] || return 0
@@ -4737,9 +4741,74 @@ jobs:
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
           fi </dev/null >/dev/null 2>&1 &
-      - uses: actions/checkout@v7
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
+          fetch-depth: '0'
+      - if: runner.environment != 'self-hosted'
+        id: checkout
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pipeline-desktop-build-paths |
+            /.github/
+            /.node-version
+            /package.json
+            /scripts/
+            /pion/app/
+            /pion/ui/
+            /pion/client-core/
+            /pion/base/
+            /pion/rules/
+            /pion/sched/
+            /pion/wasm_vm/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/station/TOOLCHAIN
+            /pion/station/scripts/ensure-pionc.sh
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /pion/updater/
+            /client/Cargo.toml
+            /client/Cargo.lock
+            /client/iroh-wasm/
+            /client/shell/
+            /client/i18n/
+            /libs/mesh-transport/
+            /vendor/
+            /shared/
+            /web/public/avatars/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/app/windows/
+            !/pion/app/linux/
+            !/pion/app/ios/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+            # Re-include directories hashed verbatim by app-mac-updater-v2 (shared with desktop-updater-mac)
+            /pion/updater/packages/**
+            /pion/base/packages/base_codec/**
+          sparse-checkout-cone-mode: false
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-desktop-build-paths
+          sparse-checkout-cone-mode: false
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -5243,21 +5312,40 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: &pion-app-win-paths |
-            .github
-            scripts
-            pion/app
-            pion/ui
-            pion/client-core
-            pion/base
-            pion/rules
-            pion/sched
-            pion/wasm_vm
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            shared
-            client/i18n
-            web/public/avatars
+            /.github/
+            /.node-version
+            /package.json
+            /scripts/
+            /pion/app/
+            /pion/ui/
+            /pion/client-core/
+            /pion/base/
+            /pion/rules/
+            /pion/sched/
+            /pion/wasm_vm/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /shared/
+            /client/i18n/
+            /web/public/avatars/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/app/ios/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -5268,6 +5356,7 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
@@ -5563,6 +5652,7 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -5573,6 +5663,7 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
