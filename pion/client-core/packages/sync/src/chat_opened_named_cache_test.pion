@@ -799,3 +799,55 @@ test "opened named spans survive repeated chat writes, removal and mention marks
     s.dispose()
   }
 }
+
+test "opened named log keeps the new owner when the previous owner writes or drops" {
+  let log = OpenedNamedLog::new()
+  for drop in [false, true] {
+    let a = store::ChatNamed::{ id: "a", marked: false, json: None, title: Some("old"), thread: None, archived: false, mine: false, creator: None }
+    let b = store::ChatNamed::{ ..a, id: "b", title: Some("new") }
+    log.note_write("a", OpenedWrites::{ before: 0L, statements: 2, rows: [("a", a), ("k", a)] })
+    log.note_write("b", OpenedWrites::{ before: 2L, statements: 1, rows: [("k", b)] })
+    if drop {
+      log.note_drop("a", None, None)
+    } else {
+      log.note_write("a", OpenedWrites::{ before: 3L, statements: 1, rows: [] })
+    }
+    let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
+    onc_must(kept.length() == 1 && kept[0].0 == "k" && kept[0].1.id == "b" && kept[0].1.title == Some("new"), "lost replacement")
+    onc_must(log.owners.get("a").is_none(), "retained empty owner")
+    if drop { let _ = log.finish([], ArchivedTold::{ touched: true, keys: [], all: true }) } else { log.clear() }
+    onc_must(log.live.length() == 0 && log.owners.length() == 0, "stale owner after reset")
+  }
+}
+
+test "opened named log matches cold reads across 400 owners, rewrites, removal and rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "opened-owners", 0, fresh_schema=true)
+  let targets = onc_seed_station(core, rt, CO_ST, "owner-", 400)
+  let other = onc_seed_station(core, rt, "ws/b", "owner-", 3)
+  let p = core.opened_meta
+  let _ = onc_read(core.db, targets, p)
+  let held = onc_read(core.db, other, p)
+  onc_flush(core.db, p)
+  let events : Array[wire::Event] = []
+  for i in 0..<400 {
+    let id = targets[i].1
+    events.push(wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row(id, id, 500 + i, "updated " + id)) })
+  }
+  events.push(wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("owner-0", "owner-0", 500, "last")) })
+  events.push(wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"owner-1\"}" })
+  let _ = dns_ok(core.events.apply_sse_batch(events))
+  let at = s.ran.length()
+  onc_must(onc_read(core.db, other, p) == held && s.ran.length() == at, "other station invalidated")
+  let said = onc_read(core.db, targets, p)
+  onc_must(said.contains("|last|") && said.contains("/owner-1=none") && said.contains("|updated owner-399|"), "burst result")
+  onc_must(said == onc_read(core.db, targets, store::OpenedMetaPending::new()), "burst differs from cold")
+  let _ = dns_ok(core.db.flush_soon())
+  let _ = dns_ok(core.events.apply_sse_batch([events[0]]))
+  onc_must(onc_read(core.db, [targets[0]], p).contains("|updated owner-0|"), "pending write missing")
+  s.fail_commits = 1
+  onc_must(core.db.flush_soon() is sql::SqlResult::Err(_), "expected deferred rollback")
+  onc_must(onc_read(core.db, targets, p) == said && onc_read(core.db, targets, store::OpenedMetaPending::new()) == said, "rollback leaked a write")
+  s.dispose()
+}
