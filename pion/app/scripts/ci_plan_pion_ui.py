@@ -88,6 +88,7 @@ ALL_TRIGGER_EXACT = frozenset({
 SCHED_INPUTS = (
     "pion/sched/",
     "pion/plugin_sdk/examples/sched_vn_affinity/",
+    "pion/plugin_sdk/examples/sched_model_router/",
 )
 
 RULES_SCHED_SHARED_PREFIXES = (
