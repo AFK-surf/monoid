@@ -12,7 +12,7 @@ import "station_sys"
 // A kept index database carries what its builds keep of the index between them (`IndexDbWriteCache`), let go with the
 // connection alone: closed, let go for another, its file changed, or a build failed on it. An idle trim keeps it, as the
 // usage build every minute comes after the trim of each idle wait.
-let BUILDER_INDEX_DBS : Int = 4
+let BUILDER_INDEX_DBS : Int = 8
 
 struct KeptDb {
   db : sql_db::Db
