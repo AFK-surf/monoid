@@ -180,6 +180,24 @@ test("leaseEnvFor omits proxy environment variables", () => {
   assert.equal(leaseEnvFor("agy").AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
 });
 
+test("cooperative red_team purpose tripwire returns 403 cvp_red_team_disallowed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "al-cvp-"));
+  try {
+    const { mgr } = makeHarness({
+      data: dir,
+      profiles: [makeProfile({ id: "cc-1", runtime: "claude" }), makeProfile({ id: "agy-1", runtime: "agy" })],
+    });
+    const r1 = await mgr.acquire({ runtime: "claude_code", purpose: "garden_security_red_team" });
+    assert.equal(r1.status, 403);
+    assert.equal(r1.body.error, "cvp_red_team_disallowed");
+    const r2 = await mgr.acquire({ runtime: "agy", purpose: "RED_TEAM_VERIFY" });
+    assert.equal(r2.status, 403);
+    assert.equal(r2.body.error, "cvp_red_team_disallowed");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("excludes paid API / env / machine profiles and enforces workspace scope", async () => {
   const dir = await mkdtemp(join(tmpdir(), "al-scope-"));
   try {

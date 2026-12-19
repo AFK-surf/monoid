@@ -36,7 +36,14 @@ test "agy proxy: exact verified version gate and CLI argument parsing" {
     }
     None => panic("expected valid abs cli args")
   }
-  debug_assert(agy_proxy_parse_cli_args(["--verified", "--", "/usr/local/bin/agy", "acp"]) is None, "--verified bypass flag rejected")
+  match agy_proxy_parse_cli_args(["--verified", "--", "/usr/local/bin/agy", "acp"]) {
+    Some(p) => {
+      debug_assert(p.command == "/usr/local/bin/agy", "compat --verified accepted as no-op")
+      debug_assert(p.child_args.length() == 1 && p.child_args[0] == "acp", "child arg preserved")
+    }
+    None => panic("expected compat --verified to be accepted as no-op")
+  }
+  debug_assert(agy_proxy_parse_cli_args(["--verified", "--"]) is None, "missing command after --verified rejected")
   debug_assert(agy_proxy_parse_cli_args(["agy", "acp"]) is None, "missing -- rejected")
   debug_assert(agy_proxy_parse_cli_args(["--bogus", "--", "agy", "acp"]) is None, "unknown flag rejected")
   debug_assert(agy_proxy_parse_cli_args(["--"]) is None, "missing command rejected")

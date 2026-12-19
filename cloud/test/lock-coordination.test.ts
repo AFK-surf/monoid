@@ -710,9 +710,10 @@ test("moved workspace lock conditional DELETE verifies signed station reset rece
     const emptyResets = await asOwner("DELETE", delUrl, { resets: [] });
     assert.equal(emptyResets.status, 409);
 
-    // 2b. Stale (>24h old) or far-future (>5m ahead) receipt -> 409 (prevents indefinite replay).
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, g0Hash, freshAt - 24 * 60 * 60 - 1)] })).status, 409);
-    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, g0Hash, freshAt + 5 * 60 + 1)] })).status, 409);
+    // 2b. Older receipt signed >24h earlier (e.g. staggered multi-station CLI reset) is still accepted.
+    const olderReceipt = await makeReceipt(st1, wsId, g0Hash, freshAt - 7 * 24 * 60 * 60);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [olderReceipt] })).status, 200);
+    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, moved], cas: true })).status, 200);
 
     // 3. Forged signature -> 409.
     const valid1 = await makeReceipt(st1);

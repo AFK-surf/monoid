@@ -56,10 +56,6 @@ export const testMovedPolicy: { isAllowed: (env: unknown) => boolean } = {
   isAllowed: () => false,
 };
 
-/** Maximum age (24 h) and future clock skew (5 min) accepted for a station lock-reset receipt `r.at`. */
-const LOCK_RESET_RECEIPT_MAX_AGE_SECS = 24 * 60 * 60;
-const LOCK_RESET_RECEIPT_MAX_FUTURE_SECS = 5 * 60;
-
 export class DirectoryLocks {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -512,8 +508,8 @@ export class DirectoryLocks {
       return allowed;
     };
 
-    // Whether deleting this head needs verified, fresh reset receipts: ALWAYS for a moved lock (even when `genesis`
-    // and `head` are omitted), and for a linear lock whenever the caller sent `resets`.
+    // Whether deleting this head needs verified reset receipts: ALWAYS for a moved lock (even when `genesis` and
+    // `head` are omitted), and for a linear lock whenever the caller sent `resets`.
     const needsReceipts = (entryJson: unknown): boolean => isMovedEntry(entryJson) || resets !== undefined;
 
     // Pre-verify Ed25519 reset receipts outside `transactionSync`.
@@ -526,12 +522,10 @@ export class DirectoryLocks {
       if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
       if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
       const allowed = allowedResetStations();
-      const now = nowSeconds();
       const parsed: LockResetReceipt[] = [];
       for (const item of resets) {
         const r = parseLockResetReceipt(item);
         if (r === null || r.ws !== workspace || r.genesis !== curGenesis || !allowed.has(r.station)) return conflict();
-        if (r.at > now + LOCK_RESET_RECEIPT_MAX_FUTURE_SECS || now - r.at > LOCK_RESET_RECEIPT_MAX_AGE_SECS) return conflict();
         parsed.push(r);
       }
       const ok = await Promise.all(

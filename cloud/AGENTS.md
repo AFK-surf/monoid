@@ -90,7 +90,8 @@
   no moved-override var; only the test Worker (`test/worker.ts` `testMovedPolicy`) enables `allowMoved` for harness
   tests. `DELETE /v1/workspaces/:id/lock` (conditional or unconditional) on a moved lock (`kind === "moved"`), and on a
   linear one whenever the body carries `resets` (without it, clients from before receipts still clear a linear lock),
-  acts as defense-in-depth against stale/buggy clients: it requires 1..64 fresh (`at` within 24 h past / 5 min future)
+  acts as defense-in-depth against stale/buggy clients (not against a compromised owner account; receipts are signed
+  once at `stillfail lock reset` time with no age expiry so staggered multi-station resets succeed): it requires 1..64
   Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
   and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Moved statement bodies stay

@@ -157,6 +157,12 @@ fn normalize_lease_runtime(raw : String) -> Option[String] {
   None
 }
 
+/// Cooperative misrouting tripwire for honest local callers (such as `monoid-garden`) to prevent accidental red-team
+/// use of borrowed `claude`/`agy` subscriptions. Not an adversarial security boundary: `purpose` is caller-declared.
+fn is_red_team_purpose(raw : String) -> Bool {
+  http::ascii_lower(raw).contains("red_team")
+}
+
 fn clamp_lease_ttl(raw : base_codec::Json) -> Int {
   match raw {
     Num(n, _) => {
@@ -942,6 +948,10 @@ fn handle_account_lease_command(
     let rt = match normalize_lease_runtime(field(body, "runtime")) {
       Some(r) => r
       None => { send_lease_json(done, 400, lease_err_json("invalid_runtime")); return }
+    }
+    if is_red_team_purpose(field(body, "purpose")) {
+      send_lease_json(done, 403, lease_err_json("cvp_red_team_disallowed"))
+      return
     }
     let req_ws = non_empty_lease_str(prop(body, "workspace"))
     let req_origin = non_empty_lease_str(prop(body, "garden_origin"), max_len=512)

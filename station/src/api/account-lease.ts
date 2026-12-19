@@ -49,6 +49,12 @@ export function normalizeLeaseRuntime(raw: unknown): LeaseRuntime | null {
   return null;
 }
 
+/// Cooperative misrouting tripwire for honest local callers (such as `monoid-garden`) to prevent accidental red-team
+/// use of borrowed `claude`/`agy` subscriptions. Not an adversarial security boundary: `purpose` is caller-declared.
+export function isRedTeamPurpose(raw: unknown): boolean {
+  return typeof raw === "string" && raw.toLowerCase().includes("red_team");
+}
+
 function clampTtlSeconds(raw: unknown): number {
   if (raw === undefined || raw === null) return LEASE_TTL_DEFAULT_SEC;
   if (typeof raw !== "number" || !Number.isFinite(raw)) return LEASE_TTL_DEFAULT_SEC;
@@ -325,6 +331,9 @@ export class AccountLeaseManager {
     this.sweep();
     const runtime = normalizeLeaseRuntime(body.runtime);
     if (runtime === null) return { status: 400, body: { error: "invalid_runtime" } };
+    if (isRedTeamPurpose(body.purpose)) {
+      return { status: 403, body: { error: "cvp_red_team_disallowed" } };
+    }
     const cfg = this.#deps.config();
     const sa = this.#deps.sessionAccounts();
     if (!cfg || !sa) return { status: 503, body: { error: "station_starting" } };

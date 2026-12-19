@@ -251,13 +251,27 @@ pub struct AgyProxyCliArgs {
   pub child_args : Array[String]
 }
 
-/// Parses wrapper CLI arguments: `-- <command> [args...]`.
+/// Parses wrapper CLI arguments: `[--verified] -- <command> [args...]`.
+/// `--verified` is accepted and ignored (rolling-upgrade compatibility with older callers);
+/// the CLI always runs its own version allowlist probe.
 pub fn agy_proxy_parse_cli_args(args : Array[String]) -> Option[AgyProxyCliArgs] {
-  if args.length() < 2 || args[0] != "--" { return None }
-  let command = args[1]
+  let mut sep = -1
+  for i in 0..<args.length() {
+    if args[i] == "--" {
+      sep = i
+      break
+    }
+  }
+  if sep < 0 || sep + 1 >= args.length() { return None }
+  for i in 0..<sep {
+    if args[i] != "--verified" {
+      return None
+    }
+  }
+  let command = args[sep + 1]
   if command == "" { return None }
   let child_args : Array[String] = []
-  for i in 2..<args.length() {
+  for i in (sep + 2)..<args.length() {
     child_args.push(args[i])
   }
   Some(AgyProxyCliArgs::{ command: command, child_args: child_args })
