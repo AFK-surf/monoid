@@ -1289,7 +1289,7 @@ type Step = {
   "timeout-minutes"?: number;
   "continue-on-error"?: boolean;
 };
-const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
@@ -1453,7 +1453,25 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
         if (step.uses?.startsWith("actions/checkout@")) {
           // stable.yml checks out its CI actions beside a full checkout of the release revision.
           prefix = step.with?.path ? step.with.path + "/" : "";
-          const paths = step.with?.["sparse-checkout"];
+          let paths = step.with?.["sparse-checkout"];
+          if (job === "station-host-portable" && typeof paths === "string") {
+            const expression = paths;
+            const env = doc.jobs![job]!.env!;
+            const pathsFor = (target: string) => evaluate(expression, {
+              lookup: (key) => key === "matrix.target" ? target : key.startsWith("env.") ? env[key.slice(4)] : undefined,
+              cancelled: false, needs: [],
+            }).value;
+            // ARM builds and packs the host. The x64 checkout also runs every E2E command below.
+            dirs = String(pathsFor("linux-arm64")).trim().split(/\s+/);
+            seen.clear();
+            for (const file of ["pion/client-core/test/ci-node-tmp.sh", "pion/station-host/scripts/build.sh",
+              "scripts/acquire-shell-station.sh", "scripts/with-timeout.sh", "scripts/ci_mq_native_artifact.py",
+              ".github/actions/node/action.yml", ".github/actions/pion-cas/action.yml"]) visit(file);
+            for (const part of ["station-pion", "shell-station"]) {
+              for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            }
+            paths = String(pathsFor("linux-x64"));
+          }
           dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
           cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
