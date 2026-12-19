@@ -130,6 +130,7 @@ struct Race {
   old : Link
   mut fiber : Option[effect::Fiber[Unit]]
   mut dial : Option[effect::Fiber[Unit]]
+  mut probe_time : Option[effect::Fiber[Unit]]
   mut next : Option[Link]
   mut probing : Bool
   missed : Bool
@@ -198,6 +199,7 @@ fn Mesh::begin_race(
     old: link,
     fiber: None,
     dial: None,
+    probe_time: None,
     next: None,
     probing: true,
     missed: missed,
@@ -281,29 +283,38 @@ fn Mesh::race_k(
     )
   })
   let probed : effect::Deferred[Bool] = effect::Deferred::new()
-  let _ = self.fibers.fork_named("mesh probe time", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::timeout_k(
-      probe_ms,
-      fn(tk : (effect::Exit[Bool]) -> Unit) -> Unit { answered.wait_k(tk) },
-      fn(ex : effect::Exit[Option[Bool]]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-          effect::Exit::Succeeded(Some(true)) => {
-            race.probing = false
-            let _ = probed.succeed(true)
-            fk(effect::Exit::Succeeded(()))
+  race.probe_time = Some(
+    self.fibers.fork_named("mesh probe time", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      effect::timeout_k(
+        probe_ms,
+        fn(tk : (effect::Exit[Bool]) -> Unit) -> Unit { answered.wait_k(tk) },
+        fn(ex : effect::Exit[Option[Bool]]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+            effect::Exit::Succeeded(Some(true)) => {
+              race.probing = false
+              let _ = probed.succeed(true)
+              fk(effect::Exit::Succeeded(()))
+            }
+            _ => {
+              race.probing = false
+              let _ = probed.succeed(false)
+              fk(effect::Exit::Succeeded(()))
+            }
           }
-          _ => {
-            race.probing = false
-            let _ = probed.succeed(false)
-            fk(effect::Exit::Succeeded(()))
-          }
-        }
-      },
-    )
-  })
+        },
+      )
+    }),
+  )
   let finish_won = fn(won : Won) -> Unit {
     race.probing = false
+    match race.probe_time {
+      Some(pt) => {
+        race.probe_time = None
+        pt.interrupt()
+      }
+      None => ()
+    }
     self.racing.remove(place.map_key())
     let own = race.span.own_fn
     let end = race.span.end_fn
@@ -595,6 +606,13 @@ fn Mesh::end_race(self : Mesh, place : Place) -> Unit {
   }
   self.racing.remove(pk)
   race.probing = false
+  match race.probe_time {
+    Some(pt) => {
+      race.probe_time = None
+      pt.interrupt()
+    }
+    None => ()
+  }
   let end = race.span.end_fn
   end()
   match race.fiber {

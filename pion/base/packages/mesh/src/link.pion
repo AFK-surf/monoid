@@ -1493,6 +1493,10 @@ fn Link::brought(self : Link) -> Bool {
   more
 }
 
+pub fn Link::is_released_idle(self : Link) -> Bool {
+  self.released_idle
+}
+
 pub fn Link::pings(self : Link) -> Pings {
   Pings::{
     samples: self.samples,

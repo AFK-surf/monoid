@@ -167,6 +167,7 @@ pub struct MeshStationTransport {
   /// The `/events` stream asked on its link now (`mesh_station_hedge.pion`): its number, and the link its head came on.
   mut events_asked : Int
   mut events_on : Option[(Int, Option[mesh::Link])]
+  mut events_serving : Option[mesh::Link]
   /// The dial under way that whoever asks for the link meanwhile joins (`mesh_station_connect.pion`).
   mut pending_connect : Option[PendingConnect]
 }
@@ -207,6 +208,7 @@ pub fn MeshStationTransport::new(
     idempotent: false,
     events_asked: 0,
     events_on: None,
+    events_serving: None,
     pending_connect: None,
   }
 }

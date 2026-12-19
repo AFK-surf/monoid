@@ -412,7 +412,7 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
               s.put("stillfail.cause", base_codec::json_str(code))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
-            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" =>
+            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" =>
             if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
             "current" | "rebound" | "hedged" | "cancelled" =>
             if value is mesh::SpanValue::Flag(_) { s.put("stillfail." + key, mesh_trace_value(value)) }

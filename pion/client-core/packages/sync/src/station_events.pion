@@ -1447,6 +1447,7 @@ pub fn StationEvents::last_id(self : StationEvents) -> Option[String] {
 
 fn StationEvents::set_state(self : StationEvents, next : ConnectionState) -> Unit {
   self.state = next
+  self.note_back_state()
   self.outbox.tell(CoreEvent::ConnectionChanged(self.station, next))
   let cb = self.on_state_changed
   cb(next)

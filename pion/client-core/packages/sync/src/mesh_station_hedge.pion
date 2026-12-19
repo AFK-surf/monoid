@@ -367,10 +367,14 @@ fn MeshStationTransport::open_events_k(
   self.events_asked += 1
   let asked = self.events_asked
   self.events_on = Some((asked, None))
+  self.events_serving = None
   // (let go of however it ends, unless another was asked since)
   let k = fn(ex : effect::Exit[Unit]) -> Unit {
     match self.events_on {
-      Some((n, _)) if n == asked => self.events_on = None
+      Some((n, _)) if n == asked => {
+        self.events_on = None
+        self.events_serving = None
+      }
       _ => ()
     }
     k0(ex)
@@ -403,7 +407,10 @@ fn MeshStationTransport::open_events_k(
               return
             }
             match self.events_on {
-              Some((n, _)) if n == asked => self.events_on = Some((asked, Some(on)))
+              Some((n, _)) if n == asked => {
+                self.events_on = Some((asked, Some(on)))
+                self.events_serving = Some(if by_standby { link } else { on })
+              }
               _ => ()
             }
             event_reply_k(reply, path, on_headers, on_chunk, k)
@@ -448,11 +455,38 @@ pub fn MeshStationTransport::drop_events_way(self : MeshStationTransport) -> Uni
   }
 }
 
-/// Told as the station's link is replaced while an `/events` stream is open on it (`mesh-wire.ts` `replaced`: the
-/// mesh's current link as it is asked); never where no stream is asked here or there is no link.
+/// Told as the station's link is replaced while an `/events` stream is open on it (`mesh-wire.ts` `replaced`):
+/// watches the stream's own link directly so an already-dropped or already-superseded link resolves immediately,
+/// and for a standby stream watches both the serving link's replacement and the standby link's close.
 pub fn MeshStationTransport::events_replaced_k(self : MeshStationTransport, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   match (self.events_on, self.mesh_inst) {
-    (Some(_), Some(m)) =>
+    (Some((_, Some(on))), Some(m)) => {
+      let serving = self.events_serving.unwrap_or(on)
+      if on.uid == serving.uid {
+        m.replaced_k(on, k)
+      } else if on.is_released_idle() {
+        m.replaced_k(serving, k)
+      } else {
+        effect::race_first_k(
+          fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { m.replaced_k(serving, rk) },
+          fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            on.closed_k(fn(ex : effect::Exit[mesh::Closed]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+                _ =>
+                if !on.is_released_idle() {
+                  rk(effect::Exit::Succeeded(()))
+                } else {
+                  effect::never_k(rk)
+                }
+              }
+            })
+          },
+          k,
+        )
+      }
+    }
+    (Some((_, None)), Some(m)) =>
     match m.current(self.config.peer_id, link_scope=self.config.link_scope) {
       Some(l) => m.replaced_k(l, k)
       None => effect::never_k(k)
