@@ -48,6 +48,7 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
     Some((there,station)) if there==ws => (station,chat)
     // (a chat of another workspace shared with this one: read the shared way, xshare_pages.pion `send_to`)
     Some((_,station)) if call.xshare.is_some() && call.name=="chat_read" => (station,chat)
+    Some((_,_)) if call.name=="session_history" => return Err("execution history is not shared with other workspaces; read the chat itself with chat_read")
     Some(_) => return Err("that chat is not shared with your workspace")
     None => {
       let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }

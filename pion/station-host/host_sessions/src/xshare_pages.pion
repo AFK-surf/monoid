@@ -382,14 +382,33 @@ fn XShares::address(self : XShares, station : String, raw : String) -> (String, 
   let as_ws = if field(request, "workspace") != "" { field(request, "workspace") } else { self.home() }
   if as_ws == "" || !self.world.allows(as_ws) || !self.world.member(as_ws) { return (raw, "") }
   let to_ws = field(request, "toWorkspace")
-  let delivery = field(request, "method") == "session.message" || field(request, "method") == "session.put"
+  let method = field(request, "method")
+  let delivery = method == "session.message" || method == "session.put"
+  let read = method == "session.read" || method == "session.file"
   let mut theirs = false
   for p in self.world.peers.get(as_ws).unwrap_or([]) { let (id, _) = p; if id == station { theirs = true } }
   if theirs {
-    // (a station of it too: a message for a chat of another of its workspaces goes the shared way where that one is
-    // reachable so; else over this workspace, saying the destination it checks)
-    if !delivery || !self.world.allows(to_ws) || to_ws == "" || to_ws == as_ws || !self.state.reaches_for(station, as_ws, to_ws, self.home()) { return (raw, "") }
-    return (base_codec::json_stringify(outside_request(request, to_ws, as_ws)), to_ws)
+    // (a station of it too: a message, file or read for a chat of another of its workspaces goes the shared way where
+    // that one is reachable so; else over this workspace, saying the destination it checks)
+    let target = if delivery {
+      to_ws
+    } else if read {
+      if to_ws != "" {
+        to_ws
+      } else {
+        let given = if method == "session.read" { field(prop(request, "args"), "chat") } else { field(request, "chat") }
+        match xs_link_parts(given) {
+          Some((ws, st, _)) if st == station => ws
+          _ => ""
+        }
+      }
+    } else {
+      ""
+    }
+    if target == "" || target == as_ws || !self.world.allows(target) || !self.state.reaches_for(station, as_ws, target, self.home()) {
+      return (raw, "")
+    }
+    return (base_codec::json_stringify(outside_request(request, target, as_ws)), target)
   }
   let target = if to_ws != "" { if self.state.reaches_for(station, as_ws, to_ws, self.home()) { to_ws } else { "" } }
   else if delivery { "" }

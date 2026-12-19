@@ -13,7 +13,7 @@ import { chatCreate } from "../sessions/opened.ts";
 import { chatArchive } from "../sessions/chat-archive.ts";
 import { chatConfigure } from "../sessions/chat-configure.ts";
 import type { Args } from "../sessions/args.ts";
-import { chatList, chatRead, elsewhere, linkedSession, readAfar, scopeOf, sessionHistory } from "../sessions/others.ts";
+import { chatList, chatRead, elsewhere, linkedSession, linkedWorkspace, readAfar, scopeOf, sessionHistory } from "../sessions/others.ts";
 import { STILLFAIL_SURFACE } from "../store/store.ts";
 import { sessionUsage } from "../read/usage.ts";
 import type { UsageGroup } from "../store/usage.ts";
@@ -540,7 +540,16 @@ export const SESSION_HISTORY = {
 /// here.
 function afar(hub: Hub, key: string, tool: "chat_read" | "session_history", args: Args): Promise<string> | null {
   const station = typeof args.chat === "string" ? elsewhere(hub, key, args.chat) : null;
-  if (station !== null) return readAfar(hub, key, station, tool, args);
+  if (station !== null) {
+    if (tool === "session_history" && typeof args.chat === "string") {
+      const ws = scopeOf(hub, key);
+      const there = linkedWorkspace(args.chat);
+      if (there !== null && ws !== null && there !== ws) {
+        return Promise.reject(new Error(`${args.chat} is a chat of another workspace: its execution history is not shared with your workspace; read the chat itself with chat_read`));
+      }
+    }
+    return readAfar(hub, key, station, tool, args);
+  }
   // (a chat handed from here to another station is read where it is now: replica/handover.ts)
   const ref = typeof args.chat === "string" ? (linkedSession(args.chat)?.[0] ?? args.chat.trim()) : "";
   const moved = ref === "" ? null : hub.store.handedTo(ref);
