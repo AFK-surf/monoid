@@ -45,11 +45,17 @@ fn expect_words[T](r : Result[T, GrantError], words : String, label : String) ->
 fn gone_db(path : String) -> sql_db::Db {
   let db = gone_ok(sql_db::Db::create(path), "db")
   let _ = gone_ok(station_store::init_schema(db), "store schema")
-  let _ = gone_ok(ensure_vault_use_index_schema(db), "vault schema")
-  let _ = gone_ok(station_store::install_card_outbox(db), "outbox schema")
-  let _ = gone_ok(db.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1);"), "session")
   let req_body = "{\"ws\":\"w\",\"id\":\"r2\",\"session\":\"s1\",\"vault\":\"v1\",\"item\":\"i1\",\"owner\":\"alice@x.com\",\"mode\":\"env\",\"hosts\":[],\"reason\":\"x\",\"at\":1000,\"status\":\"granted\"}"
-  let _ = gone_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r2','s1','granted',?,1,'card1')", [gone_text(req_body)]), "req")
+  let _ = gone_ok(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      ensure_vault_use_index_schema(t)?
+      station_store::install_card_outbox(t)?
+      t.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1);")?
+      let _ = t.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r2','s1','granted',?,1,'card1')", [gone_text(req_body)])?
+      Ok(())
+    }),
+    "seed gone db",
+  )
   db
 }
 

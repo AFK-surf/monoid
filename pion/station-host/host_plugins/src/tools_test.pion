@@ -338,12 +338,8 @@ test "kv: a store this station could not read back is never written, and the one
     many.set("k" + i.to_string(), "")
   }
   ck(kv_save(data, WS, m.id, many) is Err(("kv_quota", _)), "65,536 keys are more nodes than are read back")
-  let sb = StringBuilder::new()
-  for _ in 0..<(6 * 1048576) {
-    sb.write_string("\u{1}")
-  }
   let wide : Map[String, String] = Map::new()
-  wide.set("a", sb.to_string())
+  wide.set("a", rep("\u{1}", 6 * 1048576))
   ck(kv_save(data, WS, m.id, wide) is Err(("kv_quota", _)), "control characters escaped past what is read back")
   ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(2L, "a")) is proto::AsyncResult::KvValue(_, Some("kept")), "the store is as it was")
   ck(kv_effect(lock, data, WS, m, proto::Effect::KvDel(3L, "a")) is proto::AsyncResult::Ack(_), "and still takes a delete")
@@ -351,11 +347,7 @@ test "kv: a store this station could not read back is never written, and the one
 }
 
 test "tools: an answer past 256 KiB is cut at a character's start" {
-  let sb = StringBuilder::new()
-  for _ in 0..<100000 {
-    sb.write_string("中")
-  }
-  let a = said(sb.to_string(), false)
+  let a = said(rep("中", 100000), false)
   let b = a.text.to_bytes()
   ck(b.length() < 300000 && a.text.contains("[cut at 262144 bytes]"), "cut")
   ck(proto::is_valid_utf8(a.text), "still UTF-8")

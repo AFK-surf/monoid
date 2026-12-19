@@ -127,9 +127,29 @@ test "os::tune_c_allocator's thresholds respect bounds and explicit MALLOC_*_THR
   }
 }
 
-test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, and given back when freed" {
+extern "C" fn test_c_malloc(n : Int64) -> Ptr = "malloc"
+extern "C" fn test_c_free(p : Ptr) -> Unit = "free"
+
+test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, and given back when freed" (w : World) {
+  // Trim the parent's glibc arena and drain any internal >= 512 KiB free chunks left by earlier tests in the same
+  // batch so the forked child's 512 KiB allocation is served from mmap under the pinned 128 KiB threshold instead of
+  // reusing a warm parent arena hole.
+  trim_process_idle(w)
   let drifted = host_malloc_threshold_probe(0, 0, 0)
+  let held : Array[Ptr] = []
+  if station_sys::os_name() == "linux" {
+    for _ in 0..<16 {
+      let p = test_c_malloc(524288L)
+      held.push(p)
+    }
+  }
   let pinned = host_malloc_threshold_probe(131072, 131072, 1)
+  for p in held {
+    test_c_free(p)
+  }
+  if held.length() > 0 {
+    trim_process_idle(w)
+  }
   if station_sys::os_name() != "linux" || drifted < 0 {
     debug_assert(pinned < 0, "no glibc to look at: the probe says so alike")
   } else {

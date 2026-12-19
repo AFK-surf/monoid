@@ -6,7 +6,7 @@ import "station_ops"
 import "station_sys"
 
 fn run_test_dir(name : String) -> String {
-  let dir = "/tmp/host-main-run-" + name + "-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/host-main-run-" + name + "-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { let _ = station_sys::unlink(dir + "/" + f) }
   dir
@@ -146,7 +146,7 @@ test "P1-2: log_station_run_failed_once emits station run failed at most once ac
 
 test "parity(ops-files-rename): live supervise_write_health_with retries startup and periodic health.json EBUSY and keeps serving" (w : World) {
   station_sys::set_world(w)
-  let root = "/tmp/sf-live-ebusy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/sf-live-ebusy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let run_dir = root + "/run"
   debug_assert(station_sys::mkdir_p(run_dir), "mkdir run_dir")
 
@@ -241,7 +241,7 @@ test "owner: on this machine: its own mark holds, another start or another user'
   station_sys::set_world(w)
   let me = getpid()
   let parent = station_sys::proc_ppid()
-  let dir = "/tmp/host-main-owner-" + me.to_string()
+  let dir = station_sys::tmpdir() + "/host-main-owner-" + me.to_string()
   let _ = station_sys::mkdir_p(dir)
   let path = dir + "/hub.json"
   let put = fn(text : String) -> Unit { debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write hub.json") }

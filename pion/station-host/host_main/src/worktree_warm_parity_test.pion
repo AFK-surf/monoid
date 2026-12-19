@@ -5,7 +5,7 @@ fn warm_fixture(repo : String) -> Unit {
   debug_assert(station_sys::mkdir_p(repo + "/target/a/private"), "create donor")
   let _ = wt_live_git(repo, ["init", "-b", "main"])
   for pair in [(".gitignore", "target/\n"), (".worktreeinclude", "target/\n!target/**/private/\ntarget/a/private/leak\n!target/**/*.secret\n"), ("Cargo.lock", "v1"), ("target/a/private/leak", "private"), ("target/a/token.secret", "secret"), ("target/a/file", "payload")] {
-    debug_assert(station_sys::write_file_atomic(repo + "/" + pair.0, pair.1.to_bytes()), pair.0)
+    debug_assert(station_sys::write_file_mode(repo + "/" + pair.0, pair.1.to_bytes(), 420), pair.0)
   }
   let _ = wt_live_git(repo, ["add", "."])
   let _ = wt_live_git(repo, ["commit", "-m", "fixture"])
@@ -46,13 +46,13 @@ test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-reg
     debug_assert(station_sys::mkdir_p(cow_dir), "mkdir cow_dir")
     let src_f = cow_dir + "/src.bin"
     let dst_f = cow_dir + "/dst.bin"
-    debug_assert(station_sys::write_file_atomic(src_f, "strict-cow-file".to_bytes()), "write src.bin")
+    debug_assert(station_sys::write_file_mode(src_f, "strict-cow-file".to_bytes(), 420), "write src.bin")
     debug_assert(station_sys::clone_file(src_f, dst_f, false).is_ok(), "clone_file succeeds on CoW volume")
     debug_assert(station_sys::read_file_strict(dst_f).unwrap_or(Bytes::new(0)).to_string() == "strict-cow-file", "cloned content matches")
     let src_d = cow_dir + "/src-dir"
     let dst_d = cow_dir + "/dst-dir"
     debug_assert(station_sys::mkdir_p(src_d), "mkdir src-dir")
-    debug_assert(station_sys::write_file_atomic(src_d + "/a.txt", "strict-cow-dir".to_bytes()), "write a.txt")
+    debug_assert(station_sys::write_file_mode(src_d + "/a.txt", "strict-cow-dir".to_bytes(), 420), "write a.txt")
     debug_assert(station_sys::clone_tree(src_d, dst_d).is_ok(), "clone_tree succeeds on CoW volume")
     debug_assert(station_sys::read_file_strict(dst_d + "/a.txt").unwrap_or(Bytes::new(0)).to_string() == "strict-cow-dir", "cloned tree content matches")
     let repo = cow_dir + "/repo"
@@ -75,15 +75,15 @@ test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-reg
     let output = target + "/target/a"
     debug_assert(station_sys::read_file_strict(output + "/file").unwrap_or(Bytes::new(0)).to_string() == "payload", "payload")
     debug_assert(station_sys::entry_info(output + "/private").kind == 0 && station_sys::entry_info(output + "/token.secret").kind == 0, "nested exclusions")
-    debug_assert(station_sys::write_file_atomic(output + "/file", "mine".to_bytes()), "change target")
+    debug_assert(station_sys::write_file_mode(output + "/file", "mine".to_bytes(), 420), "change target")
     let (again, _) = (os.apply_warm)(common_dir, target)
     debug_assert(again == 0 && station_sys::read_file_strict(output + "/file").unwrap_or(Bytes::new(0)).to_string() == "mine", "no overwrite")
     let _ = wt_live_remove_tree(target + "/target")
-    debug_assert(station_sys::write_file_atomic(target + "/Cargo.lock", "v2".to_bytes()), "change lock")
+    debug_assert(station_sys::write_file_mode(target + "/Cargo.lock", "v2".to_bytes(), 420), "change lock")
     let (stale, why) = (os.apply_warm)(common_dir, target)
     debug_assert(stale == 0 && why.contains("digest changed") && station_sys::entry_info(output).kind == 0, "lockfile invalidates both generations")
-    debug_assert(station_sys::write_file_atomic(target + "/Cargo.lock", "v1".to_bytes()), "restore lock")
-    debug_assert(station_sys::write_file_atomic(target + "/.worktreeinclude", "/target/a/file\n".to_bytes()), "narrow inclusion")
+    debug_assert(station_sys::write_file_mode(target + "/Cargo.lock", "v1".to_bytes(), 420), "restore lock")
+    debug_assert(station_sys::write_file_mode(target + "/.worktreeinclude", "/target/a/file\n".to_bytes(), 420), "narrow inclusion")
     let (narrow, _) = (os.apply_warm)(common_dir, target)
     debug_assert(narrow == 1 && station_sys::entry_info(output + "/file").kind == 1, "narrow to file")
     let _ = wt_live_remove_tree(target + "/target")

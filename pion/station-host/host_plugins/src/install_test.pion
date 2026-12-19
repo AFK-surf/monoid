@@ -196,16 +196,17 @@ test "sched: whatever a member's world makes a sound plugin do as it runs, it is
   ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
   let before = reg::local_json(must(load_local(d, WS), "local"))
   let traps : Array[String] = []
+  let wide = wide_input(200)
   // three explains over 200 stations, and a simulation of three requests in one evaluation
   for _ in 0..<3 {
     let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + why) })
-    let _ = sp.decide(wide_input(200))
+    let _ = sp.decide(wide)
     let _ = sp.done()
   }
   let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + why) })
   let mut faults = 0
   for _ in 0..<3 {
-    match sched_core::jfield(sp.decide(wide_input(200)), "pluginFaults") {
+    match sched_core::jfield(sp.decide(wide), "pluginFaults") {
       form::Json::Arr(fs) => faults = faults + fs.length()
       _ => ()
     }
