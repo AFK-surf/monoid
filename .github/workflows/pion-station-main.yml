@@ -1491,7 +1491,7 @@ jobs:
             STILLFAIL_PION_READER="$reader_bin" \
             STILLFAIL_RUNNER="$runner_bin" \
             STILLFAIL_MESH_NATIVE="$mesh_node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_workspaces=$!
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=4 "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_workspaces=$!
           wait "$p_stdio" || { p_stdio=""; cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
           p_stdio=""
           sh pion/client-core/scripts/build-e2e-stdio.sh --link-from "$core_objs" "$RUNNER_TEMP/core_runtime_e2e_stdio" \
