@@ -617,6 +617,7 @@ pub fn upsert_overview_with_parts(
   prev_profiles : Option[Array[OverviewProfileText]] = None,
   pc_edit : Bool = true,
   skip_primary : Bool = false,
+  fit_shapes_clean : Bool = false,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   // (a part held kept slim (`part_slim_known`): let go of where this write is another writer's, `made` moved by it
@@ -660,7 +661,7 @@ pub fn upsert_overview_with_parts(
   let n = primary + companion
   if n == 0 { return sql::SqlResult::Ok(0) }
   // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
-  if primary == 0 && b.db.verified_tables.contains("station_fit") {
+  if primary == 0 && !fit_shapes_clean && b.db.verified_tables.contains("station_fit") {
     let fit_gen = b.db.table_generation("station_fit")
     match b.run_typed("DELETE FROM station_fit WHERE address = ? AND shapes <> ?", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(OVERVIEW_FIT_KEY)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

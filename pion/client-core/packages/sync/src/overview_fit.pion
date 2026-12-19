@@ -1194,10 +1194,11 @@ fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array
   false
 }
 
-/// Update `station_fit` (always re-inserting because the station UPDATE trigger invalidates it) and report `(readable, changed)`.
-fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool]) -> sql::SqlResult[(Bool, Bool)] {
+/// Only a companion write can keep the prior row. A station update invalidates it in the trigger.
+fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool], kept_readable : Option[Bool] = None) -> sql::SqlResult[(Bool, Bool)] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let fit = present::overview_fits(value, clock, station)
+  if kept_readable == Some(fit) { return sql::SqlResult::Ok((fit, prior != Some(fit))) }
   let fit_gen_before = db.table_generation("station_fit")
   match db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })]) {
