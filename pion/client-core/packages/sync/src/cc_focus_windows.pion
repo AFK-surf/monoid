@@ -193,7 +193,7 @@ fn ClientCore::focus_making(self : ClientCore, st : String, key : String) -> Boo
   self.chat_open_sync.making.contains(canon + "\u{01}" + key)
 }
 
-/// Skip binding reads when the previous visit already requires a projection, e.g. on resume.
+/// Skip binding reads for dirty visits. A clean single-window visit can also hide and resume.
 pub fn ClientCore::focus_may_reuse(self : ClientCore, station : String, thread : Option[Int]) -> Bool {
   match thread {
     Some(th) => match self.chat_open_sync.slots.get(cos_slot_key(station, th)) {
@@ -271,8 +271,11 @@ pub fn ClientCore::reuse_focus_view(
   let thread_view = base_codec::json_get(value, "thread").unwrap_or(base_codec::Json::Null)
   if proto_int(thread_view, "id") != Some(th) { return false }
   slot.focus_clean = false
-  // The first projection sets the stream epoch even when there are no agents.
-  if slot.visit_started { let _ = self.note_view_agents(slot, false) }
+  if slot.visit_started && slot.visit_visible {
+    slot.visit_again = false
+    // The first projection sets the stream epoch even when there are no agents.
+    let _ = self.note_view_agents(slot, false)
+  }
   true
 }
 

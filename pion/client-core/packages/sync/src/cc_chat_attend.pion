@@ -399,8 +399,9 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
       None => ()
     }
   }
-  let single = prev_shown && self.attend_shown() && self.notices.windows.length() == 1 &&
+  let one_window = self.notices.windows.length() == 1 &&
   self.device_pages.focus_chats.length() == 0 && !j_bool(params, "closed")
+  let single = prev_shown && self.attend_shown() && one_window
   let mut cleared_any_said = false
   let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {
@@ -408,14 +409,21 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
       Some(slot) => {
         let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None, session_threads=Some(session_threads))
         // Capture this before clearing the old visit. Only the runtime can check what it last sent.
-        slot.focus_clean = single && slot.view_rendered && !slot.view_had_future_unread &&
+        let prev_visit_top = slot.visit_top
+        let base_clean = slot.view_rendered && !slot.view_had_future_unread &&
         !slot.visit_again && !slot.visit_made && slot.said_seqs.length() == 0 &&
-        slot.started_agents.length() == 0 && slot.live_seqs.length() == 0 && slot.visit_live_ranges.length() == 0 &&
-        (if showing {
-          visible && !slot.visit_started && slot.agent_statuses.length() == 0 && slot.agent_turns.length() == 0 && slot.visit_settled_epoch.is_none()
-        } else {
-          slot.visit_started && slot.visit_visible && slot.visit_read == slot.view_thread_read
-        })
+        slot.started_agents.length() == 0 && slot.live_seqs.length() == 0 && slot.visit_live_ranges.length() == 0
+        let mut clean = false
+        if single && base_clean {
+          clean = if showing {
+            visible && !slot.visit_started && slot.agent_statuses.length() == 0 && slot.agent_turns.length() == 0 && slot.visit_settled_epoch.is_none()
+          } else {
+            slot.visit_started && slot.visit_visible && slot.visit_read == slot.view_thread_read
+          }
+        } else if one_window && base_clean && prev_shown && !self.attend_shown() && showing && !visible &&
+        slot.visit_started && slot.visit_visible && slot.visit_read == slot.view_thread_read {
+          clean = true
+        }
         if !showing {
           if slot.visit_started {
             if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
@@ -461,6 +469,11 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           if visible {
             self.clear_attend_failed_thread(slot.station, slot.thread)
             let cur_latest = self.chat_latest(slot.station, slot.thread)
+            // A hidden visit can resume only if nothing advanced past its old end.
+            if one_window && !prev_shown && self.attend_shown() && base_clean &&
+            slot.visit_read == slot.view_thread_read && cur_latest <= prev_visit_top {
+              clean = true
+            }
             if cur_latest > slot.visit_top {
               slot.visit_top = cur_latest
             }
@@ -470,6 +483,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           }
           slot.visit_visible = visible
         }
+        slot.focus_clean = clean
       }
       None => ()
     }
