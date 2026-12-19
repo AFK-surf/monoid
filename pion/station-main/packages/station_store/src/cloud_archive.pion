@@ -429,7 +429,10 @@ fn enqueue_cloud_deletes_on_delete_in_tx(
   let dest = routes.unwrap_or(DeleteRoutes::{ home: "", owner: "", destinations: "[]" })
   // A restored chat can still depend on the archive until the next live backup.
   // Only the receipt for a chat that never left this station can clear the survivor.
-  let sql = "WITH configured AS ( " +
+  // (the INSERT first, its SELECT's WITH after: a statement opening with WITH names no table, every cache let go)
+  let sql = "INSERT INTO cloud_delete_queue (target_id,ws,origin,archive_id,manifest_key,manifest_sha256,target_scope," +
+  "conversation_key,created_at,session_key,session_created_at,survivor,removed_threads,upload_transfers) " +
+  "WITH configured AS ( " +
   "SELECT min(json_extract(value,'$[0]')) AS target_id,json_extract(value,'$[1]') AS scope,json_extract(value,'$[2]') AS origin " +
   "FROM json_each(?1) GROUP BY scope,origin " +
   "), routes AS ( " +
@@ -448,8 +451,6 @@ fn enqueue_cloud_deletes_on_delete_in_tx(
   "WHERE NOT EXISTS (SELECT 1 FROM receipts r WHERE r.origin=d.origin AND " +
   "(r.target_scope=d.scope OR (r.target_scope='' AND r.target_id=d.target_id))) " +
   ") " +
-  "INSERT INTO cloud_delete_queue (target_id,ws,origin,archive_id,manifest_key,manifest_sha256,target_scope," +
-  "conversation_key,created_at,session_key,session_created_at,survivor,removed_threads,upload_transfers) " +
   "SELECT d.target_id,COALESCE(d.ws,s.ws,?3),d.origin,d.archive_id,d.manifest_key,d.manifest_sha256,CASE WHEN d.ws<>COALESCE(s.ws,NULLIF(?3,''),d.ws) THEN 'wrong workspace' ELSE d.scope END," +
   "?2,?4,s.key,s.created_at,CASE WHEN d.withdraw THEN '' ELSE ?5 END," +
   "(SELECT json_group_array(thread) FROM thread_sessions t WHERE session=?6 " +

@@ -1393,16 +1393,41 @@ test "opened_view touches: whitelisted writers record exact touches and reject i
   expect(!is_opened_view_child_sql("UPDATE opened_chats SET led=0 WHERE child=?1", false), "reject child led with affects_waiting=false")
   expect(!is_opened_view_child_sql("UPDATE OR REPLACE opened_chats SET title=?1 WHERE child=?2", false), "reject UPDATE OR REPLACE")
 
-  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1)"), "link plain insert")
-  expect(is_opened_view_link_sql("INSERT OR IGNORE INTO opened_chats(child) VALUES(?1)"), "link insert or ignore")
-  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1) ON CONFLICT(child_station,child) DO UPDATE SET led=1"), "link upsert")
-  expect(!is_opened_view_link_sql("DELETE FROM opened_chats WHERE child=?1"), "link reject delete")
+  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1)", true), "link plain insert")
+  expect(is_opened_view_link_sql("INSERT OR IGNORE INTO opened_chats(child) VALUES(?1)", true), "link insert or ignore")
+  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1) ON CONFLICT(child_station,child) DO UPDATE SET led=1", true), "link upsert")
+  expect(!is_opened_view_link_sql("DELETE FROM opened_chats WHERE child=?1", true), "link reject delete")
 
   expect(is_opened_view_session_sql("UPDATE sessions SET title=?1 WHERE key=?2", false), "session title with affects_waiting=false")
   expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", true), "session archived_at with affects_waiting=true")
   expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1, archived_by=?2 WHERE key IN (?3) RETURNING key, conv", true), "session archived_at RETURNING with affects_waiting=true")
   expect(!is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", false), "reject session archived_at with affects_waiting=false")
   expect(!is_opened_view_session_sql("UPDATE sessions SET key=?1 WHERE key=?2", true), "reject session key update")
+}
+
+test "opened_view touches: DELETE and link UPDATE shapes are whitelisted only where their touch covers them" {
+  // sessions: DELETE only where waiting_led_all is let go too
+  expect(is_opened_view_session_sql("DELETE FROM sessions WHERE key = ?1", true), "session delete with affects_waiting=true")
+  expect(!is_opened_view_session_sql("DELETE FROM sessions WHERE key = ?1", false), "reject session delete with affects_waiting=false")
+  expect(!is_opened_view_session_sql("DELETE FROM sessions WHERE key = ?1 -- x", true), "reject session delete with a comment")
+  expect(!is_opened_view_session_sql("DELETE FROM sessions WHERE key = ?1; DELETE FROM opened_chats", true), "reject several statements")
+  expect(!is_opened_view_session_sql("DELETE FROM opened_chats WHERE child = ?1", true), "reject another table")
+  // child: DELETE only with affects_waiting; never a move of parent, parent_station or child_station
+  expect(is_opened_view_child_sql("DELETE FROM opened_chats WHERE child_station=?1 AND child=?2", true), "child delete with affects_waiting=true")
+  expect(!is_opened_view_child_sql("DELETE FROM opened_chats WHERE child_station=?1 AND child=?2", false), "reject child delete with affects_waiting=false")
+  expect(!is_opened_view_child_sql("DELETE FROM sessions WHERE key=?1", true), "reject child delete of sessions")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET parent=?1 WHERE child=?2", true), "reject child SET parent")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET parent_station=?1 WHERE child=?2", true), "reject child SET parent_station")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET child_station=?1,link=?2 WHERE child_station=?3 AND child=?4", true), "reject child SET child_station")
+  // link: UPDATE only with affects_waiting, never of parent, child or rowid
+  expect(is_opened_view_link_sql("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3", true), "link SET parent_station")
+  expect(is_opened_view_link_sql("UPDATE opened_chats SET child_station=?1,link=?2 WHERE child_station=?3 AND child=?4", true), "link SET child_station")
+  expect(!is_opened_view_link_sql("UPDATE opened_chats SET parent_station=?1 WHERE child=?2", false), "reject link update with affects_waiting=false")
+  expect(!is_opened_view_link_sql("UPDATE opened_chats SET parent=?1 WHERE child=?2", true), "reject link SET parent")
+  expect(!is_opened_view_link_sql("UPDATE opened_chats SET child=?1 WHERE child=?2", true), "reject link SET child")
+  expect(!is_opened_view_link_sql("UPDATE opened_chats SET rowid=?1 WHERE child=?2", true), "reject link SET rowid")
+  expect(!is_opened_view_link_sql("UPDATE OR REPLACE opened_chats SET link=?1 WHERE child=?2", true), "reject link UPDATE OR REPLACE")
+  expect(!is_opened_view_link_sql("DELETE FROM opened_chats WHERE child=?1", true), "reject link delete")
 }
 
 test "opened_view touches: Parent touch and all_opened_view_sessions returning rows" {

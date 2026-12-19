@@ -53,7 +53,8 @@
   `Db::run_opened_view_parent`, `Db::run_opened_view_link`, `Db::run_opened_view_session`,
   `Db::all_opened_view_sessions`, and plain `INSERT INTO sessions` via `Db::run_usage_session` (which record per-key
   touches and whether `waiting_led_all` is affected). Name only the key(s) the statement writes; another process's
-  writes are told by `data_version` alone.
+  writes are told by `data_version` alone. A write moving a row's `child_station` or `parent_station` names its parent
+  (`run_opened_view_link`): a row a parent's list leaves out may become one it shows, unknown to a child's touch.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

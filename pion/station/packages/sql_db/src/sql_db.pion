@@ -1804,9 +1804,10 @@ pub fn Db::run_job_insert(
   out
 }
 
-/// `Db::run` of a plain `UPDATE opened_chats SET ...` touching child `child_key` alone (`is_opened_view_child_sql`).
-/// When `!affects_waiting`, the `SET` list must not touch `state`, `led`, parent/child keys, or rowid aliases.
-/// Any non-matching statement runs as `Db::run` (conservative `All`).
+/// `Db::run` of a plain `UPDATE opened_chats SET ...`, or with `affects_waiting` a plain `DELETE FROM opened_chats`,
+/// writing child `child_key`'s rows alone (`is_opened_view_child_sql`). When `!affects_waiting`, the `SET` list must not
+/// touch `state`, `led`, parent/child keys, or rowid aliases. Any non-matching statement runs as `Db::run` (conservative
+/// `All`).
 pub fn Db::run_opened_view_child(
   self : Db,
   sql : String,
@@ -1823,9 +1824,10 @@ pub fn Db::run_opened_view_child(
   out
 }
 
-/// `Db::run` of a plain `UPDATE opened_chats SET ...` touching local parent `parent_key` alone
-/// (`is_opened_view_child_sql`). When `!affects_waiting`, the `SET` list must not touch `state`, `led`,
-/// parent/child keys, or rowid aliases. Any non-matching statement runs as `Db::run` (conservative `All`).
+/// `Db::run` of a plain `UPDATE opened_chats SET ...`, or with `affects_waiting` a plain `DELETE FROM opened_chats`,
+/// writing local parent `parent_key`'s rows alone (`parent_station = ''`, `is_opened_view_child_sql`). When
+/// `!affects_waiting`, the `SET` list must not touch `state`, `led`, parent/child keys, or rowid aliases. Any
+/// non-matching statement runs as `Db::run` (conservative `All`).
 pub fn Db::run_opened_view_parent(
   self : Db,
   sql : String,
@@ -1842,8 +1844,9 @@ pub fn Db::run_opened_view_parent(
   out
 }
 
-/// `Db::run` of an `INSERT` into `opened_chats` linking `parent_key` and `child_key` (`is_opened_view_link_sql`).
-/// Any non-matching statement runs as `Db::run` (conservative `All`).
+/// `Db::run` of an `INSERT` into `opened_chats` linking `parent_key` and `child_key`, or with `affects_waiting` a plain
+/// `UPDATE opened_chats SET ...` of that one row (`is_opened_view_link_sql`). Any non-matching statement runs as
+/// `Db::run` (conservative `All`).
 pub fn Db::run_opened_view_link(
   self : Db,
   sql : String,
@@ -1852,7 +1855,7 @@ pub fn Db::run_opened_view_link(
   child_key : String,
   affects_waiting : Bool,
 ) -> Result[Int, SqlError] {
-  if !is_opened_view_link_sql(sql) {
+  if !is_opened_view_link_sql(sql, affects_waiting) {
     return self.run(sql, params)
   }
   self.opened_view_touch = Some(OpenedViewTouch::Link(parent_key, child_key, affects_waiting))
@@ -1861,8 +1864,9 @@ pub fn Db::run_opened_view_link(
   out
 }
 
-/// `Db::run` of a plain `UPDATE sessions SET ...` touching `session_key` alone (`is_opened_view_session_sql`).
-/// When `!affects_waiting`, the `SET` list must not touch `key`, `archived_at`, or rowid aliases.
+/// `Db::run` of a plain `UPDATE sessions SET ...`, or with `affects_waiting` a plain `DELETE FROM sessions`, writing
+/// `session_key` alone (`is_opened_view_session_sql`). When `!affects_waiting`, the `SET` list must not touch `key`,
+/// `archived_at`, or rowid aliases.
 /// Any non-matching statement runs as `Db::run` (conservative `All`).
 pub fn Db::run_opened_view_session(
   self : Db,

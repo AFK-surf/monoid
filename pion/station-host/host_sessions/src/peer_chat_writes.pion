@@ -245,8 +245,9 @@ fn opened_notice_record(db : sql_db::Db, cloud : base_codec::Json, ws : String, 
     let now_j = base_codec::json_str(now_station)
     let child_j = base_codec::json_str(child)
     db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-      if now_station != was { let _ = t.run("DELETE FROM opened_chats WHERE child_station=?1 AND child=?2",[now_j,child_j])? }
-      let _ = t.run("UPDATE opened_chats SET child_station=?1,link=?2 WHERE child_station=?3 AND child=?4",[now_j,nullable_text(now_link),base_codec::json_str(was),child_j])?
+      if now_station != was { let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station=?1 AND child=?2",[now_j,child_j],child,true)? }
+      // (one row by its key: `parent`'s, found above, named as its list may show it only now)
+      let _ = t.run_opened_view_link("UPDATE opened_chats SET child_station=?1,link=?2 WHERE child_station=?3 AND child=?4",[now_j,nullable_text(now_link),base_codec::json_str(was),child_j],parent,child,true)?
       Ok(())
     })?
   }
