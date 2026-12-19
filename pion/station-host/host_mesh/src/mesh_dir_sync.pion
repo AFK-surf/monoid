@@ -8,13 +8,39 @@ import "station_sys"
 
 /// The announcements of `sid` the endpoint takes: its roster's, none older than a relay's registered generation.
 fn MeshDir::records(self : MeshDir, sid : String) -> Array[SignedRecord] {
+  let out : Array[SignedRecord] = []
+  for v in self.verified(sid) { out.push(v.record) }
+  out
+}
+
+/// `records` with what each announcement was verified to say. The floor is applied here, never cached: a relay's
+/// generation moves without the store changing.
+fn MeshDir::verified(self : MeshDir, sid : String) -> Array[VerifiedAnnouncement] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return [] }
   let kept = match self.kept_announcements(sid, s.nodes) { Ok(xs) => xs; Err(e) => { self.said.push(e); return [] } }
-  let out : Array[SignedRecord] = []
-  for a in kept {
-    match announcement_of(a, sid, s.nodes) {
-      Ok(v) if v.generation >= s.generations.get(v.node).unwrap_or(0L) => out.push(a)
-      _ => ()
+  let out : Array[VerifiedAnnouncement] = []
+  for v in kept {
+    if v.generation >= s.generations.get(v.node).unwrap_or(0L) { out.push(v) }
+  }
+  out
+}
+
+/// A kept announcement whose signatures were checked once (`announcement_of` at no minimum generation), cached with it.
+struct VerifiedAnnouncement {
+  record : SignedRecord
+  node : String
+  generation : Int64
+  descriptor : base_codec::Json
+}
+
+/// Each announcement checked whole (two Ed25519 verifications); what fails is left out, as `records` always did.
+fn MeshDir::verify_announcements(self : MeshDir, raw : Array[SignedRecord], sid : String, nodes : Array[String]) -> Array[VerifiedAnnouncement] {
+  let out : Array[VerifiedAnnouncement] = []
+  for a in raw {
+    self.records_verifies = self.records_verifies + 1
+    match announcement_of(a, sid, nodes) {
+      Ok(v) => out.push(VerifiedAnnouncement::{ record: a, node: v.node, generation: v.generation, descriptor: v.descriptor })
+      Err(_) => ()
     }
   }
   out
@@ -29,12 +55,13 @@ struct KeptAnnouncements {
   records_gen : Int64
   at_ms : Int64
   nodes_key : String
-  kept : Array[SignedRecord]
+  kept : Array[VerifiedAnnouncement]
 }
 
 /// Local roster changes and committed station writes invalidate immediately. Only other processes need a file check.
-fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[String]) -> Result[Array[SignedRecord], String] {
-  if self.db.is_closed() || !self.db.autocommit() { return announcements(self.db, sid, nodes) }
+/// Kept verified: a hit reads and verifies nothing.
+fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[String]) -> Result[Array[VerifiedAnnouncement], String] {
+  if self.db.is_closed() || !self.db.autocommit() { return Ok(self.verify_announcements(announcements(self.db, sid, nodes)?, sid, nodes)) }
   let nodes_key = nodes.join(",")
   let shared = sql_db::mesh_announcements_write_gen()
   let gen = self.records_gen
@@ -79,7 +106,7 @@ fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[Strin
       None => Some(self.db.data_version())
     }
   }
-  let kept = announcements(self.db, sid, nodes)?
+  let kept = self.verify_announcements(announcements(self.db, sid, nodes)?, sid, nodes)
   match ext_tok {
     Some((fk, eg)) =>
     if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared {
@@ -117,9 +144,7 @@ fn MeshDir::word(self : MeshDir, sid : String) -> String {
 
 fn MeshDir::config_of(self : MeshDir, s : DirScope) -> base_codec::Json {
   let peers : Array[base_codec::Json] = []
-  for a in self.records(s.sid) {
-    match announcement_of(a, s.sid, s.nodes) { Ok(v) if v.node != self.id => peers.push(v.descriptor); _ => () }
-  }
+  for v in self.verified(s.sid) { if v.node != self.id { peers.push(v.descriptor) } }
   let urls : Array[base_codec::Json] = []
   for u in s.relay_urls { urls.push(base_codec::json_str(u)) }
   base_codec::json_obj([
@@ -221,9 +246,7 @@ fn MeshDir::changed(self : MeshDir, sid : String) -> Unit {
 fn MeshDir::push_leaf_scope(self : MeshDir, sid : String) -> Unit {
   let s = match self.scopes.get(sid) { Some(v) => v; None => return }
   let peers : Array[base_codec::Json] = []
-  for a in self.records(sid) {
-    match announcement_of(a, sid, s.nodes) { Ok(v) => peers.push(v.descriptor); _ => () }
-  }
+  for v in self.verified(sid) { peers.push(v.descriptor) }
   let relays : Array[base_codec::Json] = []
   for u in s.relay_urls { relays.push(base_codec::json_str(u)) }
   let stations : Array[base_codec::Json] = []

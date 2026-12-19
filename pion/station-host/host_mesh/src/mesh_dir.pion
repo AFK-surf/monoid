@@ -143,6 +143,8 @@ struct MeshDir {
   hydrate : HydrateSlot
   records_cache : Map[String, KeptAnnouncements]
   mut records_gen : Int64
+  // Announcements verified for `records_cache` (each `announcement_of`): what a test and benchmark count.
+  mut records_verifies : Int
   mut next : Int64
   mut active : Int
   mut configuring : Bool
@@ -228,7 +230,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, "mesh directory: " + e.message); return } }
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
-      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, records_cache: Map::new(), records_gen: 1L, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
+      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, records_cache: Map::new(), records_gen: 1L, records_verifies: 0, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
       last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
     }
     dir.run(w, h)
