@@ -115,7 +115,7 @@ let SOM_MATCHED : Array[String] = [
   "usage_rollup_30_set", "usage_rollup_30_drop", "entry_person", "entry_edit", "said_drop",
 ]
 
-let SOM_OVERVIEW : Array[String] = ["station_profile", "station_profile_pid", "station_drop_overview_profiles", "station_ins_overview_profiles", "station_upd_overview_profiles"]
+let SOM_OVERVIEW : Array[String] = ["station_overview_field", "station_drop_overview_fields", "station_ins_overview_fields", "station_upd_overview_fields", "station_profile", "station_profile_pid", "station_drop_overview_profiles", "station_ins_overview_profiles", "station_upd_overview_profiles"]
 
 test "a current account's open reads every checked object as 'match', no trigger body, as many values as places" {
   let s = SqliteShell::new(effect::Runtime::new())
@@ -180,6 +180,7 @@ test "a changed entry_thing, entry_span or overview profiles trigger answers 'dr
   let names = ["entry_thing_put", "entry_span_drop", "entry_span_set"]
   let overview = som_sql(db, "station_upd_overview_profiles") != ""
   if overview { names.push("station_upd_overview_profiles") }
+  for n in ["station_drop_overview_fields", "station_ins_overview_fields", "station_upd_overview_fields"] { names.push(n) }
   let was : Array[String] = []
   for n in names {
     let ddl = som_sql(db, n)

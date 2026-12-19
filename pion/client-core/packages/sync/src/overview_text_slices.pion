@@ -424,7 +424,48 @@ fn ots_seed_split_kept(
   raw : String,
   profiles_json : String,
   fs : Array[(String, base_codec::Json)],
+  fields_json : Option[String] = None,
 ) -> Option[(Array[store::OverviewFieldText], Map[String, Int], Array[store::OverviewProfileText])] {
+  // Validate both sources before borrowing any text. A deleted field has no position in fs,
+  // and a newly added one has no position in the primary.
+  if fields_json is Some(packed) {
+    let base = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs
+      _ => return None
+    }
+    let edits = match store::overview_field_texts(packed) { Some(xs) => xs; None => return None }
+    let original : Array[(String, base_codec::Json)] = []
+    for pair in base {
+      let value = if base_codec::json_obj_get(edits, pair.0).is_some() { pair.1 } else {
+        match base_codec::json_obj_get(fs, pair.0) { Some(v) => v; None => return None }
+      }
+      original.push((pair.0, value))
+    }
+    let (old, positions, items) = match ots_seed_split_kept(raw, profiles_json, original) {
+      Some(v) => v
+      None => return None
+    }
+    for e in edits {
+      if !store::is_overview_overlay_field(e.0) { return None }
+      match (e.1, base_codec::json_obj_get(fs, e.0)) {
+        (base_codec::Json::Null, None) => ()
+        (base_codec::Json::Str(t), Some(v)) if ots_canonical_end(t, 0, v, !t.contains("\\")) == t.length() => ()
+        _ => return None
+      }
+    }
+    let out : Array[store::OverviewFieldText] = []
+    let by_key : Map[String, Int] = Map::new()
+    for pair in fs {
+      let (key, value) = pair
+      if by_key.contains(key) { return None }
+      by_key.set(key, out.length())
+      match base_codec::json_obj_get(edits, key) {
+        Some(base_codec::Json::Str(text)) => out.push(store::OverviewFieldText::{ key, value, text, key_text: base_codec::json_stringify(base_codec::json_str(key)) })
+        _ => match positions.get(key) { Some(at) => out.push(old[at]); None => return None }
+      }
+    }
+    return Some((out, by_key, items))
+  }
   let len = raw.length()
   if len < 2 || raw.code_unit_at(0) != 123 || raw.code_unit_at(len - 1) != 125 { return None }
   let fields : Array[store::OverviewFieldText] = Array::with_capacity(fs.length())

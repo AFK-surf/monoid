@@ -1399,7 +1399,7 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
   if !self.db.verified_tables.contains("station_fit") { return true }
   // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
   let split = store::has_overview_profiles(self.db)
-  let source = if split { "SELECT s.address,s.json," + store::overview_profiles_sql(self.db) + " FROM station s" } else { "SELECT s.address,s.json FROM station s" }
+  let source = "SELECT s.address," + store::overview_fields_sql(self.db) + (if split { "," + store::overview_profiles_sql(self.db) } else { "" }) + " FROM station s"
   let (stmt, params) = if workspace.length() > 0 {
     (
       source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",

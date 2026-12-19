@@ -1,0 +1,158 @@
+import "base_codec"
+import "sql"
+
+pub let OVERVIEW_OVERLAY_FIELDS : Array[String] = ["updates", "permissions", "machineLogins", "mesh", "builtAt"]
+
+pub fn is_overview_overlay_field(key : String) -> Bool {
+  OVERVIEW_OVERLAY_FIELDS.contains(key)
+}
+
+pub fn has_overview_fields(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("station_overview_field")
+}
+
+fn overview_field_defs() -> Array[(String, String)] {
+  [
+    ("station_overview_field", "CREATE TABLE station_overview_field (address TEXT NOT NULL, field TEXT NOT NULL, present INTEGER NOT NULL, json TEXT, PRIMARY KEY (address, field))"),
+    ("station_drop_overview_fields", "CREATE TRIGGER station_drop_overview_fields AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM station_overview_field WHERE address = old.address; END"),
+    ("station_ins_overview_fields", "CREATE TRIGGER station_ins_overview_fields AFTER INSERT ON station WHEN new.kind = 'overview' BEGIN DELETE FROM station_overview_field WHERE address = new.address; END"),
+    ("station_upd_overview_fields", "CREATE TRIGGER station_upd_overview_fields AFTER UPDATE OF json ON station WHEN new.kind = 'overview' BEGIN DELETE FROM station_overview_field WHERE address = new.address; END"),
+  ]
+}
+
+fn verify_overview_fields(db : sql::Sql, defs : Map[String, String]) -> Unit {
+  if defs.get("station") != Some("made") { return }
+  for pair in overview_field_defs() {
+    if defs.get(pair.0) != Some(pair.1) { return }
+  }
+  db.verified_tables.set("station_overview_field", true)
+}
+
+fn overview_field_install(db : sql::Sql, names : Map[String, Bool], defs : Map[String, String]) -> String {
+  if !db.verified_tables.contains("station_part_made") || !names.contains("station") { return "" }
+  let changes : Array[String] = []
+  for pair in overview_field_defs() {
+    if defs.get(pair.0) == Some(pair.1) { continue }
+    if names.contains(pair.0) {
+      if pair.0 == "station_overview_field" { return "" }
+      changes.push("DROP TRIGGER " + pair.0 + ";")
+    }
+    changes.push(pair.1 + ";")
+  }
+  // A missing cleanup trigger may have left overrides of an older primary.
+  if changes.length() > 0 && names.contains("station_overview_field") {
+    changes.push("DELETE FROM station_overview_field;")
+  }
+  changes.join(" ")
+}
+
+let STATION_OVERVIEW_FIELD_PUT : String = sql_guarded_upsert("station_overview_field", ["address", "field"], ["present", "json"])
+
+fn overview_value_text(key : String, value : base_codec::Json, texts : Option[OverviewTexts]) -> String {
+  if texts is Some(t) {
+    for f in t.fields { if f.key == key { return f.text } }
+  }
+  base_codec::json_stringify(value)
+}
+
+fn write_overview_fields(b : sql::Burst, station : String, ed : Map[String, Option[base_codec::Json]], texts : Option[OverviewTexts]) -> sql::SqlResult[Int] {
+  let mut n = 0
+  for key in ed.keys() {
+    if !is_overview_overlay_field(key) { continue }
+    let (present, json) = match ed.get(key) {
+      Some(Some(v)) => (1, sql::SqlParam::Text(overview_value_text(key, v, texts)))
+      _ => (0, sql::SqlParam::Null)
+    }
+    match b.run_typed(STATION_OVERVIEW_FIELD_PUT, params=[sql::SqlParam::Text(station), sql::SqlParam::Text(key), sql::SqlParam::Int(present), json]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(count) => n += count
+    }
+  }
+  sql::SqlResult::Ok(n)
+}
+
+fn clear_overview_fields(b : sql::Burst, station : String) -> sql::SqlResult[Int] {
+  b.run_typed("DELETE FROM station_overview_field WHERE address = ?", params=[sql::SqlParam::Text(station)])
+}
+
+/// Each edit is a primary-key lookup. An array index on the overview object is a no-op path:
+/// only set present keys and only remove tombstones. json_patch would merge objects and lose JSON null.
+fn field_sql(alias : String, keys : Array[String]) -> String {
+  let raw = alias + ".json"
+  let source = " FROM station_overview_field WHERE address=" + alias + ".address"
+  let puts : Array[String] = []
+  let drops : Array[String] = []
+  for key in keys {
+    let at = source + " AND field='" + key + "'"
+    let path = "'$." + key + "'"
+    puts.push("coalesce((SELECT " + path + at + " AND present=1 AND json_valid(json)),'$[0]'),json((SELECT json" + at + " AND present=1 AND json_valid(json)))")
+    drops.push("coalesce((SELECT " + path + at + " AND present=0),'$[0]')")
+  }
+  "CASE WHEN " + alias + ".kind<>'overview' OR NOT EXISTS(SELECT 1" + source + ") THEN " + raw +
+  " WHEN json_valid(" + raw + ") AND json_type(" + raw + ")='object' THEN json_remove(json_set(" + raw + "," + puts.join(",") + ")," + drops.join(",") + ") ELSE " + raw + " END"
+}
+
+let OVERVIEW_FIELDS_SQL : String = field_sql("s", OVERVIEW_OVERLAY_FIELDS)
+
+pub fn overview_fields_sql(db : sql::Sql) -> String {
+  if has_overview_fields(db) { OVERVIEW_FIELDS_SQL } else { "s.json" }
+}
+
+/// Materialize just the requested station once before json_each reads the cut.
+fn field_row(alias : String, keys : Array[String], predicate : String) -> String {
+  "(SELECT s.address,s.kind,s.made," + field_sql("s", keys) + " AS json FROM station s WHERE s.address=" + predicate + " LIMIT 1 OFFSET 0) AS " + alias
+}
+
+/// Keep each original text for the cold split proof. SQL NULL means deletion, the string "null" a JSON null.
+let FIELD_TEXTS_SQL : String = "(SELECT CASE WHEN count(*)>0 THEN json_group_array(json_array(field,present,json)) END FROM station_overview_field WHERE address=s.address AND s.kind='overview')"
+
+pub fn overview_field_texts(packed : String) -> Option[Array[(String, base_codec::Json)]] {
+  let rows = match base_codec::json_parse(packed) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let edits : Array[(String, base_codec::Json)] = []
+  for row in rows {
+    let cols = match row { base_codec::Json::Arr(xs) if xs.length() == 3 => xs; _ => return None }
+    let key = sql::col_text(cols, 0)
+    if !is_overview_overlay_field(key) { continue }
+    match (sql::col_int(cols, 1), cols[2]) {
+      (0, base_codec::Json::Null) => edits.push((key, cols[2]))
+      (1, base_codec::Json::Str(text)) => match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(_) => edits.push((key, cols[2]))
+        _ => return None
+      }
+      _ => return None
+    }
+  }
+  Some(edits)
+}
+
+pub fn overview_fields_json_sql(db : sql::Sql) -> String {
+  if has_overview_fields(db) { FIELD_TEXTS_SQL } else { "NULL" }
+}
+
+pub fn merge_overview_fields_json(raw : String, fields_json : Option[String]) -> String {
+  let packed = match fields_json { Some(v) => v; None => return raw }
+  let edits = match overview_field_texts(packed) { Some(xs) => xs; None => return raw }
+  let fs = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs
+    _ => return raw
+  }
+  let parts : Array[String] = []
+  for pair in fs {
+    let key = base_codec::json_stringify(base_codec::json_str(pair.0)) + ":"
+    match base_codec::json_obj_get(edits, pair.0) {
+      Some(base_codec::Json::Null) => ()
+      Some(base_codec::Json::Str(text)) => parts.push(key + text)
+      _ => parts.push(key + base_codec::json_stringify(pair.1))
+    }
+  }
+  // Newly introduced keys follow the same order as json_set, independent of the index scan.
+  for key in OVERVIEW_OVERLAY_FIELDS {
+    if base_codec::json_obj_get(edits, key) is Some(base_codec::Json::Str(text)) && base_codec::json_obj_get(fs, key).is_none() {
+      parts.push(base_codec::json_stringify(base_codec::json_str(key)) + ":" + text)
+    }
+  }
+  "{" + parts.join(",") + "}"
+}

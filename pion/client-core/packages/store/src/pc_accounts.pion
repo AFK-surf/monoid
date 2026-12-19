@@ -1110,6 +1110,7 @@ pub let PC_OVERVIEW_FIELDS : Array[String] = [
 /// (`counts`, `processes`, `disk`, `updates`, `mesh.peers`, etc.) neither crosses the SQLite boundary nor invalidates
 /// the in-memory short-circuit slice; `None` where no overview row is held or it is not a JSON object.
 pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
+  let source = if has_overview_fields(db) { field_row("s", ["machineLogins", "mesh"], "?1 AND s.kind='overview'") } else { "station s" }
   let query = "SELECT CASE WHEN json_valid(s.json) AND json_type(s.json) = 'object' THEN " +
   "(SELECT json_group_object(o.key, json(" +
   "CASE o.key " +
@@ -1119,7 +1120,7 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
   "ELSE s.json -> o.fullkey END)) " +
   "FROM json_each(s.json) AS o " +
   "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "')) " +
-  "END FROM station s WHERE s.address = ? AND s.kind = 'overview'"
+  "END FROM " + source + " WHERE s.address = ?1 AND s.kind = 'overview'"
   match row_typed(db, query, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))

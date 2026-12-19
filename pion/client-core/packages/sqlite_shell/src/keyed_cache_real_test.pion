@@ -266,7 +266,7 @@ test "keyed_gen: station row maps stay bounded and a key let go of never falls" 
   let _ = window_ok(db.run("UPDATE station SET json = json WHERE address = 'none'"))
   store::station_overview_row_written(db, addr(0), st)
   let ov0 = store::station_overview_row_gen_sync(db, addr(0))
-  kc_must(ov0 == db.table_generation("station") + db.table_generation("station_profile"), "overview written")
+  kc_must(ov0 == db.table_generation("station") + db.table_generation("station_profile") + store::overview_fields_gen(db), "overview written")
   let sp = db.table_generation("station_part")
   let _ = window_ok(db.run("UPDATE station_part SET brief = brief WHERE address = 'none'"))
   store::station_part_row_written(db, addr(0), false, sp)

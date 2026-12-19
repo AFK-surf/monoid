@@ -231,7 +231,7 @@ fn ppm_part_of_kept(memo : Option[ProfilePartsMemo], address : String, brief : S
 /// overview read whole only for a station of no accounts kept or said. `slim`: a part kept slim (`profiled` naming its
 /// profiles' count, `station_profile` known made) says by that count whether it has any, so one of rows not kept whose
 /// brief is kept reads none of its overview either, its profiles read after of `station_profile` (`slim_profiles_batch`).
-fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = false) -> String {
+fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = false) -> String {
   // (the profiles' part, asked by its key only where the meta kept beside the rows is not: never a join, so a station
   // whose meta is kept seeks none of its table)
   let of_part = fn(cols : String) -> String { "(SELECT " + cols + " FROM station_part_profiles WHERE address=s.address)" }
@@ -250,15 +250,17 @@ fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = 
   } else {
     "coalesce(json_array_length(" + profiled + ",'$.profiles'),0)=0"
   }
+  let whole = "r.address IS NULL AND " + none
   // (its part: none where its brief is kept, made of the brief and the meta (that kept, else as it is kept: the same
   // text either way, so a part read as its rows are made and read after says the same); the overview whole for a
   // station of no accounts kept or said, for the roster's merge; else of the overview)
   "SELECT s.address,s.confirmed,CASE " + (if briefed { "WHEN b.brief_rev IS NOT NULL AND r.meta IS NOT NULL THEN NULL " } else { "" }) +
-  "WHEN r.address IS NULL AND " + none + " THEN s.json " +
+  "WHEN " + whole + " THEN s.json " +
   (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + part_of("s.json") + " END," +
   (if rows { "r.rows" } else { "r.address" }) + ",CASE WHEN r.meta IS NULL THEN " + profiled + " END," +
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
   (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +
+  ",CASE WHEN " + whole + " THEN " + store::overview_fields_json_sql(db) + " END" +
   // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read)
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
   (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) + "WHERE " +
@@ -278,13 +280,14 @@ fn cold_overview_profiles(
   if list.length() == 0 { return sql::SqlResult::Ok(()) }
   let missed_list : Array[base_codec::Json] = []
   for a in missed { missed_list.push(base_codec::json_str(a)) }
+  let missing = "CASE WHEN s.address IN (SELECT value FROM json_each(?2)) THEN "
   match db.query_each(
-    "SELECT s.address," + store::overview_profiles_sql(db) + ",CASE WHEN s.address IN (SELECT value FROM json_each(?2)) THEN s.json END " +
+    "SELECT s.address," + store::overview_profiles_sql(db) + "," + missing + store::overview_fields_json_sql(db) + " END," + missing + "s.json END " +
     "FROM station s WHERE s.kind='overview' AND s.address IN (SELECT value FROM json_each(?1))",
     [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(list))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missed_list)))],
     fn(r : sql::SqlRow) -> Bool {
       match r.col_opt_text(1) { Some(ps) => profiles.set(r.col_text(0), ps); None => () }
-      match r.col_opt_text(2) { Some(t) => whole.set(r.col_text(0), t); None => () }
+      match r.col_opt_text(3) { Some(t) => whole.set(r.col_text(0), store::merge_overview_fields_json(t, r.col_opt_text(2))); None => () }
       true
     },
   ) {
@@ -634,7 +637,7 @@ fn kept_stations_for_profiles(
   // of the stations whose rows it does not hold as they are kept now: none where it holds every one.)
   // (a part kept slim of rows not kept, its brief kept: none of its overview read, its profiles of `station_profile`)
   let slim = briefed && db.verified_tables.contains("station_profile")
-  let rows = match db.all(kept_profiles_stmt(briefed, ranged, memo.is_none(), slim=slim), params=params) {
+  let rows = match db.all(kept_profiles_stmt(db, briefed, ranged, memo.is_none(), slim=slim), params=params) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
@@ -718,7 +721,13 @@ fn kept_stations_for_profiles(
     let ok = match allowed { Some(f) => f(address); _ => true }
     // (its part: of its brief and what is kept beside its rows, else as the statement made it, or its overview read
     // whole after)
-    let read_part = match whole.get(address) { Some(t) => Some(t); None => sql::col_opt_text(r, 2) }
+    let read_part = match whole.get(address) {
+      Some(t) => Some(t)
+      None => match sql::col_opt_text(r, 2) {
+        Some(raw) => Some(store::merge_overview_fields_json(raw, sql::col_opt_text(r, 9)))
+        None => None
+      }
+    }
     let (part, part_said) = match (read_part, sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
       // (a part of no profiles' part kept: none of its fields, as `->` reads none)
       (None, brief_opt, meta_opt) => {

@@ -45,6 +45,7 @@ pub fn merge_overview_profiles_json(raw : String, profiles : Option[String]) -> 
 pub struct StationOverviewLoaded {
   raw : String
   profiles_json : Option[String]
+  fields_json : Option[String]
   merged : String
   split_proven : Bool
 }
@@ -62,7 +63,7 @@ fn unpack_overview_profiles(profiles : Option[String]) -> (Option[String], Bool)
 
 fn overview_row_of(r : sql::SqlRow) -> StationDocRow {
   let (profiles, _) = unpack_overview_profiles(r.col_opt_text(4))
-  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_profiles_json(r.col_text(2), profiles), confirmed: r.col_opt_int64(3) }
+  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_profiles_json(merge_overview_fields_json(r.col_text(2), r.col_opt_text(5)), profiles), confirmed: r.col_opt_int64(3) }
 }
 
 pub fn has_overview_profiles(db : sql::Sql) -> Bool {
@@ -95,25 +96,38 @@ pub fn overview_profiles_sql(db : sql::Sql) -> String {
   profile_array_sql("s", db.verified_tables.contains("station_overview_profiles"))
 }
 
-fn overview_rows(predicate : String, legacy : Bool = false) -> String {
-  "SELECT s.address, s.kind, s.json, s.confirmed, " + profile_array_sql("s", legacy) + " FROM station s WHERE " + predicate
+fn overview_rows(db : sql::Sql, predicate : String) -> String {
+  let ps = if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }
+  "SELECT s.address, s.kind, s.json, s.confirmed, " + ps + ", " + overview_fields_json_sql(db) + " FROM station s WHERE " + predicate
 }
 
-pub let OVERVIEW_ONE : String = "SELECT s.address, s.kind, s.json, s.confirmed, " + profile_array_split_sql("s") + " FROM station s WHERE s.address = ? AND s.kind = ?"
-let LEGACY_OVERVIEW_ONE : String = overview_rows("s.address = ? AND s.kind = ?", legacy=true)
+fn split_one(fields : String) -> String {
+  "SELECT s.address, s.kind, s.json, s.confirmed, " + profile_array_split_sql("s") + ", " + fields + " FROM station s WHERE s.address = ? AND s.kind = ?"
+}
+
+pub let OVERVIEW_ONE : String = split_one(FIELD_TEXTS_SQL)
+let PROFILE_ONE : String = split_one("NULL")
+
+fn overview_one(db : sql::Sql) -> String {
+  if !db.verified_tables.contains("station_profile") || db.verified_tables.contains("station_overview_profiles") {
+    return overview_rows(db, "s.address = ? AND s.kind = ?")
+  }
+  if has_overview_fields(db) { OVERVIEW_ONE } else { PROFILE_ONE }
+}
 
 pub fn get_station_overview_split(db : sql::Sql, address : String) -> sql::SqlResult[Option[StationOverviewLoaded]] {
   if db.verified_tables.contains("station_profile") && !db.verified_tables.contains("station_overview_profiles") {
-    return row_typed(db, OVERVIEW_ONE, [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> StationOverviewLoaded {
+    return row_typed(db, overview_one(db), [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> StationOverviewLoaded {
       let raw = r.col_text(2)
       let (profiles_json, split_proven) = unpack_overview_profiles(r.col_opt_text(4))
-      let merged = merge_overview_profiles_json(raw, profiles_json)
-      StationOverviewLoaded::{ raw, profiles_json, merged, split_proven }
+      let fields_json = r.col_opt_text(5)
+      let merged = merge_overview_profiles_json(merge_overview_fields_json(raw, fields_json), profiles_json)
+      StationOverviewLoaded::{ raw, profiles_json, fields_json, merged, split_proven }
     })
   }
   match get_station_doc(db, address) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(row)) => sql::SqlResult::Ok(Some(StationOverviewLoaded::{ raw: row.json, profiles_json: None, merged: row.json, split_proven: false }))
+    sql::SqlResult::Ok(Some(row)) => sql::SqlResult::Ok(Some(StationOverviewLoaded::{ raw: row.json, fields_json: None, profiles_json: None, merged: row.json, split_proven: false }))
     sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
   }
 }
@@ -128,10 +142,11 @@ pub fn get_station_overview_json(db : sql::Sql, address : String) -> sql::SqlRes
 
 /// Use the complete document only where a projection needs to be made again.
 fn overview_source(db : sql::Sql, binary : Bool = false) -> String {
-  let raw = if binary { "jsonb(s.json)" } else { "s.json" }
+  let doc = overview_fields_sql(db)
+  let raw = if binary { "jsonb(" + doc + ")" } else { doc }
   if !has_overview_profiles(db) { return raw }
   let f = if binary { "jsonb" } else { "json" }
-  "coalesce((SELECT " + f + "_set(s.json, '$.profiles', " + f + "(ps)) FROM (SELECT " + overview_profiles_sql(db) + " AS ps LIMIT 1 OFFSET 0) WHERE json_valid(ps)), " + raw + ")"
+  "coalesce((SELECT " + f + "_set(" + doc + ", '$.profiles', " + f + "(ps)) FROM (SELECT " + overview_profiles_sql(db) + " AS ps LIMIT 1 OFFSET 0) WHERE json_valid(ps)), " + raw + ")"
 }
 
 /// Check the whole contract before trusting a companion on a read-only handle.
