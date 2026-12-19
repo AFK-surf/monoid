@@ -39,15 +39,25 @@ fn sme_put(
 /// Every column of what `sql` reads, a row a line.
 fn sme_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
   let rows = match db.all(sql, params) { Ok(r) => r; Err(e) => panic("query: " + e.message + " for " + sql) }
-  let out : Array[String] = []
-  for r in rows {
-    let parts : Array[String] = []
+  let sb = StringBuilder::new()
+  for ri in 0..<rows.length() {
+    if ri > 0 { sb.write_string("\n") }
+    let r = rows[ri]
+    let mut first_col = true
     for c in ["n", "author_kind", "author", "text", "attachments", "agent_identity", "created_at", "at"] {
-      match r.get(c) { Some(v) => parts.push(c + "=" + base_codec::json_stringify(v)); None => () }
+      match r.get(c) {
+        Some(v) => {
+          if !first_col { sb.write_string("|") }
+          first_col = false
+          sb.write_string(c)
+          sb.write_string("=")
+          sb.write_string(base_codec::json_stringify(v))
+        }
+        None => ()
+      }
     }
-    out.push(parts.join("|"))
   }
-  out.join("\n")
+  sb.to_string()
 }
 
 /// Threads: 1 no edit and no letter, 2 no edit with letters, 3 edits and no letter, 4 edits and letters. Keys run from
@@ -153,6 +163,7 @@ fn sme_check_pages(db : sql_db::Db, tag : String, has_index : Bool, want_cache :
 /// this change (`merged` looked up per key) being the reference.
 fn sme_check_candidates(db : sql_db::Db, tag : String) -> Int {
   let mut checked = 0
+  let old_cache : Map[String, String] = Map::new()
   for word in ["m3", "m4", "edit", "1.5", "f", "absent", "e"] {
     let words = builders_search::terms(word)
     for th in [3, 4] {
@@ -174,7 +185,15 @@ fn sme_check_candidates(db : sql_db::Db, tag : String) -> Int {
                     params.push(base_codec::json_int(lim))
                     params.push(base_codec::json_str("%" + word + "%"))
                     let got = sme_rows(db, new_sql, params)
-                    let want = sme_rows(db, old_sql, params)
+                    let ck = old_sql + "|" + th.to_string() + "|" + a.to_string() + "|" + (if three { b.to_string() } else { "" }) + "|" + lim.to_string() + "|" + word
+                    let want = match old_cache.get(ck) {
+                      Some(cached) => cached
+                      None => {
+                        let w_rows = sme_rows(db, old_sql, params)
+                        old_cache.set(ck, w_rows)
+                        w_rows
+                      }
+                    }
                     debug_assert(got == want, tag + " candidates " + word + " thread " + th.to_string() + " desc " + desc.to_string() + " after " + after.to_string() + " low " + low.to_string() + " at " + a.to_string() + "/" + b.to_string() + ":\n" + got + "\nwant\n" + want)
                     checked = checked + 1
                   }
@@ -438,6 +457,7 @@ test "search merged: an edit or a letter written while a page paused is read by 
   debug_assert(host_native::acquire_shell(dir), "shell")
   let plain_tpl = sme_template_bytes(dir, "p1-plain", 2, 600, [])
   let edited_tpl = sme_template_bytes(dir, "p1-edited", 2, 600, [1, 2])
+  let again_cache : Map[String, String] = Map::new()
   for prefilter in [true, false] {
     for bounded in [false, true] {
       for other in [false, true] {
@@ -477,8 +497,16 @@ test "search merged: an edit or a letter written while a page paused is read by 
           let mut later = false
           for i in written_at[0]..<seen.length() { if sme_is_page(seen[i]) && (seen[i].contains(" IN (") || seen[i].contains("UNION ALL")) { later = true } }
           debug_assert(later, what + ": no page read edits and letters again after the write")
-          // The same search on the store as it is now reads the same bytes.
-          let (again, _) = sme_search(db, dir, ["message"], "needle", prefilter, bounded)
+          // The same search on the store as it is now reads the same bytes (identical across `other` for the same write).
+          let ak = write + "|" + prefilter.to_string() + "|" + bounded.to_string()
+          let again = match again_cache.get(ak) {
+            Some(cached) => cached
+            None => {
+              let (res, _) = sme_search(db, dir, ["message"], "needle", prefilter, bounded)
+              again_cache.set(ak, res)
+              res
+            }
+          }
           debug_assert(got == again, what + ": bytes differ from a search after the write")
           if other { writer.close() }
           db.close()
@@ -533,8 +561,11 @@ test "search merged: an edit index dropped while a page paused reads the later p
   let dir = spd_tmp("merged-elim-drop")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let drop_tpl = sme_template_bytes(dir, "drop-edited", 2, 600, [1, 2])
+  let kept_cache : Map[String, String] = Map::new()
+  let want_cache : Map[String, String] = Map::new()
   for prefilter in [true, false] {
     for bounded in [false, true] {
+      let pk = prefilter.to_string() + "|" + bounded.to_string()
       for other in [false, true] {
         let what = "prefilter " + prefilter.to_string() + " bounded " + bounded.to_string() + " other " + other.to_string()
         let path = dir + "/drop-" + prefilter.to_string() + bounded.to_string() + other.to_string() + ".db"
@@ -543,17 +574,24 @@ test "search merged: an edit index dropped while a page paused reads the later p
         let db = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
         let writer = if other { match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) } } else { db }
         // With the index kept, no page asks the schema (`PRAGMA schema_version`, told to the timing hook alone): what
-        // the search began with stands till a page is refused.
-        let timed : Array[String] = []
-        db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit { timed.push(sql) }))
-        let (kept, _) = sme_search(db, dir, ["message"], "needle", prefilter, bounded)
-        db.set_timing_hook(None)
-        let mut paged = false
-        for sql in timed {
-          if sme_is_page(sql) { paged = true }
-          debug_assert(!(paged && sql.contains("schema_version")), what + ": a page asked the schema: " + sql)
+        // the search began with stands till a page is refused (identical across `other` before `writer` drops).
+        let kept = match kept_cache.get(pk) {
+          Some(cached) => cached
+          None => {
+            let timed : Array[String] = []
+            db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit { timed.push(sql) }))
+            let (res, _) = sme_search(db, dir, ["message"], "needle", prefilter, bounded)
+            db.set_timing_hook(None)
+            let mut paged = false
+            for sql in timed {
+              if sme_is_page(sql) { paged = true }
+              debug_assert(!(paged && sql.contains("schema_version")), what + ": a page asked the schema: " + sql)
+            }
+            debug_assert(paged, what + ": no page read")
+            kept_cache.set(pk, res)
+            res
+          }
         }
-        debug_assert(paged, what + ": no page read")
         // Dropped once at the first pause after a page read edits.
         let dropped_at = [-1]
         let drop = fn(seen : Array[String]) -> Unit {
@@ -575,7 +613,14 @@ test "search merged: an edit index dropped while a page paused reads the later p
         debug_assert(merged, what + ": no page read merged after the drop")
         // Only the page refused may name it, once: none after.
         debug_assert(refused <= 1, what + ": pages named the dropped index " + refused.to_string() + " times")
-        let (want, _) = sme_search(db, dir, ["message"], "needle", prefilter, bounded)
+        let want = match want_cache.get(pk) {
+          Some(cached) => cached
+          None => {
+            let (res, _) = sme_search(db, dir, ["message"], "needle", prefilter, bounded)
+            want_cache.set(pk, res)
+            res
+          }
+        }
         debug_assert(got == want, what + ": bytes differ from a search with no index:\n" + got + "\n" + want)
         debug_assert(got == kept, what + ": bytes differ from the search with the index")
         if other { writer.close() }
