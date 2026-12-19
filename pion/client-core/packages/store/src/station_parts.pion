@@ -996,7 +996,7 @@ pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen 
 pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64, profiles_before : Option[Int64] = None, fields_before : Option[Int64] = None) -> Unit {
   let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) + fields_before.unwrap_or(overview_fields_gen(db))
   keyed_gen_preserve(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), exact_step=false)
-  station_part_trig_preserved(db, before_gen)
+  station_part_trig_preserved(db, before_gen, exact_step=false)
 }
 
 /// Where `station_part_trig_gen_sync` is kept, guarded by the `station` table's generation.
@@ -1010,10 +1010,9 @@ pub fn station_part_trig_gen_sync(db : sql::Sql, address : String) -> Int64 {
   keyed_gen_sync(db, PART_TRIG_GEN, db.table_generation("station"), address)
 }
 
-/// Keep every station's `station_part_trig_gen_sync` across the one `station` statement since `before_gen`: an
-/// overview written with `made` set, which no trigger projects (only where nothing else wrote `station` since).
-fn station_part_trig_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  keyed_gen_preserve(db, PART_TRIG_GEN, before_gen, db.table_generation("station"))
+/// A made overview must be the only statement. Known non-overview writes can span a batch.
+fn station_part_trig_preserved(db : sql::Sql, before_gen : Int64, exact_step~ : Bool = true) -> Unit {
+  keyed_gen_preserve(db, PART_TRIG_GEN, before_gen, db.table_generation("station"), exact_step~)
 }
 
 fn part_col_gen_cache(cold : Bool) -> String {
