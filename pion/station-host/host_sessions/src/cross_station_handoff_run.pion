@@ -697,6 +697,7 @@ fn handle_cross_station_handoff_done(
         let body = base_codec::json_stringify(base_codec::json_obj([
           ("ok", base_codec::json_bool(true)), ("station", base_codec::json_str(outcome.to)),
           ("session", base_codec::json_str(outcome.target_session)), ("link", base_codec::json_str(outcome.target_link)),
+          ("handoffId", base_codec::json_str(outcome.handoff_id)),
         ]))
         let _ = done.send(reply(200, body))
       }
