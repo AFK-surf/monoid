@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,9 +22,15 @@ const quoted = (name: string) => {
 };
 const g3Paths = quoted("g3_paths");
 const g3But = quoted("g3_paths_but");
-// (as check.sh's touches_but asks it: grep -E, not JavaScript's regular expressions)
-const g3 = (path: string) =>
-  spawnSync("sh", ["-c", 'printf "%s\\n" "$1" | grep -E "$2" | grep -qvE "$3"', "_", path, g3Paths, g3But]).status === 0;
+// (as check.sh's touches_but asks it: grep -E, not JavaScript's regular expressions; batched for speed)
+const g3Batch = (paths: string[]): Set<string> => {
+  if (paths.length === 0) return new Set();
+  const r = spawnSync("sh", ["-c", '{ grep -E "$1" || true; } | { grep -vE "$2" || true; }', "_", g3Paths, g3But], {
+    input: `${paths.join("\n")}\n`, encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return new Set(r.stdout.split("\n").filter(Boolean));
+};
 const plan = (path: string) => {
   const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {
     input: `${path}\n`, encoding: "utf8", env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "push" },
@@ -32,6 +38,34 @@ const plan = (path: string) => {
   assert.equal(run.status, 0, run.stderr);
   return Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
 };
+const planAsync = (paths: string[], extraEnv: Record<string, string> = {}) =>
+  new Promise<Record<string, string>>((resolve, reject) => {
+    const child = execFile("bash", [join(root, "scripts/plan.sh")], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "push", ...extraEnv },
+    }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(stderr || err.message));
+      resolve(Object.fromEntries(
+        stdout.trim().split("\n").map((l) => {
+          const i = l.indexOf("=");
+          return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+        }),
+      ));
+    });
+    child.stdin!.end(`${paths.join("\n")}\n`);
+  });
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  }));
+  return out;
+}
 
 // [changed path, runs G3, plan's station (station-pion:linux-x64 and pion-reader:linux-x64 built when missing)]
 const cases: [string, boolean, boolean][] = [
@@ -80,11 +114,13 @@ const cases: [string, boolean, boolean][] = [
   ["client/core-ts/src/core.ts", false, false],
 ];
 
-test("G3 runs for every change to what it runs, and plan builds the binaries a change gives new keys", () => {
-  for (const [path, runs, station] of cases) {
-    assert.equal(g3(path), runs, `G3 for ${path}`);
-    assert.equal(plan(path).station, String(station), `plan's station for ${path}`);
-  }
+test("G3 runs for every change to what it runs, and plan builds the binaries a change gives new keys", async () => {
+  const matched = g3Batch(cases.map(([path]) => path));
+  const plans = await mapLimit(cases, 4, ([path]) => planAsync([path]));
+  cases.forEach(([path, runs, station], i) => {
+    assert.equal(matched.has(path), runs, `G3 for ${path}`);
+    assert.equal(plans[i]!.station, String(station), `plan's station for ${path}`);
+  });
 });
 
 test("plan.sh check_base_g3 matches scripts/check.sh g3_paths/g3_paths_but verbatim and scopes non-G3 check_base", () => {
@@ -158,7 +194,9 @@ test("G3 runs for a change to any file the binaries it runs are built from (scri
     .stdout.split("\n").filter(Boolean);
   assert.deepEqual(missed, [], "inputs G3 does not run for");
   assert.deepEqual(taken, [], "inputs g3_paths_but leaves out");
-  for (const file of files.filter((_, i) => i % 50 === 0)) assert.ok(g3(file), file);
+  const sampled = files.filter((_, i) => i % 50 === 0);
+  const sampledG3 = g3Batch(sampled);
+  for (const file of sampled) assert.ok(sampledG3.has(file), file);
 });
 
 test("G3 runs in check-base, in gate.needs, with the binaries this run built and the sessions host on", () => {
@@ -1077,8 +1115,22 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.equal(out.check_mac, "false");
 });
 
-test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", () => {
+test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", async () => {
+  const planCache = new Map<string, Record<string, string>>();
+  const planKey = (paths: string[], extraEnv: Record<string, string> = {}) =>
+    JSON.stringify([paths, Object.entries(extraEnv).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+  const warmPlans = async (items: Array<[string[], Record<string, string>?]>) => {
+    const missing = items.filter(([paths, extraEnv]) => !planCache.has(planKey(paths, extraEnv)));
+    await mapLimit(missing, 4, async ([paths, extraEnv]) => {
+      const k = planKey(paths, extraEnv);
+      if (planCache.has(k)) return;
+      planCache.set(k, await planAsync(paths, { GITHUB_EVENT_NAME: "merge_group", ...extraEnv }));
+    });
+  };
   const runPlan = (paths: string[], extraEnv: Record<string, string> = {}) => {
+    const k = planKey(paths, extraEnv);
+    const hit = planCache.get(k);
+    if (hit) return hit;
     const r = spawnSync("bash", ["scripts/plan.sh"], {
       cwd: root,
       encoding: "utf8",
@@ -1086,7 +1138,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
       env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "merge_group", ...extraEnv },
     });
     assert.equal(r.status, 0, r.stderr);
-    return Object.fromEntries(
+    const parsed = Object.fromEntries(
       r.stdout
         .trim()
         .split("\n")
@@ -1095,6 +1147,8 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
           return [l.slice(0, i), l.slice(i + 1)] as [string, string];
         }),
     );
+    planCache.set(k, parsed);
+    return parsed;
   };
 
   // 1. cold_start excludes Pion unit tests/docs and tiers non-direct paths to merge_group on pull_request.
@@ -1150,7 +1204,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
 
   // 3. check_base and check_linux skip only for proven-safe whitelisted paths, with conservative exclusions.
-  for (const p of [
+  const safeSkipPaths = [
     "AGENTS.md",
     "pion/app/AGENTS.md",
     "pion/app/packages/sfapp/src/app.pion",
@@ -1214,7 +1268,12 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "docs/development.md",
     "docs/releases/0.1.0.md",
     "README.md",
-  ]) {
+  ];
+  await warmPlans(safeSkipPaths.flatMap((p): Array<[string[], Record<string, string>?]> => [
+    [[p], { GITHUB_EVENT_NAME: "pull_request" }],
+    [[p]],
+  ]));
+  for (const p of safeSkipPaths) {
     const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(pr.check_base, "false", `PR check_base false for ${p}`);
     assert.equal(pr.check_linux, "false", `PR check_linux false for ${p}`);
@@ -1222,7 +1281,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(mq.check_base, "false", `merge_group check_base false for ${p}`);
     assert.equal(mq.check_linux, "false", `merge_group check_linux false for ${p}`);
   }
-  for (const p of [
+  const conservativePaths = [
     "pion/client-core/test/core-alloc-budget.txt",
     "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/packages/sql_native/native/sql_native_os.c",
@@ -1237,7 +1296,13 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     ".github/workflows/mq-cancel-stale.yml",
     ".github/workflows/preview.yml",
     ".github/workflows/beta-station.yml",
-  ]) {
+  ];
+  await warmPlans(conservativePaths.flatMap((p): Array<[string[], Record<string, string>?]> => [
+    [[p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }],
+    [[p], { GITHUB_EVENT_NAME: "workflow_dispatch" }],
+    [[p], { range: "all", GITHUB_EVENT_NAME: "pull_request" }],
+  ]));
+  for (const p of conservativePaths) {
     const onMain = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.equal(onMain.check_base, "true", `main check_base true for ${p}`);
     assert.equal(onMain.check_linux, "true", `main check_linux true for ${p}`);

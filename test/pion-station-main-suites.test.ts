@@ -226,8 +226,8 @@ exec "$REAL_NODE" "$@"
     ${trap}
     at() { :; }
     load_suite e2e:fixture
-    # The monitor samples two seconds before timeout. Allow ten seconds for a loaded runner to start Node.
-    JOB_END=$(( $(date +%s) + 10 + ${mode === "hang" ? 12 : 30} ))
+    # The monitor samples two seconds before timeout. Allow three seconds for a loaded runner to start Node.
+    JOB_END=$(( $(date +%s) + 10 + ${mode === "hang" ? 5 : 30} ))
     if false; then :; else
     ${body}`, process.execPath, mode);
   assert.equal(existsSync(join(dir, "unit")), false, result.stderr);

@@ -51,6 +51,13 @@ esac
 [ -n "$changed" ] || exit 0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Share Node's compile cache across all script checks and tests in this run so TypeScript stripping and module
+# compilation (typescript, scripts/lex.ts, scripts/native.ts, etc.) happen once instead of in every child process.
+if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+  NODE_COMPILE_CACHE="$tmp/node-compile-cache"
+  mkdir -p "$NODE_COMPILE_CACHE"
+  export NODE_COMPILE_CACHE
+fi
 touches() { printf '%s\n' "$changed" 2>/dev/null | grep -qE "$1"; }
 # (those of $1 but not of $2)
 touches_but() { printf '%s\n' "$changed" 2>/dev/null | grep -E "$1" | grep -qvE "$2"; }

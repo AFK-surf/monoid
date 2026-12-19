@@ -1076,7 +1076,7 @@ if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   n=$(cat "${tickFile}")
   echo $((n + 1)) > "${tickFile}"
   # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 15 s
-  # (longer than outer JOB_END - 5 = +13 s) to prove run_bounded cuts it at JOB_END - 11 (+7 s; >=6 s tick-0 margin) and hands off 0.
+  # (longer than outer JOB_END - 5 = +8 s) to prove run_bounded cuts it at JOB_END - 9 (+4 s; >=3 s tick-0 margin) and hands off 0.
   if [ "$n" -gt 0 ]; then sleep 15; fi
   echo "shell-station:linux-arm64"
   exit 0
@@ -1097,7 +1097,7 @@ exit 1
 `);
   chmodSync(join(bin, "node"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
-  const jobEnd = Math.floor(Date.now() / 1000) + 18;
+  const jobEnd = Math.floor(Date.now() / 1000) + 13;
   const res = spawnSync("bash", [
     join(root, "scripts/with-timeout.sh"),
     `@${jobEnd - 5}`,
@@ -1117,7 +1117,7 @@ exit 1
       GH_TOKEN: "test-token",
       WAIT_SHELL_POLL_SLEEP: "1",
       WAIT_SHELL_NO_RUN_GRACE: "0",
-      WAIT_SHELL_RESERVE: "12",
+      WAIT_SHELL_RESERVE: "10",
     },
   });
   assert.equal(res.status, 0, `expected handoff 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
@@ -1805,9 +1805,9 @@ controller() {
 }
 controller 9>&- & ctl=$!
 p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
-trap 'kill $ctl \${p_other:-} \${p_bhr:-} \${p_bup:-} \${p_mesh:-} \${p_shards:-} \${p_contracts:-} \${p_up:-} 2>/dev/null || true' EXIT
+trap 'pids=""; [ -f "$D/pids" ] && pids=$(tr "\\n" " " < "$D/pids"); kill $ctl \${p_other:-} \${p_bhr:-} \${p_bup:-} \${p_mesh:-} \${p_shards:-} \${p_contracts:-} \${p_up:-} $pids 2>/dev/null || true' EXIT
 at() { :; }
-stub() { echo "start $1" >> "$LOG"; echo "$1" > "$D/ev"; read -r _ < "$D/rel-$1"; echo "end $1" >> "$LOG"; return "$2"; }
+stub() { echo "$BASHPID" >> "$D/pids"; echo "start $1" >> "$LOG"; echo "$1" > "$D/ev"; read -r _ < "$D/rel-$1"; echo "end $1" >> "$LOG"; return "$2"; }
 build_hub_rig() { stub bhr ${rc("bhr")}${end("bhr")}; }
 build_upkeep() { stub bup ${rc("bup")}${end("bup")}; }
 mesh_lane() { stub mesh 0; }
@@ -2118,55 +2118,59 @@ test("pipeline.yml plan splits linux-x64+wasm32 from cross targets and scopes br
     .replace(/^          /gm, "")
     .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
 
-  const linuxParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root, encoding: "utf8" });
-  const macParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root, encoding: "utf8" });
-  assert.equal(linuxParts.status, 0, linuxParts.stderr);
-  assert.equal(macParts.status, 0, macParts.stderr);
-  const allLinux = linuxParts.stdout.trim().split(/\s+/).filter(Boolean);
-  const allMac = macParts.stdout.trim().split(/\s+/).filter(Boolean);
+  const allLinux = defaults(false, false, true).map(([p, t]) => `${p}:${t}`);
+  const allMac = defaults(false, true, false).map(([p, t]) => `${p}:${t}`);
   const allParts = [...allLinux, ...allMac];
-
-  const runNativesPlan = (ref: string, planFlags: Record<string, string>, event = "push") => {
-    const tmp = mkdtempSync(join(tmpdir(), "pipe-natives-plan-"));
-    try {
-      const bin = join(tmp, "bin");
-      mkdirSync(bin);
-      // Stub `node scripts/native.ts missing <args...>` by resolving missingWanted(args) against allParts (pretend everything wanted is missing).
-      writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
-exec "${process.execPath}" -e '
-import { missingWanted } from ${JSON.stringify(join(root, "scripts/native.ts"))};
-for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" + t);
-' -- "\${@:3}"
+  const sharedTmp = mkdtempSync(join(tmpdir(), "pipe-natives-plan-"));
+  const sharedBin = join(sharedTmp, "bin");
+  mkdirSync(sharedBin);
+  // Fast pure-shell stub for `node scripts/native.ts missing <args...>` matching missingWanted(args) against allParts.
+  writeFileSync(join(sharedBin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  shift 2
+  for a in "$@"; do
+    case "$a" in
+      --linux) printf '%s\\n' ${allLinux.join(" ")} ;;
+      --mac) printf '%s\\n' ${allMac.join(" ")} ;;
+      *) printf '%s\\n' "$a" ;;
+    esac
+  done | awk '!seen[$0]++'
+  exit 0
+fi
+exec "${process.execPath}" "$@"
 `);
-      chmodSync(join(bin, "node"), 0o755);
-      const planText = Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
-      writeFileSync(join(tmp, "plan"), planText);
-      const outPath = join(tmp, "github_output");
-      writeFileSync(outPath, "");
-      const res = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
-        cwd: root,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          ...envVars,
-          PATH: `${bin}:${process.env.PATH}`,
-          RUNNER_TEMP: tmp,
-          GITHUB_OUTPUT: outPath,
-          GITHUB_REF: ref,
-          GITHUB_EVENT_NAME: event,
-        },
-      });
-      assert.equal(res.status, 0, res.stderr + res.stdout);
-      const out: Record<string, string> = {};
-      for (const line of readFileSync(outPath, "utf8").split("\n")) {
-        const eq = line.indexOf("=");
-        if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
-      }
-      return out;
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
+  chmodSync(join(sharedBin, "node"), 0o755);
+
+  let runIdx = 0;
+  const runNativesPlan = (ref: string, planFlags: Record<string, string>, event = "push") => {
+    const tmp = join(sharedTmp, `r${++runIdx}`);
+    mkdirSync(tmp);
+    const planText = Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
+    writeFileSync(join(tmp, "plan"), planText);
+    const outPath = join(tmp, "github_output");
+    writeFileSync(outPath, "");
+    const res = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ...envVars,
+        PATH: `${sharedBin}:${process.env.PATH}`,
+        RUNNER_TEMP: tmp,
+        GITHUB_OUTPUT: outPath,
+        GITHUB_REF: ref,
+        GITHUB_EVENT_NAME: event,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const out: Record<string, string> = {};
+    for (const line of readFileSync(outPath, "utf8").split("\n")) {
+      const eq = line.indexOf("=");
+      if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
     }
+    return out;
   };
+  try {
 
   // 1. Main with all 54 parts missing: linux-x64 + wasm32 land in linux_host_matrix / linux_host_readers_matrix,
   //    cross targets land in linux_matrix / linux_readers_matrix, 0 drops, 0 duplicates.
@@ -2284,6 +2288,9 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "true", check_base_g3: "false" }, event)), 0, `${event}: non-G3 check_base plans no station-pion`);
     assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "false", check_base_g3: "false" }, event)), 0, `${event}: no check_base, no station-pion`);
     assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, station: "true", check_base: "true", check_base_g3: "true" }, event)), 1, `${event}: station and check_base_g3 plan it once`);
+  }
+  } finally {
+    rmSync(sharedTmp, { recursive: true, force: true });
   }
 });
 
@@ -2652,23 +2659,15 @@ function nativesStep(t: TestContext) {
     .join("\n")
     .replaceAll("${{ vars.MINI1 }}", "on");
 
-  const runNatives = (eventName: string, planFlags: Record<string, string>) => {
-    const dir = mkdtempSync(join(tmpdir(), "natives-plan-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const bin = join(dir, "bin"), runnerTemp = join(dir, "tmp"), ghOut = join(dir, "out"), calls = join(dir, "calls");
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(runnerTemp, { recursive: true });
-    writeFileSync(ghOut, "");
-    writeFileSync(calls, "");
-    writeFileSync(
-      join(runnerTemp, "plan"),
-      Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n",
-    );
-    // Fake node logs all arguments passed to `scripts/native.ts missing` and echoes every requested part as missing.
-    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+  const shared = mkdtempSync(join(tmpdir(), "natives-plan-"));
+  t.after(() => rmSync(shared, { recursive: true, force: true }));
+  const bin = join(shared, "bin");
+  mkdirSync(bin, { recursive: true });
+  // Fake node logs all arguments passed to `scripts/native.ts missing` and echoes every requested part as missing.
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   shift 2
-  printf '%s\\n' "$*" >> "${calls}"
+  printf '%s\\n' "$*" >> "$FAKE_CALLS_FILE"
   for a in "$@"; do
     if [ "$a" = "--mac" ]; then
       for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION; do echo "$p"; done
@@ -2680,9 +2679,20 @@ if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
 fi
 exit 1
 `);
-    chmodSync(join(bin, "node"), 0o755);
-    const branchEnv = Object.fromEntries(
-      [...pipeline.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)].map((x) => [x[1]!, x[2]!.trim()]),
+  chmodSync(join(bin, "node"), 0o755);
+  const branchEnv = Object.fromEntries(
+    [...pipeline.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)].map((x) => [x[1]!, x[2]!.trim()]),
+  );
+  let seq = 0;
+  const runNatives = (eventName: string, planFlags: Record<string, string>) => {
+    const dir = join(shared, `r${++seq}`);
+    const runnerTemp = join(dir, "tmp"), ghOut = join(dir, "out"), calls = join(dir, "calls");
+    mkdirSync(runnerTemp, { recursive: true });
+    writeFileSync(ghOut, "");
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(runnerTemp, "plan"),
+      Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n",
     );
     const res = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
       cwd: root,
@@ -2693,6 +2703,7 @@ exit 1
         PATH: `${bin}:${process.env.PATH}`,
         RUNNER_TEMP: runnerTemp,
         GITHUB_OUTPUT: ghOut,
+        FAKE_CALLS_FILE: calls,
         GITHUB_REF: "refs/heads/branch",
         GITHUB_EVENT_NAME: eventName,
       },
