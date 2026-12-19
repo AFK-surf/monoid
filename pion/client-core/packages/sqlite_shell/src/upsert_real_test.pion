@@ -222,3 +222,107 @@ test "upsert real: a pack written again the same keeps its age, one that moved i
   db.close()
   s.dispose()
 }
+
+fn ur_edges_allowed(items : Array[(Int, Int)]) -> String {
+  let out : Array[base_codec::Json] = []
+  for item in items {
+    out.push(base_codec::json_arr([ur_s("sub"), ur_s("r" + item.0.to_string()), base_codec::json_int(item.1)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+test "upsert real: opened pack diff delete and insert plans stay on covering indexes and PK" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-plan")
+  let edges = ur_edges([0, 1, 2])
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), edges))
+  let start = s.ran.length()
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[2]"), edges))
+  let mut gone_sql = ""
+  let mut add_sql = ""
+  for i in start..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("DELETE FROM chat_opened_edge WHERE (sub_station, sub_req_id, parent_station, parent_id) IN (") {
+      gone_sql = q
+    } else if q.starts_with("INSERT INTO chat_opened_edge (") {
+      add_sql = q
+    }
+  }
+  ur_must(gone_sql != "" && add_sql != "", "captured gone and add_diff SQL")
+  let params = [ur_s("st"), ur_s("p"), ur_s(edges)]
+  let gone_lines : Array[String] = []
+  for r in ur_ok(db.all("EXPLAIN QUERY PLAN " + gone_sql, params~)) {
+    gone_lines.push(sql::col_text(r, 3))
+  }
+  let gone_plan = gone_lines.join("\n")
+  let gone_exact_pk = gone_plan.contains("SEARCH chat_opened_edge USING PRIMARY KEY (sub_station=? AND sub_req_id=? AND parent_station=? AND parent_id=?)")
+  let gone_exact_cov = gone_plan.contains("SEARCH chat_opened_edge USING COVERING INDEX chat_opened_edge_parent (parent_station=? AND parent_id=? AND sub_station=? AND sub_req_id=?)")
+  ur_must(gone_exact_pk || gone_exact_cov, "gone uses 4-column exact PK or covering parent index lookup: " + gone_plan)
+  ur_must(gone_plan.contains("USING COVERING INDEX chat_opened_edge_parent"), "gone uses covering parent index: " + gone_plan)
+  ur_must(!gone_plan.contains("USING INDEX chat_opened_edge_parent"), "gone has no non-covering parent index scan: " + gone_plan)
+
+  let add_lines : Array[String] = []
+  let mut corr_count = 0
+  for r in ur_ok(db.all("EXPLAIN QUERY PLAN " + add_sql, params~)) {
+    let line = sql::col_text(r, 3)
+    if line.contains("CORRELATED SCALAR SUBQUERY") { corr_count += 1 }
+    add_lines.push(line)
+  }
+  let add_plan = add_lines.join("\n")
+  ur_must(add_plan.contains("CO-ROUTINE w"), "add_diff materializes w as co-routine: " + add_plan)
+  ur_must(corr_count == 1, "add_diff evaluates correlated named probe once: " + corr_count.to_string() + "\n" + add_plan)
+  ur_must(add_plan.contains("SEARCH chat_opened_named USING PRIMARY KEY"), "add_diff probes named PK: " + add_plan)
+  ur_must(add_plan.contains("USING COVERING INDEX chat_opened_edge_parent"), "add_diff uses covering parent index: " + add_plan)
+  ur_must(add_plan.contains("USING COVERING INDEX chat_opened_edge_dirty"), "add_diff uses covering dirty index: " + add_plan)
+  ur_must(!add_plan.contains("USING INDEX chat_opened_edge_parent") && !add_plan.contains("USING INDEX chat_opened_edge_dirty") && !add_plan.contains("SCAN chat_opened_edge"), "add_diff has no non-covering edge scan: " + add_plan)
+  db.close()
+  s.dispose()
+}
+
+test "upsert real: opened pack diff handles all dirty transitions, mixed edits and parent isolation" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ur_open(s, "upsert-pack-transitions")
+  ur_ok(db.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, archived_mark, mine) VALUES ('sub', 'r0', 1, 0, 'c0', 0, 0), ('sub', 'r2', 1, 0, 'c2', 0, 0)"))
+  // Another parent sharing the same sub-chats must remain isolated.
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p_other", "[]"), ur_edges_allowed([(0, 1), (1, 0), (2, 1), (6, 0)])))
+  // Initial edges for p:
+  //   r0: allowed=1, named present -> dirty=0 (will stay 0->0)
+  //   r1: allowed=0, named absent  -> dirty=0 (will flip 0->1 when allowed becomes 1)
+  //   r2: allowed=1, named present -> dirty=0 (named deleted -> trigger marks 1, then stays 1->1)
+  //   r4: allowed=1, named absent  -> dirty=1 (named restored -> will flip 1->0)
+  //   r5: allowed=1, named absent  -> dirty=1 (allowed becomes 0 -> will flip 1->0)
+  //   r6: allowed=0, named absent  -> dirty=0 (will be deleted)
+  let init_edges = ur_edges_allowed([(0, 1), (1, 0), (2, 1), (4, 1), (5, 1), (6, 0)])
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), init_edges))
+  ur_must(ur_edge_keys(db, "p") == ["r0:0", "r1:0", "r2:0", "r4:1", "r5:1", "r6:0"], "initial edges")
+  // Same pack and edges again: 0->0 and 1->1 all skipped.
+  let t0 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), init_edges))
+  ur_must(ur_total(db) - t0 == 0, "idempotent rewrite: " + (ur_total(db) - t0).to_string())
+  // Delete r2 from named (trigger sets dirty=1 on p and p_other); insert r4 into named (r4 stays dirty=1).
+  ur_ok(db.exec("DELETE FROM chat_opened_named WHERE station='sub' AND req_id='r2'"))
+  ur_ok(db.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, archived_mark, mine) VALUES ('sub', 'r4', 1, 0, 'c4', 0, 0)"))
+  ur_must(ur_edge_keys(db, "p") == ["r0:0", "r1:0", "r2:1", "r4:1", "r5:1", "r6:0"], "after named mutations")
+  // Mixed rewrite:
+  //   r0: 0->0 (skip)
+  //   r1: allowed=1, named absent => 0->1 (1 update)
+  //   r2: allowed=1, named absent => 1->1 (skip)
+  //   r4: allowed=1, named present => 1->0 (1 update)
+  //   r5: allowed=0, named absent => 1->0 (1 update)
+  //   r6: removed (1 delete)
+  //   r7: new allowed=0 => insert dirty=0 (1 insert)
+  //   r8: new allowed=1, named absent => insert dirty=1 (1 insert)
+  // Total expected changes: 0 (pack unchanged) + 1 delete + 3 updates + 2 inserts = 6.
+  let next_edges = ur_edges_allowed([(0, 1), (1, 1), (2, 1), (4, 1), (5, 0), (7, 0), (8, 1)])
+  let t1 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), next_edges))
+  ur_must(ur_total(db) - t1 == 6, "exact 6 row changes: " + (ur_total(db) - t1).to_string())
+  ur_must(ur_edge_keys(db, "p") == ["r0:0", "r1:1", "r2:1", "r4:0", "r5:0", "r7:0", "r8:1"], "after mixed transitions")
+  ur_must(ur_edge_keys(db, "p_other") == ["r0:0", "r1:0", "r2:1", "r6:0"], "other parent isolated")
+  // Repeating the mixed state writes nothing.
+  let t2 = ur_total(db)
+  let _ = ur_ok(store::opened_pack_put(db, ur_pack_fields("p", "[1]"), next_edges))
+  ur_must(ur_total(db) - t2 == 0, "repeat mixed state writes nothing: " + (ur_total(db) - t2).to_string())
+  db.close()
+  s.dispose()
+}
