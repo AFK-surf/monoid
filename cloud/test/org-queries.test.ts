@@ -4,53 +4,55 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { json, orgSetUp, rows, type Harness } from "./org-fixture.ts";
+import { json, orgSetUp, type Harness } from "./org-fixture.ts";
 
 /** An org of `n` of each kind, put in the Directory's rows as its API would have left them; a workspace and a pool of it. */
 async function seed(h: Harness, org: string, n: { teams: number; people: number; workspaces: number; pools: number; stations: number }): Promise<{ ws: string; pool: string }> {
   const at = h.now();
-  const put = (query: string, ...args: unknown[]) => rows(h, query, ...args);
+  const stmts: [string, ...unknown[]][] = [];
+  const put = (query: string, ...args: unknown[]) => { stmts.push([query, ...args]); };
   const teams: { id: string; path: string }[] = [];
   for (let i = 0; i < n.teams; i++) {
     const parent = i > 0 && i % 3 !== 0 ? teams[Math.floor((i - 1) / 2)]! : null;
     const id = `t_${org.slice(-6)}_${i}`;
     const path = `${parent?.path ?? "/"}${id}/`;
     teams.push({ id, path });
-    await put("INSERT INTO org_teams (org, id, parent_id, path, depth, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", org, id, parent?.id ?? null, path, path.split("/").length - 3, `Team ${i}`, at);
+    put("INSERT INTO org_teams (org, id, parent_id, path, depth, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", org, id, parent?.id ?? null, path, path.split("/").length - 3, `Team ${i}`, at);
   }
   // (a role of its own, bound beside the built-in ones: read with them, never once a binding)
-  await put("INSERT INTO org_roles (org, id, name, scope_kinds_json, permissions_json, created_by, created_at) VALUES (?, ?, 'Ops', '[\"org\",\"team\"]', '[\"infra.manage\"]', 'seed', ?)", org, `r_${org.slice(-6)}`, at);
+  put("INSERT INTO org_roles (org, id, name, scope_kinds_json, permissions_json, created_by, created_at) VALUES (?, ?, 'Ops', '[\"org\",\"team\"]', '[\"infra.manage\"]', 'seed', ?)", org, `r_${org.slice(-6)}`, at);
   for (let i = 0; i < n.people; i++) {
     const sub = `seed-${org.slice(-6)}-${i}`;
-    await put("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, at);
-    await put("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', 'seed', ?)", org, sub, at);
-    await put("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?)", org, teams[i % teams.length]!.id, sub, at);
-    if (i % 5 === 0) await put("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, ?, 'team', ?, 'seed', ?)", `r_${sub}`, org, sub, `r_${org.slice(-6)}`, teams[i % teams.length]!.id, at);
-    if (i % 10 === 0) await put("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'team_admin', 'team', ?, 'seed', ?)", `g_${sub}`, org, sub, teams[i % teams.length]!.id, at);
+    put("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, at);
+    put("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', 'seed', ?)", org, sub, at);
+    put("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?)", org, teams[i % teams.length]!.id, sub, at);
+    if (i % 5 === 0) put("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, ?, 'team', ?, 'seed', ?)", `r_${sub}`, org, sub, `r_${org.slice(-6)}`, teams[i % teams.length]!.id, at);
+    if (i % 10 === 0) put("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'team_admin', 'team', ?, 'seed', ?)", `g_${sub}`, org, sub, teams[i % teams.length]!.id, at);
   }
   const workspaces: string[] = [];
   for (let i = 0; i < n.workspaces; i++) {
     const ws = `${org.slice(-20)}W${String(i).padStart(5, "0")}`;
     workspaces.push(ws);
-    await put("INSERT INTO workspaces (id, name, created_by, created_at, org, team_id) VALUES (?, ?, 'seed', ?, ?, ?)", ws, `W${i}`, at, org, teams[i % teams.length]!.id);
-    await put("INSERT INTO org_role_bindings (id, org, scope_type, scope_id, principal_type, principal_id, role_id, granted_by, created_at) VALUES (?, ?, 'workspace', ?, 'team', ?, 'ws_member', 'seed', ?)", `a_${ws}`, org, ws, teams[i % teams.length]!.id, at);
-    await put("INSERT INTO org_role_bindings (id, org, scope_type, scope_id, principal_type, principal_id, role_id, granted_by, created_at, expires_at) VALUES (?, ?, 'workspace', ?, 'user', ?, 'ws_admin', 'seed', ?, ?)", `b_${ws}`, org, ws, `seed-${org.slice(-6)}-${i % n.people}`, at, at + 3600);
+    put("INSERT INTO workspaces (id, name, created_by, created_at, org, team_id) VALUES (?, ?, 'seed', ?, ?, ?)", ws, `W${i}`, at, org, teams[i % teams.length]!.id);
+    put("INSERT INTO org_role_bindings (id, org, scope_type, scope_id, principal_type, principal_id, role_id, granted_by, created_at) VALUES (?, ?, 'workspace', ?, 'team', ?, 'ws_member', 'seed', ?)", `a_${ws}`, org, ws, teams[i % teams.length]!.id, at);
+    put("INSERT INTO org_role_bindings (id, org, scope_type, scope_id, principal_type, principal_id, role_id, granted_by, created_at, expires_at) VALUES (?, ?, 'workspace', ?, 'user', ?, 'ws_admin', 'seed', ?, ?)", `b_${ws}`, org, ws, `seed-${org.slice(-6)}-${i % n.people}`, at, at + 3600);
   }
   const pools: string[] = [];
   for (let i = 0; i < n.pools; i++) {
     const pool = `p_${org.slice(-6)}_${i}`;
     pools.push(pool);
-    await put("INSERT INTO org_pools (org, id, name, team_id, isolation_mode, created_at) VALUES (?, ?, ?, ?, 'sandboxed', ?)", org, pool, `Pool ${i}`, teams[i % teams.length]!.id, at);
-    for (const ws of workspaces.filter((_, j) => j % n.pools === i || j === 0)) await put("INSERT INTO org_pool_workspaces (org, pool_id, workspace, allow_vault_inject, granted_by, created_at) VALUES (?, ?, ?, 1, 'seed', ?)", org, pool, ws, at);
+    put("INSERT INTO org_pools (org, id, name, team_id, isolation_mode, created_at) VALUES (?, ?, ?, ?, 'sandboxed', ?)", org, pool, `Pool ${i}`, teams[i % teams.length]!.id, at);
+    for (const ws of workspaces.filter((_, j) => j % n.pools === i || j === 0)) put("INSERT INTO org_pool_workspaces (org, pool_id, workspace, allow_vault_inject, granted_by, created_at) VALUES (?, ?, ?, 1, 'seed', ?)", org, pool, ws, at);
   }
   for (let i = 0; i < n.stations; i++) {
     const station = `${org.slice(-6).toLowerCase()}${String(i).padStart(4, "0")}`.padEnd(64, "a");
     const agent = i % 2 === 0;
-    await put("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, '0.9.0')", station, at);
-    await put("INSERT INTO org_stations (station, org, name, mode, workspace_id, pool_id, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'seed')",
+    put("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, '0.9.0')", station, at);
+    put("INSERT INTO org_stations (station, org, name, mode, workspace_id, pool_id, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'seed')",
       station, org, `S${i}`, agent ? "agent" : "compute", agent ? workspaces[i % workspaces.length]! : null, agent ? null : pools[i % pools.length]!, at);
-    if (agent) await put("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspaces[i % workspaces.length]!, station, `S${i}`, at, `org:${org}`);
+    if (agent) put("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspaces[i % workspaces.length]!, station, `S${i}`, at, `org:${org}`);
   }
+  await (await h.object("DIRECTORY", "primary")).sqlBatch(stmts);
   return { ws: workspaces[0]!, pool: pools[0]! };
 }
 

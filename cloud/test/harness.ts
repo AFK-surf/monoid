@@ -5,6 +5,7 @@ import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import type { MailMessage } from "../src/mail.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { after } from "node:test";
 import { brotliCompressSync } from "node:zlib";
 import { NOW_MS, workerScripts } from "./bundles.ts";
 
@@ -56,6 +57,123 @@ let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
 let appleTeamKeys: ReturnType<typeof generateKeyPair> | undefined;
 let grantKeys: ReturnType<typeof generateKeyPair> | undefined;
 let telemetryPem: Promise<string> | undefined;
+
+const DEFAULT_ORIGIN = "https://relay.example";
+const DEFAULT_ADMIN_ORIGIN = "https://admin.relay.example";
+const DEFAULT_PREVIEW_ORIGIN = "https://preview.relay.example";
+const DEFAULT_BETA_ORIGIN = "https://app.beta-domain.example";
+const DEFAULT_OLD_ORIGIN = "https://old.relay.example";
+const DEFAULT_OLD_ADMIN_ORIGIN = "https://admin.old.relay.example";
+const DEFAULT_OLD_PREVIEW_ORIGIN = "https://preview.old.relay.example";
+
+// Every dynamic API binding key that harness(options) may set; reset clears keys absent from the next harness.
+const RESETTABLE_API_BINDINGS = [
+  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
+  "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
+  "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
+  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "ADMIN_EMAIL",
+  "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
+  "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
+  "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
+  "GRANT_SIGNING_JWK", "RELAY_URL", "STATUS_PAGES", "STATUS_REPO_ID",
+  "CI_NATIVE_R2_ACCOUNT_ID", "CI_NATIVE_R2_SIGNER",
+  "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
+  "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY",
+  "GUESTS", "FORWARD_SECRET", "FORWARD_TO", "MOVING", "REVIEW_ACCOUNTS", "LOGIN_LIMIT_TIMES",
+  "TEST_MAIL", "GCP_TELEMETRY",
+] as const;
+
+type WarmSlot = {
+  mf: Miniflare;
+  busy: boolean;
+  gen: number;
+  outbound: ((request: any) => Promise<any>) | null;
+  assets: ((request: Request) => Promise<Response> | Response) | null;
+};
+let warmSlot: WarmSlot | null = null;
+if (process.env.NODE_TEST_CONTEXT) {
+  after(async () => {
+    const slot = warmSlot;
+    warmSlot = null;
+    if (slot) await slot.mf.dispose();
+  });
+}
+
+function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): Miniflare {
+  const doPrefix = `${gen}:`;
+  const r2Prefix = `${gen}/`;
+  const stripR2 = (key: string) => (key.startsWith(r2Prefix) ? key.slice(r2Prefix.length) : key);
+  const wrapR2Obj = (obj: any) =>
+    new Proxy(obj, {
+      get(target, prop, receiver) {
+        if (prop === "key") return stripR2(target.key);
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  return new Proxy(mf, {
+    get(target, prop, receiver) {
+      if (prop === "dispose") return async () => { release(); };
+      if (prop === "getDurableObjectNamespace") {
+        return async (binding: string, scriptName?: string) => {
+          const ns: any = await target.getDurableObjectNamespace(binding, scriptName);
+          return new Proxy(ns, {
+            get(t, p, r) {
+              if (p === "idFromName") return (name: string) => t.idFromName(doPrefix + name);
+              if (p === "getByName") return (name: string, ...args: unknown[]) => t.getByName(doPrefix + name, ...args);
+              const v = Reflect.get(t, p, t);
+              return typeof v === "function" ? v.bind(t) : v;
+            },
+          });
+        };
+      }
+      if (prop === "getR2Bucket") {
+        return async (binding: string, scriptName?: string) => {
+          const bucket: any = await target.getR2Bucket(binding, scriptName);
+          return new Proxy(bucket, {
+            get(t, p, r) {
+              if (p === "get") {
+                return async (key: string, opts?: unknown) => {
+                  const obj = await t.get(r2Prefix + key, opts);
+                  return obj ? wrapR2Obj(obj) : null;
+                };
+              }
+              if (p === "head") {
+                return async (key: string) => {
+                  const obj = await t.head(r2Prefix + key);
+                  return obj ? wrapR2Obj(obj) : null;
+                };
+              }
+              if (p === "put") {
+                return async (key: string, val: unknown, opts?: unknown) => {
+                  const obj = await t.put(r2Prefix + key, val, opts);
+                  return obj ? wrapR2Obj(obj) : null;
+                };
+              }
+              if (p === "delete") {
+                return (keys: string | string[]) => t.delete(Array.isArray(keys) ? keys.map((k) => r2Prefix + k) : r2Prefix + keys);
+              }
+              if (p === "list") {
+                return async (opts?: { prefix?: string; [k: string]: unknown }) => {
+                  const listed = await t.list({ ...opts, prefix: r2Prefix + (opts?.prefix ?? "") });
+                  return {
+                    ...listed,
+                    objects: listed.objects.map(wrapR2Obj),
+                    delimitedPrefixes: listed.delimitedPrefixes.map(stripR2),
+                  };
+                };
+              }
+              const v = Reflect.get(t, p, t);
+              return typeof v === "function" ? v.bind(t) : v;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 export async function harness(
   options: {
@@ -191,7 +309,7 @@ export async function harness(
   const telemetryAccount = options.telemetry === "real"
     ? process.env.GCP_TELEMETRY!
     : options.telemetry
-      ? JSON.stringify({ type: "service_account", project_id: "stillfail-test", client_email: "telemetry@stillfail-test.iam.gserviceaccount.com", private_key: await (telemetryPem ??= generateKeyPair("RS256", { extractable: true }).then(({ privateKey }) => exportPKCS8(privateKey))), token_uri: TELEMETRY_TOKEN_URI })
+      ? JSON.stringify({ type: "service_account", project_id: "stillfail-test", client_email: `telemetry-${ulid()}@stillfail-test.iam.gserviceaccount.com`, private_key: await (telemetryPem ??= generateKeyPair("RS256", { extractable: true }).then(({ privateKey }) => exportPKCS8(privateKey))), token_uri: TELEMETRY_TOKEN_URI })
       : null;
   const grantPair = options.grantJwk ? null : await (grantKeys ??= generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true }));
   const grantJwk = options.grantJwk ? { ...options.grantJwk, kid: "test-grant" } : { ...(await exportJWK(grantPair!.privateKey)), kid: "test-grant" };
@@ -203,35 +321,7 @@ export async function harness(
   // and its old one.
   const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host, orgHost = new URL(orgOrigin).host;
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
-  const mf = new Miniflare(
-    convertV4MiniflareOptions({
-      host: "127.0.0.1",
-      ...(options.port ? { port: options.port } : {}),
-      log: new Log(LogLevel.ERROR),
-      ...(options.persist ? { resourcePersistencePath: options.persist } : {}),
-      workers: [{
-        ...common,
-        name: "static",
-        script: scripts.static,
-        bindings: { PUBLIC_ORIGIN: origin, ADMIN_ORIGIN: adminOrigin, PREVIEW_ORIGIN: previewOrigin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_ORIGIN_ALIASES: oldAdminOrigin, PREVIEW_ORIGIN_ALIASES: oldPreviewOrigin, BETA_ORIGIN: betaOrigin },
-        serviceBindings: { ASSETS: (options.assets ?? standInAssets) as any },
-      }, {
-        ...common,
-        name: "relay",
-        script: scripts.relay,
-        routes: hosts.flatMap((host) => [`${host}/relay*`, `${host}/ping*`, `${host}/generate_204*`, `${host}/v1/admin/relay/*`]),
-        bindings: { PUBLIC_ORIGIN: origin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_TOKEN: adminToken },
-        serviceBindings: options.relay ? { TEST_RELAY: { external: { address: new URL(options.relay).host, http: {} } } } : {},
-        durableObjects: { RELAY: { className: "Relay", useSQLite: true }, RELAY_BUDGET: { className: "RelayBudget", useSQLite: true } },
-      }, {
-        ...common,
-        name: "api",
-        modules: [
-          { type: "ESModule", path: "api.js", contents: scripts.api },
-          { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
-        ],
-        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`)],
-        bindings: {
+  const apiBindings: Record<string, unknown> = {
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
@@ -282,14 +372,8 @@ export async function harness(
         ...(options.loginLimitTimes ? { LOGIN_LIMIT_TIMES: String(options.loginLimitTimes) } : {}),
         ...(options.mail ? { TEST_MAIL: "1" } : {}),
         ...(telemetryAccount ? { GCP_TELEMETRY: telemetryAccount } : {}),
-      },
-      r2Buckets: ["RELEASES"],
-      durableObjects: {
-        ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "OrgAudit"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "ORG_AUDIT"][i], { className, useSQLite: true }])),
-        RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
-        RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
-      },
-      outboundService: async (request) => {
+  };
+  const outboundService = async (request: any) => {
         const url = new URL(request.url);
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
@@ -441,15 +525,154 @@ export async function harness(
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { ...(answer.body ? { "content-type": "application/json" } : {}), ...answer.headers } });
         }
         throw new Error("unexpected outbound request: " + url.origin + url.pathname);
-      },
-      }],
-    }),
+      };
+  const makeMiniflare = (assetsFn: (request: Request) => Promise<Response> | Response, outboundFn: (request: any) => Promise<any>) =>
+    new Miniflare(
+      convertV4MiniflareOptions({
+        host: "127.0.0.1",
+        ...(options.port ? { port: options.port } : {}),
+        log: new Log(LogLevel.ERROR),
+        ...(options.persist ? { resourcePersistencePath: options.persist } : {}),
+        workers: [{
+          ...common,
+          name: "static",
+          script: scripts.static,
+          bindings: { PUBLIC_ORIGIN: origin, ADMIN_ORIGIN: adminOrigin, PREVIEW_ORIGIN: previewOrigin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_ORIGIN_ALIASES: oldAdminOrigin, PREVIEW_ORIGIN_ALIASES: oldPreviewOrigin, BETA_ORIGIN: betaOrigin },
+          serviceBindings: { ASSETS: assetsFn as any },
+        }, {
+          ...common,
+          name: "relay",
+          script: scripts.relay,
+          routes: hosts.flatMap((host) => [`${host}/relay*`, `${host}/ping*`, `${host}/generate_204*`, `${host}/v1/admin/relay/*`]),
+          bindings: { PUBLIC_ORIGIN: origin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_TOKEN: adminToken },
+          serviceBindings: options.relay ? { TEST_RELAY: { external: { address: new URL(options.relay).host, http: {} } } } : {},
+          durableObjects: { RELAY: { className: "Relay", useSQLite: true }, RELAY_BUDGET: { className: "RelayBudget", useSQLite: true } },
+        }, {
+          ...common,
+          name: "api",
+          modules: [
+            { type: "ESModule", path: "api.js", contents: scripts.api },
+            { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
+          ],
+          routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`)],
+          bindings: apiBindings as any,
+          r2Buckets: ["RELEASES"],
+          durableObjects: {
+            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "OrgAudit"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "ORG_AUDIT"][i], { className, useSQLite: true }])),
+            RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
+            RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
+          },
+          outboundService: outboundFn,
+        }],
+      }),
+    );
+
+  const reusable = Boolean(
+    process.env.NODE_TEST_CONTEXT &&
+    !warmSlot?.busy &&
+    !options.persist &&
+    !options.port &&
+    options.clock !== "real" &&
+    !options.relay &&
+    origin === DEFAULT_ORIGIN &&
+    adminOrigin === DEFAULT_ADMIN_ORIGIN &&
+    previewOrigin === DEFAULT_PREVIEW_ORIGIN &&
+    betaOrigin === DEFAULT_BETA_ORIGIN &&
+    oldOrigin === DEFAULT_OLD_ORIGIN &&
+    oldAdminOrigin === DEFAULT_OLD_ADMIN_ORIGIN &&
+    oldPreviewOrigin === DEFAULT_OLD_PREVIEW_ORIGIN &&
+    !options.afk &&
+    !options.oidc &&
+    !options.access &&
+    options.telemetry !== "real" &&
+    !options.fcm &&
+    !options.fcmMore &&
+    !options.apns &&
+    !options.vapid &&
+    !options.statusRepoId,
   );
-  try {
-    await mf.ready;
-  } catch (error) {
-    await mf.dispose();
-    throw error;
+
+  let mf: Miniflare;
+  let closeHarness: () => Promise<void>;
+  if (reusable) {
+    if (!warmSlot) {
+      const slot: WarmSlot = {
+        mf: null as unknown as Miniflare,
+        busy: true,
+        gen: 0,
+        outbound: outboundService,
+        assets: options.assets ?? standInAssets,
+      };
+      slot.mf = makeMiniflare(
+        (req) => (slot.assets ?? standInAssets)(req),
+        (req) => {
+          if (!slot.outbound) throw new Error("outbound request after harness closed");
+          return slot.outbound(req);
+        },
+      );
+      try {
+        await slot.mf.ready;
+      } catch (error) {
+        await slot.mf.dispose();
+        throw error;
+      }
+      warmSlot = slot;
+    } else {
+      warmSlot.busy = true;
+    }
+    const slot = warmSlot;
+    const gen = `g${++slot.gen}`;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      slot.outbound = null;
+      slot.assets = null;
+      slot.busy = false;
+    };
+    const clear = RESETTABLE_API_BINDINGS.filter((k) => !(k in apiBindings));
+    try {
+      const resetApi = await slot.mf.dispatchFetch(origin + "/__test/reset", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ gen, env: apiBindings, clear }),
+      });
+      if (!resetApi.ok) throw new Error(`harness reset api: ${resetApi.status}`);
+      await resetApi.body?.cancel();
+      const relayWorker = (await slot.mf.getWorker("relay")) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> };
+      const resetRelay = await relayWorker.fetch(origin + "/__test/relay-reset", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ gen, adminToken }),
+      });
+      if (!resetRelay.ok) throw new Error(`harness reset relay: ${resetRelay.status}`);
+      await resetRelay.body?.cancel();
+      slot.outbound = outboundService;
+      slot.assets = options.assets ?? standInAssets;
+    } catch (error) {
+      release();
+      throw error;
+    }
+    mf = wrapMiniflareForGen(slot.mf, gen, release);
+    closeHarness = async () => {
+      try {
+        const w = await slot.mf.dispatchFetch(origin + "/__test/waited");
+        await w.body?.cancel();
+      } catch {
+        // ignore if already disposing
+      } finally {
+        release();
+      }
+    };
+  } else {
+    mf = makeMiniflare(options.assets ?? standInAssets, outboundService);
+    try {
+      await mf.ready;
+    } catch (error) {
+      await mf.dispose();
+      throw error;
+    }
+    closeHarness = () => mf.dispose();
   }
   const fetch = (path: string, init?: RequestInit) => mf.dispatchFetch(origin + path, init as any);
   /** Dynamically toggles MOVING on the API Worker for move/export tests after live setup. */
@@ -588,11 +811,16 @@ export async function harness(
       ...(value === undefined ? {} : { body: JSON.stringify(value) }),
     });
   // The relays' list, as its operator puts it (ADMIN_TOKEN).
-  const listed = (options.relayUrls ?? "").split(",").map((u) => u.trim()).filter(Boolean);
-  for (const url of [...Object.keys(options.relayNames ?? {}).filter((u) => !listed.includes(u)), ...listed]) {
-    if (!listed.includes(url) && url !== (options.relayUrl ?? origin)) continue;
-    const put = await fetch("/v1/admin/relays/put", { method: "POST", headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ url, name: options.relayNames?.[url] ?? "" }) });
-    if (put.status !== 200) throw new Error(`relay ${url} not put: ${put.status}`);
+  try {
+    const listed = (options.relayUrls ?? "").split(",").map((u) => u.trim()).filter(Boolean);
+    for (const url of [...Object.keys(options.relayNames ?? {}).filter((u) => !listed.includes(u)), ...listed]) {
+      if (!listed.includes(url) && url !== (options.relayUrl ?? origin)) continue;
+      const put = await fetch("/v1/admin/relays/put", { method: "POST", headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ url, name: options.relayNames?.[url] ?? "" }) });
+      if (put.status !== 200) throw new Error(`relay ${url} not put: ${put.status}`);
+    }
+  } catch (error) {
+    await closeHarness();
+    throw error;
   }
   return {
     mf,
@@ -631,7 +859,7 @@ export async function harness(
     complete,
     exchange,
     login,
-    close: () => mf.dispose(),
+    close: closeHarness,
   };
 }
 
