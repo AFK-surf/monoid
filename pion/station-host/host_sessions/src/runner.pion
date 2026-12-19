@@ -305,8 +305,11 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
       let now = clock_monotonic_us() / 1000L
       if asked_stop < 0L {
         asked_stop = now
-        write(interrupt_request(input.turn))?
-      } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
+        match write(interrupt_request(input.turn)) {
+          Ok(_) => ()
+          Err(e) => { scanner.flush_ack(consumed); return Err(e) }
+        }
+      } else if now - asked_stop > STOP_GRACE_MS { scanner.flush_ack(consumed); return Err("agent stopped") }
     }
     // A status already in the batch cannot acknowledge a later steer.
     // Finish the batch before writing input that arrived during the read.
@@ -331,6 +334,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
               let _ = slide_mid_turn_wait_by_data(input.data,input.key)
             } else if kind == "result" {
               scanner.ack_line(consumed)
+              scanner.flush_ack(consumed)
               if refused {
                 if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
                 return Err("Failed to authenticate")
@@ -390,7 +394,10 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
               v => base_codec::json_stringify(v)
             }
             auth_failure = Some(status.to_string() + " " + err_text)
-            write(interrupt_request(input.turn))?
+            match write(interrupt_request(input.turn)) {
+              Ok(_) => ()
+              Err(e) => { scanner.flush_ack(consumed); return Err(e) }
+            }
           }
         }
         if kind == "assistant" {
@@ -409,18 +416,21 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           }
         }
         if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
-          refused = claude_refresh(w,input,credential,frame,write,oauth)?
+          refused = match claude_refresh(w,input,credential,frame,write,oauth) {
+            Ok(v) => v
+            Err(e) => { scanner.flush_ack(consumed); return Err(e) }
+          }
           if !refused { renewed = true }
           scanner.ack_line(consumed); continue
         }
         let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
         if id != "" && id != session_id {
-          if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
+          if !input.report(Request::RuntimeId(input.key,input.turn,id)) { scanner.flush_ack(consumed); return Err("station stopped") }
           session_id = id
         }
         if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
           awaiting_request = false
-          if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
+          if !input.report(Request::Read(input.key,input.turn)) { scanner.flush_ack(consumed); return Err("station stopped") }
         }
         match js_json::parse(raw) {
           Ok(parsed) => {
@@ -443,6 +453,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
           Ok(true) => {
             scanner.ack_line(consumed)
+            scanner.flush_ack(consumed)
             if refused {
               if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
               return Err("Failed to authenticate")
@@ -466,6 +477,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           Ok(false) => ()
           Err((kind, err_msg)) => {
             scanner.ack_line(consumed)
+            scanner.flush_ack(consumed)
             if refused {
               if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
               return Err("Failed to authenticate")
@@ -494,6 +506,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
       }
       Pause => ()
       Disconnected => {
+        scanner.flush_ack(consumed)
         if refused {
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
           return Err("Failed to authenticate")

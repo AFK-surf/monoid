@@ -361,7 +361,7 @@ typedef struct {
 } Queue;
 static Queue in, rx, tx;
 static int length;
-static bool lost;
+static bool lost, rx_eof;
 static int append(Queue *q, const void *p, size_t n) {
   if (!n)
     return 0;
@@ -431,7 +431,7 @@ int rr_send(const uint8_t *b, int n) {
 static void reset(void) {
   closefd(&client);
   rx.end = rx.off = tx.end = tx.off = 0;
-  lost = false;
+  lost = rx_eof = false;
 }
 static const char *sig_name(int sig) {
   switch (sig) {
@@ -531,9 +531,15 @@ int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
     return DISCONNECT;
   }
   // Give a replacement connection and child exit priority over buffered requests.
-  bool buffered = !tx.end && rx.end > rx.off && memchr(rx.p + rx.off, '\n', rx.end - rx.off);
+  enum { RX_DRAIN_CAP = 1024 * 1024 };
+  bool buffered = !tx.end && (rx_eof || (rx.end > rx.off && memchr(rx.p + rx.off, '\n', rx.end - rx.off)));
+  // Keep draining client control frames while tx is backpressured so a small Unix socket buffer
+  // (e.g. 8 KB on macOS) cannot deadlock when the station sends acks before reading the next frame.
+  short cevents = rx_eof ? 0 : POLLIN;
+  if (tx.end)
+    cevents = (!rx_eof && rx.end - rx.off < RX_DRAIN_CAP) ? (POLLIN | POLLOUT) : POLLOUT;
   struct pollfd p[] = {{listener, POLLIN, 0},
-                       {client, tx.end ? POLLOUT : POLLIN, 0},
+                       {client, cevents, 0},
                        {failed[0] ? -1 : fd[0], POLLIN, 0},
                        {failed[1] ? -1 : fd[1], POLLIN, 0},
                        {in.end ? input : -1, POLLOUT, 0},
@@ -557,17 +563,44 @@ int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
   }
   if (p[4].revents)
     feed();
-  if (buffered)
-    return line(false);
+  if (buffered) {
+    if (line(rx_eof))
+      return MESSAGE;
+    if (rx_eof) {
+      reset();
+      return DISCONNECT;
+    }
+  }
   if (p[1].revents) {
     if (tx.end) {
-      int rc = flush(&tx, client);
-      if (rc < 0) {
-        reset();
-        return DISCONNECT;
+      if ((p[1].revents & POLLIN) && !rx_eof && rx.end - rx.off < RX_DRAIN_CAP) {
+        if (rx.off) {
+          memmove(rx.p, rx.p + rx.off, rx.end - rx.off);
+          rx.end -= rx.off;
+          rx.off = 0;
+        }
+        ssize_t k = read(client, b, CHUNK);
+        if (k > 0) {
+          if (append(&rx, b, k)) {
+            reset();
+            return DISCONNECT;
+          }
+        } else if (k == 0) {
+          rx_eof = true;
+        } else if (errno != EAGAIN && errno != EINTR) {
+          reset();
+          return DISCONNECT;
+        }
       }
-      if (!rc)
-        return FLUSH;
+      if (p[1].revents & (POLLOUT | POLLERR | POLLHUP)) {
+        int rc = flush(&tx, client);
+        if (rc < 0) {
+          reset();
+          return DISCONNECT;
+        }
+        if (!rc)
+          return FLUSH;
+      }
     } else {
       if (rx.off) {
         memmove(rx.p, rx.p + rx.off, rx.end - rx.off);
