@@ -18,7 +18,7 @@ import { ArchiveRead } from "../src/replica/archive-read.ts";
 import { sfb1Seal } from "../src/replica/crypto.ts";
 import { S3HttpError } from "../src/replica/s3.ts";
 import { sessionReplays } from "../src/replica/cloud-deletes.ts";
-import { catalogAccess, deleteRoutes } from "../src/replica/catalog-access.ts";
+import { catalogAccess, deleteRoutes, withCatalogWriteLock } from "../src/replica/catalog-access.ts";
 import { AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS, EVICT_EVERY_MS, EVICT_MOST, keptOf, sameKept } from "../src/replica/cloud-archive.ts";
 import { Copies, GATHER_MS } from "../src/replica/copies.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -958,4 +958,73 @@ test("the store refuses an eviction whose receipt was marked stale since, though
   assert.equal(r.store.cloudEvictedSession(sessions[0]!.key), false);
   assert.equal(r.store.cloudEvict(planOf(sessions[1]!.key), 1), true, "the other, whole: let go");
   await r.close();
+});
+
+test("compact skips a busy writer only for a clean scope swept within a day", async t => {
+  const { r, cloud, cloudOf, bucket, due } = await sealedRound(1);
+  t.after(() => r.close());
+  const db = r.store.db;
+  const target = readBackupConfig(targetConfig()).s3[0]!;
+  await cloud.compact(due, false);
+  const reset = () => db.prepare("UPDATE cloud_catalog_upkeep SET swept_at=?,pending_legacy=0,pending_compaction=0").run(due);
+  reset();
+  const requests = () => bucket.heads + bucket.lists + bucket.puts + bucket.deletes + bucket.ranges.length
+    + [...bucket.gets.values()].reduce((a, b) => a + b, 0);
+  const before = requests();
+  await withCatalogWriteLock(target, "ws", ORIGIN, async () => {
+    await cloud.stop();
+    await cloud.compact(due + DAY_MS - 1, false);
+  });
+  await cloud.compact(due, false);
+  assert.equal(requests(), before);
+  for (const [change, now, force] of [
+    ["", due, true], ["", due - 1, false], ["", due + DAY_MS, false],
+    ["UPDATE cloud_catalog_upkeep SET pending_legacy=1", due, false],
+    ["UPDATE cloud_catalog_upkeep SET pending_compaction=1", due, false],
+    ["UPDATE cloud_catalog_upkeep SET swept_at=NULL", due, false],
+    ["DELETE FROM cloud_catalog_upkeep", due, false],
+  ] as const) {
+    reset();
+    if (change) db.exec(change);
+    const count = requests();
+    await cloudOf().compact(now, force, "ws");
+    assert.ok(requests() > count, change || String(now));
+  }
+});
+
+for (const stop of [false, true]) test(`ready archive leaves before sealing starts (stop=${stop})`, async t => {
+  const { r, cloud, bucket, sessions, due } = await sealedRound(1);
+  t.after(() => r.close());
+  const first = sessions[0]!;
+  const next = await archivedSession(r, "1700000001.000100");
+  await cloud.compact(due, false);
+  const evict = t.mock.method(r.store, "cloudEvict");
+  let goneAtUpload: boolean | undefined;
+  bucket.beforePut = async () => {
+    goneAtUpload ??= !onDisk(first.transcript) && evictedAt(r, first.thread) !== null;
+    if (stop) await cloud.stop();
+  };
+  const done = await cloud.upkeep(due);
+  assert.equal(goneAtUpload, true);
+  assert.equal(done.evicted, 1);
+  if (!stop) assert.equal(done.sealed, 1);
+  assert.equal(evict.mock.callCount(), 1);
+  assert.ok(onDisk(next.transcript));
+});
+
+test("a read that cancels the first eviction leaves the round free to evict a new seal", async t => {
+  const { r, cloud, sessions, due, anchors } = await sealedRound(1);
+  t.after(() => r.close());
+  const next = await archivedSession(r, "1700000001.000100");
+  const commit = r.store.cloudEvict.bind(r.store);
+  const evict = t.mock.method(r.store, "cloudEvict", (plan: CloudEvictPlan, cooldownAt?: number) => {
+    if (plan.anchor === anchors[0]) {
+      r.store.db.prepare("UPDATE cloud_archives SET touched_at=? WHERE conversation_key=?").run(due, plan.anchor);
+    }
+    return commit(plan, cooldownAt);
+  });
+  assert.deepEqual(await cloud.upkeep(due), { sealed: 1, evicted: 1 });
+  assert.equal(evict.mock.callCount(), 2);
+  assert.ok(onDisk(sessions[0]!.transcript));
+  assert.ok(!onDisk(next.transcript));
 });

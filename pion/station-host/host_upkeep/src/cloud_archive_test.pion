@@ -15,6 +15,7 @@ import "station_sys"
 import "host_shim"
 
 struct CaBucket {
+  mut on_request : (String) -> Unit
   objects : Map[String, Bytes]
   other_objects : Map[String, Map[String, Bytes]]
   missing : Map[String, Bool]
@@ -42,6 +43,7 @@ let CA_THIRD : String = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c
 
 fn CaBucket::new() -> CaBucket {
   CaBucket::{
+    on_request: fn(_ : String) -> Unit {},
     objects: Map::new(), other_objects: Map::new(), missing: Map::new(), multiparts: Map::new(),
     fail_puts: false, fail_gets: false, head_mode: "ok", puts: 0, heads: 0, page_size: 2, lists: 0,
     fail_list_page: -1, ranges: 0, conditional_ranges: 0, conditional_puts: 0,
@@ -101,6 +103,7 @@ fn ca_query_param(url : String, name : String) -> Option[String] {
 fn CaBucket::send(self : CaBucket, bucket_name : String) -> (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String] {
   let objects = self.objects_in(bucket_name)
   fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    (self.on_request)(method)
     let base = "http://127.0.0.1:9000/" + bucket_name + "/"
     let without_q = url.split("?")[0]
     let key = if without_q.starts_with(base) { ca_unquote(without_q.slice(base.length(), without_q.length())) } else { "" }
