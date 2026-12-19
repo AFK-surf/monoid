@@ -293,10 +293,11 @@ fn hw_frac(digits : String) -> Double {
 // ── a station's notices ──
 
 /// What a station notice told its agent (`history.ts` `Notice`): a job's own words, or an event in a line with what
-/// more it carried.
+/// more it carried; an event of a remote task that ended well names that task's key last, so that right after the call
+/// starting it the line says only `core-logic.history.notice.remoteOutput`.
 pub enum HistNotice {
   Said(String, String)
-  Event(String, Bool, Bool, Option[String], Bool)
+  Event(String, Bool, Bool, Option[String], Bool, Option[String])
 }
 
 let g_hw_remote : regex::Regex = ts_re("^Remote task (" + TS_NS + "+) on (" + TS_NS + "+): ((?s:.)*)$")
@@ -374,7 +375,7 @@ fn hw_notice(text : String, station_name : (String) -> Option[String], lang : St
         Some(m) => if m.length() > 0 { Some(m) } else { None }
         None => None
       }
-      return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false))
+      return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false, None))
     }
     None => ()
   }
@@ -394,7 +395,7 @@ fn hw_notice(text : String, station_name : (String) -> Option[String], lang : St
     for a in args {
       all.push(a)
     }
-    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, output)
+    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, output, None)
   }
   if !restarted && rest.starts_with("says: ") {
     return Some(HistNotice::Said(name, rest.slice(6, rest.length())))
@@ -442,7 +443,8 @@ fn remote_notice(key : String, station : String, rest : String, lang : String) -
     for a in args {
       all.push(a)
     }
-    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some())
+    let done = if k == "exited" && !failed { Some(key) } else { None }
+    HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some(), done)
   }
   if !rest.starts_with("{") {
     return if g_hw_lost.is_match(rest) { Some(event("lost", true, key, None, [])) } else { None }

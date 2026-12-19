@@ -1240,11 +1240,15 @@ fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Opt
 
 ///|
 /// Renders plain or monospace text inside an expanded card, clipping blocks longer than 14 lines with `复制` / `全屏查看`.
-fn card_plain_or_clip_node(v : view::View, title : String, words : String, style : ui::TextStyle, mono? : Bool) -> Unit {
+/// `across` (a monospace look that does not wrap) keeps each line whole, a line wider than the card scrolling across;
+/// the full-screen reader still wraps in `style`.
+fn card_plain_or_clip_node(v : view::View, title : String, words : String, style : ui::TextStyle, mono? : Bool, across? : ui::TextStyle) -> Unit {
   let mono = match mono { Some(x) => x, None => false }
 
   let draw = fn(host : view::View) {
-    if mono {
+    if across is Some(line_look) {
+      steps_across_run(host, fn() { words }, line_look)
+    } else if mono {
       steps_run(host, fn() { words }, style, mono=true)
     } else {
       steps_words(host, fn() { words }, style)
@@ -1783,7 +1787,7 @@ fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bo
         })
       } else {
         steps_box_node(pb, tool_box(), fn(bx) {
-          card_plain_or_clip_node(bx, signals::untracked(fn() { sf::t("web-main.history.part.output") }), answer, h_output, mono=true)
+          card_plain_or_clip_node(bx, signals::untracked(fn() { sf::t("web-main.history.part.output") }), answer, h_output, mono=true, across=h_output_nowrap)
         })
       }
     })
@@ -2912,6 +2916,43 @@ fn step_has_detail(step : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// `hint`, a file's path or folder, said from the chat's own folder when it is in one (`…/.stillfail/sessions/chat/<id>/`,
+/// `.monoid`'s or a station's, and its `workspace/`): what is left, or nothing where that is empty or only `said`.
+fn step_hint_short(hint : String, said : String) -> String {
+  let mut cut = -1
+  for m in [".stillfail/sessions/chat/", ".monoid/sessions/chat/", "station/sessions/chat/", ".stillfail\\sessions\\chat\\", ".monoid\\sessions\\chat\\", "station\\sessions\\chat\\"] {
+    match utf16::find(hint, m) {
+      Some(i) => {
+        cut = i + utf16::len(m)
+        break
+      }
+      None => ()
+    }
+  }
+  guard cut >= 0 else { return hint }
+  let n = utf16::len(hint)
+  // (past the chat's own folder, then its `workspace`)
+  let past = fn(at : Int) -> Int {
+    let mut j = at
+    while j < n {
+      let c = utf16::substr(hint, start=j, end=j + 1)
+      if c == "/" || c == "\\" {
+        return j + 1
+      }
+      j += 1
+    }
+    n
+  }
+  let mut rest = utf16::substr(hint, start=past(cut), end=n)
+  if rest == "workspace" {
+    rest = ""
+  } else if rest.starts_with("workspace/") || rest.starts_with("workspace\\") {
+    rest = utf16::substr(rest, start=10, end=utf16::len(rest))
+  }
+  if rest == said { "" } else { rest }
+}
+
+///|
 /// A call in `v`: its line; opened (where it holds more than its summary line), what it asked for and what came back.
 fn step_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[codec::Json], on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
@@ -2932,6 +2973,9 @@ fn step_node(v : view::View, src : sfbase::Source, station : String, key : Strin
       "web-main.history.tool.read" | "web-main.history.tool.edit" | "web-main.history.tool.write" | "web-main.history.tool.search" => true
       _ => false
     }
+    // (a file's folder in a chat's own workspace said from that workspace: its long session folder is the chat
+    // itself, and nothing at all where that leaves only the file's own name; the full path stays in the details)
+    let step_hint = if show_secondary_hint { step_hint_short(step_hint, step_said) } else { step_hint }
     steps_words(sum, label, if failed { h_step_name_red } else { h_step_name })
     steps_box_node(sum, h_grow_clip(), fn(c) {
       match (step_said, step_hint) {
@@ -3136,6 +3180,12 @@ fn tool_parts_copy_text(parts : Array[codec::Json]) -> String {
         let t = settings::text(pv, "text")
         if t != "" {
           chunks.push(t)
+        }
+      }
+      "image" => {
+        let p = settings::text(pv, "path")
+        if p != "" {
+          chunks.push(p)
         }
       }
       "diff" => {
@@ -3935,6 +3985,151 @@ fn tool_code_block_node(parent : view::View, code_text : String, lang : String) 
 }
 
 ///|
+/// Renders an inline picture preview for a `read_file`/`view_image` tool result part, reusing `filePeek`
+/// and `file_peek_picture_*` so picture bytes never enter the history topic. Fails open when offline or unreadable.
+fn tool_image_node(v : view::View, part : Option[codec::Json], src : sfbase::Source, station : String, key : String, in_card? : Bool) -> Unit {
+  let in_card = match in_card { Some(x) => x, None => false }
+  let path = settings::text(part, "path")
+  let shown = settings::text(part, "shown")
+  let label = if shown != "" { shown } else { base_of(path) }
+  let fallback_mime = settings::text(part, "mime")
+  let render_wrap = fn(draw : (view::View) -> Unit) {
+    if in_card {
+      draw(v)
+    } else {
+      steps_box_node(v, tool_box(), draw)
+    }
+  }
+  let render_fallback = fn(msg : () -> String) {
+    render_wrap(fn(bx) {
+      steps_box_node(bx, tool_block_bar(), fn(bar) {
+        steps_words(bar, msg, tool_key_words)
+        steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
+        if path != "" {
+          sfbase::peek_copy_node(bar, fn() { path }, "web-main.preview.copyPath", path_copied_at)
+        }
+      })
+    })
+  }
+  if station == "" || key == "" || path == "" {
+    render_fallback(fn() { sf::t("web-main.preview.unreadable", args=[("name", label)]) })
+    return
+  }
+  peek_cards.v = peek_cards.v + 1
+  let scope_ = "tool-image-node/" + peek_cards.v.to_string()
+  let params = file_peek_params(station, key, path, Option::None)
+  let read = sfbase::hold(src, scope_, "filePeek", params)
+  v.owns(fn() { sfbase::let_go(src, scope_) }) |> ignore
+  let value = fn() -> Option[codec::Json] {
+    match read.get().value {
+      peek_v if (match peek_v { Some(codec::Json::Object(_)) => true, _ => false }) => peek_v
+      _ => Option::None
+    }
+  }
+  v.reacts(value, fn(peek_v) {
+    if peek_v is Some(_) {
+      sfbase::file_peek_picture_ask(src, station, key, path, Option::None, peek_v)
+    }
+  })
+  let picture_key = fn() {
+    match value() {
+      Some(_) => sfbase::file_peek_picture_told(src, station, key, path, Option::None, value())
+      Option::None => ""
+    }
+  }
+  let state = fn() -> Int {
+    let pk = picture_key()
+    if value() is Some(_) && pk != "" && pk != "!" {
+      2
+    } else if read.get().error is Some(_) || pk == "!" {
+      1
+    } else {
+      0
+    }
+  }
+  render_wrap(fn(bx) {
+    bx.pick(state, fn(slot, s) {
+      match s {
+        2 => {
+          let drawn = fn() { sfbase::picture_drawn(picture_key()) }
+          let meta = fn() {
+            let parts_meta : Array[String] = []
+            let mime = match settings::text(settings::field(value(), "image"), "type") {
+              "" => fallback_mime
+              m => m
+            }
+            if mime != "" {
+              parts_meta.push(mime)
+            }
+            let sz = match settings::field(value(), "size") {
+              Some(codec::Json::Number(n, _)) => if n > 0.0 { sf::file_size(n) } else { "" }
+              _ => ""
+            }
+            if sz != "" {
+              parts_meta.push(sz)
+            }
+            parts_meta.join(" · ")
+          }
+          let open_full = fn() {
+            open_tool_reader(label, path, fn(rb) {
+              rb.by_room(fn(g, room) {
+                let pic = drawn()
+                let side = if room.width() > 360.0 { room.width() } else { 360.0 }
+                let view_h = match room.height() {
+                  Some(rh) => {
+                    let room_h = if rh > 288.0 { rh - 48.0 } else { 240.0 }
+                    if room_h > 720.0 { 720.0 } else { room_h }
+                  }
+                  Option::None => 420.0
+                }
+                g.image_ask(pic, side * g.pixel_scale())
+                g
+                .height(.Is(Some(view_h)))
+                .radius(.Is(sf::look_corner(8.0)))
+                .image(.By(fn() { Some((pic, "", 2048)) }))
+                .image_contains(.Is(true))
+                .image_fades(.Is(true))
+                |> ignore
+              })
+              |> ignore
+            })
+          }
+          steps_box_node(slot, tool_field_stack(), fn(stack) {
+            steps_press_box(stack, open_full, label=fn() { label }, fn(btn) {
+              btn.fills_across(.Is(true)) |> ignore
+              sfbase::peek_file_picture_node(btn, drawn)
+            })
+            steps_box_node(stack, tool_block_bar(), fn(bar) {
+              steps_words(bar, meta, tool_key_words)
+              steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
+              sfbase::peek_copy_node(bar, fn() { path }, "web-main.preview.copyPath", path_copied_at)
+            })
+          })
+        }
+        1 => {
+          let err_msg = fn() {
+            let m = settings::text(read.get().error, "message")
+            if m != "" {
+              sf::t("web-main.preview.loadFailed", args=[("error", m)])
+            } else {
+              sf::t("web-main.preview.unreadable", args=[("name", label)])
+            }
+          }
+          steps_box_node(slot, tool_block_bar(), fn(bar) {
+            steps_words(bar, err_msg, tool_key_words)
+            steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
+            sfbase::peek_copy_node(bar, fn() { path }, "web-main.preview.copyPath", path_copied_at)
+          })
+        }
+        _ => steps_box_node(slot, tool_block_bar(), fn(bar) {
+          steps_words(bar, fn() { sf::t("web-main.preview.loadingLabel") + " · " + label }, tool_key_words)
+        })
+      }
+    })
+  })
+}
+
+///|
 /// One part of a call or of what came back in `v`.
 fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src? : sfbase::Source, station? : String, key? : String, in_card? : Bool, has_bar? : Bool, on_link? : (String) -> Unit) -> Unit {
   let rk = match rk { Some(x) => x, None => "" }
@@ -4238,11 +4433,15 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
     })
     "lead" => steps_box_node(v, tool_lead(), fn(b) { card_plain_or_clip_node(b, signals::untracked(fn() { sf::t("web-main.history.part.args") }), settings::text(part, "text"), tool_lead_words, mono=true) })
     "none" => steps_box_node(v, tool_lead(), fn(b) { steps_words(b, fn() { settings::text(part, "text") }, tool_none) })
+    "image" => tool_image_node(v, part, src, station, key, in_card=in_card)
     "output" => {
       let out_text = settings::text(part, "text")
       let is_failed = settings::flag(part, "failed")
       let box_look = if is_failed { tool_box_red() } else { tool_box() }
       let text_look = if is_failed { tool_mono } else { tool_mono_muted }
+      // (a command's lines kept whole, as `json` and `code` are: a path or a `KEY=value` line wrapped at its `:` or
+      // `.` reads as two; a line wider than the card scrolls across)
+      let line_look = if is_failed { tool_mono_nowrap } else { tool_mono_muted_nowrap }
       let render_reader = fn(rb : view::View) { tool_reader_mono_node(rb, out_text, style=text_look) }
       let open_full = fn() {
         open_tool_reader(signals::untracked(fn() { sf::t("web-main.history.part.output") }), out_text, render_reader)
@@ -4251,9 +4450,9 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
       let render_out = fn(host : view::View, show_copy : Bool) {
         let draw_line = fn(h : view::View) {
           if show_copy {
-            steps_wrap_copy_row(h, out_text, text_look)
+            steps_across_copy_row(h, out_text, line_look)
           } else {
-            steps_run(h, fn() { out_drawn }, text_look, mono=true)
+            steps_across_run(h, fn() { out_drawn }, line_look)
           }
         }
         if is_long_block(out_text) || may_clip_block(out_text) {

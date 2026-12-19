@@ -4602,6 +4602,7 @@ let words_keys : String =
 "web-main.preview.run.timedOut\u{1e}" +
 "web-main.preview.size\u{1e}" +
 "web-main.preview.source\u{1e}" +
+"web-main.preview.unreadable\u{1e}" +
 "web-main.preview.unsupported\u{1e}" +
 "web-main.preview.zoomInKey\u{1e}" +
 "web-main.preview.zoomOutKey\u{1e}" +
@@ -9881,6 +9882,7 @@ let en_packed : String =
 "Timed out\u{1e}" +
 "Size\u{1e}" +
 "Source\u{1e}" +
+"Couldn't read \"{name}\"\u{1e}" +
 "Can't preview this file type\u{1e}" +
 "Zoom in (+)\u{1e}" +
 "Zoom out (-)\u{1e}" +
@@ -15148,6 +15150,7 @@ let ja_packed : String =
 "タイムアウト\u{1e}" +
 "サイズ\u{1e}" +
 "ソース\u{1e}" +
+"「{name}」を読み込めませんでした\u{1e}" +
 "このファイル形式はプレビューに対応していません\u{1e}" +
 "拡大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
@@ -20415,6 +20418,7 @@ let ko_packed : String =
 "시간 초과\u{1e}" +
 "크기\u{1e}" +
 "소스\u{1e}" +
+"\"{name}\" 파일을 읽을 수 없습니다\u{1e}" +
 "이 파일 형식은 미리보기를 지원하지 않습니다\u{1e}" +
 "확대 (+)\u{1e}" +
 "축소 (-)\u{1e}" +
@@ -25682,6 +25686,7 @@ let zh_packed : String =
 "超时\u{1e}" +
 "大小\u{1e}" +
 "源码\u{1e}" +
+"无法读取「{name}」\u{1e}" +
 "此文件类型不支持预览\u{1e}" +
 "放大（+）\u{1e}" +
 "缩小（-）\u{1e}" +
@@ -30949,6 +30954,7 @@ let zh_tw_packed : String =
 "逾時\u{1e}" +
 "大小\u{1e}" +
 "原始碼\u{1e}" +
+"無法讀取「{name}」\u{1e}" +
 "此檔案類型不支援預覽\u{1e}" +
 "放大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
