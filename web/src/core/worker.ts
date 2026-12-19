@@ -54,6 +54,7 @@ type Relayed =
   | { from: string; to: string; down: unknown };
 
 let core: PionWebCore | null = null;
+let coreBornAt = 0;
 let coreStop: (() => Promise<void>) | null = null;
 let dead = false;
 /** The worker running the core: this one once it holds the lock; null until it is known. */
@@ -189,15 +190,16 @@ scope.onmessage = (event) => {
  * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?, sentAt?}`: still.fail's app,
  * src/app/core.ts) one with a timestamp, raw bytes or host-held Blobs beside it.
  */
-function unwrap(data: unknown): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined, number | undefined] {
+function unwrap(data: unknown, bornAt = 0): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined, number | undefined] {
   const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown; sentAt?: unknown } | null;
   if (typeof d === "object" && d !== null && "withBytes" in d &&
       (d.bytes instanceof Uint8Array || Array.isArray(d.pickedFiles) || typeof d.sentAt === "number")) {
+    const rawSentAt = typeof d.sentAt === "number" && Number.isFinite(d.sentAt) ? d.sentAt : undefined;
     return [
       d.withBytes,
       d.bytes instanceof Uint8Array ? d.bytes : undefined,
       Array.isArray(d.pickedFiles) ? (d.pickedFiles as ReadonlyArray<readonly [number, Blob]>) : undefined,
-      typeof d.sentAt === "number" && Number.isFinite(d.sentAt) ? d.sentAt : undefined,
+      rawSentAt !== undefined && bornAt > 0 && rawSentAt < bornAt ? bornAt : rawSentAt,
     ];
   }
   return [data, undefined, undefined, undefined];
@@ -223,7 +225,7 @@ function local(data: unknown): void {
       mine = running.connect();
       clients.set(mine, toPage);
     }
-    running.receive(mine, ...unwrap(data));
+    running.receive(mine, ...unwrap(data, coreBornAt));
   });
 }
 
@@ -312,7 +314,7 @@ function fromTab(id: string, message: unknown): void {
           if (remotes.get(id) === c) gone(c);
         });
       }
-      running.receive(client, ...unwrap(message));
+      running.receive(client, ...unwrap(message, coreBornAt));
     });
   });
 }
@@ -540,6 +542,7 @@ async function lead(): Promise<void> {
   ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
   const running = await ready;
   if (dead) return;
+  coreBornAt = Date.now();
   core = running;
   leader = tab;
   relay.postMessage({ leader: tab } satisfies Relayed);
