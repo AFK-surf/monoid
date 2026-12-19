@@ -101,6 +101,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   } else {
     coalesce_sse_burst_parsed(valid_events)
   }
+  let displaced = coalesce_burst_sessions_and_shared(told, self.woke.told_head)
   let (real_missed, next_opening_missed) = classify_batch_missed(
     told,
     self.handoff.opening_missed_pending,
@@ -114,6 +115,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     let mut i = 0
     while i < told.length() {
       guard told[i] is Some(current) else { i += 1; continue }
+      let slot = i
       let (item, sub_ends, next) = coalesce_burst_threads(told, i, current, self.woke.told_head, trace_sends)
       i = next
       let ev = item.ev
@@ -176,7 +178,20 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       let first = replaced.length()
       match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(n) => {
+        sql::SqlResult::Ok(count) => {
+          let mut n = count
+          // A return to the stored row would skip invalidating the shared tag and
+          // reconciling pending chats. Replay this run only on that no-change path.
+          if n == 0 && ev_name == "chat-shared" && displaced.get(slot) is Some(rows) {
+            displaced.remove(slot)
+            rows.push(payload)
+            for row in rows {
+              match self.apply_one_sse_event(b, ev_name, row, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, held_marks=Some(held_marks)) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(writes) => n += writes
+              }
+            }
+          }
           applied += if n > 0 && sub_ends.length() > 1 { sub_ends.length() } else { n }
           if ev_name == "overview" || ev_name == "overview-patch" { overview_told.push((ev_name, payload)) }
           let appended = unreplaced(payload, replaced, first)
