@@ -6289,6 +6289,8 @@ let words_keys : String =
 "web-pages.plugins.bitwarden.folderAll\u{1e}" +
 "web-pages.plugins.bitwarden.folderUnlockHint\u{1e}" +
 "web-pages.plugins.bitwarden.history\u{1e}" +
+"web-pages.plugins.bitwarden.indexWhileLocked\u{1e}" +
+"web-pages.plugins.bitwarden.indexWhileLockedNote\u{1e}" +
 "web-pages.plugins.bitwarden.lead\u{1e}" +
 "web-pages.plugins.bitwarden.lock\u{1e}" +
 "web-pages.plugins.bitwarden.masterPassword\u{1e}" +
@@ -11567,6 +11569,8 @@ let en_packed : String =
 "All personal items\u{1e}" +
 "Unlock Bitwarden first to choose a folder.\u{1e}" +
 "Recent uses\u{1e}" +
+"Match items while locked\u{1e}" +
+"Keeps item names and hosts on this device (never secrets) so approval cards show matches and allow in one authentication.\u{1e}" +
 "Decrypts your personal vault locally; master password and secrets never leave this device.\u{1e}" +
 "Lock now\u{1e}" +
 "Master password\u{1e}" +
@@ -16833,6 +16837,8 @@ let ja_packed : String =
 "すべての個人項目\u{1e}" +
 "フォルダを選ぶには先に Bitwarden のロックを解除してください。\u{1e}" +
 "最近の使用\u{1e}" +
+"ロック中も一致候補を表示\u{1e}" +
+"この端末に項目名とホストのみを保存し（パスワードや鍵は保存しません）、ロック中でも承認カードで一致項目を表示して1回の認証で許可できます。\u{1e}" +
 "個人保管庫はこの端末でのみ復号され、マスターパスワードは station に送信されません。\u{1e}" +
 "今すぐロック\u{1e}" +
 "マスターパスワード\u{1e}" +
@@ -22099,6 +22105,8 @@ let ko_packed : String =
 "모든 개인 항목\u{1e}" +
 "폴더를 선택하려면 먼저 Bitwarden 잠금을 해제하세요.\u{1e}" +
 "최근 사용\u{1e}" +
+"잠긴 상태에서도 일치 항목 표시\u{1e}" +
+"이 기기에 항목 이름과 호스트만 저장하며(비밀번호나 키는 저장하지 않음) 잠긴 상태에서도 승인 카드에서 일치 항목을 보고 한 번의 인증으로 허용할 수 있습니다.\u{1e}" +
 "개인 보관함은 이 기기에서만 복호화되며 마스터 비밀번호는 station으로 전송되지 않습니다.\u{1e}" +
 "지금 잠금\u{1e}" +
 "마스터 비밀번호\u{1e}" +
@@ -27365,6 +27373,8 @@ let zh_packed : String =
 "全部个人条目\u{1e}" +
 "请先解锁 Bitwarden 以选择目录。\u{1e}" +
 "最近使用\u{1e}" +
+"锁定时展示匹配条目\u{1e}" +
+"仅在本机保留条目名称与域名（绝不保存密码或私钥），锁定时审批卡片也可直接展示匹配结果并一次验证放行。\u{1e}" +
 "仅在本机解密个人库，主密码与明文不上传到 station。\u{1e}" +
 "立即锁定\u{1e}" +
 "主密码\u{1e}" +
@@ -32631,6 +32641,8 @@ let zh_tw_packed : String =
 "全部個人項目\u{1e}" +
 "請先解鎖 Bitwarden 以選擇資料夾。\u{1e}" +
 "最近使用\u{1e}" +
+"鎖定時顯示相符項目\u{1e}" +
+"僅在本機保留項目名稱與網域（絕不儲存密碼或私鑰），鎖定時審批卡片也能直接顯示相符項目並一次驗證放行。\u{1e}" +
 "僅在本機解密個人庫，主密碼與明文不上傳至 station。\u{1e}" +
 "立即鎖定\u{1e}" +
 "主密碼\u{1e}" +

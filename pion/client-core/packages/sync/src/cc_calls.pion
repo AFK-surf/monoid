@@ -167,7 +167,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
     "password.connect" => return self.call_passwords(id, call_name, params)
     "password.unlock" => return self.call_passwords(id, call_name, params)
-    "password.unlockAndApprove" => return self.call_passwords(id, call_name, params)
     "password.lock" => return self.call_passwords(id, call_name, params)
     "password.sync" => return self.call_passwords(id, call_name, params)
     "password.setSettings" => return self.call_passwords(id, call_name, params)
