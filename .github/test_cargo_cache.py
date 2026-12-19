@@ -12,6 +12,14 @@ from cargo_cache import trim
 import cargo_mtime
 
 
+APPLE_PARTS = ["shell-apple-" + target for target in ("darwin-arm64", "ios-arm64", "ios-sim-arm64")]
+
+
+def workflow_job(filename, name):
+    text = (Path(__file__).parent / "workflows" / filename).read_text()
+    return re.split(r"^  [a-z]", text.split("\n  " + name + ":\n", 1)[1], maxsplit=1, flags=re.M)[0]
+
+
 def artifact(*files, fresh=True):
     return {"reason": "compiler-artifact", "fresh": fresh, "filenames": list(map(str, files))}
 
@@ -122,8 +130,8 @@ class CargoCacheTest(unittest.TestCase):
                           {"reason": "build-script-executed", "out_dir": str(out)}))
         self.assertEqual(files(), before)
 
-    def test_both_shell_targets_and_the_client_profile(self):
-        for part, profile in [("shell-station", "release"), ("shell", "release-client")]:
+    def test_shell_targets_and_the_client_profile(self):
+        for part, profile in [("shell-station", "release"), ("shell", "release-client"), *((p, "release") for p in APPLE_PARTS)]:
             with self.subTest(part=part):
                 root = self.base / "native" / part
                 deps = root / f"aarch64-linux-android/{profile}/deps"
@@ -184,10 +192,9 @@ class CargoCacheTest(unittest.TestCase):
                 self.assertTrue(all(p.exists() for p in [*self.old, *self.current, self.product, self.log]))
 
     def test_both_writers_trim_before_cleanup_only_on_success(self):
-        workflows = Path(__file__).parent / "workflows"
         for filename in ["native-cargo-cache.yml", "pipeline.yml"]:
             pipeline = filename == "pipeline.yml"
-            text = (workflows / filename).read_text()
+            text = workflow_job(filename, "natives-build-linux" if pipeline else "warm")
             self.assertEqual(text.count('STILLFAIL_CARGO_REPORT: "1"'), 1)
             calls = [line for line in text.splitlines() if "python3 .github/cargo_cache.py" in line]
             self.assertEqual(len(calls), 3)
@@ -197,6 +204,38 @@ class CargoCacheTest(unittest.TestCase):
                     self.assertIn('if [ "${{ steps.build.outcome }}" = success ]; then', call)
                 self.assertLess(text.index('find "$d"', text.index(call)), text.index("actions/cache/save", text.index(call)))
 
+
+    def test_apple_shell_writers_stay_in_sync(self):
+        prefix = "native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
+        key = prefix + "${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
+        miss = "steps.apple-shell.outputs.cache-hit != 'true'"
+        for filename, job in [("native-cargo-cache.yml", "warm-mac"), ("pipeline.yml", "natives-mac"),
+                              ("main-natives-linux.yml", "publish-mac")]:
+            with self.subTest(job=job):
+                body = workflow_job(filename, job)
+                warm = job == "warm-mac"
+                part = "${{ env.CACHE_PART }}" if warm else "${{ matrix.cache_part }}"
+                self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/" + part + "\n          key: " + key), 2)
+                self.assertIn("restore-keys: |\n            " + prefix + "\n            native-mac-cargo-v1-" + part + "-", body)
+                pos = 0
+                for token in ['RUST_TOOLCHAIN="$(rustc --version', 'echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN"',
+                              "key: " + key, "cache-matched-key != ''", "cargo_mtime.py restore",
+                              'STILLFAIL_CARGO_REPORT: "1"', "node scripts/native.ts build shell-apple" if warm else "node scripts/native.ts ensure",
+                              'cargo_mtime.py record "$CACHE_PART"', 'cargo_cache.py "$CACHE_PART"',
+                              'find "$d" -maxdepth 4', "libstillfail_shell*", "stillfail_shell*", "*.d", "-name incremental",
+                              "actions/cache/save@v6", "key: " + key]:
+                    pos = body.index(token, pos) + len(token)
+                self.assertIn("github.ref == 'refs/heads/main'", body)
+                if warm:
+                    self.assertIn("target: [darwin-arm64, ios-arm64, ios-sim-arm64]", body)
+                    self.assertIn("CACHE_PART: shell-apple-${{ matrix.target }}", body)
+                    self.assertIn("if: " + miss + '\n        env:\n          STILLFAIL_CARGO_REPORT: "1"', body)
+                    self.assertIn("if: " + miss + "\n        uses: actions/cache/save", body)
+                else:
+                    self.assertIn("matrix.family != 'client' && matrix.cache_part != ''", body)
+                    self.assertIn("matrix.family == 'client' && matrix.cache_part != '' && steps.build.outcome == 'success' && " + miss, body)
+                    self.assertIn('[ "$left" -ge 25 ]', body)
+                    self.assertIn("steps.build.outcome == 'failure'", body)
 
     def test_launcher_windows_cache_warming_stays_in_sync(self):
         # pipeline.yml's launcher-windows restores in the queue what native-cargo-cache.yml's warm-launcher-windows
@@ -352,6 +391,22 @@ class CargoMtimeTest(unittest.TestCase):
             cargo_mtime.record(self.repo, self.root, self.report)
         self.assertFalse((self.root / cargo_mtime.NAME).exists())
 
+    def test_apple_parts_record_and_restore(self):
+        script = Path(__file__).with_name("cargo_mtime.py")
+        env = dict(os.environ, CARGO_TARGET_DIR=str(self.native.parent))
+        for part in APPLE_PARTS:
+            with self.subTest(part=part):
+                root = self.native / part
+                root.mkdir()
+                (self.native / f"{part}.1234.jsonl").write_bytes(self.report.read_bytes())
+                for mode in ("record", "restore"):
+                    if mode == "restore":
+                        self.checkout()
+                    result = subprocess.run([sys.executable, script, mode, part], cwd=self.repo, env=env,
+                                            check=True, capture_output=True, text=True)
+                    self.assertNotIn("skipped", result.stderr)
+                self.assertEqual(self.mtime("vendor/noq-udp/src/lib.rs"), self.OLD)
+
     def test_cli_fails_closed(self):
         script = Path(__file__).with_name("cargo_mtime.py")
         env = dict(os.environ, CARGO_TARGET_DIR=str(self.native.parent))
@@ -369,7 +424,8 @@ class CargoMtimeTest(unittest.TestCase):
         workflows = Path(__file__).parent / "workflows"
         for filename, build in [("pipeline.yml", "node scripts/native.ts ensure"), ("native-cargo-cache.yml", "node scripts/native.ts build"),
                                 ("main-natives-linux.yml", "node scripts/native.ts ensure --publish")]:
-            text = (workflows / filename).read_text()
+            job = {"pipeline.yml": "natives-build-linux", "native-cargo-cache.yml": "warm", "main-natives-linux.yml": "publish"}[filename]
+            text = workflow_job(filename, job)
             with self.subTest(workflow=filename):
                 restores = [i for i in range(len(text)) if text.startswith("python3 .github/cargo_mtime.py restore", i)]
                 self.assertTrue(restores)
@@ -421,7 +477,10 @@ class CargoMtimeTest(unittest.TestCase):
                     prefix = f"native-{key[1]}-cargo-v3-{key[2]}-${{{{ env.RUST_TOOLCHAIN }}}}-"
                     self.assertEqual(lines[i + 1].strip(), "restore-keys: |")
                     self.assertEqual(lines[i + 2].strip(), prefix)
-                    self.assertEqual(lines[i + 3].strip(), prefix.replace("-cargo-v3-", "-cargo-v2-"))
+                    if "/target/native/" in lines[i - 1]:
+                        self.assertEqual(lines[i + 3].strip(), "native-mac-cargo-v1-" + lines[i - 1].split("/native/")[1] + "-")
+                    else:
+                        self.assertEqual(lines[i + 3].strip(), prefix.replace("-cargo-v3-", "-cargo-v2-"))
             self.assertNotRegex("\n".join(l for l in lines if "key: " in l), r"key: native-(shell|mesh|rescue)-cargo-v2-")
 
     def test_registry_caches_keep_crates_not_their_sources(self):

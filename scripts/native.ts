@@ -902,7 +902,15 @@ const PARTS: Record<string, Part> = {
       const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(t) });
       // (the crate itself built again, its dependencies kept: rustc says what it links only when it builds it)
       run("cargo", ["clean", "--release", "-p", "stillfail-shell", "--target", triple], { cwd: join(ROOT, "client"), env });
-      const done = spawnSync("cargo", shellApple(t), { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] });
+      const fd = cargoReport(target);
+      const args = shellApple(t);
+      if (fd !== undefined) args.splice(1, 0, "--message-format=json-render-diagnostics");
+      let done;
+      try {
+        done = spawnSync("cargo", args, { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", fd ?? "inherit", "pipe"] });
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
       process.stderr.write(done.stderr ?? "");
       if (done.status !== 0) throw new Error(`cargo ${shellApple(t).join(" ")}: exit ${done.status ?? done.signal}`);
       const libs = /native-static-libs: (.*)/.exec(done.stderr ?? "")?.[1];
@@ -2013,20 +2021,20 @@ function cargo(args: string[], cwd: string, extra: Record<string, string>) {
   runCargo("cargo", args, cwd, env);
 }
 
-// Only the two cache writers request a report. Cargo prints diagnostics on
+// Cache writers request a report. Cargo prints diagnostics on
 // stderr as usual. Keep each invocation's stdout outside the cached directory.
-function runCargo(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const target = env.CARGO_TARGET_DIR;
-  if (process.env.STILLFAIL_CARGO_REPORT !== "1" || !target || !/^(shell(-station)?|(mesh|rescue)-(linux|win32)-(x64|arm64))$/.test(basename(target))) {
-    return run(cmd, args, { cwd, env });
-  }
-  let fd: number;
+function cargoReport(target: string | undefined) {
+  if (process.env.STILLFAIL_CARGO_REPORT !== "1" || !target || !/^(shell(-station|-apple-(darwin|ios|ios-sim)-arm64)?|(mesh|rescue)-(linux|win32)-(x64|arm64))$/.test(basename(target))) return;
   try {
     mkdirSync(dirname(target), { recursive: true });
-    fd = openSync(`${target}.${randomBytes(8).toString("hex")}.jsonl`, "wx");
+    return openSync(`${target}.${randomBytes(8).toString("hex")}.jsonl`, "wx");
   } catch {
-    return run(cmd, args, { cwd, env });
+    return;
   }
+}
+function runCargo(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const fd = cargoReport(env.CARGO_TARGET_DIR);
+  if (fd === undefined) return run(cmd, args, { cwd, env });
   try {
     run(cmd, [args[0]!, "--message-format=json-render-diagnostics", ...args.slice(1)], { cwd, env, stdio: ["ignore", fd, process.stderr] });
   } finally {

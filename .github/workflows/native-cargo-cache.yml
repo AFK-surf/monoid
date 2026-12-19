@@ -270,3 +270,77 @@ jobs:
             station/native/launcher/target
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
+
+  warm-mac:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin-arm64, ios-arm64, ios-sim-arm64]
+    env:
+      CACHE_PART: shell-apple-${{ matrix.target }}
+    steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            client
+            libs/mesh-transport
+            vendor
+      - run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
+          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
+          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
+          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
+          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - id: apple-shell
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-${{ env.CACHE_PART }}-
+      - if: steps.apple-shell.outputs.cache-hit != 'true' && steps.apple-shell.outputs.cache-matched-key != ''
+        run: python3 .github/cargo_mtime.py restore "${{ env.CACHE_PART }}"
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        uses: ./.github/actions/node
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        env:
+          STILLFAIL_CARGO_REPORT: "1"
+        run: |
+          node scripts/native.ts build shell-apple "${{ matrix.target }}"
+          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
+          python3 .github/cargo_mtime.py record "$CACHE_PART"
+          python3 .github/cargo_cache.py "$CACHE_PART"
+          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
+          find "$d" -type d -name incremental -prune -exec rm -rf {} +
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
