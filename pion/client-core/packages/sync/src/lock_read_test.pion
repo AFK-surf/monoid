@@ -410,6 +410,106 @@ test "read once: stations never seen keeping it keeping none end nothing" {
   rd_must(w.cloud.asked.length() == 0 && w.core.held_lock_of(LW_WS).is_some(), "held, nothing asked")
 }
 
+fn RdWorld::mark_cloud_only(self : RdWorld) -> Unit {
+  match self.core.persist_lock_state_for_workspace(LW_WS, self.core.current_lock(), Some(self.genesis()), self.fx.chain, [], None, cloud_only=true) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  rd_must(self.core.lock_cloud_only_marked(LW_WS), "cloud copy only")
+}
+
+fn RdWorld::plain_resets(self : RdWorld, first : Option[base_codec::Json]) -> Unit {
+  self.st1.routes.set("GET /lock?after=0", (200, rd_none(first, true)))
+  self.st2.routes.set("GET /lock?after=0", (200, rd_none(Some(rd_receipt(mv_st2_seed(), self.genesis(), 101L)), true)))
+}
+
+fn RdWorld::expect_reset_delete(self : RdWorld, head : String) -> Unit {
+  let g = self.genesis()
+  rd_must(self.core.pinned_held(LW_WS, g).keys().length() == 0, "new device")
+  let _ = self.read([mv_st(), mv_st2()])
+  rd_must(self.cloud.asked.length() == 1 && self.asked("DELETE") == 1, "new owner device must send one DELETE")
+  let (_, _, path, body) = self.cloud.asked[0]
+  rd_must(path == workspace_lock_path(LW_WS) + "?genesis=" + g + "&head=" + head, "conditional DELETE: " + path)
+  let first = base_codec::json_stringify(rd_receipt(mv_st_seed(), g, 100L))
+  let second = base_codec::json_stringify(rd_receipt(mv_st2_seed(), g, 101L))
+  rd_must(body.contains("\"resets\"") && body.contains(first) && body.contains(second), "both signed receipts")
+  rd_must(self.core.held_lock_of(LW_WS).is_some(), "wait for the cloud")
+}
+
+test "read once: a new owner device clears a cloud-only linear lock with all reset receipts" {
+  for status in [200, 503] {
+    let (w, _) = rd_plain("rd-fresh-cloud-" + status.to_string())
+    w.mark_cloud_only()
+    let g = w.genesis()
+    w.plain_resets(Some(rd_receipt(mv_st_seed(), g, 100L)))
+    w.expect_reset_delete(g)
+    rd_must(w.core.lock_cloud_only_marked(LW_WS), "keep the mark until the reply")
+    w.cloud.reply(status, base_codec::json_obj([]))
+    if status == 200 {
+      rd_must(w.core.held_lock_of(LW_WS).is_none() && !w.core.lock_cloud_only_marked(LW_WS), "ended")
+    } else {
+      rd_must(w.core.held_lock_of(LW_WS).is_some() && w.core.lock_cloud_only_marked(LW_WS), "still held")
+      rd_must(w.core.reset_genesis_held(LW_WS) == Some((g, g, false)), "cleanup kept")
+    }
+  }
+}
+
+test "read once: full reset receipts suffice for a linear lock without prior pins" {
+  let (w, _) = rd_plain("rd-fresh-linear")
+  rd_must(!w.core.lock_cloud_only_marked(LW_WS), "persisted lock")
+  w.plain_resets(Some(rd_receipt(mv_st_seed(), w.genesis(), 100L)))
+  w.expect_reset_delete(w.genesis())
+  w.cloud.reply(200, base_codec::json_obj([]))
+  rd_must(w.core.held_lock_of(LW_WS).is_none(), "ended")
+}
+
+test "read once: the owner clears a cloud-only moved lock with receipts for the full roster" {
+  let w = rd_world("rd-fresh-moved", "owner")
+  w.mark_cloud_only()
+  w.both_reset()
+  w.expect_reset_delete(w.head())
+  w.cloud.reply(200, base_codec::json_obj([]))
+  rd_must(!w.held() && !w.core.lock_cloud_only_marked(LW_WS), "ended")
+}
+
+test "read once: one missing receipt on a new device releases only a cloud-only copy" {
+  for cloud_only in [true, false] {
+    let (w, _) = rd_plain(if cloud_only { "rd-cloud-partial" } else { "rd-local-partial" })
+    if cloud_only {
+      w.mark_cloud_only()
+    }
+    w.plain_resets(None)
+    let _ = w.read([mv_st(), mv_st2()])
+    rd_must(w.cloud.asked.length() == 0, "no cloud request")
+    rd_must(w.core.held_lock_of(LW_WS).is_none() == cloud_only, "keep a locally confirmed lock")
+  }
+}
+
+test "read once: a member with all receipts releases the cloud-only copy locally" {
+  let (w, _) = rd_plain("rd-cloud-member")
+  w.core.membership.set_role(LW_WS, "member")
+  w.mark_cloud_only()
+  w.plain_resets(Some(rd_receipt(mv_st_seed(), w.genesis(), 100L)))
+  let _ = w.read([mv_st(), mv_st2()])
+  rd_must(w.cloud.asked.length() == 0 && w.core.held_lock_of(LW_WS).is_none(), "local release only")
+}
+
+test "read once: a forged receipt leaves even a cloud-only linear lock in place" {
+  for field in ["station", "genesis", "sig"] {
+    let (w, _) = rd_plain("rd-cloud-forged-" + field)
+    w.mark_cloud_only()
+    let good = rd_receipt(mv_st_seed(), w.genesis(), 100L)
+    let bad = if field == "station" {
+      rd_with_field(rd_receipt(mv_st2_seed(), w.genesis(), 100L), field, mv_st())
+    } else {
+      rd_with_field(good, field, rd_zeros(if field == "sig" { 128 } else { 64 }))
+    }
+    w.plain_resets(Some(bad))
+    let _ = w.read([mv_st(), mv_st2()])
+    rd_must(w.cloud.asked.length() == 0 && w.core.held_lock_of(LW_WS).is_some(), "forged " + field)
+  }
+}
+
 test "read once: a lock the cloud alone kept is confirmed by a station showing its genesis, let go of here alone where all keep none" {
   let (w, chain) = rd_plain("rd-cloud-only")
   match w.core.persist_lock_state_for_workspace(LW_WS, w.core.current_lock(), Some(lw_hash(chain[0])), chain, [], None, cloud_only=true) {
