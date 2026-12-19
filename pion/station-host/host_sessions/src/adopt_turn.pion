@@ -377,14 +377,12 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
     let has_about = !(sql_db::row_val(row, "about_n") is Null)
     // 1:1 with `station/src/store/store.ts:5434-5448` `endCutOff`:
     // clear `waiting`, preserve card `declared` & `about_*`, and promote already-closed cards to `final`.
-    let _ = t.run(
+    let _ = t.run_outflow_session(
       "UPDATE turns SET ended_at=?1, outcome='aborted', detail='other: cut off by restart', declared=CASE WHEN declared='waiting' THEN NULL ELSE declared END, wait_seconds=CASE WHEN declared='waiting' THEN NULL ELSE wait_seconds END WHERE id=?2 AND session_key=?3 AND ended_at IS NULL",
-      [sql_db::int64_to_json(at), base_codec::json_str(turn), base_codec::json_str(key)],
-    )?
-    let _ = t.run(
+      [sql_db::int64_to_json(at), base_codec::json_str(turn), base_codec::json_str(key)], key)?
+    let _ = t.run_outflow_session(
       "UPDATE turns SET declared='final', wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at=?3 AND detail='other: cut off by restart' AND declared IN ('block','need_help','need_human','need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=turns.about_thread AND c.n=turns.about_n)",
-      [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)],
-    )?
+      [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)], key)?
     // (the job runs it took, failed with it: store.ts `endCutOff`, job_runs)
     let _ = job_runs::job_runs_turn_ended(job_runs::RunsDb::of(t), turn, "aborted", Some("other: cut off by restart"), None, at)?
     // Only bind a new cut-off retry notice when the turn has no preserved state/card (retryable cut-off).
@@ -392,10 +390,9 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
     if retryable_cut_off && tid > 0L {
       let (said, code) = cut_off_notice(words.unwrap_or(host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }))
       let (n, ts) = station_says_in_tx(t, key, tid, said, at, notice=Some(code))?
-      let _ = t.run(
+      let _ = t.run_outflow_session(
         "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4 AND session_key=?5",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(turn), base_codec::json_str(key)],
-      )?
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(turn), base_codec::json_str(key)], key)?
     }
     let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
     Ok(true)

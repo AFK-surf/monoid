@@ -240,6 +240,67 @@ fn cached_member_cmp(a : CachedSearchMember, b : CachedSearchMember) -> Int {
   if c != 0 { c } else { sql_cmp(a.rowid.to_json(), b.rowid.to_json()) }
 }
 
+let SEARCH_CORPUS_MEMBERS_OF_SQL : String = "SELECT m.thread, m.session, m.joined_at, m.rowid FROM json_each(?1) j CROSS JOIN thread_sessions m ON m.thread = CAST(j.value AS INTEGER)"
+
+fn search_corpus_members(sp_db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[Int64, Array[CachedSearchMember]]], readops_core::ReadError] {
+  let members_by_thread : Map[Int64, Array[CachedSearchMember]] = Map::new()
+  let mut bad_member = false
+  match sp_db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+    if bad_member { return }
+    let tid = match cur.opt_i64(0) {
+      Some(v) => v
+      None => {
+        bad_member = true
+        return
+      }
+    }
+    let sess = cur.json(1)
+    let sk = own_str(readops_core::js_text(sess))
+    let m = CachedSearchMember::{
+      session: cached_atom(sess),
+      session_key: sk,
+      session_lo: own_str(jscase::lower(sk)),
+      joined: cached_atom(cur.json(2)),
+      rowid: cached_atom(cur.json(3)),
+    }
+    match members_by_thread.get(tid) {
+      Some(ms) => ms.push(m)
+      None => members_by_thread.set(tid, [m])
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  if bad_member {
+    return Ok(None)
+  }
+  for tid in members_by_thread.keys() {
+    match members_by_thread.get(tid) {
+      Some(ms) if ms.length() >= 2 => members_by_thread.set(tid, readops_core::stable_sort(ms, cached_member_cmp))
+      _ => ()
+    }
+  }
+  Ok(Some(members_by_thread))
+}
+
+fn same_member_atom(a : CachedAtom, b : CachedAtom) -> Bool {
+  match (a, b) {
+    (CachedAtom::Null, CachedAtom::Null) => true
+    (CachedAtom::Num(x, r), CachedAtom::Num(y, s)) => x == y && r == s
+    (CachedAtom::Str(x), CachedAtom::Str(y)) => x == y
+    (CachedAtom::Raw(x), CachedAtom::Raw(y)) => x == y
+    _ => false
+  }
+}
+
+fn same_members(a : Array[CachedSearchMember], b : Array[CachedSearchMember]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].session_key != b[i].session_key || !same_member_atom(a[i].joined, b[i].joined) || !same_member_atom(a[i].rowid, b[i].rowid) { return false }
+  }
+  true
+}
+
 fn search_corpus_fill(
   sp_db : sql_db::Db,
   conn_id : Int64,
@@ -343,42 +404,9 @@ fn search_corpus_fill(
     Ok(_) => ()
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let members_by_thread : Map[Int64, Array[CachedSearchMember]] = Map::new()
-  let mut bad_member = false
-  match sp_db.each_row(SEARCH_MEMBERS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
-    if bad_member { return }
-    let tid = match cur.opt_i64(0) {
-      Some(v) => v
-      None => {
-        bad_member = true
-        return
-      }
-    }
-    let sess = cur.json(1)
-    let sk = own_str(readops_core::js_text(sess))
-    let m = CachedSearchMember::{
-      session: cached_atom(sess),
-      session_key: sk,
-      session_lo: own_str(jscase::lower(sk)),
-      joined: cached_atom(cur.json(2)),
-      rowid: cached_atom(cur.json(3)),
-    }
-    match members_by_thread.get(tid) {
-      Some(ms) => ms.push(m)
-      None => members_by_thread.set(tid, [m])
-    }
-  }) {
-    Ok(_) => ()
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  if bad_member {
-    return Ok(None)
-  }
-  for tid in members_by_thread.keys() {
-    match members_by_thread.get(tid) {
-      Some(ms) if ms.length() >= 2 => members_by_thread.set(tid, readops_core::stable_sort(ms, cached_member_cmp))
-      _ => ()
-    }
+  let members_by_thread = match search_corpus_members(sp_db, SEARCH_MEMBERS_ALL_SQL, [])? {
+    Some(ms) => ms
+    None => return Ok(None)
   }
   let _ = SEARCH_CORPUS_FILLS.fetch_add(1)
   Ok(Some(SearchCorpusFile::{
@@ -411,6 +439,7 @@ fn search_corpus_refresh(
   vring : Int,
   checked_ms : Int64,
 ) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
+  let mut next_members = f.members_by_thread
   let mut next_threads = f.by_thread
   let mut next_bytes = f.total_bytes
   if dirty_threads.length() > 0 {
@@ -510,6 +539,21 @@ fn search_corpus_refresh(
       return Ok(None)
     }
     next_threads = copied
+    let fresh = match search_corpus_members(sp_db, SEARCH_CORPUS_MEMBERS_OF_SQL, [ids_param])? {
+      Some(ms) => ms
+      None => return Ok(None)
+    }
+    let mut changed = false
+    for tid in dirty_threads {
+      let ms = fresh.get(tid).unwrap_or([])
+      if same_members(f.members_by_thread.get(tid).unwrap_or([]), ms) { continue }
+      if !changed {
+        next_members = Map::new()
+        for k in f.members_by_thread.keys() { next_members.set(k, f.members_by_thread[k]) }
+        changed = true
+      }
+      if ms.length() == 0 { let _ = next_members.remove(tid) } else { next_members.set(tid, ms) }
+    }
   }
   let mut next_sessions = f.sessions_by_key
   if dirty_sessions.length() > 0 {
@@ -541,6 +585,7 @@ fn search_corpus_refresh(
     opened_ring: vring,
     checked_at_ms: checked_ms,
     by_thread: next_threads,
+    members_by_thread: next_members,
     sessions_by_key: next_sessions,
     total_bytes: next_bytes,
   }))

@@ -884,7 +884,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
     Err(err) => {
       // Spawn failed before any runner started: remove the unstarted turn row and post the station notice.
       let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let _ = t.run("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn_id), target])?
+        let _ = t.run_outflow_session("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn_id), target], key)?
         Ok(())
       })
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])

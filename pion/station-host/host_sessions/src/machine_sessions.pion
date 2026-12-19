@@ -709,7 +709,7 @@ fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::
   db.tx(fn(t : sql_db::Db) -> Result[(String, Int64, Int64), sql_db::SqlError] {
     let (key, thread) = new_chat(w, t, owner.data, "", base_codec::json_str(viewer.email), base_codec::json_str(found.runtime), base_codec::json_str(profile), match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }, base_codec::json_null(), if viewer.home { base_codec::json_null() } else { base_codec::json_str(viewer.workspace) }, now)?
     let _ = t.run_opened_view_session("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(found.id)], key, false)?
-    let _ = t.run("UPDATE threads SET title = ?2 WHERE id = ?1", [sql_db::int64_to_json(thread), title])?
+    let _ = t.run_outflow_thread("UPDATE threads SET title = ?2 WHERE id = ?1", [sql_db::int64_to_json(thread), title], thread)?
     let notice_key = if found.runtime == "agy" { "station.session.imported" } else { "station.session.continued" }
     let args : Array[(String, String)] = if found.runtime == "agy" {
       [("runtime", label), ("link", "?history=" + key + at)]

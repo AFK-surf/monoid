@@ -338,14 +338,14 @@ fn member_archive_thread(w : World, s : Scope, db : sql_db::Db, jobs : station_j
       match archive_chat(w,db,jobs,owner,None,home) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
     } else { show_again(w,s,db,owner,events,home) }
   } else if archived {
-    match db.run("UPDATE threads SET hidden_at = ?1, hidden_by = 'manual' WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)]) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    match db.run_projects_live_thread("UPDATE threads SET hidden_at = ?1, hidden_by = 'manual' WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)], id) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
   } else {
     fn() -> Result[Unit,String] {
       let members = match db.all("SELECT ts.session, s.archived_at FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1",[sql_db::int64_to_json(id)]) { Ok(rs) => rs; Err(e) => return Err(e.message) }
       let mut none_shown = members.length() > 0
       for m in members { if sql_db::row_val(m,"archived_at") is Null { none_shown = false } }
       if none_shown { for m in members { show_again(w,s,db,owner,events,text_column(m,"session"))? } }
-      match db.run("UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = ?1 WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)]) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+      match db.run_projects_live_thread("UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = ?1 WHERE id = ?2",[sql_db::int64_to_json(now),sql_db::int64_to_json(id)], id) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
     }()
   }
   match done { Err(e) => return said(400,e); Ok(_) => () }

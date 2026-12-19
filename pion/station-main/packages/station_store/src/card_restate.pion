@@ -115,15 +115,14 @@ pub fn save_card_outcome(
           )? {
             Some(r) => {
               let n_val = row_i64(r, "n", 0L)
-              let inserted = tx.run(
+              let inserted = tx.run_thread_entry(
                 "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
                 [
                   sql_db::int64_to_json(thread),
                   sql_db::int64_to_json(n_val),
                   base_codec::json_str(agent),
                   sql_db::int64_to_json(now_ms),
-                ],
-              )?
+                ], thread)?
               if inserted > 0 {
                 closed_n = Some(n_val)
               }
@@ -544,10 +543,9 @@ pub fn restate_queued_card(
         }
         let mut closed_n : Option[Int64] = None
         if item.close {
-          let changed = t.run(
+          let changed = t.run_thread_entry(
             "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
-            [tj, sql_db::int64_to_json(msg.n), base_codec::json_str(item.agent), sql_db::int64_to_json(now_ms)],
-          )?
+            [tj, sql_db::int64_to_json(msg.n), base_codec::json_str(item.agent), sql_db::int64_to_json(now_ms)], item.thread)?
           if changed > 0 {
             closed_n = Some(msg.n)
           }
