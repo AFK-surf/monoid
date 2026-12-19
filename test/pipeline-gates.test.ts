@@ -1492,6 +1492,36 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
           cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
           seen.clear();
+          if (job === "station-host-token") {
+            const manifest = "pion/station-host/tests/ci-tap-suites.json";
+            visit(manifest);
+            visit("pion/station-host/tests/ci-tap-suites.mjs");
+            const suites = JSON.parse(readFileSync(join(root, manifest), "utf8")) as Record<string, { files: string[] }>;
+            for (const [name, suite] of Object.entries(suites)) {
+              if (name.startsWith("token:")) for (const file of suite.files) visit(file);
+            }
+            visit("pion/app/TOOLCHAIN");
+            visit("e2e/pion-core-driver.ts");
+            visit("station/test/fake/claude");
+            visit("cloud/pnpm-lock.yaml");
+          }
+          if (job === "station-host-sessions") {
+            for (const part of ["cli", "archive-rs", "shell-station"]) {
+              for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            }
+            visit("station/assets/agents/colab-sandbox.mjs");
+            visit("station/assets/screens/scrcpy-server");
+            visit("station/test/fixtures/vault-vectors.json");
+            visit("station/test/front-wire-golden.json");
+            visit("station/test/replica-patch-golden.json");
+          }
+          if (job === "launcher-guards-and-harness") {
+            // Toolchain restore key, W10-0's two host fixtures and the Rust launcher's include_str!.
+            visit("pion/station-host/pion.lock");
+            visit("pion/station-host/host_main/src/main.pion");
+            visit("pion/station-host/host_upkeep/tests/integration.mjs");
+            visit("station/src/ops/launcher.ts");
+          }
           if (shard || job === "station-host-engines" || job === "station-host-rows-parity") {
             for (const [file] of hostInputs) visit(file);
             visit("pion/station-host/tests/ci-tap-suites.mjs");

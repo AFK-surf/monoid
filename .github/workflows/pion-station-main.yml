@@ -542,7 +542,40 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-paths
+          # The contracts use the fake agents, the archive helper and golden files in station/test.
+          sparse-checkout: &host-sessions-paths |
+            .github/actions
+            scripts
+            shared
+            station/assets
+            station/native
+            station/src/ops
+            station/test/archive-rs
+            station/test/fake
+            station/test/fixtures
+            station/tools/load
+            libs
+            vendor
+            bin
+            cloud/dht-node
+            client/shell
+            client/iroh-wasm
+            client/i18n
+            pion/app/native
+            pion/client-core/packages/core_abi/native
+            pion/client-core/test
+            pion/station-host
+            pion/station
+            pion/station-main
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/sched
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools/codecgen
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -552,7 +585,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *host-sessions-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -1471,7 +1504,38 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-core-paths
+          # The host comes from station-host-linux-bin. Only the client core is built here.
+          sparse-checkout: &host-token-paths |
+            .github/actions
+            scripts
+            shared
+            station/assets
+            station/native
+            station/side
+            station/src
+            station/test/archive-rs
+            station/test/fake
+            station/test/fixtures
+            station/tools/load
+            libs
+            vendor
+            bin
+            cloud
+            e2e
+            client/shell
+            client/iroh-wasm
+            client/i18n
+            pion/app/native
+            pion/client-core
+            pion/station-host/tests/e2e
+            pion/station
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1481,7 +1545,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-core-paths
+          sparse-checkout: *host-token-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -2753,7 +2817,8 @@ jobs:
             pion/station
             pion/station-main
             pion/station-test-harness
-            pion/station-host
+            pion/station-host/host_main/src
+            pion/station-host/host_upkeep/tests
             pion/base
             pion/rules
             pion/sched
