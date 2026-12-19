@@ -44,6 +44,8 @@
 // (`paused`: this station does not use the copy, `hostOff`: its host disabled it; accounts/index.ts putProfile);
 // (made and removed only here). Shared skills are config.json `sharedSkills: {name: {id, allow}}`.
 import { find as findSource } from "../agents/providers.ts";
+import { accountRestricted } from "../agents/runtime.ts";
+import { blocked as quotaBlocked } from "../accounts/quota.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, watch } from "node:fs";
 import { lstat, mkdir, readdir, readFile, readlink, rm, stat, unlink } from "node:fs/promises";
@@ -180,7 +182,8 @@ export type SharingDeps = {
   /// A profile's check and allowance as this station has them, its allowance asked again when old (for the stations
   /// borrowing it). `recheck`: a borrower was refused on it, so its login is asked of its provider again first.
   /// `restricted`: a borrower hit a provider account-restriction error (e.g. Anthropic Verification Portal, FB-68).
-  status: (profileId: string, recheck?: boolean, restricted?: string) => Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
+  /// `verifyRestricted`: an outside account-pool borrower reported a restriction; the host self-verifies via probe.
+  status: (profileId: string, recheck?: boolean, restricted?: string, verifyRestricted?: boolean) => Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
   /// A borrowed profile's host said its login is over (LOGIN_OVER): its check here says to sign in again at once.
   loginExpired?: (id: string) => void;
   /// Called when a borrowed profile could not be lent by its host and no cached token remains (`notRenewed`: its host
@@ -2277,9 +2280,16 @@ export class Sharing {
     }
     if (method === "share.status") {
       // (what an account pool's target says it was refused never marks the pool's account for every target: the pool
-      // finds that out by its own check, which the target may ask for)
+      // verifies it by its own check and probe, never trusting the target's wording)
       const restricted = as === null && typeof request.restricted === "string" && request.restricted !== "" ? request.restricted : undefined;
-      return this.deps.status(p.id, request.recheck === true, restricted);
+      const verifyRestricted =
+        as !== null &&
+        typeof request.restricted === "string" &&
+        request.restricted.trim() !== "" &&
+        (accountRestricted(request.restricted) || quotaBlocked(request.restricted));
+      return verifyRestricted
+        ? this.deps.status(p.id, true, undefined, true)
+        : this.deps.status(p.id, request.recheck === true, restricted);
     }
     if (method === "share.quotaReset") {
       const key = typeof request.key === "string" ? request.key : "";

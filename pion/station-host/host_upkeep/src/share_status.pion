@@ -53,8 +53,8 @@ pub enum ShareEvent {
   BorrowUnavailable(String, Bool)
   // Previously unreachable host answered a share RPC again (`note_host_reachability_seq`): host station id.
   HostRecovered(String)
-  // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, peer_request).
-  HostStatusAsk(String, Bool, String, host_mesh::PeerRequest)
+  // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, verify_restricted, peer_request).
+  HostStatusAsk(String, Bool, String, Bool, host_mesh::PeerRequest)
   // Pool configs put since the last, in the order they were taken (share_pool_login.pion `PoolConfigOp`).
   PoolConfigured(Array[PoolConfigOp])
 }
@@ -82,7 +82,7 @@ let SHARE_STATUS_ASK_CAP : Int = 64
 pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
-  status_asks : Array[(String, Bool, String, host_mesh::PeerRequest)]
+  status_asks : Array[(String, Bool, String, Bool, host_mesh::PeerRequest)]
   // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login` /
   // `logins` + `profile_ops` handed on, and the sign-ins as the sessions actor says them (each with ended_at, -1 while under way).
   mut pool_is : Bool
@@ -134,12 +134,13 @@ pub fn ShareEventQueue::try_push_status_ask(
   recheck : Bool,
   restricted : String,
   req : host_mesh::PeerRequest,
+  verify_restricted~ : Bool = false,
 ) -> Bool {
   self.inner.with_lock(fn(st) {
     if st.status_asks.length() >= SHARE_STATUS_ASK_CAP {
       false
     } else {
-      st.status_asks.push((pid, recheck, restricted, req))
+      st.status_asks.push((pid, recheck, restricted, verify_restricted, req))
       true
     }
   })
@@ -153,8 +154,8 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
     for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
     st.host_recovered.clear()
     for item in st.status_asks {
-      let (pid, recheck, restricted, req) = item
-      out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, req))
+      let (pid, recheck, restricted, verify_restricted, req) = item
+      out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req))
     }
     st.status_asks.clear()
     if st.pool_ops.length() > 0 {
@@ -227,10 +228,10 @@ fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, re
   }
 }
 
-fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::PeerRequest, recheck : Bool, restricted : String) -> Unit {
+fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::PeerRequest, recheck : Bool, restricted : String, verify_restricted~ : Bool = false) -> Unit {
   match self.lending.events {
     Some(q) => {
-      if q.try_push_status_ask(jstr(p,"id"),recheck,restricted,req) {
+      if q.try_push_status_ask(jstr(p,"id"),recheck,restricted,req,verify_restricted=verify_restricted) {
         self.wake_sessions()
         return
       }
