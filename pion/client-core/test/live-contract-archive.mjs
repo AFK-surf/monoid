@@ -82,7 +82,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
     const tie = row("tie-on-page-2", tieAt);
     pages[1].unshift(tie);
     let requested = respondPages(station, pages);
-    const beginSweep = async (id) => {
+    const beginSweep = async (id, limit = PAGE) => {
       station.seen.length = 0;
       await start(station.origin);
       const build = await core.call(5, "client.device", { app: "desktop", build: BUILD });
@@ -91,16 +91,16 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       assert.equal(connected.ok?.connecting, true, JSON.stringify(connected));
       // Subscribe after the initial non-resumed stream is open, so it cannot restart our sweep.
       await station.heard(e => e.path === "/chats" || e.path === "/changed/shared");
-      core.send({ id, subscribe: { topic: "archive", scope: WS, limit: PAGE } });
+      core.send({ id, subscribe: { topic: "archive", scope: WS, limit } });
     };
     // (an archive read whole before is not waited on while it is read again: `views/archive.ts` waits only on a station
     // whose archive is not known yet (`listKnown`), or on a search; so a sweep of a known archive is over once its last
     // page was asked and its rows are all held)
-    const sweep = async (id, total, pageCount = pages.length, known = false) => {
-      await beginSweep(id);
+    const sweep = async (id, total, pageCount = pages.length, { limit = PAGE, settled = () => true } = {}) => {
+      await beginSweep(id, limit);
       await core.waitFor(m => {
         if (m.id !== id) return false;
-        let seenTotal, reading, started = false;
+        let seenTotal, reading;
         for (const msg of core.messages) {
           if (msg.id === id) {
             if ("value" in msg) {
@@ -111,11 +111,10 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
               if (op.path.length === 1 && op.path[0] === "total") seenTotal = op.set;
               if (op.path.length === 2 && op.path[0] === "wait" && op.path[1] === "reading") reading = op.set;
             }
-            started ||= reading === true;
           }
           if (msg === m) break;
         }
-        return (known ? requested() === pageCount : started) && seenTotal === total && reading === false;
+        return requested() === pageCount && seenTotal === total && reading === false && settled(viewOf(core, id));
       }, "all archived rows");
       assert.equal(requested(), pageCount);
       await pause();
@@ -150,7 +149,13 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       checkedBoundary = true;
     });
     const expected = pages.flat().map(x => x.id);
-    await sweep(11, expected.length, pages.length, true);
+    await sweep(11, expected.length, pages.length, {
+      limit: expected.length + 10,
+      settled: (view) => {
+        const current = new Set(view?.days?.flatMap(d => d.items.map(x => x.id)) ?? []);
+        return current.has("new-tail") && !current.has(oldTail.id);
+      },
+    });
     assert.ok(checkedBoundary);
     db = openDb();
     try {
@@ -165,7 +170,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       row("older-" + i, AT - (LENGTH + i) * 1_000));
     const longer = [...pages, ...seedPages(more)];
     requested = respondPages(station, longer);
-    await sweep(13, expected.length + more.length, longer.length, true);
+    await sweep(13, expected.length + more.length, longer.length);
     db = openDb();
     try {
       assert.deepEqual(readIds(db).map(x => x.id), longer.flat().map(x => x.id));
