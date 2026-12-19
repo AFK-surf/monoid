@@ -869,18 +869,18 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           // If it moved here and then on to a third station, rewrite to its bare key so `handed_to` routes directly.
           let local_moved_here = match link {
             Some((there,station,key)) if station!=own_station && there==ws =>
-              match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) LIMIT 1",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
-                Ok(Some(_)) => true
-                _ => false
-              }
+            match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) LIMIT 1",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
+              Ok(Some(_)) => true
+              _ => false
+            }
             _ => false
           }
           let local_handed_on = match link {
             Some((there,station,key)) if !local_moved_here && station!=own_station && there==ws =>
-              match handed_to(db,session,home,key) {
-                Some((next_station,_)) if next_station!=own_station => true
-                _ => false
-              }
+            match handed_to(db,session,home,key) {
+              Some((next_station,_)) if next_station!=own_station => true
+              _ => false
+            }
             _ => false
           }
           let local = match link { Some((_,station,key)) if station==own_station || local_moved_here || local_handed_on => key; _ => letter.to }
