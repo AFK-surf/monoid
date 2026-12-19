@@ -687,6 +687,7 @@ pub struct StationEvents {
   mut rows_told_chat_writes : Int64
   // `chat_opened`'s generation as the rows a burst tells began, as its puts' writes leave it, and their split lists' keys
   mut rows_told_opened : (Int64, Int64, Array[String])
+  mut untracked_opened : (Int64, Int64, Array[(String, store::ChatNamed)])
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
@@ -882,6 +883,7 @@ pub fn StationEvents::new(
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
     rows_told_opened: (-1L, -1L, []),
+    untracked_opened: (-1L, -1L, []),
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
     admitted_gate: None,
@@ -1462,4 +1464,24 @@ fn StationEvents::note_opened_put(self : StationEvents, put : ChatPut) -> Unit {
 fn StationEvents::tell_opened_written(self : StationEvents, told : (Int64, Int64, Array[String])) -> Unit {
   let (before, after, keys) = told
   if before >= 0L && after > before && self.rows_told_opened.0 == after { (self.on_opened_table_written)(self.station, keys, before, after) }
+}
+
+/// Untracked rows told with the burst's consecutive `chat_opened_named` generation span attached for the callback alone.
+fn StationEvents::tell_untracked(
+  self : StationEvents,
+  known : Bool,
+  untracked_level : Int,
+  span : (Int64, Int64),
+  rows : Array[RowTold],
+  archived : ArchivedTold,
+  threads : Option[Map[Int, Bool]],
+  gen_before : Int64,
+  gen_after : Int64,
+  observed_writes : Int64,
+) -> Unit {
+  let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
+  let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
+  self.untracked_opened = if known { committed_opened(rows, archived) } else { (-1L, -1L, []) }
+  (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
+  self.untracked_opened = (-1L, -1L, [])
 }
