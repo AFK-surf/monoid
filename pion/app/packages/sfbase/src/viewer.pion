@@ -204,6 +204,7 @@ pub struct Viewer {
   pub whole_wanted : signals::Signal[Bool]
   pub whole_failed : signals::Signal[Bool]
   pub no_preview : signals::Signal[Bool]
+  pub stand_in_kept : signals::Signal[Bool]
   pub fetching : signals::Signal[Bool]
   pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
@@ -933,6 +934,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     whole_wanted: signals::signal(false),
     whole_failed: signals::signal(false),
     no_preview: signals::signal(false),
+    stand_in_kept: signals::signal(false),
     fetching: signals::signal(false),
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
@@ -1584,7 +1586,7 @@ pub fn Viewer::told_of(self : Viewer) -> Bool {
     // (shown as it comes, however big)
     // (shown as it comes, however big)
     Some(_) if self.flows() => false
-    Some(_) => self.file.size > big_file && !self.big_previewed()
+    Some(_) => self.file.size > big_file && !self.big_previewed() && !self.stand_in_kept.get()
   }
 }
 
@@ -1614,7 +1616,10 @@ fn previewed_kind(name : String) -> Bool {
 /// offered again, Viewer::whole_failed).
 pub fn Viewer::whole_offered(self : Viewer) -> Bool {
   self.asked_told.get() |> ignore
-  (self.big_previewed() || self.whole_failed.get()) && self.previewed.get() && !self.whole_wanted.get() && !self.asked
+  (((self.big_previewed() || self.whole_failed.get()) && self.previewed.get()) ||
+    (self.stand_in_kept.get() && self.bytes.get() is Option::None)) &&
+  !self.whole_wanted.get() &&
+  !self.asked
 }
 
 ///|
@@ -2069,8 +2074,8 @@ fn Viewer::wants_preview(self : Viewer) -> Bool {
 /// asked for alone: Viewer::big_previewed).
 pub fn Viewer::whole_due(self : Viewer) -> Bool {
   self.asked_told.get() |> ignore
-  self.previewed.get() &&
-  (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed() && !self.whole_failed.get()))
+  (self.previewed.get() || self.stand_in_kept.get()) &&
+  (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed() && !self.no_preview.get() && !self.whole_failed.get()))
 }
 
 ///|
@@ -2095,6 +2100,7 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
     // (a read that failed changes nothing of what is shown: a preview's still a preview)
     if r is Ok(_) {
       self.previewed.set(previewed.v)
+      self.stand_in_kept.set(false)
       self.whole_failed.set(false)
     }
     done(r)
@@ -2314,7 +2320,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
     }
     return
   }
-  let want = !v.told_of() || v.asked
+  let want = (!v.told_of() && (!v.stand_in_kept.get() || v.whole_wanted.get())) || v.asked
   // (a preview shown: the image itself once it is zoomed into or asked for, the preview shown till it comes)
   if want && !v.file.path.starts_with("draft:") && (v.bytes.get() is Option::None || v.whole_due()) && !v.fetching.get() &&
   v.error.get() is Option::None &&
@@ -2333,7 +2339,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
             keep_read(v.id(), bytes)
           }
         }
-        Err(e) => v.read_failed(e)
+        Err(e) => v.read_failed(src, e)
       }
     })
   }
@@ -2344,7 +2350,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
 /// before (`no_preview`, Viewer::big_previewed); a big image itself not come in its preview's place, the preview shown
 /// still with no failure on it, said in a toast, 查看原图 offered again (Viewer::whole_offered) and what asked for it
 /// (to save, share, copy) let go of; else the failure, where it is shown.
-fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
+fn Viewer::read_failed(self : Viewer, src : Source, e : codec::Json) -> Unit {
   let said = match settings::text(Some(e), "message") {
     "" => e.stringify()
     m => m
@@ -2352,8 +2358,11 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
   signals::start_batch()
   let waiting_marks = self.marks_after is Some(_)
   if settings::text(Some(e), "code") == "no_preview" && self.big_previewed() {
+    if self.has_real_stand_in(src) {
+      self.stand_in_kept.set(true)
+    }
     self.no_preview.set(true)
-  } else if self.previewed.untracked() && self.bytes.untracked() is Some(_) {
+  } else if (self.previewed.untracked() && self.bytes.untracked() is Some(_)) || self.stand_in_kept.untracked() {
     // (nothing of what was asked of the image itself done: keep the decoded preview visible,
     // clear zoom/whole trigger so fetch does not loop, toast why, and offer 查看原图 to retry)
     self.whole_wanted.set(false)
@@ -2917,7 +2926,7 @@ pub fn Viewer::marks_came(self : Viewer, keep : (String, String, Bytes) -> Unit,
 ///|
 /// An image still coming (its thumbnail in its place meanwhile).
 pub fn Viewer::coming(self : Viewer) -> Bool {
-  self.shown_kind() == Some(KImage) && !self.file.path.starts_with("draft:") && self.bytes.get() is Option::None && self.error.get() is Option::None
+  self.shown_kind() == Some(KImage) && !self.file.path.starts_with("draft:") && self.bytes.get() is Option::None && self.error.get() is Option::None && (!self.stand_in_kept.get() || self.fetching.get())
 }
 
 ///|
@@ -3401,6 +3410,23 @@ pub fn Viewer::picture(self : Viewer, src : Source) -> String {
   self.stand_in(src)
 }
 
+fn Viewer::has_real_stand_in(self : Viewer, src : Source) -> Bool {
+  if self.preview_image != "" && self.image != self.preview_image {
+    return true
+  }
+  if self.chat_file() {
+    match sent_picture_told(self.station, self.file) {
+      Some(k) if k != "" && k != "!" => return true
+      _ => ()
+    }
+  }
+  let thumb = match self.draft_id() {
+    Some(id) => writing_picture_told(id).unwrap_or("")
+    Option::None => if self.chat_file() { src.file_told(self.station, self.key, self.name) } else { "" }
+  }
+  thumb != "" && thumb != "!"
+}
+
 ///|
 /// What stands in for an image until its whole picture is here and decoded: the picture it was picked as here (one
 /// sent, one still in a draft: never asked of a station), else the station's thumbnail of it, else its likeness; ""
@@ -3453,7 +3479,12 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
               }
               Err(e) =>
               if settings::text(Some(e), "code") == "no_preview" {
+                signals::start_batch()
+                if n.has_real_stand_in(src) {
+                  n.stand_in_kept.set(true)
+                }
                 n.no_preview.set(true)
+                signals::end_batch()
               } else {
                 let said = match settings::text(Some(e), "message") {
                   "" => e.stringify()
