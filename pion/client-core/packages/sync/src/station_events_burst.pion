@@ -428,6 +428,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.rd.on_written_alone = fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit { }
   self.rows_told_chat_gen = -1L
   self.rows_told_chat_writes = 0L
+  self.untracked_opened = (-1L, -1L, [])
 }
 
 /// What a burst told of the rows let go of (a burst begun, rolled back or handed on).
@@ -444,6 +445,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_db_gen = self.db.table_generation("chat")
   self.rd.told_any_gen = self.db.table_generation(ANY_TABLE)
   self.rows_told_opened = (opened_table_gen(self.db), opened_table_gen(self.db), [])
+  self.untracked_opened = (-1L, -1L, [])
   self.rows_told_chat_gen = match self.chat_gen_of { Some(f) => f(); None => -1L }
 }
 
@@ -521,9 +523,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   if known && db_after > db_before && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
-    let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
-    let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
-    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
+    self.tell_untracked(known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes)
   } else if known && observed_writes > 0L {
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
   }

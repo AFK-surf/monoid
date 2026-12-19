@@ -361,8 +361,10 @@ fn OpenedMetaPending::cache_advance(
       let _ = self.cache.remove(k)
     }
   }
-  if tracked && !drop_station_all {
-    for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
+  if tracked {
+    if !drop_station_all {
+      for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
+    }
     self.cache_named_gen = named_gen_after
   }
   self.cache_chat_gen = gen_after
@@ -426,6 +428,7 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
   // (what is held in memory carried over this write of its own, where it stood as it began)
   let stood = self.cache_stands(db)
   let losses = db.soon_rollback_count()
+  let stmts_ran = (if found.length() > 0 { 1 } else { 0 }) + (if none.length() > 0 { 1 } else { 0 })
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
     for put in [(sql_chat_opened_named_put(), found), (sql_chat_opened_named_put_none(), none)] {
@@ -440,13 +443,21 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
   match res {
     sql::SqlResult::Ok(n) => {
       self.written += n
-      // (held only where every one was written: one its chat no longer stands for is refused by its put, not kept)
-      if stood && n == now.length() && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
-        for f in now {
-          let k = f.station + "\u{1}" + f.req_id
-          self.cache_fill(k, f.named)
+      let named_after = db.table_generation(CHAT_OPENED_NAMED)
+      let exact_named = named_after == self.cache_named_gen + stmts_ran.to_int64()
+      // (only this batch's keys are evicted when a guarded upsert leaves a row untouched or refused; other stations stay warm)
+      if stood && exact_named && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
+        if n == now.length() {
+          for f in now {
+            let k = f.station + "\u{1}" + f.req_id
+            self.cache_fill(k, f.named)
+          }
+        } else {
+          for f in now {
+            let _ = self.cache.remove(f.station + "\u{1}" + f.req_id)
+          }
         }
-        self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
+        self.cache_named_gen = named_after
       } else {
         self.cache_clear()
       }
