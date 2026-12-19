@@ -248,11 +248,20 @@ fn autoarchive_min_positive_days(pair : (Double, Double)) -> Double {
   }
 }
 
+// The prep a pass lacks, asked once: marks, then bindings, each only while not ready. With both ready
+// the pass waited on its `s:`/`al:` keys alone, already queued by `enqueue_autoarchive_key`: asking the
+// bindings again put a no-op ahead of them in `next_work`, whose end woke the pass to ask it again, a
+// spin that never reached the keys.
 fn enqueue_autoarchive_prep_with_cancel(db : sql_db::Db, cancel : host_runtime::CancelToken) -> Bool {
   if !archive_pin_index_ready(db) {
     enqueue_archive_marks_with_cancel(cancel)
-  } else {
+  } else if !(station_store::session_bindings_ready(db).unwrap_or(false)) {
     enqueue_session_bindings_with_cancel(cancel)
+  } else {
+    match active_read_index_builder() {
+      Some(b) => !host_runtime::cancelled(cancel) && !host_runtime::cancelled(b.stop) && !host_runtime::cancelled(b.parent_stop)
+      None => false
+    }
   }
 }
 
@@ -260,7 +269,7 @@ fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, 
   autoarchive_pass_with_hooks(db, jobs, owner, days, now, fn() -> Unit {
     if !archive_pin_index_ready(db) {
       enqueue_archive_marks()
-    } else {
+    } else if !(station_store::session_bindings_ready(db).unwrap_or(false)) {
       enqueue_session_bindings()
     }
   }, slack_days=slack_days)

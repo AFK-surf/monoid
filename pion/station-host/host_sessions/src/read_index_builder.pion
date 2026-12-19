@@ -648,6 +648,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
   let k = work_key(work)
   if k == "" { return }
   let ws : Array[IndexWaiter] = []
+  let mut autoarchive_more = false
   let rerun = self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
       self.waiters.with_lock(fn(ws_map) {
@@ -660,6 +661,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
         }
         for waiter in ws_map.get(k).unwrap_or([]) { ws.push(waiter) }
         let _ = ws_map.remove(k)
+        autoarchive_more = autoarchive_keys_pending(bg)
         rerun
       })
     })
@@ -668,7 +670,17 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
   for waiter in ws {
     let _ = waiter.done.send(result)
   }
-  on_read_index_work_finished(self.db_path, work, result)
+  on_read_index_work_finished(self.db_path, work, result, autoarchive_more=autoarchive_more)
+}
+
+// Whether a `s:` or `al:` key queued in the background (`bg_keys`, where `enqueue_autoarchive_key` puts it) is
+// still to be built, a key run again counting. Never `pending`: a member's read waiting on a key alone may be let go
+// unbuilt when it is cancelled, and the pass would never be woken.
+fn autoarchive_keys_pending(bg : Map[String, Bool]) -> Bool {
+  for k in bg.keys() {
+    if k.starts_with(KEY_SESSION_PREFIX) || k.starts_with(KEY_ARCHIVE_LAST_PREFIX) { return true }
+  }
+  false
 }
 
 fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
