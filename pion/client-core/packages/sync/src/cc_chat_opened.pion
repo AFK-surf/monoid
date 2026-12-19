@@ -352,9 +352,23 @@ fn opened_touched_keys(rows : Array[RowTold]) -> Map[String, Bool] {
   touched_keys
 }
 
+fn ClientCore::carry_opened_texts(self : ClientCore, skip_station : String, chat : Bool, before : Int64, after : Int64) -> Unit {
+  if before < 0L || after <= before || self.db.is_read_only() { return }
+  if (if chat { opened_chat_gen(self.db) } else { opened_table_gen(self.db) }) != after { return }
+  let losses = self.db.soon_rollback_count()
+  if self.events.station != skip_station && self.events.rd.hot_chats.burst.is_none() { self.events.rd.hot_chats.texts.carry(self.db.id, chat, "", before, after, losses) }
+  for k in self.extra_events.keys() {
+    match self.extra_events.get(k) {
+      Some(ev) if ev.station != skip_station && ev.rd.hot_chats.burst.is_none() => ev.rd.hot_chats.texts.carry(self.db.id, chat, "", before, after, losses)
+      _ => ()
+    }
+  }
+}
+
 /// A read changes only unread and tone. A legacy row can also lose its JSON unread field.
 fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared, before : Int64, thread : Option[Int] = None) -> Unit {
   if c.gen_after - c.gen_before != c.writes { return }
+  self.carry_opened_texts("", true, c.gen_before, c.gen_after)
   self.inbox_memo.advance_kept_over_unread(self.db, st, thread, c)
   let station = if c.legacy > 0 { st } else { "" }
   let keys : Map[String, Bool] = Map::new()
@@ -493,6 +507,7 @@ fn ClientCore::advance_opened_lists(
 /// lists' keys): those lists go; an entry made of no split list (a pack's, an inline list) stands only off `station`.
 fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched : Array[String], og_before : Int64, og_after : Int64) -> Unit {
   if og_before < 0L || og_after <= og_before || opened_table_gen(self.db) != og_after { return }
+  self.carry_opened_texts(station, false, og_before, og_after)
   let k = self.opened_kept
   let raw = store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == og_before && k.raw_rollback == self.db.soon_rollback_count()
   let hit : Map[String, Bool] = Map::new()

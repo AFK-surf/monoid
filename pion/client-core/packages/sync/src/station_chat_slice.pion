@@ -10,8 +10,8 @@ pub let OPENED_TEXT_MIN : Int = 4096
 /// An `opened` of at least this many items is held (`OpenedTexts`); fewer cost too little to hold.
 pub let OPENED_ITEMS_MIN : Int = 16
 
-/// At most this many chats' `opened` held a station (the first held let go of first).
-pub let OPENED_TEXTS_MAX : Int = 4
+/// At most this many chats' `opened` held a station (LRU: the least recently read or written let go of first).
+pub let OPENED_TEXTS_MAX : Int = 8
 
 let SLICE_TAG : base_codec::Json = base_codec::json_obj([("slice", base_codec::json_bool(true))])
 
@@ -51,8 +51,18 @@ fn OpenedTexts::carry(self : OpenedTexts, db_id : Int, chat : Bool, skip : Strin
   }
 }
 
+fn OpenedTexts::touch(self : OpenedTexts, id : String) -> Unit {
+  let n = self.order.length()
+  if n == 0 || self.order[n - 1] == id { return }
+  let mut at = -1
+  for i in 0..<n { if self.order[i] == id { at = i; break } }
+  if at < 0 { return }
+  for i in at..<(n - 1) { self.order[i] = self.order[i + 1] }
+  self.order[n - 1] = id
+}
+
 fn OpenedTexts::put(self : OpenedTexts, id : String, t : OpenedText) -> Unit {
-  if !self.by_id.contains(id) {
+  if self.by_id.contains(id) { self.touch(id) } else {
     if self.order.length() >= OPENED_TEXTS_MAX {
       let _ = self.by_id.remove(self.order[0])
       let left : Array[String] = []
@@ -193,7 +203,7 @@ fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json]
   // Without a station digest the protocol hashes the full object.
   if id == "" || !(base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_))) { return None }
   let value = match texts.by_id.get(id) {
-    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => h.slice
+    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => { texts.touch(id); h.slice }
     _ => {
       let wire = t.slice(from, to)
       match base_codec::json_parse(wire) {
