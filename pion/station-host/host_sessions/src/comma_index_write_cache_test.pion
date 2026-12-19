@@ -438,7 +438,7 @@ test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k lim
   wc_done(x)
 }
 
-test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alternate without eviction" (w : World) {
+test "comma-index-write-cache: all and scoped builds exceeding 16k combined alternate on one scope without eviction" (w : World) {
   station_sys::set_world(w)
   let x = wc_new("wc-all-scoped", IndexDbWriteCache::new())
   let base_a = wc_rows("st-A", 0, 10000, Map::new())
@@ -467,8 +467,9 @@ test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alte
   let c3 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_a(4)), [], Some(["st-A"]))
   cands.push(wc_n(c3, "cands").to_string())
   debug_assert(wc_n(c3, "diff:stats") == 0 && wc_n(c3, "point") == 0, "scoped warm: " + wc_said(c3))
-  debug_assert(cands.join(",") == "1,1,0,0", "cands sequence: " + cands.join(","))
-  debug_assert(x.cache.stats.scopes.length() == 2 && x.cache.stats.rows == 28000, "both scopes retained without eviction")
+  // (the scoped build walks the scope of every station it is held by: no scope of its own)
+  debug_assert(cands.join(",") == "1,0,0,0", "cands sequence: " + cands.join(","))
+  debug_assert(x.cache.stats.scopes.length() == 1 && x.cache.stats.rows == 18000, "the one scope of every station retained")
   wc_done(x)
 }
 
