@@ -116,7 +116,7 @@
       "status": "partial",
       "test_names": [
         "blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:id/reset-quota,:id/share} enforce RBAC, validation & 404",
-        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`",
+        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`, and a Mistral Vibe sign-in's or key's budget at Mistral's API",
         "blackbox HTTP: POST /profiles/:id/quota reads MiniMax, GLM, Claude (renewed under its locks), Codex, Copilot, Kimi, Grok and Antigravity allowances as accounts-quota.test.ts says",
         "blackbox HTTP: a chat running on an account past its allowance is told it goes on its additional budget or credits, in the station's words",
         "blackbox HTTP: a chat on a Claude subscription starts on its login renewed within the hour, or on the token it has where the renewal fails"
@@ -130,10 +130,11 @@
         "background quota poll suppresses onChange…, same-hour unchanged quota persists checkedAt across restart…, sameProfileQuota ignores sub-minute jitter…: the background poll runs on the station's own hourly clock, which a black-box run cannot advance"
       ],
       "node_cases": {
-        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`": [
+        "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`, and a Mistral Vibe sign-in's or key's budget at Mistral's API": [
           "an Antigravity CLI Google sign-in's allowance is read via `agy -p /usage` in its profile files",
           "Kiro subscription quota parses live GetUsageLimits response, free trial, bonuses, and auth_kv",
-          "Kiro subscription checkQuota reads SQLite read-only, refreshes via kiro-cli on 401/expiry, handles refusals, and respects legacy macOS fallback"
+          "Kiro subscription checkQuota reads SQLite read-only, refreshes via kiro-cli on 401/expiry, handles refusals, and respects legacy macOS fallback",
+          "Mistral Vibe checkQuota reads the Vibe Code budget with a sign-in's id_token and organization (renewed first when about to run out) or an API key"
         ],
         "blackbox HTTP: POST /profiles/:id/quota reads MiniMax, GLM, Claude (renewed under its locks), Codex, Copilot, Kimi, Grok and Antigravity allowances as accounts-quota.test.ts says": [
           "MiniMax Token Plan reports shared text quota and leaves ordinary keys alone",

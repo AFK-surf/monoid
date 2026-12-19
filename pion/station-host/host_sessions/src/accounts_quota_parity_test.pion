@@ -303,3 +303,40 @@ test "parity(accounts-quota): agy_trouble_status reads a provider in trouble as 
   debug_assert(agy_trouble_status("statuscode 503") is None, "status run into code")
   debug_assert(agy_trouble_status("HTTP/1.1 503") is None, "HTTP needs a space before its status")
 }
+
+test "parity(accounts-quota): Mistral Vibe budget, its sign-in's headers and what each answer says" {
+  let words = parity_words()
+  let now = 1800000000000L
+  debug_assert(check_quota_static_dispatch("subscription", "vibe", "", words, now).is_none(), "vibe subscription runs live check")
+  debug_assert(mistral_api_origin("") == "https://api.mistral.ai" && mistral_api_origin("http://127.0.0.1:9/") == "http://127.0.0.1:9", "mistral origin")
+  let body = match base_codec::json_parse("{\"vibe_budget\":{\"usage_percentage\":0.064,\"initial_budget\":300.0,\"currency\":\"USD\",\"reset_at\":\"2027-01-18T00:00:00Z\",\"payg_enabled\":false,\"windows\":[{\"name\":\"month\",\"amount\":300.0,\"used\":0.19,\"usage_percentage\":0.064,\"resets_at\":\"2027-01-18T00:00:00Z\"}]}}") { Ok(j) => j; Err(_) => panic("budget json") }
+  let q = base_codec::json_stringify(parse_vibe_budget(body, now))
+  debug_assert(q == "{\"state\":\"ok\",\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":0,\"resetsAt\":1800230400000,\"minutes\":43200}],\"detail\":null,\"checkedAt\":1800000000000,\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"$299.81 / $300\"}}", q)
+  let none = match base_codec::json_parse("{\"api_budget\":{}}") { Ok(j) => j; Err(_) => panic("json") }
+  debug_assert(base_codec::json_stringify(parse_vibe_budget(none, now)).contains("\"state\":\"unsupported\""), "no vibe_budget: nothing to show")
+  let payg = match base_codec::json_parse("{\"vibe_budget\":{\"usage_percentage\":100,\"initial_budget\":20,\"currency\":\"EUR\",\"payg_enabled\":true}}") { Ok(j) => j; Err(_) => panic("json") }
+  let pq = base_codec::json_stringify(parse_vibe_budget(payg, now))
+  debug_assert(pq.contains("\"usedPercent\":100") && pq.contains("\"balance\":\"€0 / €20\"") && pq.contains("\"overage\":true") && pq.contains("\"hasCredits\":true"), pq)
+
+  let tokens = match base_codec::json_parse("{\"id_token\":\"id-1\",\"access_token\":\"acc\",\"tenant\":{\"organization_id\":\"org-1\",\"workspace_id\":\"ws-1\"}}") { Ok(j) => j; Err(_) => panic("json") }
+  match vibe_oidc_headers(tokens) {
+    Some(hs) => debug_assert(hs.length() == 4 && hs[0].1 == "Bearer id-1" && hs[2] == ("x-external-organization-id", "org-1") && hs[3] == ("x-external-workspace-id", "ws-1"), "oidc headers")
+    None => panic("expected headers")
+  }
+  debug_assert(vibe_oidc_headers(base_codec::json_obj([("access_token", base_codec::json_str("acc"))])).is_none(), "no id_token: none")
+  debug_assert(vibe_renew_says_signed_out("the Mistral Vibe sign-in's renewal was refused: invalid_grant") && vibe_renew_says_signed_out("no refresh token") && !vibe_renew_says_signed_out("OIDC discovery failed (503)"), "renew words")
+
+  let ok_body = base_codec::json_stringify(body)
+  let with_plan = base_codec::json_stringify(vibe_quota_answered(200, ok_body, true, words, now, fn() -> String { " INDIVIDUAL " }))
+  debug_assert(with_plan.contains("\"state\":\"ok\"") && with_plan.ends_with(",\"plan\":\"Pro\"}"), with_plan)
+  debug_assert(vibe_plan_title("MAX") == "Max" && vibe_plan_title("edu") == "Student" && vibe_plan_title(" ENTERPRISE ") == "ENTERPRISE", "plan titles")
+  let mut asked_plan = false
+  let forbidden = base_codec::json_stringify(vibe_quota_answered(403, "{}", false, words, now, fn() -> String { asked_plan = true; "" }))
+  debug_assert(forbidden.contains("\"state\":\"unsupported\"") && !asked_plan, forbidden)
+  debug_assert(base_codec::json_stringify(vibe_quota_answered(404, "{}", false, words, now, fn() -> String { "" })).contains("\"state\":\"unsupported\""), "404: none")
+  let expired = base_codec::json_stringify(vibe_quota_answered(401, "{}", true, words, now, fn() -> String { "" }))
+  debug_assert(expired.contains("\"state\":\"unavailable\"") && expired.contains("\"signedOut\":true"), expired)
+  let key401 = base_codec::json_stringify(vibe_quota_answered(401, "{}", false, words, now, fn() -> String { "" }))
+  debug_assert(key401.contains("\"state\":\"unavailable\"") && !key401.contains("signedOut"), key401)
+  debug_assert(base_codec::json_stringify(vibe_quota_answered(503, "{}", true, words, now, fn() -> String { "" })).contains("\"unanswered\":true"), "5xx: no answer")
+}

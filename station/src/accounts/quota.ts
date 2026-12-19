@@ -10,6 +10,7 @@
 // - Antigravity CLI (Google account): `agy -p /usage --output-format json` in the profile's Antigravity home (Gemini
 //   and Claude / GPT 5-hour and weekly windows): agy-quota.ts;
 // - MiniMax Token Plan, GLM Coding Plan (China), and Command Code: provider usage endpoints.
+// - Mistral Vibe (a Mistral sign-in, or a Mistral API key): its Vibe Code budget at /v1/billing/budget: vibe-quota.ts.
 // - Other API providers use the generic allowance status.
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -29,6 +30,7 @@ import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./clau
 import { unanswered } from "../ops/unanswered.ts";
 import { agyQuota } from "./agy-quota.ts";
 import { kiroQuota } from "./kiro-quota.ts";
+import { vibeQuota } from "./vibe-quota.ts";
 import { copilotToken } from "../agents/copilot.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
 import { ultraOf } from "./ultra.ts";
@@ -425,6 +427,7 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "command-code") {
         return await commandCodeQuota(urls.commandCode, key, lang);
       }
+      if (provider === "mistral") return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
     if (kind === "env") return quota("unsupported", [], tr(lang, "station.quota.envUnsupported"));
@@ -436,6 +439,7 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
     // Nor does the Devin CLI say its account's quota to a program (only its own /usage shows it).
     if (kind === "subscription" && profile.runtime === "devin") return quota("unsupported", [], tr(lang, "station.quota.devinUnsupported"));
     if (kind === "subscription" && profile.runtime === "kiro") return await kiroQuota(profile, env, urls, lang);
+    if (kind === "subscription" && profile.runtime === "vibe") return await vibeQuota(profile, urls, lang);
     if (kind === "subscription" && profile.runtime === "agy") return await agyQuota(profile.home, { ...env, ...(isObject(profile.env) ? profile.env : {}) }, urls, lang, "agy", profile.directQuota === true);
     if (kind === "subscription" && profile.runtime === "copilot") return await copilotQuota(profile, lang);
     if (kind === "subscription" && profile.runtime === "claude") {
