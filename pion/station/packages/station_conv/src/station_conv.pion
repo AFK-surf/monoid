@@ -488,9 +488,11 @@ pub fn settle_conversation_in_tx(
         for i in 0..<merged.length() {
           let m = merged[i]
           if !opt_double_eq(m.archived_at, Some(max_at)) || !host_shim::opt_str_eq(m.archived_by, Some("manual")) {
-            match db.run(
+            match db.run_opened_view_session(
               "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
               [base_codec::json_num(max_at), base_codec::json_str("manual"), base_codec::json_str(m.key)],
+              m.key,
+              true,
             ) {
               Ok(_) => ()
               Err(e) => return Err(e)
@@ -529,7 +531,7 @@ pub fn settle_conversation_in_tx(
           for i in 0..<merged.length() {
             let m = merged[i]
             if is_some_double(m.archived_at) || is_some_str(m.archived_by) {
-              match db.run("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?", [base_codec::json_str(m.key)]) {
+              match db.run_opened_view_session("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?", [base_codec::json_str(m.key)], m.key, true) {
                 Ok(_) => ()
                 Err(e) => return Err(e)
               }
@@ -563,9 +565,11 @@ pub fn settle_conversation_in_tx(
           for i in 0..<merged.length() {
             let m = merged[i]
             if !opt_double_eq(m.archived_at, Some(max_at)) || !host_shim::opt_str_eq(m.archived_by, Some("auto")) {
-              match db.run(
+              match db.run_opened_view_session(
                 "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("auto"), base_codec::json_str(m.key)],
+                m.key,
+                true,
               ) {
                 Ok(_) => ()
                 Err(e) => return Err(e)

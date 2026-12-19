@@ -14,7 +14,7 @@ import { type Clock, type Duration, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { endGroup, groupAlive, signalGroup } from "../src/ops/group.ts";
 import { killGroups } from "./kill-groups.ts";
-import { Jobs, WRAPPER, notifyEndpoint, parseProcStatBtimeMs, screenEndpoint, shown, tail } from "../src/jobs/jobs.ts";
+import { Jobs, WINDOWS_UTF8_WRAPPER, WRAPPER, jobWrapperFor, notifyEndpoint, parseProcStatBtimeMs, screenEndpoint, shown, tail, withWindowsUtf8Env } from "../src/jobs/jobs.ts";
 import { readExit, watching } from "./reference/jobs.ts";
 import { openAgentsDoor } from "../src/tools/http.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
@@ -651,6 +651,16 @@ describe("jobs", { concurrency: true }, () => {
     assert.deepEqual(r.said(), []);
   });
 
+  test("jobWrapperFor and withWindowsUtf8Env enable UTF-8 only on Windows and keep caller overrides", () => {
+    assert.equal(jobWrapperFor(false), WRAPPER);
+    assert.equal(jobWrapperFor(true), WINDOWS_UTF8_WRAPPER);
+    assert.ok(WINDOWS_UTF8_WRAPPER.startsWith("trap 'exit 143' TERM; "));
+    assert.ok(WINDOWS_UTF8_WRAPPER.includes("chcp.com 65001"));
+    assert.deepEqual(withWindowsUtf8Env({ PATH: "/usr/bin" }, false), { PATH: "/usr/bin" });
+    assert.deepEqual(withWindowsUtf8Env({ PATH: "C:\\Windows" }, true), { PATH: "C:\\Windows", PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" });
+    assert.deepEqual(withWindowsUtf8Env({ pythonutf8: "0", PythonIOEncoding: "cp936" }, true), { pythonutf8: "0", PythonIOEncoding: "cp936" });
+  });
+
   test("WRAPPER skips writing exit file when wrapper itself receives SIGTERM, but still writes on inner kill or normal exit", { skip: WINDOWS ? "POSIX sh only" : false }, async () => {
     const dir = tempdir();
     const runWrapper = async (name: string, cmd: string, onReady?: (wpid: number, cpid: number) => void) => {
@@ -696,10 +706,12 @@ describe("jobs", { concurrency: true }, () => {
       const work = join(dir, "work");
       mkdirSync(work);
       const checked = Promise.withResolvers<void>();
+      let checkedOnce = false;
       const jobs = new Jobs({
         store, data: dir, notify: (s, t) => void told.push([s, t]), link: () => null,
         fence: async () => null,
         isSystemStopping: async () => {
+          checkedOnce = true;
           checked.resolve();
           return true;
         },
@@ -709,7 +721,7 @@ describe("jobs", { concurrency: true }, () => {
       const exitGone = Promise.withResolvers<void>();
       const exitDir = join(dir, "jobs", "exit");
       const watcher = watch(exitDir, () => {
-        if (!existsSync(jobs.exitFile(job.id))) exitGone.resolve();
+        if (checkedOnce && !existsSync(jobs.exitFile(job.id))) exitGone.resolve();
       });
       try {
         await checked.promise;

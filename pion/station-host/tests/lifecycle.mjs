@@ -10,7 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { isProcessGoneError, psField } from "../../../station/test/child-processes.ts";
+import { checkLauncherSignalMasks, procStatusMask, psField } from "../../../station/test/child-processes.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
 const binary = process.argv[2];
@@ -407,24 +407,21 @@ try {
     assert.equal(await station.next("ready"), true);
     assert.equal(await station.next("serving"), "admin");
     const signals = { SIGHUP: 1, SIGINT: 2, SIGUSR1: 10, SIGUSR2: 12, SIGTERM: 15 };
+    const bits = Object.values(signals).reduce((m, n) => m | (1n << BigInt(n - 1)), 0n);
+    const pid = station.child.pid;
+    const readTaskStatus = (task) => readFile(`/proc/${pid}/task/${task}/status`, "utf8");
+    let deferredSignalTasks = [];
     if (process.platform === "linux") {
-      const mask = (status, field) => BigInt("0x" + new RegExp(`^${field}:\\s*([0-9a-f]+)$`, "m").exec(status)[1]);
-      const bits = Object.values(signals).reduce((m, n) => m | (1n << BigInt(n - 1)), 0n);
-      const pid = station.child.pid;
       const status = await readFile(`/proc/${pid}/status`, "utf8");
-      assert.equal(mask(status, "SigCgt") & bits, bits, "every launcher signal caught");
-      assert.equal(mask(status, "SigIgn") & bits, 0n, "no launcher signal ignored");
+      assert.equal(procStatusMask(status, "SigCgt") & bits, bits, "every launcher signal caught");
+      assert.equal(procStatusMask(status, "SigIgn") & bits, 0n, "no launcher signal ignored");
       const tasks = await readdir(`/proc/${pid}/task`);
       assert.ok(tasks.includes(String(pid)), "the main thread is looked at");
-      for (const task of tasks) {
-        // (only a short-lived thread ended since is let go: ENOENT if it ended before open(), ESRCH if between open()
-        // and read(); the main thread itself gone still throws)
-        const each = await readFile(`/proc/${pid}/task/${task}/status`, "utf8").catch((err) => {
-          if (isProcessGoneError(err) && task !== String(pid)) return null;
-          throw err;
-        });
-        if (each !== null) assert.equal(mask(each, "SigBlk") & bits, 0n, `thread ${task} blocks no launcher signal`);
-      }
+      // (glibc posix_spawnp/pthread_create temporarily calls __libc_signal_block_all around vfork/clone3; defer any
+      // thread caught in that full-mask window and re-check across the real sync checkpoints below without sleeps)
+      deferredSignalTasks = await checkLauncherSignalMasks(pid, tasks, bits, readTaskStatus, {
+        allowTransientAllBlocked: true,
+      });
     }
     const alive = (when) => {
       assert.equal(station.child.exitCode, null, `not exited ${when}`);
@@ -433,14 +430,29 @@ try {
     };
     const mcpSock = join(dir, "run", "mcp.sock");
     assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves before the signals");
+    if (deferredSignalTasks.length > 0) {
+      deferredSignalTasks = await checkLauncherSignalMasks(pid, deferredSignalTasks, bits, readTaskStatus, {
+        allowTransientAllBlocked: true,
+      });
+    }
     for (const name of Object.keys(signals)) assert.equal(station.child.kill(name), true, `${name} sent`);
     // (a line on the channel answered after the signals: a station stopping on one has left its loop and answers none)
     station.send({ op: "drain" });
     assert.equal(await station.next("drained"), "idle", "the channel is still read after the signals");
     alive("after the signals");
+    if (deferredSignalTasks.length > 0) {
+      deferredSignalTasks = await checkLauncherSignalMasks(pid, deferredSignalTasks, bits, readTaskStatus, {
+        allowTransientAllBlocked: true,
+      });
+    }
     // (the process itself still answers on its own socket: a status line or exit code would say so of a stopped one too)
     assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock still serves after the signals");
     alive("before the channel's stop");
+    if (deferredSignalTasks.length > 0) {
+      await checkLauncherSignalMasks(pid, deferredSignalTasks, bits, readTaskStatus, {
+        allowTransientAllBlocked: false,
+      });
+    }
     station.send({ op: "stop" });
     assert.deepEqual(await station.ended, [0, null]);
   };

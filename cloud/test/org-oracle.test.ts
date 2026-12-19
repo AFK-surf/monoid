@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { iamOf, json, later, orgSetUp, orgWorkspace, rows, type Answer, type Harness } from "./org-fixture.ts";
+import { json, later, orgSetUp, orgWorkspace, type Answer } from "./org-fixture.ts";
 
 /** A seeded generator (mulberry32): the same steps every run. */
 function seeded(seed: number) {
@@ -20,32 +20,37 @@ function seeded(seed: number) {
   return { int: (n: number) => Math.floor(next() * n), pick: <T>(xs: readonly T[]) => xs[Math.floor(next() * xs.length)]! };
 }
 
-// All three workspaces see the same membership and team tree between mutations.
-async function orgSnapshot(h: Harness, org: string) {
-  const parent = new Map((await rows(h, "SELECT id, parent_id FROM org_teams WHERE org = ?", org)).map((t) => [t.id as string, (t.parent_id as string | null) ?? null]));
-  const active = new Set((await rows(h, "SELECT sub FROM org_members WHERE org = ? AND status = 'active'", org)).map((r) => r.sub as string));
+type OracleCheck = {
+  now: number;
+  teams: string[];
+  orgTeams: { id: string; parent_id: string | null }[];
+  active: string[];
+  teamMembers: { team_id: string; sub: string }[];
+  bindingsByWs: Record<string, { principal_type: string; principal_id: string; role: string; expires_at: number | null }[]>;
+  iamByWs: Record<string, string[]>;
+  paths: { id: string; path: string; depth: number; parent_path: string | null; parent_depth: number | null }[];
+};
+
+/** Who a workspace's rules let in at `now`, read plainly from the rows: `sub:role`, sorted. */
+function referenceIamMembers(check: OracleCheck, ws: string): string[] {
+  const parent = new Map(check.orgTeams.map((t) => [t.id, t.parent_id ?? null]));
+  const active = new Set(check.active);
   const teamsOf = new Map<string, string[]>();
-  for (const r of await rows(h, "SELECT team_id, sub FROM org_team_members WHERE org = ?", org)) teamsOf.set(r.sub as string, [...(teamsOf.get(r.sub as string) ?? []), r.team_id as string]);
+  for (const r of check.teamMembers) teamsOf.set(r.sub, [...(teamsOf.get(r.sub) ?? []), r.team_id]);
   const above = (team: string): string[] => {
     const out: string[] = [];
     for (let t: string | null = team; t !== null; t = parent.get(t) ?? null) out.push(t);
     return out;
   };
-  return { active, teamsOf, above };
-}
-
-/** Who a workspace's rules let in at `now`, read plainly from the rows: `sub:role`, sorted. */
-async function referenceIamMembers(h: Harness, ws: string, now: number, snapshot: Awaited<ReturnType<typeof orgSnapshot>>): Promise<string[]> {
-  const rules = await rows(h, "SELECT principal_type, principal_id, CASE role_id WHEN 'ws_admin' THEN 'admin' ELSE 'member' END AS role, expires_at FROM org_role_bindings WHERE scope_type = 'workspace' AND scope_id = ?", ws);
-  const { active, teamsOf, above } = snapshot;
+  const rules = check.bindingsByWs[ws] ?? [];
   const roles = new Map<string, string>();
   for (const sub of active) {
     const mine = new Set((teamsOf.get(sub) ?? []).flatMap(above));
     for (const r of rules) {
-      if (r.expires_at !== null && (r.expires_at as number) <= now) continue;
-      const holds = r.principal_type === "user" ? r.principal_id === sub : mine.has(r.principal_id as string);
+      if (r.expires_at !== null && r.expires_at <= check.now) continue;
+      const holds = r.principal_type === "user" ? r.principal_id === sub : mine.has(r.principal_id);
       if (!holds) continue;
-      if (r.role === "admin" || !roles.has(sub)) roles.set(sub, r.role as string);
+      if (r.role === "admin" || !roles.has(sub)) roles.set(sub, r.role);
     }
   }
   return [...roles].map(([sub, role]) => `${sub}:${role}`).sort();
@@ -59,11 +64,12 @@ for (const seed of [7, 2026, 31337]) test(`members by rules equal the oracle aft
     const people = [sub.adam, sub.aud, sub.mia, sub.max, sub.olga];
     const emails: Record<string, string> = { [sub.adam]: "adam@example.test", [sub.aud]: "aud@example.test", [sub.mia]: "mia@example.test", [sub.max]: "max@example.test" };
     const workspaces = [await orgWorkspace(olga, org, "W1"), await orgWorkspace(olga, org, "W2"), await orgWorkspace(olga, org, "W3")];
+    const dir = await h.object("DIRECTORY", "primary");
     let teams: string[] = [];
     let advanced = 0;
+    let now = h.now();
     const counts: Record<string, number> = {};
     for (let step = 0; step < 70; step++) {
-      const now = await later(h, 0);
       const op = r.pick(["team", "team", "move", "delete", "join", "join", "leave", "suspend", "activate", "offboard", "rule", "rule", "unrule", "expire"] as const);
       let done: Answer | null = null;
       if (op === "team") {
@@ -98,23 +104,22 @@ for (const seed of [7, 2026, 31337]) test(`members by rules equal the oracle aft
         advanced += by;
         await later(h, by);
         // (the alarm, as it goes off at the first end: what the rules say at once after)
-        await (await h.object("DIRECTORY", "primary")).sweepAt(Date.now());
+        await dir.sweepAt(Date.now());
       }
       if (done) {
-        // (only what the rules refuse fails: a cycle, a depth, a team with teams under it, a last owner, the owner putting
-        // themselves into a workspace by a team for good: break-glass alone lets them in)
+        // (only what the rules refuse fails: a cycle, a depth, a team with teams under it, a last owner; the owner, managing
+        // every workspace, puts themselves in by a team as anyone)
         const why = done.status === 403 ? ((await done.clone().json()) as { error: string }).error : null;
-        assert.ok(done.status < 300 || [400, 409].includes(done.status) || (why === "break_glass_required" && (op === "join" || op === "move")), `${op} ${done.status} ${why}`);
+        assert.ok(done.status < 300 || [400, 409].includes(done.status), `${op} ${done.status} ${why}`);
         counts[`${op}:${done.status < 300 ? "ok" : done.status}`] = (counts[`${op}:${done.status < 300 ? "ok" : done.status}`] ?? 0) + 1;
       }
-      teams = (await rows(h, "SELECT id FROM org_teams WHERE org = ? ORDER BY id", org)).map((t) => t.id as string);
-      await h.settled();
-      const at = await later(h, 0);
-      const snapshot = await orgSnapshot(h, org);
-      for (const ws of workspaces) assert.deepEqual(await iamOf(h, ws), await referenceIamMembers(h, ws, at, snapshot), `step ${step} (${op}) ${ws}`);
+      const check = JSON.parse(JSON.stringify(await dir.orgOracleCheck(org, workspaces))) as OracleCheck;
+      now = check.now;
+      teams = check.teams;
+      for (const ws of workspaces) assert.deepEqual(check.iamByWs[ws], referenceIamMembers(check, ws), `step ${step} (${op}) ${ws}`);
       // (the paths kept are the tree's: each its parent's and its own id)
-      for (const t of await rows(h, "SELECT t.id, t.path, t.depth, p.path AS parent_path, p.depth AS parent_depth FROM org_teams t LEFT JOIN org_teams p ON p.org = t.org AND p.id = t.parent_id WHERE t.org = ?", org)) {
-        assert.equal(t.path, `${(t.parent_path as string | null) ?? "/"}${t.id}/`);
+      for (const t of check.paths) {
+        assert.equal(t.path, `${t.parent_path ?? "/"}${t.id}/`);
         assert.equal(t.depth, t.parent_path === null ? 0 : (t.parent_depth as number) + 1);
       }
     }

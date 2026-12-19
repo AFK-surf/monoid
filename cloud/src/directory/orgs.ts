@@ -17,8 +17,10 @@ import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, na
 // Nobody gives (or takes) what they do not hold, nor for longer than they hold it (`#mayBind`): a control-plane role's
 // binding by one holding `bindings.manage` and each of its permissions over its scope, a workspace's by one holding
 // `workspaces.manage` over it. One letting themselves (any account of their email) into a workspace, or raising
-// themselves in it, whoever the binding names, does it for two hours at most and says why (`#guardSelf`), its
-// credentials ending with it (`credentialLimit`) and the binding taken out as it ends (`sweepExpiredBindings`, by the
+// themselves in it, whoever the binding names or however (a team of theirs, a team they join or move), holds
+// `workspaces.manage` over it (`#guardSelf`): as they could bind themselves there, a team's path is no way around it.
+// A timed binding of their own with a reason is an intervention, told to the workspace's admins at once; its
+// credentials end with it (`credentialLimit`) and the binding is taken out as it ends (`sweepExpiredBindings`, by the
 // Directory's alarm). A team's people and its place in the tree change only by one who may give and take every
 // control-plane binding that team inherits (`#guardInherit`); who is let into workspaces by them follows the people
 // (HR moves a colleague with `people.manage` alone). Moving a team moves what belongs to it: both parents' managers of
@@ -33,8 +35,6 @@ export const ORG_PROVISION_KEY_PREFIX = "sfopk_";
 const ORG_MAX = { seats: 100_000, workspaces: 10_000, stations: 10_000, rigs: 10_000 } as const;
 const ORG_PROVISION_KEYS_MAX = 20;
 const PROVISION_USED_EVERY_S = 300;
-/** The longest anyone lets themselves into a workspace for (RFD v4.1 §4.2). */
-export const INTERVENTION_MAX_S = 2 * 60 * 60;
 /** Who stands for an org in rows that name a person (a station's `enrolled_by`, a pool's binding): no account is. */
 export const orgActor = (org: string) => `org:${org}`;
 /** The most a rule's reason says. */
@@ -161,6 +161,11 @@ type Scope = { type: ScopeType; id: string; path: string | null; label: string }
  * each by which bindings. */
 type Rule = { role: "admin" | "member"; expires_at: number | null; reason: string };
 type Stay = { adminExp: number | null | undefined; anyExp: number | null | undefined; adminRules: Rule[]; allRules: Rule[] };
+/** Whether any of `ends` (null: for good) outlasts `cap`, the end of what lets one give them (null: for good; undefined:
+ * nothing does). */
+const beyond = (ends: (number | null)[], cap: number | null | undefined): boolean =>
+  cap === undefined ? ends.length > 0 : cap !== null && ends.some((e) => e === null || e > cap);
+
 /** The latest a set of bindings holds until: undefined for none, null for good. */
 const latest = (rules: Rule[]): number | null | undefined => (rules.length === 0 ? undefined : rules.some((r) => r.expires_at === null) ? null : Math.max(...rules.map((r) => r.expires_at!)));
 /** Whether `a` holds longer than `b` (undefined: not at all, before any end; null: for good, after every end). */
@@ -170,7 +175,7 @@ const selfGiving = (was: Stay | undefined, afterAll: Rule[]): Rule[] => {
   const admin = afterAll.filter((r) => r.role === "admin");
   return [...(longer(latest(admin), was?.adminExp) ? admin : []), ...(longer(latest(afterAll), was?.anyExp) ? afterAll : [])];
 };
-/** A workspace one stepped into by break-glass, until when and why. */
+/** A workspace one let themselves into, until when and why (`reason` empty: no intervention, nobody told). */
 type Intervention = { ws: string; expires: number | null; reason: string };
 type Held = Row & { role_id: string; scope_type: ScopeType; scope_id: string; principal_type: "user" | "team"; expires_at: number | null };
 const permsOf = (v: unknown): OrgPerm[] => {
@@ -317,7 +322,7 @@ export class DirectoryOrgs {
     for (const b of held) this.#mayBind(c, this.#roleOfKept(c.org, b), this.#scopeOfKept(c.org, b), "team", gain ? b.expires_at : undefined);
   }
 
-  /** Whether `c` may put people (not of its own email: `self`) into the team of `path`: as `setTeamMember` would. */
+  /** Whether `c` may put people (`self`: its own email) into the team of `path`: as `setTeamMember` would. */
   #mayInherit(c: Control, path: string, self: boolean): boolean {
     if (!can(c, "people.manage", path)) return false;
     const line = lineage(this.#db, c.org, path).map((a) => a.id);
@@ -327,7 +332,16 @@ export class DirectoryOrgs {
       if (error instanceof DirectoryError) return false;
       throw error;
     }
-    return !self || workspacesNaming(this.#db, c.org, line).length === 0;
+    if (!self) return true;
+    const now = nowSeconds();
+    return workspacesNaming(this.#db, c.org, line, [], now).every((ws) => {
+      const path = this.#workspace(c.org, ws).team_path as string | null;
+      if (!can(c, "workspaces.manage", path)) return false;
+      const ends = this.#db.rows(`SELECT expires_at FROM org_role_bindings WHERE org = ? AND scope_type = 'workspace' AND scope_id = ? AND role_id IN ('ws_admin', 'ws_member')
+        AND principal_type = 'team' AND principal_id IN (SELECT value FROM json_each(?)) AND (expires_at IS NULL OR expires_at > ?)`, c.org, ws, json(line), now)
+        .map((r) => (r.expires_at as number | null) ?? null);
+      return !beyond(ends, maxExpiry(c, "workspaces.manage", path));
+    });
   }
 
   /**
@@ -351,52 +365,43 @@ export class DirectoryOrgs {
   }
 
   /**
-   * Inside the transaction of a change, after it: refuses it where it kept any account of the caller's (`mine`) in a
-   * workspace, or as its admin there, longer than it was kept before (into it newly, raised in it, a break-glass made
-   * lasting by a second binding, a team's or its own again, or a lasting member's binding under a passing admin's:
-   * each level of `none < member < admin` held to its own end), but by bindings ending within two hours that say why,
-   * given by one who holds `workspaces.manage` over it (RFD v4.1 §4.2, its break-glass): whether the caller bound
-   * itself, a team it is of, or put itself into a team. What it changed undone with it. Where it stepped in, until when
-   * and why, to be told to those workspaces' admins (`#notifyIntervention`).
+   * Inside the transaction of a change, after it: refuses it (403 `forbidden`, what it changed undone with it) where it
+   * kept any account of the caller's (`mine`) in a workspace, or as its admin there, longer than it was kept before
+   * (into it newly, raised in it, a timed binding made lasting by a second one, a team's or its own again, or a lasting
+   * member's binding under a passing admin's: each level of `none < member < admin` held to its own end), but where the
+   * caller holds `workspaces.manage` over it (RFD v4.1 §4.2): whether it bound itself, a team it is of, or put itself
+   * into a team. Each workspace it let itself into longer, with the latest-ending timed rule of it that says why
+   * (an intervention, told to its admins by `#notifyIntervention`), or none.
    */
-  #guardSelf(c: Control, mine: Set<string>, before: Map<string, Map<string, Stay>>, now: number, by: "bind" | "team"): Intervention[] {
+  #guardSelf(c: Control, mine: Set<string>, before: Map<string, Map<string, Stay>>, now: number): Intervention[] {
     const out: Intervention[] = [];
     for (const [ws, was] of before) {
       const giving: Rule[] = [];
       for (const [m, a] of this.#stays(c.org, ws, mine, now)) giving.push(...selfGiving(was.get(m), a.allRules));
       if (giving.length === 0) continue;
-      const refused = this.#selfRefusal(c, this.#workspace(c.org, ws).team_path as string | null, giving, now);
-      if (refused === "forbidden") fail(403, "forbidden");
-      if (refused) fail(by === "bind" ? 400 : 403, by === "bind" ? refused : "break_glass_required");
-      giving.sort((x, y) => y.expires_at! - x.expires_at!);
-      out.push({ ws, expires: giving[0]!.expires_at, reason: giving[0]!.reason });
+      if (this.#selfRefusal(c, this.#workspace(c.org, ws).team_path as string | null, giving)) fail(403, "forbidden");
+      const stepped = giving.filter((r) => r.expires_at !== null && r.reason !== "").sort((x, y) => y.expires_at! - x.expires_at!)[0];
+      out.push({ ws, expires: stepped?.expires_at ?? null, reason: stepped?.reason ?? "" });
     }
     return out;
   }
 
   /**
-   * Why what lets one of the caller's accounts into a workspace (of team path `wsPath`) longer than before (`giving`,
-   * `selfGiving`) stands refused: not managing the workspace, or a rule of it no intervention (two hours at most, with
-   * its reason); null where it may stand. `#guardSelf` and what the console is told before it asks (`#selfBlocked`) both.
+   * Whether what lets one of the caller's accounts into a workspace (of team path `wsPath`) longer than before
+   * (`giving`, `selfGiving`) stands refused: by one not managing the workspace. `#guardSelf` and what the console is
+   * told before it asks (`#selfBlocked`) both.
    */
-  #selfRefusal(c: Control, wsPath: string | null, giving: Rule[], now: number): "forbidden" | "invalid_expires" | "reason_required" | null {
-    if (giving.length === 0) return null;
-    if (!can(c, "workspaces.manage", wsPath)) return "forbidden";
-    for (const r of giving) {
-      if (r.expires_at === null || r.expires_at - now > INTERVENTION_MAX_S) return "invalid_expires";
-      if (!r.reason) return "reason_required";
-    }
-    return null;
+  #selfRefusal(c: Control, wsPath: string | null, giving: Rule[]): boolean {
+    if (giving.length === 0) return false;
+    if (!can(c, "workspaces.manage", wsPath)) return true;
+    // (one managing it for a while lets itself in no longer than that, by a team's rule as by its own: `#mayBind`)
+    return beyond(giving.map((r) => r.expires_at), maxExpiry(c, "workspaces.manage", wsPath));
   }
 
-  /** Whether an account let in as `was` and then by the rules `afterAll` would be refused by `#guardSelf`. */
-  #checkSelfStays(c: Control, wsPath: string | null, was: Stay | undefined, afterAll: Rule[], now: number): "forbidden" | "break_glass_required" | null {
-    const refused = this.#selfRefusal(c, wsPath, selfGiving(was, afterAll), now);
-    return refused === null ? null : refused === "forbidden" ? "forbidden" : "break_glass_required";
-  }
-
-  /** The admins of a workspace the caller stepped into (but the caller's own accounts) told so, at once. */
+  /** The admins of a workspace the caller stepped into by an intervention (but the caller's own accounts) told so, at
+   * once; nobody where it said no reason (`step.reason` empty: a binding of its own like anyone's). */
   #notifyIntervention(org: string, by: string, mine: Set<string>, step: Intervention): void {
+    if (!step.reason) return;
     const admins = this.#db.rows("SELECT sub FROM members WHERE workspace = ? AND role IN ('owner', 'admin')", step.ws).map((r) => r.sub as string).filter((a) => !mine.has(a));
     this.#host.tell(admins, { type: "org_intervention", org, workspace: step.ws, by, reason: step.reason, expires_at: step.expires });
   }
@@ -709,7 +714,7 @@ export class DirectoryOrgs {
   }
 
   /**
-   * Writing nothing, what `#guardSelf` would refuse the caller ("team"), checked by `#checkSelfStays` as each change
+   * Writing nothing, what `#guardSelf` would refuse the caller, checked by `#selfRefusal` as each change
    * would leave its accounts: `join`, for each team, which of them put into it (as joining it or an invitation of
    * their email would: every account of the email but a suspended one, one not in the org too); `move`, for each team
    * holding an active one in its subtree, which parents it may not be moved under (its people of it leaving the line
@@ -718,6 +723,8 @@ export class DirectoryOrgs {
   #selfBlocked(c: Control, org: string, sub: string): { join: Map<string, Set<string>>; move: Map<string, Set<string>> } {
     const join = new Map<string, Set<string>>();
     const move = new Map<string, Set<string>>();
+    // (one managing every workspace of the org for good is refused none: nothing read)
+    if (can(c, "workspaces.manage", null) && maxExpiry(c, "workspaces.manage", null) === null) return { join, move };
     const now = nowSeconds();
     const mine = [...this.#mine(sub)];
     const status = new Map(this.#db.rows("SELECT sub, status FROM org_members WHERE org = ? AND sub IN (SELECT value FROM json_each(?))", org, JSON.stringify(mine))
@@ -768,7 +775,7 @@ export class DirectoryOrgs {
       const spaces = new Set<string>();
       for (const t of then) if (!heldNow.get(m)!.has(t)) for (const r of byTeam.get(t) ?? []) spaces.add(r.ws);
       for (const ws of spaces) {
-        if (this.#checkSelfStays(c, wsPath.get(ws) ?? null, stayOf(m, ws), rulesOf(m, then, ws), now) !== null) return true;
+        if (this.#selfRefusal(c, wsPath.get(ws) ?? null, selfGiving(stayOf(m, ws), rulesOf(m, then, ws)))) return true;
       }
       return false;
     };
@@ -907,7 +914,7 @@ export class DirectoryOrgs {
         this.#db.run("UPDATE org_teams SET parent_id = ? WHERE org = ? AND id = ?", move.parent, id, team);
         this.#db.run(`UPDATE org_teams SET path = ? || substr(path, ?), depth = depth + ? WHERE org = ? AND path >= ? AND path < ?`,
           move.path, old.length + 1, move.delta, id, old, pathEnd(old));
-        entered = this.#guardSelf(c, mine, before, now, "team");
+        entered = this.#guardSelf(c, mine, before, now);
         moved = this.#projectAll(id, touched, now);
         // (its people may have been owners by a team it is no longer under)
         if (lost.length > 0) this.#keepAnOwner(id);
@@ -991,8 +998,8 @@ export class DirectoryOrgs {
   }
 
   /** One of the org's people into a team (`on`) or out of it, by who holds `people.manage` over the team and may give or
-   * take every control-plane binding it inherits; into workspaces its bindings open, the caller themselves only by
-   * break-glass (`#guardSelf`). */
+   * take every control-plane binding it inherits; into workspaces its bindings open, the caller themselves only where
+   * it manages them (`#guardSelf`). */
   async setTeamMember(sub: string, id: string, team: string, target: string, on: boolean): Promise<OrgTeamView> {
     const c = this.#writer(sub, id);
     const t = this.#team(id, team);
@@ -1009,7 +1016,7 @@ export class DirectoryOrgs {
       const before = on ? this.#targets(id, touched, mine, now) : null;
       if (on) this.#db.run("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", id, team, target, now);
       else this.#db.run("DELETE FROM org_team_members WHERE org = ? AND team_id = ? AND sub = ?", id, team, target);
-      if (before) entered = this.#guardSelf(c, mine, before, now, "team");
+      if (before) entered = this.#guardSelf(c, mine, before, now);
       if (!on) this.#keepAnOwner(id);
       moved = this.#projectAll(id, touched, now);
       this.#audit(id, sub, on ? "org.team.member_add" : "org.team.member_remove", { kind: "team", id: team, label: t.name as string }, { sub: target, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
@@ -1051,7 +1058,7 @@ export class DirectoryOrgs {
    * its first sign-in takes up. Who holds `people.manage` over the org adds anyone; over a team's subtree into its
    * teams alone, as `setTeamMember` does. The pool keeps a seat for each new one.
    */
-  async addOrgMembers(sub: string, id: string, input: Record<string, unknown>): Promise<{ joined: string[]; invited: string[]; already: string[] }> {
+  async addOrgMembers(sub: string, id: string, input: Record<string, unknown>): Promise<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }> {
     const c = this.#writer(sub, id);
     const row = this.#org(id);
     const emails = emailsOf(input.emails);
@@ -1068,6 +1075,7 @@ export class DirectoryOrgs {
     const joined: string[] = [];
     const invited: string[] = [];
     const already: string[] = [];
+    const suspended: string[] = [];
     const subs: string[] = [];
     let moved: Moved[] = [];
     let entered: Intervention[] = [];
@@ -1093,17 +1101,22 @@ export class DirectoryOrgs {
           continue;
         }
         let fresh = false;
+        let active = false;
         for (const account of accounts) {
-          if (!this.#db.one("SELECT 1 AS x FROM org_members WHERE org = ? AND sub = ?", id, account)) {
+          const member = this.#db.one("SELECT status FROM org_members WHERE org = ? AND sub = ?", id, account);
+          // (a suspended member is put in no team by being added again: one restores them first, `setOrgMemberStatus`)
+          if (member?.status === "suspended") continue;
+          if (!member) {
             this.#db.run("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', ?, ?)", id, account, sub, now);
             fresh = true;
           }
+          active = true;
           for (const team of teamIds) this.#db.run("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", id, team, account, now);
           subs.push(account);
         }
-        (fresh ? joined : already).push(email);
+        (!active ? suspended : fresh ? joined : already).push(email);
       }
-      entered = this.#guardSelf(c, mine, before, now, "team");
+      entered = this.#guardSelf(c, mine, before, now);
       moved = this.#projectAll(id, touched, now);
       this.#audit(id, sub, "org.member.add", { kind: "org", id, label: row.name as string }, { emails, teams: teamIds, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
     });
@@ -1113,7 +1126,7 @@ export class DirectoryOrgs {
     if (subs.length > 0) this.#host.tell(subs, { type: "org", id, lists: ["overview"] });
     this.#told(id, "overview", "members", "teams", "access");
     await this.#host.delivered();
-    return { joined, invited, already };
+    return { joined, invited, already, suspended };
   }
 
   /**
@@ -1149,7 +1162,7 @@ export class DirectoryOrgs {
       this.#db.run("UPDATE org_members SET status = ? WHERE org = ? AND sub = ?", status, id, target);
       if (status === "suspended") this.#keepAnOwner(id);
       if (status === "active" && current.status === "suspended" && orgSeats(this.#db, id) > (row.max_seats as number)) fail(429, "org_seats_full");
-      if (before) entered = this.#guardSelf(c, mine, before, now, "team");
+      if (before) entered = this.#guardSelf(c, mine, before, now);
       moved = this.#projectAll(id, touched, now);
       // (suspended, out of the org's workspaces it is in otherwise too: a guest from before it joined, say)
       if (status === "suspended") moved.push(...this.#dropOthers(id, target));
@@ -1438,13 +1451,15 @@ export class DirectoryOrgs {
    * A role given to a person of the org or a team (its people and those under it) over the org, a team's subtree or a
    * workspace, until `expires_at` if given, by one who may (`#mayBind`). The same binding given again is the one kept,
    * its end and reason as given now. One letting themselves into a workspace or raising themselves there (any account
-   * of their email, by a team or not) does it for two hours at most and says why, the workspace's admins told at once
-   * (`#guardSelf`).
+   * of their email, by a team or not) manages it (`#guardSelf`); a timed binding of their own that says why is an
+   * intervention, the workspace's admins told at once.
    */
   async addBinding(sub: string, id: string, input: Record<string, unknown>): Promise<OrgBindingView> {
     const c = this.#writer(sub, id);
     const type = principalType(input.principal_type);
     const principal = this.#principal(id, type, input.principal_id);
+    // (a suspended member is given nothing: what they hold waits for them to be let back, `updateOrgMember`)
+    if (type === "user" && this.#db.one("SELECT status FROM org_members WHERE org = ? AND sub = ?", id, principal)!.status !== "active") fail(400, "invalid_status");
     const role = (typeof input.role_id === "string" ? roleOf(this.#db, id, input.role_id) : null) ?? fail(400, "invalid_role");
     const scope = this.#scope(id, input.scope_type ?? (role.kind === "workspace" ? "workspace" : "org"), input.scope_id);
     const now = nowSeconds();
@@ -1454,8 +1469,8 @@ export class DirectoryOrgs {
     this.#mayBind(c, role, scope, type, expires);
     const mine = this.#mine(sub);
     const self = type === "user" && mine.has(principal);
-    if (role.kind === "workspace" && self && (expires === null || expires - now > INTERVENTION_MAX_S)) fail(400, "invalid_expires");
-    if (role.kind === "workspace" && self && !reason) fail(400, "reason_required");
+    // (a timed binding of one's own that says why: an intervention, its admins told)
+    const intervene = role.kind === "workspace" && self && expires !== null && reason !== "";
     let binding = "";
     let moved: Moved[] = [];
     let entered: Intervention[] = [];
@@ -1467,10 +1482,10 @@ export class DirectoryOrgs {
       binding = this.#db.one("SELECT id FROM org_role_bindings WHERE org = ? AND principal_type = ? AND principal_id = ? AND role_id = ? AND scope_type = ? AND scope_id = ?", id, type, principal, role.id, scope.type, scope.id)!.id as string;
       const detail = { binding, principal_type: type, principal_id: principal, role_id: role.id, scope_type: scope.type, scope_id: scope.id, expires_at: expires, ...(reason ? { reason } : {}) };
       if (before) {
-        entered = this.#guardSelf(c, mine, before, now, "bind");
+        entered = this.#guardSelf(c, mine, before, now);
         moved = [this.#project(id, scope.id, now)];
-        this.#audit(id, sub, self ? "access.intervene" : "access.grant", { kind: "workspace", id: scope.id, label: scope.label },
-          { ...detail, rule: binding, role: WORKSPACE_ROLES[role.id], ...(entered.length > 0 && !self ? { self_included: true } : {}) });
+        this.#audit(id, sub, intervene ? "access.intervene" : "access.grant", { kind: "workspace", id: scope.id, label: scope.label },
+          { ...detail, rule: binding, role: WORKSPACE_ROLES[role.id], ...(entered.length > 0 && !intervene ? { self_included: true } : {}) });
       } else {
         this.#audit(id, sub, "org.grant.add", { kind: "grant", id: binding, label: `${role.id}:${scope.type}` }, detail);
       }
@@ -1478,7 +1493,8 @@ export class DirectoryOrgs {
     this.#announce(moved);
     if (expires !== null) await this.#host.orgExpiry(expires);
     if (role.kind === "workspace") {
-      if (self || entered.length > 0) this.#notifyIntervention(id, sub, mine, { ws: scope.id, expires, reason });
+      if (intervene) this.#notifyIntervention(id, sub, mine, { ws: scope.id, expires, reason });
+      else for (const step of entered) this.#notifyIntervention(id, sub, mine, step);
       this.#told(id, "access", "bindings", "workspaces", "members");
       await this.#host.delivered();
     } else {
@@ -2199,7 +2215,7 @@ export class DirectoryOrgs {
     this.#managesStation(c, s);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     if (input.workspace !== undefined && s.mode !== "agent") fail(409, "compute_station_pool_managed");
-    if (input.pool !== undefined && s.mode !== "compute") fail(409, "agent_station_single_workspace");
+    if (input.pool !== undefined && s.mode !== "compute") fail(400, "invalid_request");
     const ws = input.workspace === undefined ? undefined : input.workspace === null ? null : idOf(input.workspace);
     if (ws !== undefined) this.#mayPlace(c, { workspace: ws, pool: null });
     const pool = input.pool === undefined ? undefined : this.#pool(id, input.pool);

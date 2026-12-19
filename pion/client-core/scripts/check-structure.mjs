@@ -85,11 +85,23 @@
 //    outside the test driver `packages/core_gate` calls `native_person_crypto`, `views_person_crypto` or an uncached
 //    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
 //    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
-//    signature is checked once a core, not again each time a chain is folded.
+//    signature is checked once a core, not again each time a chain is folded. The workspace's crypto made without that
+//    cache (`native_lock_crypto()`, `views_lock_crypto()`, `lock_crypto()` / `lock_crypto(cache=None)`) may hash
+//    (`entry_hash`, `body_hash`, `bind_digest`, `lock_entry_hash`, `lock_all_present`, …) and never verify: no such
+//    source hands it, in an argument or as a local `let` of it in scope, to what checks a lock's signatures
+//    (`LOCK_VERIFY_CALL`: `lock::genesis`, `lock::apply`, `lock::fold`, `lock::admit`, `lock::fold_person`,
+//    `lock::admit_person`, `lock::lock_chain`, `lock::person_chain`, `lock::carried_of`, `lock::moved_of`,
+//    `lock::moved_return_ok`, `lock::state4*`, `lock::roster*`, `lock::resolve_linear_persons`,
+//    `verify_workspace_lock`, `verified_workspace_chain`, `own_standings_of`, `statement_listed`, `statement_plan`,
+//    `personal_aside_holds`, `adopt_valid_entries`, `hand_over_may`); `lock::fold_person`, `lock::person_chain` and
+//    `lock::admit_person` are handed no workspace crypto at all, the cached one neither; and each call of a function
+//    whose crypto defaults to the uncached one (`LOCK_CRYPTO_DEFAULTED`) passes it, by name (`c=` / `lc=` / `vc=`) or
+//    by position, so a call that leaves it out never checks every signature again.
 //
 // 13. Every place in `packages/store/src`, `packages/sync/src` and `packages/core_runtime/src` that writes a station's
 //    overview, what is kept beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`), or
-//    calls `sql_station_doc_put()` / `sql_station_doc_delete*()` or `(upsert|delete)_station_doc` /
+//    calls `sql_station_doc_put()` / `sql_station_doc_delete*()`, `sql_guarded_upsert(_parts)` of one of those tables
+//    or `(upsert|delete)_station_doc` /
 //    `delete_workspace_station_docs` with a kind that is not explicitly non-overview, is listed in
 //    `STATION_ROW_WRITERS`, by its file and how many such writes it holds, each with what lets its station's overview go
 //    as it is written (`invalidate_overview_cache`, by the `overview` it tells) or why it preserves `station_ov_gen`.
@@ -172,6 +184,15 @@
 //    key is `store::DbGuard`, `store::DbKeyedCache` or a `keyed_gen_*` table, never a hand-written generation check
 //    that may miss `soon_rollback_count()`.
 //
+// 24. No production source under `packages/` (`*_test.pion` and the test driver `core_gate` aside) adds an unguarded
+//    `ON CONFLICT … DO UPDATE SET …` (one without a top-level `WHERE` guard in its `DO UPDATE SET` clause; `WHERE`
+//    inside a nested subquery's parens or in a later trigger statement after `;`/`END` does not count): an unguarded
+//    upsert rewrites unchanged rows and dirties WAL pages. Each is read of `sqlChains` / `sqlCode` (never a comment's
+//    or SQL string's words), attributed to `<file>#<table>` (`*` when the table is dynamic or the `INSERT INTO` is in
+//    another chain), and held to `R24_UNGUARDED_UPSERT_MOST` exactly: more fails, and fewer (or none) fails until its
+//    entry falls to what it holds (or goes). Add a top-level `WHERE … IS NOT excluded.…` guard or use
+//    `store::sql_guarded_upsert`.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -219,6 +240,7 @@ const LIST_TOPIC = { file: "packages/sync/src/cc_topics_workspace.pion", fn: "ev
 const STATION_ROW_WRITE = [
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -281,40 +303,27 @@ const R20_REPLACE_MOST = {
   "packages/store/src/chat_find.pion#meta": 3,
   "packages/store/src/chat_held.pion#entry": 2,
   "packages/store/src/chat_held.pion#letter": 2,
-  "packages/store/src/chat_linked_meta.pion#chat_linked_meta": 1,
-  "packages/store/src/chat_list.pion#station": 1,
-  "packages/store/src/chat_marks.pion#chat_marks_row": 1,
-  "packages/store/src/chat_marks.pion#chat_marks_sum": 1,
-  "packages/store/src/chat_named.pion#chat_opened_named": 1,
-  "packages/store/src/chat_opened_write.pion#chat_opened_named": 2,
   "packages/store/src/chat_tag.pion#chat_tag": 3,
   "packages/store/src/chat_tag.pion#meta": 3,
   "packages/store/src/chat_tag_backfill.pion#meta": 4,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/count_fill.pion#*": 1,
-  "packages/store/src/detail_jobs.pion#session_detail_jobs": 1,
   "packages/store/src/detail_jobs.pion#session_job": 1,
   "packages/store/src/entry_media.pion#meta": 1,
   "packages/store/src/entry_span.pion#entry_span_fill": 1,
   "packages/store/src/entry_thing.pion#meta": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
   "packages/store/src/kept_rows.pion#*": 1,
-  "packages/store/src/maint.pion#session_detail": 1,
   "packages/store/src/md.pion#md_kept": 1,
   "packages/store/src/md_batch.pion#md_kept": 4,
-  "packages/store/src/moved.pion#moved": 1,
-  "packages/store/src/profile_pace.pion#profile_pace": 1,
-  "packages/store/src/profile_pace.pion#profile_pace_part": 1,
   "packages/store/src/slack_said.pion#meta": 10,
   "packages/store/src/slack_said.pion#slack_said": 1,
   "packages/store/src/slack_said.pion#slack_who": 1,
-  "packages/store/src/transcript.pion#session_detail": 2,
   "packages/store/src/transcript.pion#transcript": 2,
   "packages/store/src/transcript_room.pion#meta": 1,
   "packages/store/src/transcript_room.pion#pc_log_count": 1,
   "packages/sync/src/cc_maint_opened.pion#meta": 2,
   "packages/sync/src/cc_station_file_whole.pion#file_kept": 1,
-  "packages/sync/src/cc_thread_list.pion#thread_digest": 1,
   "packages/sync/src/drive_kept.pion#download": 1,
   "packages/sync/src/drive_kept.pion#origin": 1,
   "packages/sync/src/drive_kept.pion#saved": 1,
@@ -329,7 +338,7 @@ const R20_REPLACE_MOST = {
   "packages/sync/src/station_events.pion#job": 1,
   "packages/sync/src/station_events.pion#thread": 1,
   "packages/sync/src/station_thread_list.pion#thread": 1,
-  "packages/views/src/kept_chat_rows.pion#chat_row": 2,
+  "packages/views/src/kept_chat_rows.pion#chat_row": 1,
   "packages/views/src/kept_profiles.pion#profile_row": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
@@ -471,6 +480,28 @@ const R23_TABLE_GEN_MOST = {
   "packages/views/src/marks_preload.pion": 2,
   "packages/views/src/marks_rows.pion": 3,
   "packages/views/src/project_reads.pion": 2,
+};
+// Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
+// `*` where a value names the table or the statement begins elsewhere), which only fall.
+const R24_UNGUARDED_UPSERT_MOST = {
+  "packages/store/src/chat_opened_pack.pion#meta": 1,
+  "packages/store/src/chat_running_counts.pion#*": 1,
+  "packages/store/src/chat_tag_counts.pion#chat_tag_counts": 1,
+  "packages/store/src/connect_sessions.pion#session_connect_running": 2,
+  "packages/store/src/count_fill.pion#chat_running_counts": 1,
+  "packages/store/src/count_fill.pion#chat_tag_counts": 1,
+  "packages/store/src/entry_span.pion#entry_span": 5,
+  "packages/store/src/maint_gen.pion#chat_counts": 4,
+  "packages/store/src/maint_gen.pion#chat_ws_counts": 4,
+  "packages/store/src/maint_gen.pion#md_kept_v2": 2,
+  "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
+  "packages/store/src/schema.pion#*": 1,
+  "packages/store/src/transcript.pion#session": 1,
+  "packages/store/src/transcript_room.pion#log_bytes": 3,
+  "packages/sync/src/cc_jobs_kept.pion#list": 1,
+  "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
+  "packages/sync/src/station_events.pion#thread": 1,
+  "packages/sync/src/station_session_hot.pion#session": 1,
 };
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
@@ -1522,6 +1553,132 @@ function checkPersonCrypto(files, read) {
   return errors;
 }
 
+// Rule 12: what checks a lock's signatures (a fold, a chain, a state, a roster, and the core's functions over them),
+// each verifying whatever crypto it is handed; the workspace crypto made without the core's cache, which may hash
+// (`entry_hash`, `body_hash`, `bind_digest`, …) and never verify; and the functions whose crypto parameter defaults
+// to that crypto, each with the name of that parameter and how many arguments reach it by position.
+const LOCK_VERIFY_CALL = /(?<![A-Za-z0-9_])(lock::(?:genesis|apply|fold|admit|fold_person|admit_person|lock_chain|person_chain|carried_of|moved_of|moved_return_ok|state4|state4_moved|state4_carried|roster|roster_moved|roster_without|roster_carried|resolve_linear_persons)|verify_workspace_lock|verified_workspace_chain|own_standings_of|statement_listed|statement_plan|personal_aside_holds|adopt_valid_entries|hand_over_may)\s*\(/g;
+const WORKSPACE_CRYPTO_CALL = /(?<![A-Za-z0-9_])(native_lock_crypto|views_lock_crypto|lock_crypto)\s*\(/g;
+const LOCK_CRYPTO_DEFAULTED = new Map([
+  ["verify_workspace_lock", ["c", 5]],
+  ["verified_workspace_chain", ["c", 4]],
+  ["own_standings_of", ["c", 4]],
+  ["statement_listed", ["lc", 7]],
+  ["statement_plan", ["lc", 11]],
+  ["adopt_valid_entries", ["vc", 6]],
+  ["hand_over_may", ["c", 5]],
+]);
+
+// The top-level arguments of the call whose `(` is at `open` in `code`, each as `[start, end]`, its spaces left out.
+function callArgSpans(code, open) {
+  const close = closeOf(code, open);
+  return listParts(code, open + 1, close);
+}
+
+// Whether `expr` (code alone) makes the workspace crypto without the core's cache anywhere in it (`any`: the
+// workspace crypto at all, the core's cached one too, which a person's lock is never folded with).
+function makesUncachedWorkspaceCrypto(expr, any = false) {
+  if (any && /(?<![A-Za-z0-9_])verified_lock_crypto\s*\(/.test(expr)) return true;
+  for (const m of expr.matchAll(WORKSPACE_CRYPTO_CALL)) {
+    if (/\bfn\s+$/.test(expr.slice(Math.max(0, m.index - 8), m.index))) continue;
+    if (m[1] === "lock_crypto" && !any) {
+      const args = callArgs(expr, expr, m.index + m[0].length - 1);
+      const cached = args.some((a) => {
+        const cm = /^cache\s*=\s*(.+)$/s.exec(a);
+        return cm !== null && !NONE_CACHE_VALUE.test(cm[1].trim());
+      });
+      if (cached) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+// The index of the `{` that opens the block `at` stands in (`-1` at a file's top level).
+function blockOpenOf(code, at) {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const ch = code[i];
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+// Whether the local `name` read at `at` in `code` is a `let` of the workspace crypto made without the core's cache:
+// the last `let` of it before `at` whose block holds `at`, and no function or closure between them taking a parameter
+// of that name (which `at` would read instead).
+function localUncachedWorkspaceCrypto(code, name, at, any = false) {
+  const letRe = new RegExp(`(?<![A-Za-z0-9_])let\\s+(?:mut\\s+)?${name}(?![A-Za-z0-9_])\\s*(?::[^=\\n]*)?=(?!=)`, "g");
+  let bound = null;
+  for (const m of code.matchAll(letRe)) {
+    if (m.index >= at) break;
+    const open = blockOpenOf(code, m.index);
+    const end = open < 0 ? code.length : closeOf(code, open);
+    if (at < end) bound = m;
+  }
+  if (bound === null) return false;
+  const from = bound.index + bound[0].length;
+  const fnRe = /(?<![A-Za-z0-9_])fn(?:\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?[A-Za-z_][A-Za-z0-9_]*)?\s*(?:\[[^\]]*\])?\s*\(/g;
+  fnRe.lastIndex = from;
+  for (let m = fnRe.exec(code); m !== null && m.index < at; m = fnRe.exec(code)) {
+    const pOpen = m.index + m[0].length - 1;
+    const pClose = closeOf(code, pOpen);
+    const bOpen = code.indexOf("{", pClose);
+    if (bOpen < 0 || bOpen > at || closeOf(code, bOpen) < at) continue;
+    const params = listParts(code, pOpen + 1, pClose).map(([s, e]) => code.slice(s, e));
+    if (params.some((p) => new RegExp(`^(?:mut\\s+)?${name}(?![A-Za-z0-9_])`).test(p))) return false;
+  }
+  let rhs = from;
+  while (rhs < code.length && /\s/.test(code[rhs])) rhs++;
+  return makesUncachedWorkspaceCrypto(code.slice(rhs, exprEnd(code, rhs)), any);
+}
+
+/// Rule 12: each call in `text` that checks a lock's signatures with the workspace crypto made without the core's
+/// cache (in an argument, or a local `let` of it handed on), and each call of a function whose crypto defaults to it
+/// that leaves that crypto out: `[line, name, why]`.
+function uncachedLockVerify(text) {
+  const found = [];
+  const code = codeOnly(text);
+  for (const m of code.matchAll(LOCK_VERIFY_CALL)) {
+    if (/\bfn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?$/.test(code.slice(Math.max(0, m.index - 48), m.index))) continue;
+    const open = m.index + m[0].length - 1;
+    const line = text.slice(0, m.index).split("\n").length;
+    const spans = callArgSpans(code, open);
+    const named = new Set();
+    let positional = 0;
+    let uncached = false;
+    // (a person's lock is folded with a person's crypto alone: the workspace's, cached or not, is refused there)
+    const any = m[1] === "lock::fold_person" || m[1] === "lock::person_chain" || m[1] === "lock::admit_person";
+    for (const [s, e] of spans) {
+      const arg = code.slice(s, e);
+      const nm = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*/.exec(arg);
+      if (nm) named.add(nm[1]);
+      else positional++;
+      const value = nm ? arg.slice(nm[0].length) : arg;
+      if (makesUncachedWorkspaceCrypto(value, any)) uncached = true;
+      else if (/^[a-z_][A-Za-z0-9_]*$/.test(value.trim()) && localUncachedWorkspaceCrypto(code, value.trim(), s, any)) uncached = true;
+    }
+    if (uncached) found.push([line, m[1], any ? "is handed the workspace crypto, where a person's lock is folded with a person's crypto alone" : "is handed the workspace crypto made without the core's cache"]);
+    const defaulted = LOCK_CRYPTO_DEFAULTED.get(m[1]);
+    if (defaulted && !named.has(defaulted[0]) && positional < defaulted[1]) found.push([line, m[1], `leaves out \`${defaulted[0]}=\`, which defaults to the workspace crypto made without the core's cache`]);
+  }
+  return found;
+}
+function checkWorkspaceLockCrypto(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (GATE_DRIVERS.some((d) => rel.startsWith(d))) continue;
+    for (const [line, name, why] of uncachedLockVerify(read(rel))) {
+      errors.push(`rule 12: ${rel}:${line}: \`${name}\` ${why}, so each signature is checked again; hand it \`self.verified_lock_crypto()\` (a person's lock \`self.verified_person_crypto()\`) or a crypto its caller passes in`);
+    }
+  }
+  return errors;
+}
+
 /// Rule 7's names: `shared/ops.ts`' `PARAMS` keys, and every name this core answers (`pionCallNames`, `pionRestNames`).
 function operationNames(opsText, ...answered) {
   const names = new Set();
@@ -2406,7 +2563,7 @@ function checkOutlinePlans(read) {
   }
 }
 
-/// Rules 20, 21 and 23: the sources they read, production `.pion` files of `packages/` but the test driver `core_gate`.
+/// Rules 20, 21, 23 and 24: the sources they read, production `.pion` files of `packages/` but the test driver `core_gate`.
 function sqlSources(files) {
   return files.filter((rel) => !rel.endsWith("_test.pion") && !rel.startsWith("packages/core_gate/"));
 }
@@ -2482,6 +2639,7 @@ function sqlChains(text) {
       return lo + 1;
     };
   })();
+  const SQL_SKIP_GUARD = /\b(?:INSERT|REPLACE|CREATE\s+TABLE|ON\s+CONFLICT)\b/i;
   const chains = [];
   let cur = null;
   for (let k = 0; k < lits.length; k++) {
@@ -2492,12 +2650,61 @@ function sqlChains(text) {
     if (prev && prev.raw && l.raw && /^\s*$/.test(gap)) join = "\n";
     else if (prev && /^\s*\+\s*$/.test(gap)) join = "";
     else if (prev && gap.length < 200 && /^\s*\+[^;{}"]*\+\s*$/.test(gap) && !/\n\s*\n|\blet\b|\breturn\b|=>/.test(gap)) join = SQL_VALUE;
+    else if (prev && cur !== null) {
+      // Allow a short `+ expr(…, "…", …) +` value expression (e.g. `sets.join(", ")`) to join its surrounding
+      // literals as SQL_VALUE, skipping only string literals nested inside parens (`depth > 0`) that carry no SQL
+      // statement keywords of their own.
+      let p = prev.end;
+      while (p < n && /\s/.test(src[p])) p++;
+      if (p < n && src[p] === "+") {
+        p++;
+        const limit = Math.min(n, prev.end + 200);
+        let depth = 0;
+        let li = k;
+        let sawTopPlus = false;
+        let matchedLi = -1;
+        while (p < limit) {
+          if (li < lits.length && p === lits[li].start) {
+            if (depth === 0) {
+              if (sawTopPlus) {
+                const span = src.slice(prev.end, lits[li].start);
+                if (span.length < 200 && !/\n\s*\n|\blet\b|\breturn\b|=>/.test(span)) matchedLi = li;
+              }
+              break;
+            }
+            if (SQL_SKIP_GUARD.test(lits[li].value)) break;
+            p = lits[li].end;
+            li++;
+            continue;
+          }
+          const ch = src[p];
+          if (ch === "(") { depth++; if (depth === 1) sawTopPlus = false; p++; continue; }
+          if (ch === ")") {
+            if (depth === 0) break;
+            depth--;
+            p++;
+            continue;
+          }
+          if (depth === 0) {
+            if (ch === ";" || ch === "{" || ch === "}" || ch === ",") break;
+            if (ch === "+") sawTopPlus = true;
+            else if (!/\s/.test(ch)) sawTopPlus = false;
+          }
+          p++;
+        }
+        if (matchedLi >= 0) {
+          join = SQL_VALUE;
+          k = matchedLi;
+        }
+      }
+    }
+    const curLit = lits[k];
     if (join === null || cur === null) {
       cur = { sql: "", marks: [] };
       chains.push(cur);
     } else cur.sql += join;
-    cur.marks.push([cur.sql.length, lineAt(l.start)]);
-    cur.sql += l.value;
+    cur.marks.push([cur.sql.length, lineAt(curLit.start)]);
+    cur.sql += curLit.value;
   }
   return chains.map((c) => ({
     sql: c.sql,
@@ -2855,6 +3062,159 @@ function checkTableGeneration(files, read, most = R23_TABLE_GEN_MOST) {
     errors.push(actual === 0
       ? `rule 23: R23_TABLE_GEN_MOST's \`${k}\` allows ${cap} and it calls .table_generation( nowhere (or is gone): delete its entry, so none comes back`
       : `rule 23: R23_TABLE_GEN_MOST's \`${k}\` allows ${cap} and it calls .table_generation( ${actual} times: lower it to ${actual}, so none comes back`);
+  }
+  return errors;
+}
+
+/// Rule 24: each `ON CONFLICT … DO UPDATE SET …` in `text` without a top-level `WHERE` guard: `{ table, line }`, its
+/// table in lower case, `*` where a value names it or its `INSERT INTO` is outside this chain.
+const UNGUARDED_UPSERTS = new Map();
+
+function sqlWordAt(s, i, word) {
+  const len = word.length;
+  if (i > 0 && /[A-Za-z0-9_]/.test(s[i - 1])) return false;
+  if (i + len < s.length && /[A-Za-z0-9_]/.test(s[i + len])) return false;
+  return s.slice(i, i + len).toUpperCase() === word;
+}
+
+function sqlSkipIdent(s, i) {
+  const ch = s[i];
+  if (ch === '"' || ch === "`") {
+    let j = i + 1;
+    while (j < s.length) {
+      if (s[j] === ch) {
+        if (s[j + 1] === ch) j += 2;
+        else return j + 1;
+      } else j++;
+    }
+    return j;
+  }
+  if (ch === "[") {
+    const j = s.indexOf("]", i + 1);
+    return j < 0 ? s.length : j + 1;
+  }
+  return i;
+}
+
+function unguardedUpserts(text) {
+  // (rule 24 and its self-test read the same file again and again: each made once, never changed by a reader)
+  let out = UNGUARDED_UPSERTS.get(text);
+  if (out === undefined) {
+    out = unguardedUpsertsOf(text);
+    UNGUARDED_UPSERTS.set(text, out);
+  }
+  return out;
+}
+
+function unguardedUpsertsOf(text) {
+  const out = [];
+  const onConflictRe = /\bON\s+CONFLICT\b/gi;
+  const doUpdateRe = /^DO\s+UPDATE\s+SET\b/i;
+  const insertRe = /\bINSERT(?:\s+OR\s+\w+)?\s+INTO\b/gi;
+  for (const c of sqlChains(text)) {
+    const sql = sqlCode(c.sql);
+    for (const m of sql.matchAll(onConflictRe)) {
+      let pos = m.index + m[0].length;
+      let depth = 0;
+      let setEnd = -1;
+      while (pos < sql.length) {
+        const next = sqlSkipIdent(sql, pos);
+        if (next !== pos) { pos = next; continue; }
+        const ch = sql[pos];
+        if (ch === "(") { depth++; pos++; continue; }
+        if (ch === ")") { if (depth > 0) depth--; pos++; continue; }
+        if (depth === 0) {
+          if (ch === ";") break;
+          if (sqlWordAt(sql, pos, "END")) break;
+          if (sqlWordAt(sql, pos, "DO")) {
+            const dm = doUpdateRe.exec(sql.slice(pos));
+            if (dm) setEnd = pos + dm[0].length;
+            break;
+          }
+        }
+        pos++;
+      }
+      if (setEnd < 0) continue;
+      let k = setEnd;
+      depth = 0;
+      let caseDepth = 0;
+      let hasTopWhere = false;
+      while (k < sql.length) {
+        const next = sqlSkipIdent(sql, k);
+        if (next !== k) { k = next; continue; }
+        const ch = sql[k];
+        if (ch === "(") { depth++; k++; continue; }
+        if (ch === ")") { if (depth > 0) depth--; k++; continue; }
+        if (depth === 0) {
+          if (ch === ";") break;
+          if (sqlWordAt(sql, k, "CASE")) { caseDepth++; k += 4; continue; }
+          if (sqlWordAt(sql, k, "END")) {
+            if (caseDepth > 0) { caseDepth--; k += 3; continue; }
+            break;
+          }
+          if (sqlWordAt(sql, k, "RETURNING")) break;
+          if (sqlWordAt(sql, k, "ON") && /^ON\s+CONFLICT\b/i.test(sql.slice(k))) break;
+          if (sqlWordAt(sql, k, "WHERE")) { hasTopWhere = true; break; }
+        }
+        k++;
+      }
+      if (hasTopWhere) continue;
+      let stmtStart = 0;
+      depth = 0;
+      for (let j = 0; j < m.index;) {
+        const next = sqlSkipIdent(sql, j);
+        if (next !== j) { j = next; continue; }
+        const ch = sql[j];
+        if (ch === "(") { depth++; j++; continue; }
+        if (ch === ")") { if (depth > 0) depth--; j++; continue; }
+        if (depth === 0) {
+          if (ch === ";") { stmtStart = j + 1; j++; continue; }
+          if (sqlWordAt(sql, j, "BEGIN")) { stmtStart = j + 5; j += 5; continue; }
+        }
+        j++;
+      }
+      const head = sql.slice(stmtStart, m.index);
+      let lastIns = null;
+      for (const im of head.matchAll(insertRe)) lastIns = im;
+      const table = lastIns ? (sqlTableName(head, lastIns.index + lastIns[0].length)?.name ?? "*") : "*";
+      out.push({ table, line: c.at(m.index) });
+    }
+  }
+  return out;
+}
+
+/// Rule 24: what `files` (read by `read`) write with unguarded `ON CONFLICT … DO UPDATE SET` past `most`
+/// (`<file>#<table>`: the most it may hold), each entry of `most` above what its file holds (none, or the file gone,
+/// among them), and a `most` that is no count.
+function checkUnguardedUpserts(files, read, most = R24_UNGUARDED_UPSERT_MOST) {
+  const errors = [];
+  for (const [k, v] of Object.entries(most)) {
+    if (!Number.isInteger(v) || v <= 0) errors.push(`rule 24: R24_UNGUARDED_UPSERT_MOST's \`${k}\` is ${v}, not a count above 0 (delete an entry at 0)`);
+  }
+  const held = new Map();
+  for (const rel of sqlSources(files)) {
+    const by = new Map();
+    for (const w of unguardedUpserts(read(rel))) {
+      if (!by.has(w.table)) by.set(w.table, []);
+      by.get(w.table).push(w.line);
+    }
+    for (const [table, lines] of by) {
+      const key = `${rel}#${table}`;
+      held.set(key, lines.length);
+      const cap = Object.hasOwn(most, key) ? most[key] : 0;
+      if (lines.length <= cap) continue;
+      const name = table === "*" ? "a table a value names" : table;
+      errors.push(`rule 24: ${rel}:${lines.join(",")}: ${lines.length} unguarded ON CONFLICT DO UPDATE on ${name}, ${!Number.isInteger(cap) || cap <= 0 ? "none" : `at most ${cap}`} allowed (R24_UNGUARDED_UPSERT_MOST, which only falls): add a top-level WHERE ... IS NOT excluded.... no-op guard (or use store::sql_guarded_upsert) so unchanged writes do not dirty WAL pages`);
+    }
+  }
+  // (held exactly: an entry above what its file holds would let an unguarded upsert taken out come back unseen)
+  for (const [k, cap] of Object.entries(most)) {
+    if (!Number.isInteger(cap) || cap <= 0) continue;
+    const actual = held.get(k) ?? 0;
+    if (actual >= cap) continue;
+    errors.push(actual === 0
+      ? `rule 24: R24_UNGUARDED_UPSERT_MOST's \`${k}\` allows ${cap} and its file holds none (or is gone): delete its entry, so none comes back`
+      : `rule 24: R24_UNGUARDED_UPSERT_MOST's \`${k}\` allows ${cap} and its file holds ${actual}: lower it to ${actual}, so none comes back`);
   }
   return errors;
 }
@@ -3282,6 +3642,79 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");
   assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 12: vault package is not exempt from calling person_lock_crypto()");
   assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 12: a view calling it fails");
+  // Rule 12: what checks a lock's signatures is never handed the workspace crypto made without the core's cache.
+  {
+    const v = (body) => uncachedLockVerify(`fn ClientCore::f(self : ClientCore, es : Array[form::Json], now : Double) -> Unit {\n${body}\n}\n`).length;
+    assert(v("  let _ = lock::fold(es, None, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::fold found");
+    assert(v("  let _ = lock::fold(es, None, views_lock_crypto())") === 1, "rule 12: views_lock_crypto() handed to lock::fold found");
+    assert(v("  let _ = lock::fold(es, None, vault_core::lock_crypto())") === 1, "rule 12: an uncached vault_core::lock_crypto() handed to lock::fold found");
+    assert(v("  let _ = lock::fold(es, None, vault_core::lock_crypto(cache=None))") === 1, "rule 12: lock_crypto(cache=None) handed to lock::fold found");
+    assert(v("  let _ = verify_workspace_lock(es, root, votes=lock::Votes::Roles, now=None, c=native_lock_crypto())") === 1, "rule 12: c=native_lock_crypto() handed to verify_workspace_lock found");
+    assert(v("  let _ = verify_workspace_lock(es, root, lock::Votes::Roles, None, vault_core::lock_crypto(cache=Option::None))") === 1, "rule 12: an uncached crypto by position to verify_workspace_lock found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::fold(es, None, c)") === 1, "rule 12: a local let of the uncached crypto handed to lock::fold found");
+    assert(v("  let mut c : lock::Crypto = views_lock_crypto()\n  let _ = lock::state4_moved(ws, m, chains, bodies, now, c)") === 1, "rule 12: a typed local let handed to lock::state4_moved found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::entry_hash(e, c)\n  let _ = lock_entry_hash(e, c)\n  let _ = lock::body_hash(b, native_lock_crypto())") === 0, "rule 12: the uncached crypto may hash");
+    assert(v("  let _ = lock::fold(es, None, vault_core::lock_crypto(cache=Some(v)))\n  let _ = lock::fold(es, None, self.verified_lock_crypto())") === 0, "rule 12: a cached crypto and the core's verified one pass");
+    assert(v("  let c = self.verified_lock_crypto()\n  let _ = lock::fold(es, None, c)\n  let _ = verify_workspace_lock(es, root, c=c)") === 0, "rule 12: a local of the core's verified crypto passes");
+    assert(v("  if x {\n    let c = native_lock_crypto()\n    let _ = lock::entry_hash(e, c)\n  }\n  let _ = lock::fold(es, None, c)") === 0, "rule 12: a let in a block that ended is not the name read after it");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::entry_hash(e, c)\n  let c = self.verified_lock_crypto()\n  let _ = lock::fold(es, None, c)") === 0, "rule 12: a let shadowed by a cached one passes");
+    assert(v("  let c = native_lock_crypto()\n  let g = fn(c : lock::Crypto) { lock::fold(es, None, c) }") === 0, "rule 12: a closure's own parameter of that name passes");
+    assert(uncachedLockVerify("fn a() -> Unit {\n  let c = native_lock_crypto()\n  let _ = lock::entry_hash(e, c)\n}\nfn b(c : lock::Crypto) -> Unit {\n  let _ = lock::fold(es, None, c)\n}\n").length === 0, "rule 12: another function's let is not its parameter");
+    assert(v("  // lock::fold(es, None, native_lock_crypto())\n  let s = \"lock::fold(es, None, native_lock_crypto())\"") === 0, "rule 12: comments and strings pass");
+    assert(v("  let _ = lock::fold_person(es, sub, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::fold_person found");
+    assert(v("  let _ = lock::fold_person(es, sub, self.verified_lock_crypto())") === 1, "rule 12: the workspace's cached crypto handed to lock::fold_person found");
+    assert(v("  let pc = vault_core::lock_crypto(cache=Some(v))\n  let _ = lock::fold_person(es, sub, pc)") === 1, "rule 12: a cached workspace crypto let and handed to lock::fold_person found");
+    assert(v("  let _ = lock::fold_person(es, sub, self.verified_person_crypto())") === 0, "rule 12: a person's verified crypto handed to lock::fold_person passes");
+    assert(v("  let _ = verified_workspace_chain(ws, es, now)") === 1, "rule 12: verified_workspace_chain leaving out c= found");
+    assert(v("  let _ = verified_workspace_chain(ws, es, now, c=self.verified_lock_crypto())") === 0, "rule 12: verified_workspace_chain with c= passes");
+    assert(v("  let _ = verified_workspace_chain(ws, es, now, self.verified_lock_crypto())") === 0, "rule 12: verified_workspace_chain with its crypto by position passes");
+    assert(v("  let _ = verify_workspace_lock(es, root, votes=lock::Votes::Roles, now=None)") === 1, "rule 12: verify_workspace_lock leaving out c= found");
+    assert(v("  let _ = own_standings_of(es, sub, at)") === 1, "rule 12: own_standings_of leaving out c= found");
+    assert(v("  let _ = statement_listed(ws, root, all, bodies, c, moved)") === 1, "rule 12: statement_listed leaving out lc= found");
+    assert(v("  let _ = statement_listed(ws, root, all, bodies, c, moved, lc=self.verified_lock_crypto())") === 0, "rule 12: statement_listed with lc= passes");
+    assert(v("  let _ = statement_plan(ws, root, chains, bodies, own, meant, now, moved, root_out, self.verified_person_crypto())") === 1, "rule 12: statement_plan leaving out lc= found");
+    assert(v("  let _ = statement_plan(ws, root, chains, bodies, own, meant, now, moved, root_out, self.verified_person_crypto(), lc=self.verified_lock_crypto())") === 0, "rule 12: statement_plan with lc= passes");
+    assert(v("  let _ = adopt_valid_entries(ws, kept, incoming, root, now)") === 1, "rule 12: adopt_valid_entries leaving out vc= found");
+    assert(v("  let _ = adopt_valid_entries(ws, kept, incoming, root, now, vc=self.verified_lock_crypto())") === 0, "rule 12: adopt_valid_entries with vc= passes");
+    assert(v("  let _ = hand_over_may(es, root, sub, now)") === 1, "rule 12: hand_over_may leaving out c= found");
+    assert(v("  let _ = hand_over_may(es, root, sub, now, c=self.verified_lock_crypto())") === 0, "rule 12: hand_over_may with c= passes");
+    assert(uncachedLockVerify("let c = native_lock_crypto()\nfn ClientCore::foo(self : ClientCore, c : lock::Crypto) -> Unit {\n  let _ = lock::fold(es, None, c)\n}\n").length === 0, "rule 12: a method's own parameter shadows a top-level uncached let");
+    assert(v("  let c =\n    native_lock_crypto()\n  let _ = lock::fold(es, None, c)") === 1, "rule 12: a multiline local let of the uncached crypto handed to lock::fold found");
+    assert(v("  let _ = lock::person_chain(es, sub, self.verified_lock_crypto())") === 1, "rule 12: workspace crypto handed to lock::person_chain found");
+    assert(v("  let _ = lock::person_chain(es, sub, self.verified_person_crypto())") === 0, "rule 12: person crypto handed to lock::person_chain passes");
+    assert(v("  let _ = lock::apply(st, e, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::apply found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::moved_return_ok(ws, old, cur, logs, bodies, now, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::moved_return_ok found");
+    assert(v("  let _ = lock::moved_return_ok(ws, old, cur, logs, bodies, now, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::moved_return_ok passes");
+    assert(v("  let _ = lock::admit_person(st, e, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::admit_person found");
+    assert(v("  let _ = lock::admit_person(st, e, self.verified_lock_crypto())") === 1, "rule 12: workspace crypto handed to lock::admit_person found");
+    assert(v("  let _ = lock::admit_person(st, e, self.verified_person_crypto())") === 0, "rule 12: person crypto handed to lock::admit_person passes");
+    assert(v("  let _ = lock::admit(st, e, now, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::admit found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::admit(st, e, now, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::admit found");
+    assert(v("  let _ = lock::admit(st, e, now, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::admit passes");
+    assert(v("  let _ = lock::carried_of(es, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::carried_of found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::carried_of(es, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::carried_of found");
+    assert(v("  let _ = lock::carried_of(es, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::carried_of passes");
+    assert(v("  let _ = lock::moved_of(es, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::moved_of found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::moved_of(es, c)") === 1, "rule 12: local native_lock_crypto() handed to lock::moved_of found");
+    assert(v("  let _ = lock::moved_of(es, self.verified_lock_crypto())") === 0, "rule 12: verified_lock_crypto() handed to lock::moved_of passes");
+    assert(v("  let _ = lock::moved_of(es, self.verified_person_crypto())") === 0, "rule 12: verified_person_crypto() handed to lock::moved_of passes");
+    assert(v("  let _ = lock::ws_tag(ws, g, native_lock_crypto())\n  let _ = lock::tie_of(p, k, native_lock_crypto())\n  let _ = lock::body_refusal(ws, b, cs, native_lock_crypto())") === 0, "rule 12: pure hash helpers ws_tag/tie_of/body_refusal with native_lock_crypto() pass");
+    assert(uncachedLockVerify("fn ClientCore::verified_workspace_chain(\n  self : ClientCore,\n  ws : String,\n) -> Option[String] {\n  None\n}\n").length === 0, "rule 12: a method's definition passes");
+    assert(uncachedLockVerify("fn verified_workspace_chain(\n  ws : String,\n  entries : Array[form::Json],\n  now : Double,\n  c : lock::Crypto = native_lock_crypto(),\n) -> Option[String] {\n  None\n}\n").length === 0, "rule 12: a defaulted function's definition passes");
+    assert(checkWorkspaceLockCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "fn t() -> Unit {\n  let _ = lock::fold(es, None, native_lock_crypto())\n}\n" : "fn t() -> Unit {\n  let _ = lock::fold(es, None, self.verified_lock_crypto())\n}\n").length === 0, "rule 12: the test driver and the cache pass");
+    assert(checkWorkspaceLockCrypto(["packages/sync/src/b.pion"], () => "fn t() -> Unit {\n  let _ = verified_workspace_chain(ws, es, now)\n}\n").length === 1, "rule 12: a production call leaving its crypto out fails");
+  }
+  // Rule 13: a guarded upsert of a station's table counts as its write; one of another table never does.
+  {
+    const src = {
+      "packages/store/src/g.pion": 'let A : String = sql_guarded_upsert("station", ["address", "kind"], ["json"])\nlet B : (String, String) = sql_guarded_upsert_parts("station_part", ["address"], ["json"])\n',
+      "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
+    };
+    const r = (rel) => src[rel];
+    assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
+    assert(checkStationRowWriters(["packages/store/src/g.pion"], r, {}).length === 1, "rule 13: a guarded upsert of station not listed fails");
+    assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
+  }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {
     const src = {
@@ -3552,7 +3985,64 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const ctor = checkTableGeneration(["constructor"], () => two, {});
     assert(ctor.length === 1 && ctor[0].includes("constructor:2,5") && ctor[0].includes("none allowed"), "rule 23: a file named as a prototype's key has no cap");
   }
-  // Rules 20, 21, 22 and 23 of the sources as they stand, and each of them caught as a write is added.
+  // Rule 24: unguarded ON CONFLICT … DO UPDATE SET held to R24_UNGUARDED_UPSERT_MOST by file and table.
+  {
+    const rel = "packages/store/src/x.pion";
+    const one = (text, most = {}) => checkUnguardedUpserts([rel], () => text, most);
+    const found = (text) => unguardedUpserts(text).map((w) => `${w.table}@${w.line}`).join(",");
+    // 1. Guarded with top-level WHERE passes (0 error)
+    assert(one('let q = "INSERT INTO meta (k, a) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET a = excluded.a WHERE a IS NOT excluded.a"\n').length === 0, "rule 24: top-level WHERE guard passes");
+    // 2. ON CONFLICT DO NOTHING passes (0 error)
+    assert(one('let q = "INSERT INTO meta (k) VALUES (?) ON CONFLICT(k) DO NOTHING"\nlet r = "INSERT INTO meta (k) VALUES (?) ON CONFLICT DO NOTHING"\n').length === 0, "rule 24: ON CONFLICT DO NOTHING passes");
+    // 3. Bare ON CONFLICT(k) DO UPDATE SET without WHERE fails (1 error)
+    const bare = one('let q = "INSERT INTO Meta (k, a) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET a = excluded.a"\n');
+    assert(bare.length === 1 && bare[0].includes(`${rel}:1`) && bare[0].includes("on meta, none allowed") && bare[0].includes("sql_guarded_upsert"), "rule 24: bare ON CONFLICT(k) DO UPDATE SET fails");
+    // 4. Columnless ON CONFLICT DO UPDATE SET without WHERE fails (1 error)
+    const colless = one('let q = "INSERT INTO counts (k, n) VALUES (?, 1) ON CONFLICT DO UPDATE SET n = n + 1"\n');
+    assert(colless.length === 1 && colless[0].includes("on counts, none allowed"), "rule 24: columnless ON CONFLICT DO UPDATE SET fails");
+    // 5. Subquery WHERE inside SET is not a top-level WHERE guard (must fail)
+    const subq = one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v = (SELECT x FROM u WHERE id = 1)"\n');
+    assert(subq.length === 1 && subq[0].includes("on t, none allowed"), "rule 24: subquery WHERE inside SET does not guard");
+    // 6. Trigger multi-statement trap: WHERE in next statement after `;` must not guard the upsert
+    const trig = one('let q = "CREATE TRIGGER tr AFTER INSERT ON a BEGIN INSERT INTO t(k,v) VALUES(1,2) ON CONFLICT(k) DO UPDATE SET v = excluded.v; DELETE FROM b WHERE id = 1; END"\n');
+    assert(trig.length === 1 && trig[0].includes("on t, none allowed"), "rule 24: trigger next-statement WHERE does not guard");
+    // 7. CASE ... END inside SET followed by top-level WHERE passes; CASE ... END without WHERE fails
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v = CASE WHEN excluded.v IS NOT NULL THEN excluded.v ELSE t.v END WHERE t.v IS NOT excluded.v"\n').length === 0, "rule 24: CASE ... END before top-level WHERE passes");
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v = CASE WHEN excluded.v IS NOT NULL THEN excluded.v ELSE t.v END"\n').length === 1, "rule 24: CASE ... END without top-level WHERE fails");
+    // 8. Partial-index conflict target WHERE before DO UPDATE SET does not guard the update
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) WHERE k > 0 DO UPDATE SET v = excluded.v"\n').length === 1, "rule 24: conflict-target WHERE before DO UPDATE does not guard");
+    // 9. Multi-line + concatenation, + sets.join(", ") + call-arg splicing, and #| raw strings
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) " +\n  "ON CONFLICT(k) DO UPDATE SET v = excluded.v " +\n  "WHERE t.v IS NOT excluded.v"\n').length === 0, "rule 24: multi-line + with WHERE passes");
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) " +\n  "ON CONFLICT(k) DO UPDATE SET v = excluded.v"\n').length === 1, "rule 24: multi-line + without WHERE fails");
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET " + sets.join(", ") + " WHERE " + changed.join(" OR ")\n').length === 0, "rule 24: + sets.join(\", \") + followed by top-level WHERE passes");
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET " + sets.join(", ")\n').length === 1, "rule 24: + sets.join(\", \") without WHERE fails");
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(a) DO UPDATE SET v=excluded.v ON CONFLICT(b) DO UPDATE SET v=excluded.v WHERE v IS NOT excluded.v"\n').length === 1, "rule 24: multi-upsert second WHERE does not guard first unguarded clause");
+    assert(one('let q = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(a) DO UPDATE SET v=excluded.v RETURNING id"\n').length === 1, "rule 24: RETURNING terminates DO UPDATE SET without guarding it");
+    assert(one('let q =\n  #|INSERT INTO t(k,v) VALUES(?,?)\n  #|ON CONFLICT(k) DO UPDATE SET v = excluded.v\n  #|WHERE t.v IS NOT excluded.v\n').length === 0, "rule 24: raw #| with WHERE passes");
+    assert(one('let q =\n  #|INSERT INTO t(k,v) VALUES(?,?)\n  #|ON CONFLICT(k) DO UPDATE SET v = excluded.v\n').length === 1, "rule 24: raw #| without WHERE fails");
+    // 10. Comments and SQL string literals are ignored (0 error)
+    assert(one('// INSERT INTO t(k,v) VALUES(1,2) ON CONFLICT(k) DO UPDATE SET v = excluded.v\nlet s = "SELECT \'ON CONFLICT(k) DO UPDATE SET v = 1\' -- ON CONFLICT DO UPDATE SET v = 1"\n').length === 0, "rule 24: comments and SQL strings are not SQL");
+    // 11. Dynamic table name and detached tail are attributed to `*`
+    assert(found('let q = "INSERT INTO " + tbl + " (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"\n') === "*@1", "rule 24: dynamic table name counted as *");
+    assert(found('let bump = " ON CONFLICT DO UPDATE SET n = n + 1; END"\n') === "*@1", "rule 24: detached ON CONFLICT tail counted as *");
+    const dynErr = one('let q = "INSERT INTO " + tbl + " (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"\n');
+    assert(dynErr.length === 1 && dynErr[0].includes("on a table a value names, none allowed"), "rule 24: dynamic table name error wording");
+    // 12. Bidirectional ratchet checks + non-positive cap + prototype keys + tests/core_gate exclusion
+    const two = 'let a = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"\nlet b = "INSERT INTO t(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"\n';
+    assert(one(two, { [`${rel}#t`]: 2 }).length === 0, "rule 24: at its cap exactly passes");
+    const slack = one(two, { [`${rel}#t`]: 3 });
+    assert(slack.length === 1 && slack[0].includes("lower it to 2"), "rule 24: cap above actual fails with lower it to");
+    const over = one(two, { [`${rel}#t`]: 1 });
+    assert(over.length === 1 && over[0].includes("at most 1"), "rule 24: cap below actual fails");
+    const stale = one("", { [`${rel}#t`]: 1 });
+    assert(stale.length === 1 && stale[0].includes("delete its entry"), "rule 24: stale entry fails with delete its entry");
+    assert(checkUnguardedUpserts([], () => two, { [`${rel}#t`]: 2 }).some((e) => e.includes("delete its entry")), "rule 24: gone file entry fails with delete its entry");
+    assert(one(two, { [`${rel}#t`]: 2, [`${rel}#u`]: 0 }).some((e) => e.includes("not a count above 0")), "rule 24: cap 0 fails");
+    assert(one("", { a: -1 }).length === 1 && one("", { a: 1.5 }).length === 1, "rule 24: negative or non-integer cap fails");
+    assert(checkUnguardedUpserts(["packages/store/src/x_test.pion", "packages/core_gate/src/g.pion"], () => two, {}).length === 0, "rule 24: tests and core_gate are not read");
+    assert(one(two, { ["__proto__"]: 9, toString: 9 }).filter((e) => e.includes(`${rel}:1,2`)).length === 1 && checkUnguardedUpserts([rel], () => 'let q = "INSERT INTO constructor(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"\n', {}).length === 1, "rule 24: no name of an object's prototype is a cap");
+  }
+  // Rules 20, 21, 22, 23 and 24 of the sources as they stand, and each of them caught as a write is added.
   {
     const read = cachedReader(root);
     const files = productionSources();
@@ -3589,6 +4079,18 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const [firstR23] = Object.keys(R23_TABLE_GEN_MOST);
     assert(checkTableGeneration(files, read, { ...R23_TABLE_GEN_MOST, [firstR23]: R23_TABLE_GEN_MOST[firstR23] + 1 }).length === 1, "rule 23: an entry above what its file calls fails");
     assert(checkTableGeneration(files, (rel) => rel === R23_PRIMITIVE ? read(rel) + '\nfn __probe_gen__(db : Sql) -> Int { db.table_generation("meta") }\n' : read(rel)).length === 0, "rule 23: keyed_cache.pion as it stands is not counted");
+    assert(checkUnguardedUpserts(files, read).length === 0, "rule 24: the sources as they stand pass");
+    // Verifies the StringBuilder-assembled primitive in upsert.pion produces no false positive (static scan does not execute StringBuilder assembly).
+    assert(unguardedUpserts(read("packages/store/src/upsert.pion")).length === 0, "rule 24: StringBuilder-assembled upsert.pion primitive has no false positive");
+    const r24More = (rel) => rel === ops ? read(rel) + '\nlet EXTRA_U : String = "INSERT INTO __probe_table__ (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"\n' : read(rel);
+    const r24Probed = checkUnguardedUpserts(files, r24More);
+    assert(r24Probed.length === 1 && r24Probed[0].includes("__probe_table__"), "rule 24: one more unguarded upsert in ops.pion fails");
+    const [firstR24] = Object.keys(R24_UNGUARDED_UPSERT_MOST);
+    assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, [firstR24]: R24_UNGUARDED_UPSERT_MOST[firstR24] + 1 }).some((e) => e.includes("lower it to")), "rule 24: an entry above what its file holds fails with lower it to");
+    const firstR24Ge2 = Object.keys(R24_UNGUARDED_UPSERT_MOST).find((k) => R24_UNGUARDED_UPSERT_MOST[k] >= 2);
+    assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, [firstR24Ge2]: R24_UNGUARDED_UPSERT_MOST[firstR24Ge2] - 1 }).length === 1, "rule 24: an entry below what its file holds fails");
+    assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, "packages/store/src/nonexistent.pion#t": 1 }).some((e) => e.includes("delete its entry")), "rule 24: a bogus entry fails with delete its entry");
+    assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, "packages/store/src/nonexistent.pion#t": 0 }).some((e) => e.includes("not a count above 0")), "rule 24: a zero entry fails as non-positive");
   }
   console.log("check-structure self-test: ok");
 }
@@ -3633,6 +4135,7 @@ if (process.argv.includes("--self-test")) {
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, appRead), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkPersonCrypto(files, read),
+    ...checkWorkspaceLockCrypto(files, read),
     ...checkRuntimes(need("shared/shapes/common.ts", 8), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
     ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), triggeredTablesOf(files.filter((f) => f.startsWith("packages/store/src/")).map(read))),
@@ -3648,6 +4151,7 @@ if (process.argv.includes("--self-test")) {
     ...checkWideWithoutRowid(files, read),
     ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)),
     ...checkTableGeneration(files, read),
+    ...checkUnguardedUpserts(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -3655,5 +4159,5 @@ if (process.argv.includes("--self-test")) {
   }
   const listed = Object.keys(OVER).length;
   const bus = busTopicCounts(read(PROTOCOL_SRC));
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes)`);
 }

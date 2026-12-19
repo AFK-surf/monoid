@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -440,18 +441,18 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
     |> ignore
   }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
   |> ignore
-  let dragged_of = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> sfbase::Dragged {
+  let dragged_of = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> sfbase::Dragged {
     let path = sfbase::dv_join(in_.path, e.name)
     sfbase::Dragged::{ station: in_.station, station_name: st().name, root: root, path: path, abs: sfbase::dv_absolute(root, path), name: e.name, size: e.size, dir: e.dir }
   }
-  let open = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) {
+  let open = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     // (a folder's entries as shown, for a preview to step through the pictures beside it: the one shown's)
     let near = if in_.path == at.path { b.arranged(src, in_.path).unwrap_or([]) } else { [] }
     sfpages::open_entry(src, "tab", in_, e, near, fn(to) { go_in(to.station, to.root.unwrap_or(""), to.path) })
   }
   // a press: a folder gone into (once what it shows is read, the one shown as it is meanwhile: browse_switch), a file
   // picked (or no longer)
-  let pressed = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) {
+  let pressed = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     if e.dir {
       let path = sfbase::dv_join(in_.path, e.name)
       sfpages::browse_switch(src, [(b, sfpages::BrowseTo::{ view: "list", at: sfbase::DriveAt::{ ..at, path, } })], b.key, fn(_, _) { [path] }, fn() { go_in(at.station, root, path) })
@@ -459,7 +460,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
       ntab_pick(chat, dragged_of(in_, e))
     }
   }
-  let items = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> Array[Option[sf::MenuItem]] {
+  let items = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Array[Option[sf::MenuItem]] {
     let abs = sfbase::dv_absolute(root, sfbase::dv_join(in_.path, e.name))
     let out : Array[Option[sf::MenuItem]] = []
     // (a file is opened from here: a press picks it)

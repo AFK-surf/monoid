@@ -742,16 +742,10 @@ let lane_title_look : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold,
 // origin: board_node.mbt:3021:1:39:39
 let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: changelog.mbt:8:1:42:64
-let news_gone : signals::Signal[Option[core_bus::TypedChangelogNews]] = signals::signal(Option::None)
-
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
 let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
-
-// origin: changelog.mbt:40:1:29:29
-let news_lines_most : Int = 3
 
 // origin: changelog_node.mbt:17:1:28:28
 let changelog_page : Int = 30
@@ -3860,6 +3854,9 @@ let h_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w
 // origin: history_steps_node.mbt:5016:1:32:32
 let h_output : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, w=ui::Len::Full)
 
+/// `h_output` kept on its lines, a line wider than its card scrolling across (a remote task's output).
+let h_output_nowrap : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, wrap=false)
+
 // origin: history_steps_node.mbt:5022:1:26:26
 fn h_card() -> ui::Style {
   // (in Comma's look a card in the conversation as Comma's: raised, a half-point line, rounded-2xl)
@@ -5845,7 +5842,9 @@ fn triple_check_room() -> ui::Style {
 
 // origin: model_triple.mbt:3470:1:33:33
 fn triple_liking() -> ui::Style {
-  css_kept("row w=Full gap=SPx align=AFirstLine")
+  style_kept("triple_liking", fn() {
+    ui::css("row w=Full gap=SPx align=AFirstLine").then(ui::style(radius=sf::menu_item_radius()))
+  })
 }
 
 // origin: model_triple.mbt:3475:1:33:33
@@ -5957,7 +5956,7 @@ fn triple_param_rule() -> ui::Style {
 
 // origin: model_triple.mbt:3585:1:41:41
 fn triple_param_head_box() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S1_5 pb=S1")
+  css_kept("w=Full px=S2_5 pt=S1_5 pb=S1")
 }
 
 // origin: model_triple.mbt:3604:1:40:40
@@ -5970,12 +5969,24 @@ let triple_param_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, w
 
 // origin: model_triple.mbt:3619:1:35:35
 fn triple_who_look() -> ui::Style {
-  css_kept("row px=S3 gap=S1 align=ACenter radius=Full bg=Tint hovered{bg=TintStrong}")
+  style_kept("triple_who_look", fn() {
+    if sf::comma_look_now() {
+      ui::css("row px=S3 gap=S1_5 align=ACenter bg=Raised border=B0_5 border_color=Line hovered{bg=Hover}").then(ui::style(radius=.Exact(sf::comma_control_corner)))
+    } else {
+      ui::css("row px=S3 gap=S1_5 align=ACenter radius=Full bg=Tint hovered{bg=TintStrong}")
+    }
+  })
 }
 
 // origin: model_triple.mbt:3624:1:34:34
 fn triple_who_hot() -> ui::Style {
-  css_kept("row px=S3 gap=S1 align=ACenter radius=Full bg=TintStrong")
+  style_kept("triple_who_hot", fn() {
+    if sf::comma_look_now() {
+      ui::css("row px=S3 gap=S1_5 align=ACenter bg=Hover border=B0_5 border_color=Line").then(ui::style(radius=.Exact(sf::comma_control_corner)))
+    } else {
+      ui::css("row px=S3 gap=S1_5 align=ACenter radius=Full bg=TintStrong")
+    }
+  })
 }
 
 // origin: model_triple.mbt:3628:1:39:39
@@ -6028,7 +6039,7 @@ let triple_sheet_rows : Double = 11.5
 
 // origin: model_triple.mbt:3678:1:32:32
 fn triple_apart() -> ui::Style {
-  css_kept("w=Full h=S2")
+  css_kept("w=Full py=S1")
 }
 
 // origin: model_triple.mbt:3684:1:31:31
@@ -6038,7 +6049,7 @@ fn triple_room() -> ui::Style {
 
 // origin: model_triple.mbt:3689:1:39:39
 fn triple_effort_block() -> ui::Style {
-  css_kept("row w=Full pl=S2_5 gap=S3 align=ACenter")
+  css_kept("row w=Full pl=S2_5 pt=S0_5 pb=S0_5 gap=S3 align=ACenter")
 }
 
 // origin: model_triple.mbt:3693:1:34:34
@@ -6057,7 +6068,7 @@ let triple_panel_w_many : Double = 660.0
 
 // origin: model_triple.mbt:3710:1:35:35
 fn triple_head_box() -> ui::Style {
-  css_kept("px=S2_5 pt=S1 pb=S1_5")
+  css_kept("px=S2_5 pt=S1_5 pb=S1")
 }
 
 // origin: model_triple.mbt:3715:1:32:32
@@ -19413,7 +19424,7 @@ let init_untracked_read_known : Unit = {
 }
 
 // monoid-process-global: what one hand carries in 远程's sidebar (remote_folders_node.pion), there being one pointer, and the window it carries it in; the places it can go and what scrolls each sidebar, keyed by the window each is in, each its own node's while it lives
-let rdrag : RDrag = RDrag::{ what: signals::signal(Option::None), win: signals::signal(0, same=fn(a, b) { a == b }), at: signals::signal((0.0, 0.0)), over: signals::signal("", same=fn(a, b) { a == b }), targets: collections::ordered_map_new(), scrolls: collections::ordered_map_new() }
+let rdrag : RDrag = RDrag::{ what: signals::signal(Option::None), win: signals::signal(0, same=fn(a, b) { a == b }), at: signals::signal((0.0, 0.0)), over: signals::signal("", same=fn(a, b) { a == b }), held: signals::signal(Option::None, same=fn(a, b) { a == b }), row_h: signals::ref_new(0.0), targets: collections::ordered_map_new(), scrolls: collections::ordered_map_new() }
 
 // monoid-process-global: where the rows 一键整理 moves stood as it was applied, by the window and the key of the row each becomes (remote_folders_node.pion rflip_from), taken as that row is made
 let rflip : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
@@ -19432,9 +19443,6 @@ let fdrag_edge : Double = 40.0
 
 // origin: folder_drag.pion
 let fdrag_edge_speed : Double = 0.6
-
-// origin: folder_drag.pion
-let fdrag_lit_in : Double = 4.0
 
 // origin: folder_drag.pion
 let fdrag_lifted_alpha : Double = 0.4

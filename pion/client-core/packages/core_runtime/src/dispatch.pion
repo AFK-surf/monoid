@@ -289,7 +289,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
   // The frame refresh covers both router and runtime subscribers, including when the next wake runs it.
   let yield_first = req is protocol::CoreRequest::Call(_, "inbox.keep", _, _)
-  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=yield_first)
+  let defer_marks_push = yield_first || req is protocol::CoreRequest::Call(_, "client.focus", _, _) || req is protocol::CoreRequest::Call(_, "chat.read", _, _)
+  let defer_prefs_push = req is protocol::CoreRequest::Call(_, "prefs.set", _, _) || req is protocol::CoreRequest::Call(_, "keys.set", _, _)
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=defer_marks_push, defer_prefs_push=defer_prefs_push)
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
@@ -331,7 +333,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let epoch = sess.core.account_epoch
   let whole : Option[Array[String]] = match refresh_info {
     Some(("chat", _)) | Some(("chats", _)) => Some([])
-    Some(("prefs", _)) if call_ok && !reread_tried && !prefs_moves_view_after_drain(req) => Some([])
+    Some(("prefs", _)) if call_ok && !reread_tried => Some([])
     _ => None
   }
   // (`client.focus`: what it set going, a shown station's resources watch, a history's sweep, the Hub's samples, the
@@ -422,21 +424,53 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           emit_topic_refresh(sess, tname, changed_keys=ck)
         }
       }
+      let prefs_moved = tname == "prefs" && prefs_moves_view_after_drain(req)
       let followers = call_refresh_followers(tname)
-      for i in 0..<followers.length() {
-        if tname == "prefs" && !prefs_follower_needed(followers[i], req, call_ok, reread_tried, lang_changed) {
-          continue
+      if tname == "prefs" && frame_refreshes_may(sess) {
+        let mut queued = 0
+        let had_own = sess.refreshes.own_from >= 0
+        if !had_own {
+          if sess.refreshes.epoch != sess.core.account_epoch {
+            sess.refreshes.let_go()
+            sess.refreshes.epoch = sess.core.account_epoch
+          }
+          sess.refreshes.own_from = sess.refreshes.waiting.length()
         }
-        // The router owns the marks. It can have an unfinished read even when the lists are current.
-        if unchanged && followers[i] == "workspaceMarks" && sess.runtime_subs.named("workspaceMarks").length() == 0 &&
-        sess.core.router.projections_current(["workspaceMarks"], fn(_) { true }) { continue }
-        if made is Some(names) && names.contains(followers[i]) {
-          continue
+        for i in 0..<followers.length() {
+          if !prefs_follower_needed(followers[i], req, call_ok, reread_tried, lang_changed) {
+            continue
+          }
+          if !prefs_moved && made is Some(names) && names.contains(followers[i]) {
+            continue
+          }
+          drop_queued_whole_refresh(sess, followers[i])
+          refresh_later(sess, followers[i])
+          queued += 1
         }
-        if target is Some((station, thread)) && (followers[i] == "chatRow" || followers[i] == "chatWatch") {
-          emit_topic_refresh(sess, followers[i], only=fn(topic) { sess.core.row_may_read_thread(topic, station, thread) })
-        } else {
-          emit_topic_refresh(sess, followers[i])
+        if queued > 0 {
+          let _ = run_frame_refreshes(sess)
+        }
+        if !had_own {
+          sess.refreshes.own_from = -1
+          sess.refreshes.own_ran = 0
+        }
+      } else {
+        for i in 0..<followers.length() {
+          if tname == "prefs" && !prefs_follower_needed(followers[i], req, call_ok, reread_tried, lang_changed) {
+            continue
+          }
+          // The router owns the marks. It can have an unfinished read even when the lists are current.
+          if unchanged && followers[i] == "workspaceMarks" && sess.runtime_subs.named("workspaceMarks").length() == 0 &&
+          sess.core.router.projections_current(["workspaceMarks"], fn(_) { true }) { continue }
+          if !prefs_moved && made is Some(names) && names.contains(followers[i]) {
+            continue
+          }
+          if target is Some((station, thread)) && (followers[i] == "chatRow" || followers[i] == "chatWatch") {
+            emit_topic_refresh(sess, followers[i], only=fn(topic) { sess.core.row_may_read_thread(topic, station, thread) })
+          } else {
+            emit_topic_refresh(sess, followers[i])
+            drop_queued_whole_refresh(sess, followers[i])
+          }
         }
       }
     }

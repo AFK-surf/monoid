@@ -100,7 +100,7 @@ fn deliver_local_opener(
     Err(e) => { on_not_told(e.message); return }
   }
   // (its opener's row says whether a chat it leads is still at work: store.ts `setOpenedState` tells the opener)
-  match db.run("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)]) {
+  match db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)],note.child,true) {
     Ok(n) if n > 0 => match on_rows { Some(tell) => tell([comma_session_row(note.parent)]); None => () }
     _ => ()
   }

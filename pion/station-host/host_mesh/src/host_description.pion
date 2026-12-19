@@ -192,6 +192,30 @@ pub fn load_said(load : base_codec::Json) -> Option[base_codec::Json] {
   }
 }
 
+/// Records the rig's latest `"station"` `SoftwareLine` JSON (an object) for `rig.describe` / `rig.hello` / `rig.changed`.
+pub fn PlaneInbox::set_host_software(self : PlaneInbox, software : base_codec::Json) -> Bool {
+  let raw = match software {
+    Obj(_) => base_codec::json_stringify(software)
+    _ => ""
+  }
+  let was = self.host_software.lock()
+  let changed = was != raw
+  if changed { self.host_software.set(raw) }
+  self.host_software.unlock()
+  changed
+}
+
+/// The rig's latest `"station"` `SoftwareLine` JSON object as last recorded, or `None`.
+pub fn PlaneInbox::host_software_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  let raw = self.host_software.lock()
+  self.host_software.unlock()
+  if raw == "" { return None }
+  match decoded(raw) {
+    Obj(fs) => Some(base_codec::json_obj(fs))
+    _ => None
+  }
+}
+
 // The machine as members read it, as the sampler last made it: null before its first.
 pub fn PlaneInbox::host_info(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"host").unwrap_or(base_codec::json_null())

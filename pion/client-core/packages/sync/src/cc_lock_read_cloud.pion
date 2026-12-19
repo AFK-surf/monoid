@@ -387,7 +387,7 @@ fn ClientCore::read_lock_moved_return_k(self : ClientCore, f : LockReadFence, en
       }
     }
     let c = native_lock_crypto()
-    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
       Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
         k(nothing)
         return
@@ -547,7 +547,7 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
       return MovedTry::Stale
     }
   }
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let logs = match self.moved_logs_of(ws, false) {
     Ok(ls) => ls
     Err(_) => return MovedTry::Waiting
@@ -657,7 +657,7 @@ fn ClientCore::read_lock_cloud_take(self : ClientCore, f : LockReadFence, active
   let nothing = LockReadOut::{ got: false, err: None, cloud: false }
   let c = native_lock_crypto()
   // (checked before anything is held: the workspace's, every signature, its head its own)
-  match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+  match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
     Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
       k(nothing)
       return

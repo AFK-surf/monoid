@@ -308,14 +308,7 @@ fn ClientCore::choose_station_options(self : ClientCore, addr : String, raw : ba
     Some(k) => k.station_joined(sid) == Some(true)
     None => false
   }
-  let profiles = present::cj_arr(raw, "profiles")
-  let mut unserved = false
-  for i in 0..<profiles.length() {
-    if !present::cj_false(profiles[i], "enabled") && !present::profile_serves(profiles[i], scope_ws, joined) {
-      unserved = true
-    }
-  }
-  self.choose_models_of(addr, raw, scope_ws, if unserved { Some(joined) } else { None })
+  self.choose_models_of(addr, raw, scope_ws, Some(joined))
 }
 
 /// `#boardKey`: where the pick of board draft `id` on station `addr` is kept.
@@ -856,6 +849,36 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
   }
 }
 
+/// Drop large `accounts` subtrees that `NewChatView` strips anyway before running `present_times`,
+/// so `present_times` does not format timestamps on hundreds of discarded profile entries.
+/// Relies on `NewChatView`, `ModelOption`, and `NewChatPickModel` omitting `accounts`
+/// (guarded by `choose_accounts_test.pion`).
+fn new_chat_strip_for_times(v : base_codec::Json) -> base_codec::Json {
+  let fields = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return v
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    let (k, x) = f
+    if k == "accounts" {
+      continue
+    } else if k == "model" {
+      out.push((k, if present::cj_is_obj(x) { present::cj_without(x, "accounts") } else { x }))
+    } else if k == "pick" && present::cj_is_obj(x) {
+      let vo = present::cj_at(x, "valueOption")
+      if present::cj_is_obj(vo) && present::cj_in(vo, "accounts") {
+        out.push((k, present::cj_with(x, "valueOption", present::cj_without(vo, "accounts"))))
+      } else {
+        out.push((k, x))
+      }
+    } else {
+      out.push((k, x))
+    }
+  }
+  base_codec::json_obj(out)
+}
+
 /// The `newChat` topic (`scope`): a new chat's page as its shape says it; waiting while signed out.
 fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let scope_ws = match topic.param("scope") {
@@ -894,7 +917,7 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   let (out, read) = self.noting_overview_reads(fn() -> Option[protocol::CoreEvent] {
     self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
       self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
-        Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
+        Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(new_chat_strip_for_times(self.choose_new_chat(scope_ws)), self.station_clock()), tolerant=true), None))
       })
     })
   })

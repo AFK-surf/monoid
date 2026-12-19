@@ -10,6 +10,139 @@ let SHARED_OUTFLOW_CHATS_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn outflow_chats_write_gen() -> Int { SHARED_OUTFLOW_CHATS_GEN.load() }
 
+// What each commit that moved `SHARED_OUTFLOW_CHATS_GEN` may have changed of an answer, chat by chat
+// (`outflow_chats_touched_since`, for readops_usage outflow_chats_cache.pion): the threads a write named
+// (`Db::run_thread_entry`, `Db::run_outflow_thread`: each row it and its triggers write is of that thread), the sessions
+// one named (`Db::run_outflow_session`: a turn of that session alone, which an answer reads as one of the session's
+// chats' latest turn), or every chat. The generation moves with the ring under its lock, so a reader takes both as one
+// (`Db::outflow_chats_cache_gen`); a commit is held as committing from before SQLite commits it till it is told.
+let SHARED_OUTFLOW_CHATS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many threads and sessions one commit names at most: past them, every chat.
+pub let OUTFLOW_TOUCH_MAX_PER_COMMIT : Int = 64
+
+/// How many touches are kept (each a commit's thread, session or every chat), the oldest let go first.
+let OUTFLOW_TOUCH_RING_MOST : Int = 256
+
+/// What a commit may have changed of an outflowChats answer.
+pub enum OutflowTouch {
+  All
+  Thread(Int64)
+  Session(String)
+}
+
+struct OutflowTouchRing {
+  /// (the commit's number, 0 every chat 1 a thread 2 a session, the thread, the session), oldest first. (Kept as
+  /// plain values: what a lock shares between threads holds only what the runtime freezes as shared.)
+  told : Array[(Int, Int, Int64, String)]
+  mut seq : Int
+  /// The newest commit number let go of (what was told at or before it is not known).
+  mut dropped : Int
+}
+
+let SHARED_OUTFLOW_RING : Mutex[OutflowTouchRing] = Mutex::new(OutflowTouchRing::{ told: [], seq: 0, dropped: 0 })
+
+/// Whether a commit of this process that may change an outflowChats answer is under way.
+pub fn outflow_chats_committing() -> Bool { SHARED_OUTFLOW_CHATS_COMMITTING.load() > 0 }
+
+/// The outflowChats generation and the number of the last commit told, taken together; none while a commit that may
+/// change an answer is under way.
+fn capture_outflow_gen() -> Option[(Int, Int)] {
+  if outflow_chats_committing() { return None }
+  let mut out : Option[(Int, Int)] = None
+  SHARED_OUTFLOW_RING.with_lock(fn(r : OutflowTouchRing) -> Unit { out = Some((SHARED_OUTFLOW_CHATS_GEN.load(), r.seq)) })
+  if outflow_chats_committing() { None } else { out }
+}
+
+/// The number of the last commit told and the threads and sessions the commits told after `since` named (each once):
+/// none where one of them named every chat or is no longer kept.
+pub fn outflow_chats_touched_since(since_seq : Int) -> Option[(Int, Array[Int64], Array[String])] {
+  let mut out : Option[(Int, Array[Int64], Array[String])] = None
+  SHARED_OUTFLOW_RING.with_lock(fn(r : OutflowTouchRing) -> Unit {
+    if since_seq < r.dropped { return }
+    let ts : Array[Int64] = []
+    let ss : Array[String] = []
+    let seen_t : Map[Int64, Bool] = Map::new()
+    let seen_s : Map[String, Bool] = Map::new()
+    for e in r.told {
+      let (g, kind, t, s) = e
+      if g <= since_seq { continue }
+      if kind == 1 {
+        if !seen_t.contains(t) {
+          seen_t.set(t, true)
+          ts.push(t)
+        }
+      } else if kind == 2 {
+        let k = schema_own_str(s)
+        if !seen_s.contains(k) {
+          seen_s.set(k, true)
+          ss.push(k)
+        }
+      } else {
+        return
+      }
+    }
+    out = Some((r.seq, ts, ss))
+  })
+  out
+}
+
+/// One commit told (a new number) and the generation moved with it: the touches it named.
+fn tell_outflow_chats(touches : Array[OutflowTouch]) -> Unit {
+  SHARED_OUTFLOW_RING.with_lock(fn(r : OutflowTouchRing) -> Unit {
+    r.seq = r.seq + 1
+    for t in touches {
+      match t {
+        OutflowTouch::All => r.told.push((r.seq, 0, 0L, ""))
+        OutflowTouch::Thread(id) => r.told.push((r.seq, 1, id, ""))
+        OutflowTouch::Session(k) => r.told.push((r.seq, 2, 0L, schema_own_str(k)))
+      }
+    }
+    while r.told.length() > OUTFLOW_TOUCH_RING_MOST {
+      let (old, _, _, _) = r.told.remove(0)
+      r.dropped = old
+    }
+    let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+  })
+}
+
+/// Whether `sql` is one write `Db::run_outflow_thread` may tell as its thread's alone: an `INSERT [OR x] INTO`,
+/// `REPLACE INTO`, `UPDATE` (moving no row to another thread) or `DELETE FROM` of `reads` or `outflow_chat_order`.
+fn is_outflow_thread_sql(sql : String) -> Bool {
+  match sql_write_target_table(sql) {
+    Some("reads") | Some("outflow_chat_order") => ()
+    _ => return false
+  }
+  let (w0, _) = tg_next_word(sql, 0)
+  match w0 {
+    "insert" | "replace" | "delete" => true
+    "update" =>
+    match update_set_columns(sql) {
+      Some(cols) => !cols.contains("thread") && !cols.contains("rowid") && !cols.contains("_rowid_") && !cols.contains("oid")
+      None => false
+    }
+    _ => false
+  }
+}
+
+/// Whether `sql` is one write `Db::run_outflow_session` may tell as its session's alone: an `INSERT INTO turns` or an
+/// `UPDATE turns SET` moving no turn to another session.
+fn is_outflow_session_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("turns") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  match w0 {
+    "insert" => w1 == "into"
+    "update" =>
+    w1 == "turns" &&
+    (match update_set_columns(sql) {
+      Some(cols) => !cols.contains("session_key") && !cols.contains("id") && !cols.contains("rowid") && !cols.contains("_rowid_") && !cols.contains("oid")
+      None => false
+    })
+    _ => false
+  }
+}
+
 let SHARED_MESH_ANNOUNCEMENTS_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn mesh_announcements_write_gen() -> Int { SHARED_MESH_ANNOUNCEMENTS_GEN.load() }
@@ -37,26 +170,467 @@ let SHARED_PROJECTS_LIVE_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
 
+// The chat search corpus (readops_chats search_chats_cache.pion) tracks `threads.project` separately from
+// `SHARED_PROJECTS_LIVE_GEN` (which also moves on `sessions.archived_at`, `threads.tags`, and `handed_over`)
+// and guards commits with a committing barrier just like `SHARED_ANSWERS_GEN`.
+let SHARED_THREAD_PROJECT_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_THREAD_PROJECT_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn thread_project_write_gen() -> Int { SHARED_THREAD_PROJECT_GEN.load() }
+
+/// Whether a commit of this process that may change `threads.project` is under way.
+pub fn thread_project_committing() -> Bool { SHARED_THREAD_PROJECT_COMMITTING.load() > 0 }
+
+/// The `threads.project` generation, none while a commit that may change it is under way.
+fn capture_thread_project_gen() -> Option[Int] {
+  let g0 = thread_project_write_gen()
+  if !thread_project_committing() && thread_project_write_gen() == g0 { Some(g0) } else { None }
+}
+
+let THREAD_PROJECT_THREADS_COLUMNS : ImmArray[String] = ["project", "id", "rowid", "_rowid_", "oid"]
+
+fn thread_project_write_touches(tbl : String, sql : String) -> Bool {
+  tbl == "threads" && update_touches_any(sql, THREAD_PROJECT_THREADS_COLUMNS)
+}
+
+// Persisted rig adds (host_mesh rig_holds.pion) read only `rig_adds`. No trigger writes `rig_adds`. A commit of this
+// process that may change `rig_adds` moves the generation twice: once before SQLite commits it
+// (`SHARED_RIG_ADDS_COMMITTING` held up while it commits) and once after, so a reader that saw the generation still
+// with nothing committing read no part of it.
+let SHARED_RIG_ADDS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_RIG_ADDS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn rig_adds_write_gen() -> Int { SHARED_RIG_ADDS_GEN.load() }
+
+/// Whether a commit of this process that may change `rig_adds` is under way.
+pub fn rig_adds_committing() -> Bool { SHARED_RIG_ADDS_COMMITTING.load() > 0 }
+
+/// The `rig_adds` generation, none while a commit that may change it is under way.
+pub fn rig_adds_cache_gen() -> Option[Int] {
+  let g0 = rig_adds_write_gen()
+  if !rig_adds_committing() && rig_adds_write_gen() == g0 { Some(g0) } else { None }
+}
+
+// Slack/Telegram card visibility (`host_sessions` `slack_cards.pion`, `telegram_shown.pion`) reads only `entries`,
+// `deliveries`, `closed_cards`, `pending_cards`, and `threads` (`id`, `surface`). Every trigger that writes
+// `pending_cards` lives on `entries`, `deliveries`, or `closed_cards`. A commit of this process that may change them
+// moves the generation twice: once before SQLite commits it (`SHARED_PENDING_CARDS_COMMITTING` held up while it
+// commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
+let SHARED_PENDING_CARDS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_PENDING_CARDS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn pending_cards_write_gen() -> Int { SHARED_PENDING_CARDS_GEN.load() }
+
+/// Whether a commit of this process that may change pending cards visibility is under way.
+pub fn pending_cards_committing() -> Bool { SHARED_PENDING_CARDS_COMMITTING.load() > 0 }
+
+/// Whether a write naming `tbl` alone can change Slack/Telegram card visibility (`pending_cards_write_gen`).
+fn pending_cards_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "entries" | "deliveries" | "closed_cards" | "pending_cards" => true
+    "threads" => update_touches_any(sql, ANSWERS_THREADS_COLUMNS)
+    _ => false
+  }
+}
+
+// Absent job ids kept by `RemoteJobsEndsDesk` (`host_sessions/src/remote_jobs_ends.pion`) only become invalid when a
+// row is inserted into `jobs` (or `job_ends`) or its `id`/rowid changes; `DELETE` and status `UPDATE`s never make an
+// absent id present. A commit that may add a job id holds `SHARED_JOBS_ADDED_COMMITTING` while SQLite commits and
+// publishes either the whitelisted job ids (`Db::run_job_insert`, up to `JOBS_ADDED_MAX_PER_COMMIT` per commit) or
+// `JobAddedTouch::All` into `SHARED_JOBS_ADDED_RING` before advancing `SHARED_JOBS_ADDED_GEN`.
+let SHARED_JOBS_ADDED_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_JOBS_ADDED_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many inserted job ids one commit names at most: past them, `JobAddedTouch::All`.
+pub let JOBS_ADDED_MAX_PER_COMMIT : Int = 64
+
+/// How many job-added touches are kept in the ring, oldest dropped first.
+let JOBS_ADDED_RING_MOST : Int = 512
+
+/// What a commit may have added to `jobs` / `job_ends`.
+pub enum JobAddedTouch {
+  All
+  Id(String)
+}
+
+struct JobsAddedRing {
+  /// (generation, kind: 0 All / 1 Id, job_id), oldest first. Kept as plain values so the runtime freezes them as shared.
+  told : Array[(Int, Int, String)]
+  mut gen : Int
+  /// The newest generation dropped from the ring (asking since an older one returns `None`).
+  mut wipe_gen : Int
+}
+
+let SHARED_JOBS_ADDED_RING : Mutex[JobsAddedRing] = Mutex::new(JobsAddedRing::{ told: [], gen: 0, wipe_gen: 0 })
+
+pub fn jobs_added_gen() -> Int { SHARED_JOBS_ADDED_GEN.load() }
+
+/// Whether a commit of this process that may add a job id is under way.
+pub fn jobs_added_committing() -> Bool { SHARED_JOBS_ADDED_COMMITTING.load() > 0 }
+
+/// The `jobs` added generation, none while a commit that may add a job id is under way.
+pub fn capture_jobs_added_gen() -> Option[Int] {
+  if jobs_added_committing() { return None }
+  let g0 = jobs_added_gen()
+  if !jobs_added_committing() && jobs_added_gen() == g0 { Some(g0) } else { None }
+}
+
+/// The current generation and the job-added touches told after `since_gen`: `None` when `since_gen < wipe_gen` (ring
+/// overflow), so the caller clears its absent cache.
+pub fn jobs_added_since(since_gen : Int) -> Option[(Int, ImmArray[JobAddedTouch])] {
+  let mut out : Option[(Int, ImmArray[JobAddedTouch])] = None
+  SHARED_JOBS_ADDED_RING.with_lock(fn(r : JobsAddedRing) -> Unit {
+    if since_gen >= r.gen {
+      out = Some((r.gen, [].to_imm()))
+      return
+    }
+    if since_gen < r.wipe_gen { return }
+    let touches : Array[JobAddedTouch] = []
+    let seen : Map[String, Bool] = Map::new()
+    for e in r.told {
+      let (g, kind, id) = e
+      if g <= since_gen { continue }
+      if kind == 0 {
+        out = Some((r.gen, [JobAddedTouch::All].to_imm()))
+        return
+      }
+      let owned = schema_own_str(id)
+      if !seen.contains(owned) {
+        seen.set(owned, true)
+        touches.push(JobAddedTouch::Id(owned))
+      }
+    }
+    out = Some((r.gen, touches.to_imm()))
+  })
+  out
+}
+
+fn tell_jobs_added(touches : Array[JobAddedTouch]) -> Unit {
+  if touches.length() == 0 { return }
+  SHARED_JOBS_ADDED_RING.with_lock(fn(r : JobsAddedRing) -> Unit {
+    r.gen = r.gen + 1
+    let g = r.gen
+    let mut is_all = false
+    for t in touches {
+      match t {
+        JobAddedTouch::All => {
+          is_all = true
+          break
+        }
+        JobAddedTouch::Id(_) => ()
+      }
+    }
+    if is_all {
+      r.told.push((g, 0, ""))
+    } else {
+      for t in touches {
+        match t {
+          JobAddedTouch::Id(id) => r.told.push((g, 1, schema_own_str(id)))
+          JobAddedTouch::All => ()
+        }
+      }
+    }
+    while r.told.length() > JOBS_ADDED_RING_MOST {
+      let (old_g, _, _) = r.told.remove(0)
+      if old_g > r.wipe_gen { r.wipe_gen = old_g }
+    }
+    SHARED_JOBS_ADDED_GEN.store(g)
+  })
+}
+
+/// Notify that `id` was inserted or upserted into `jobs` by a writer bypassing `sql_db` (e.g. `host_devices`).
+pub fn note_jobs_added_id(id : String) -> Unit {
+  if id == "" {
+    tell_jobs_added([JobAddedTouch::All])
+  } else {
+    tell_jobs_added([JobAddedTouch::Id(id)])
+  }
+}
+
+let JOBS_ADDED_COLUMNS : ImmArray[String] = ["id", "rowid", "_rowid_", "oid"]
+
+/// Whether a single-statement write naming `tbl` alone may introduce a job id into `jobs` or `job_ends`.
+/// `DELETE` never makes an absent id present; plain `UPDATE`s not touching `id`/rowid aliases cannot either.
+fn jobs_added_write_touches(tbl : String, sql : String) -> Bool {
+  if tbl != "jobs" && tbl != "job_ends" { return false }
+  let (w0, _) = tg_next_word(sql, 0)
+  if w0 == "delete" { return false }
+  update_touches_any(sql, JOBS_ADDED_COLUMNS)
+}
+
+/// Whether `sql` is a single-statement `INSERT [OR ...] INTO jobs ... VALUES (...)` with no `SELECT` or SQL comments.
+fn is_job_insert_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("jobs") { return false }
+  let (w0, _) = tg_next_word(sql, 0)
+  if w0 != "insert" { return false }
+  let n = sql.length()
+  let mut i = 0
+  let mut has_values = false
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if u == 39 || u == 34 || u == 96 {
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == u {
+          if i + 1 < n && sql.code_unit_at(i + 1) == u {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    if (u == 45 || u == 47) && i + 1 < n && sql.code_unit_at(i + 1) == (if u == 45 { 45 } else { 42 }) {
+      return false
+    }
+    if tg_is_ident(u) {
+      let start = i
+      while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
+      let w = tg_ascii_lower(sql.slice(start, i))
+      if w == "select" { return false }
+      if w == "values" { has_values = true }
+      continue
+    }
+    i += 1
+  }
+  has_values
+}
+
 // The opened chats view (readops_chats opened_view_cache.pion) reads only `opened_chats` and, of `sessions`, the
 // columns `OPENED_VIEW_SESSIONS_COLUMNS` name. No trigger writes `opened_chats` nor those columns
 // (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
 // moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
 // commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
+// Alongside the generation, `SHARED_OPENED_VIEW_RING` keeps the last `OPENED_VIEW_RING_MOST` touches so whitelisted
+// writers (`run_opened_view_child`, `run_opened_view_parent`, `run_opened_view_link`, `run_opened_view_session`,
+// `all_opened_view_sessions`, `run_usage_session`) invalidate only the affected parents, children, and `waiting_led_all`.
 let SHARED_OPENED_VIEW_GEN : AtomicInt = AtomicInt::new(0)
 let SHARED_OPENED_VIEW_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many opened-view touches one commit names at most: past them, every entry (`All`).
+pub let OPENED_VIEW_TOUCHES_MOST : Int = 64
+
+/// How many opened-view touches are kept in the ring, oldest dropped first.
+let OPENED_VIEW_RING_MOST : Int = 256
+
+/// What a commit may have changed of the opened chats view.
+pub enum OpenedViewTouch {
+  All
+  Child(String, Bool)
+  Link(String, String, Bool)
+  Session(String, Bool)
+  SessionInserted(String)
+  Parent(String, Bool)
+}
+
+struct OpenedViewTouchRing {
+  /// (commit seq, kind: 0 All / 1 Child / 2 Link / 3 Session / 4 SessionInserted / 5 Parent, key1, key2, affects_waiting),
+  /// oldest first. Kept as plain values so the runtime freezes them as shared.
+  told : Array[(Int, Int, String, String, Bool)]
+  mut seq : Int
+  /// The newest commit number dropped (what was told at or before it is no longer known).
+  mut dropped : Int
+}
+
+let SHARED_OPENED_VIEW_RING : Mutex[OpenedViewTouchRing] = Mutex::new(OpenedViewTouchRing::{ told: [], seq: 0, dropped: 0 })
 
 pub fn opened_view_write_gen() -> Int { SHARED_OPENED_VIEW_GEN.load() }
 
 /// Whether a commit of this process that may change the opened chats view is under way.
 pub fn opened_view_committing() -> Bool { SHARED_OPENED_VIEW_COMMITTING.load() > 0 }
 
+/// The commit sequence number of the last opened-view touch told.
+pub fn opened_view_told_seq() -> Int {
+  let mut n = 0
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit { n = r.seq })
+  n
+}
+
+/// The touches told after `since_seq`, in commit order: none if `since_seq` was dropped or any commit named `All`;
+/// `Some([])` when `since_seq == r.seq`.
+pub fn opened_view_touched_since(since_seq : Int) -> Option[Array[OpenedViewTouch]] {
+  let mut out : Option[Array[OpenedViewTouch]] = None
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    if since_seq < r.dropped { return }
+    if since_seq == r.seq {
+      out = Some([])
+      return
+    }
+    let touches : Array[OpenedViewTouch] = []
+    for e in r.told {
+      let (g, kind, a, b, aw) = e
+      if g <= since_seq { continue }
+      if kind == 1 {
+        touches.push(OpenedViewTouch::Child(schema_own_str(a), aw))
+      } else if kind == 2 {
+        touches.push(OpenedViewTouch::Link(schema_own_str(a), schema_own_str(b), aw))
+      } else if kind == 3 {
+        touches.push(OpenedViewTouch::Session(schema_own_str(a), aw))
+      } else if kind == 4 {
+        touches.push(OpenedViewTouch::SessionInserted(schema_own_str(a)))
+      } else if kind == 5 {
+        touches.push(OpenedViewTouch::Parent(schema_own_str(a), aw))
+      } else {
+        return
+      }
+    }
+    out = Some(touches)
+  })
+  out
+}
+
+/// Record one commit's opened-view touches in the ring; optionally advance `SHARED_OPENED_VIEW_GEN` under the lock.
+fn tell_opened_view(touches : Array[OpenedViewTouch], bump_gen : Bool) -> Unit {
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    r.seq = r.seq + 1
+    for t in touches {
+      match t {
+        OpenedViewTouch::All => r.told.push((r.seq, 0, "", "", true))
+        OpenedViewTouch::Child(c, aw) => r.told.push((r.seq, 1, schema_own_str(c), "", aw))
+        OpenedViewTouch::Link(p, c, aw) => r.told.push((r.seq, 2, schema_own_str(p), schema_own_str(c), aw))
+        OpenedViewTouch::Session(k, aw) => r.told.push((r.seq, 3, schema_own_str(k), "", aw))
+        OpenedViewTouch::SessionInserted(k) => r.told.push((r.seq, 4, schema_own_str(k), "", false))
+        OpenedViewTouch::Parent(p, aw) => r.told.push((r.seq, 5, schema_own_str(p), "", aw))
+      }
+    }
+    while r.told.length() > OPENED_VIEW_RING_MOST {
+      let (old, _, _, _, _) = r.told.remove(0)
+      r.dropped = old
+    }
+    if bump_gen {
+      let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+    }
+  })
+}
+
+/// The opened chats view's generation and ring seq, taken atomically; none while a commit is under way.
+fn capture_opened_view_gens() -> Option[(Int, Int)] {
+  if opened_view_committing() { return None }
+  let mut out : Option[(Int, Int)] = None
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    if !opened_view_committing() {
+      out = Some((SHARED_OPENED_VIEW_GEN.load(), r.seq))
+    }
+  })
+  match out {
+    Some((g0, _)) => if !opened_view_committing() && opened_view_write_gen() == g0 { out } else { None }
+    None => None
+  }
+}
+
 /// The opened chats view's generation, none while a commit that may change it is under way.
 fn capture_opened_view_gen() -> Option[Int] {
-  let g0 = opened_view_write_gen()
-  if !opened_view_committing() && opened_view_write_gen() == g0 { Some(g0) } else { None }
+  match capture_opened_view_gens() {
+    Some((g, _)) => Some(g)
+    None => None
+  }
 }
 
 let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "rowid", "_rowid_", "oid"]
+let OPENED_VIEW_CHILD_WAITING_COLUMNS : ImmArray[String] = [
+  "state", "led", "parent", "parent_station", "child", "child_station", "rowid", "_rowid_", "oid",
+]
+let OPENED_VIEW_CHILD_IDENTITY_COLUMNS : ImmArray[String] = [
+  "parent", "parent_station", "child", "child_station", "rowid", "_rowid_", "oid",
+]
+let OPENED_VIEW_SESSION_WAITING_COLUMNS : ImmArray[String] = ["key", "archived_at", "rowid", "_rowid_", "oid"]
+let OPENED_VIEW_SESSION_IDENTITY_COLUMNS : ImmArray[String] = ["key", "rowid", "_rowid_", "oid"]
+
+/// Whether `sql` contains SQL comments (`--`, `/*`) or a top-level `ON CONFLICT` clause outside string literals.
+fn sql_has_on_conflict_or_comment(sql : String) -> Bool {
+  let n = sql.length()
+  let mut i = 0
+  let mut prev_on = false
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if u == 39 || u == 34 || u == 96 {
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == u {
+          if i + 1 < n && sql.code_unit_at(i + 1) == u {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      prev_on = false
+      continue
+    }
+    if (u == 45 || u == 47) && i + 1 < n && sql.code_unit_at(i + 1) == (if u == 45 { 45 } else { 42 }) {
+      return true
+    }
+    if tg_is_ident(u) {
+      let start = i
+      while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
+      let w = tg_ascii_lower(sql.slice(start, i))
+      if prev_on && w == "conflict" { return true }
+      prev_on = w == "on"
+      continue
+    }
+    if !tg_is_space(u) {
+      prev_on = false
+    }
+    i += 1
+  }
+  false
+}
+
+/// Whether `sql` is a plain `INSERT INTO sessions ...` with no `OR REPLACE` / `ON CONFLICT` / comments.
+fn is_plain_insert_sessions_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("sessions") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  w0 == "insert" && w1 == "into" && !sql_has_on_conflict_or_comment(sql)
+}
+
+/// Whether `sql` is a plain `UPDATE opened_chats SET ...` allowed for `Db::run_opened_view_child`.
+fn is_opened_view_child_sql(sql : String, affects_waiting : Bool) -> Bool {
+  if sql_write_target_table(sql) != Some("opened_chats") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  if w0 != "update" || w1 != "opened_chats" { return false }
+  match update_set_columns(sql) {
+    Some(cols) => {
+      let forbidden = if affects_waiting { OPENED_VIEW_CHILD_IDENTITY_COLUMNS } else { OPENED_VIEW_CHILD_WAITING_COLUMNS }
+      for c in cols {
+        if forbidden.contains(c) { return false }
+      }
+      true
+    }
+    None => false
+  }
+}
+
+/// Whether `sql` is an `INSERT` into `opened_chats` allowed for `Db::run_opened_view_link`.
+fn is_opened_view_link_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("opened_chats") { return false }
+  let (w0, _) = tg_next_word(sql, 0)
+  w0 == "insert"
+}
+
+/// Whether `sql` is a plain `UPDATE sessions SET ...` allowed for `Db::run_opened_view_session`.
+fn is_opened_view_session_sql(sql : String, affects_waiting : Bool) -> Bool {
+  if sql_write_target_table(sql) != Some("sessions") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  if w0 != "update" || w1 != "sessions" { return false }
+  match update_set_columns(sql) {
+    Some(cols) => {
+      let forbidden = if affects_waiting { OPENED_VIEW_SESSION_IDENTITY_COLUMNS } else { OPENED_VIEW_SESSION_WAITING_COLUMNS }
+      for c in cols {
+        if forbidden.contains(c) { return false }
+      }
+      true
+    }
+    None => false
+  }
+}
 
 // The cards answered of some threads (readops_chats answers_cache.pion) read, of each thread, its own `entries` (and
 // `merged` over them), `card_posts`, `deliveries` and `closed_cards`, its `threads` row's `surface`, and beside them
@@ -513,14 +1087,15 @@ let MEMBER_WS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "rowid", "_row
 let JOB_WS_JOBS_COLUMNS : ImmArray[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
 
 // outflowchats.pion `outflow_chats_json` reads of `sessions` `key`, `ws`, `created_by`, `runtime` and `model`, and of
-// `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at` and `hidden_at`. The triggers
+// `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at` and `hidden_at` (plus `home`
+// for `readops_chats` `search_chats_cache.pion`). The triggers
 // on them that write what an answer reads fire on the other columns these name: `outflow_session_before`/`_after` on
 // `sessions`'s `key`, `ws` and `token` (`outflow_chat_order`), `outflow_thread_before`/`_after` on `threads`'s `id`,
 // `surface`, `channel`, `thread_ts` and `created_at` (the same), `sessions_original_runtime` on `runtime`. Every other
 // trigger on either writes only tables no answer reads.
 let OUTFLOW_CHATS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "created_by", "runtime", "model", "token", "rowid", "_rowid_", "oid"]
 let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
-  "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "rowid", "_rowid_", "oid",
+  "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "home", "rowid", "_rowid_", "oid",
 ]
 
 // Of `turns` an answer reads a session's latest turn (readops_chats `last_turns_batch`, `last_turn_of`, `latest_turn`,
@@ -547,13 +1122,17 @@ let PROJECTS_LIVE_SESSIONS_COLUMNS : ImmArray[String] = ["archived_at", "ws", "k
 let PROJECTS_LIVE_THREADS_COLUMNS : ImmArray[String] = ["hidden_at", "archived_at", "project", "tags", "id", "rowid", "_rowid_", "oid"]
 
 fn bump_all_shared_writes() -> Unit {
-  let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+  tell_outflow_chats([OutflowTouch::All])
   let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
   let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
   let _ = SHARED_JOB_WS_GEN.fetch_add(1)
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
-  let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+  let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
+  let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
+  tell_jobs_added([JobAddedTouch::All])
+  tell_opened_view([OpenedViewTouch::All], true)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
   let _ = SHARED_ANSWERS_GEN.fetch_add(1)
   tell_answers(None)
@@ -682,14 +1261,131 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+  self.flush_shared_writes_with(true)
+}
+
+fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
   self.end_answers_commit()
+  self.end_thread_project_commit()
+  self.end_rig_adds_commit()
+  self.end_pending_cards_commit()
+  self.end_jobs_added_commit()
+  self.end_outflow_commit()
   self.end_usage_15m_commit()
   self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
+  self.end_file_commit(succeeded)
+  if !self.closed && self.raw.autocommit() {
+    self.tx_untracked_write = false
+    self.tx_had_write = false
+  }
+}
+
+/// Before SQLite commits what may add a job id: held as committing until it is told.
+fn Db::begin_jobs_added_commit(self : Db) -> Unit {
+  if !self.committing_jobs_added {
+    self.committing_jobs_added = true
+    let _ = SHARED_JOBS_ADDED_COMMITTING.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): no longer held.
+fn Db::end_jobs_added_commit(self : Db) -> Unit {
+  if self.committing_jobs_added {
+    let _ = SHARED_JOBS_ADDED_COMMITTING.fetch_add(-1)
+    self.committing_jobs_added = false
+  }
+}
+
+/// Record a write that may add a job id: the whitelisted id if fewer than `JOBS_ADDED_MAX_PER_COMMIT`, else `All`.
+fn Db::note_jobs_added_write(self : Db) -> Unit {
+  self.pending_jobs_added_write = true
+  if self.pending_jobs_added_all { return }
+  match self.jobs_added_touch {
+    Some(id) => {
+      if self.pending_jobs_added_ids.contains(id) { return }
+      if self.pending_jobs_added_ids.length() < JOBS_ADDED_MAX_PER_COMMIT {
+        self.pending_jobs_added_ids.push(id)
+        return
+      }
+    }
+    None => ()
+  }
+  self.pending_jobs_added_all = true
+  self.pending_jobs_added_ids.clear()
+}
+
+/// Publish this connection's job-added touches to `SHARED_JOBS_ADDED_RING` and advance `SHARED_JOBS_ADDED_GEN`.
+fn Db::publish_jobs_added(self : Db) -> Unit {
+  if !self.pending_jobs_added_write { return }
+  let touches : Array[JobAddedTouch] = []
+  if self.pending_jobs_added_all {
+    touches.push(JobAddedTouch::All)
+  } else {
+    for id in self.pending_jobs_added_ids { touches.push(JobAddedTouch::Id(id)) }
+  }
+  self.pending_jobs_added_write = false
+  self.pending_jobs_added_all = false
+  self.pending_jobs_added_ids.clear()
+  tell_jobs_added(touches)
+}
+
+/// Before SQLite commits what may change `rig_adds`: its generation moved and held as committing.
+fn Db::begin_rig_adds_commit(self : Db) -> Unit {
+  if !self.committing_rig_adds {
+    self.committing_rig_adds = true
+    let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(1)
+    let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_rig_adds_commit(self : Db) -> Unit {
+  if self.committing_rig_adds {
+    let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+    let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(-1)
+    self.committing_rig_adds = false
+  }
+}
+
+/// Before SQLite commits what may change pending cards visibility: its generation moved and held as committing.
+fn Db::begin_pending_cards_commit(self : Db) -> Unit {
+  if !self.committing_pending_cards {
+    self.committing_pending_cards = true
+    let _ = SHARED_PENDING_CARDS_COMMITTING.fetch_add(1)
+    let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_pending_cards_commit(self : Db) -> Unit {
+  if self.committing_pending_cards {
+    let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
+    let _ = SHARED_PENDING_CARDS_COMMITTING.fetch_add(-1)
+    self.committing_pending_cards = false
+  }
+}
+
+/// Before SQLite commits what may change `threads.project`: its generation moved and held as committing.
+fn Db::begin_thread_project_commit(self : Db) -> Unit {
+  if !self.committing_thread_project {
+    self.committing_thread_project = true
+    let _ = SHARED_THREAD_PROJECT_COMMITTING.fetch_add(1)
+    let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_thread_project_commit(self : Db) -> Unit {
+  if self.committing_thread_project {
+    let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
+    let _ = SHARED_THREAD_PROJECT_COMMITTING.fetch_add(-1)
+    self.committing_thread_project = false
+  }
 }
 
 /// Before SQLite commits what may change the opened chats view: its generation moved and held as committing.
@@ -708,6 +1404,84 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
     let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(-1)
     self.committing_opened_view = false
   }
+}
+
+/// Record an opened-view write on this connection: whitelisted touch if fewer than `OPENED_VIEW_TOUCHES_MOST`, else `All`.
+fn Db::note_opened_view_write(self : Db) -> Unit {
+  if self.opened_view_returning_sessions is Some(_) {
+    return
+  }
+  self.pending_opened_view_write = true
+  if self.pending_opened_view_all { return }
+  match self.opened_view_touch {
+    Some(t) => {
+      if self.pending_opened_view_touches.length() < OPENED_VIEW_TOUCHES_MOST {
+        self.pending_opened_view_touches.push(t)
+        return
+      }
+    }
+    None => ()
+  }
+  self.pending_opened_view_all = true
+  self.pending_opened_view_touches.clear()
+}
+
+/// Record returned session keys from `Db::all_opened_view_sessions` after stepping finishes and before publish.
+fn Db::note_opened_view_returning_rows(
+  self : Db,
+  rows : Array[Map[String, base_codec::Json]],
+  affects_waiting : Bool,
+) -> Unit {
+  if rows.length() == 0 {
+    return
+  }
+  self.pending_opened_view_write = true
+  if self.pending_opened_view_all {
+    return
+  }
+  if self.pending_opened_view_touches.length() + rows.length() > OPENED_VIEW_TOUCHES_MOST {
+    self.pending_opened_view_all = true
+    self.pending_opened_view_touches.clear()
+    return
+  }
+  let keys : Array[String] = []
+  for row in rows {
+    match row.get("key") {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => keys.push(k)
+      _ => {
+        self.pending_opened_view_all = true
+        self.pending_opened_view_touches.clear()
+        return
+      }
+    }
+  }
+  for k in keys {
+    self.pending_opened_view_touches.push(OpenedViewTouch::Session(k, affects_waiting))
+  }
+}
+
+/// Conservative fallback when a `Db::all_opened_view_sessions` write fails mid-step.
+fn Db::note_opened_view_returning_failed(self : Db) -> Unit {
+  self.pending_opened_view_write = true
+  self.pending_opened_view_all = true
+  self.pending_opened_view_touches.clear()
+}
+
+/// Publish this connection's opened-view touches to `SHARED_OPENED_VIEW_RING` (and advance `SHARED_OPENED_VIEW_GEN`
+/// unless held as committing, which advances it in `end_opened_view_commit`).
+fn Db::publish_opened_view(self : Db) -> Unit {
+  if !self.pending_opened_view_write { return }
+  let touches : Array[OpenedViewTouch] = if self.pending_opened_view_all {
+    [OpenedViewTouch::All]
+  } else {
+    let ts : Array[OpenedViewTouch] = []
+    for t in self.pending_opened_view_touches { ts.push(t) }
+    ts
+  }
+  self.pending_opened_view_write = false
+  self.pending_opened_view_all = false
+  self.pending_opened_view_touches.clear()
+  tell_opened_view(touches, !self.committing_opened_view)
 }
 
 /// Before SQLite commits what may change the cards answered: their generation moved and held as committing.
@@ -785,11 +1559,70 @@ fn Db::end_usage_15m_commit(self : Db) -> Unit {
   }
 }
 
-fn Db::publish_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write {
-    self.pending_outflow_chats_write = false
-    let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+/// Before SQLite commits what may change an outflowChats answer: held as committing till it is told.
+fn Db::begin_outflow_commit(self : Db) -> Unit {
+  if !self.committing_outflow {
+    self.committing_outflow = true
+    let _ = SHARED_OUTFLOW_CHATS_COMMITTING.fetch_add(1)
   }
+}
+
+/// After it (committed or not): no longer held.
+fn Db::end_outflow_commit(self : Db) -> Unit {
+  if self.committing_outflow {
+    let _ = SHARED_OUTFLOW_CHATS_COMMITTING.fetch_add(-1)
+    self.committing_outflow = false
+  }
+}
+
+/// A write that may change an outflowChats answer: of the thread or session its writer named (`run_thread_entry`,
+/// `run_outflow_thread`, `run_outflow_session`), while the commit names fewer than `OUTFLOW_TOUCH_MAX_PER_COMMIT`, or
+/// else of every chat.
+fn Db::note_outflow_touch(self : Db) -> Unit {
+  self.pending_outflow_chats_write = true
+  if self.pending_outflow_all { return }
+  let named = self.pending_outflow_threads.length() + self.pending_outflow_sessions.length()
+  match (self.outflow_thread, self.outflow_session) {
+    (Some(t), None) => {
+      if self.pending_outflow_threads.contains(t) { return }
+      if named < OUTFLOW_TOUCH_MAX_PER_COMMIT {
+        self.pending_outflow_threads.push(t)
+        return
+      }
+    }
+    (None, Some(k)) => {
+      if self.pending_outflow_sessions.contains(k) { return }
+      if named < OUTFLOW_TOUCH_MAX_PER_COMMIT {
+        self.pending_outflow_sessions.push(k)
+        return
+      }
+    }
+    _ => ()
+  }
+  self.pending_outflow_all = true
+  self.pending_outflow_threads.clear()
+  self.pending_outflow_sessions.clear()
+}
+
+/// What this connection wrote that may change an outflowChats answer told, the generation moved with it.
+fn Db::publish_outflow_chats(self : Db) -> Unit {
+  if !self.pending_outflow_chats_write { return }
+  let touches : Array[OutflowTouch] = []
+  if self.pending_outflow_all {
+    touches.push(OutflowTouch::All)
+  } else {
+    for t in self.pending_outflow_threads { touches.push(OutflowTouch::Thread(t)) }
+    for k in self.pending_outflow_sessions { touches.push(OutflowTouch::Session(k)) }
+  }
+  self.pending_outflow_chats_write = false
+  self.pending_outflow_all = false
+  self.pending_outflow_threads.clear()
+  self.pending_outflow_sessions.clear()
+  tell_outflow_chats(touches)
+}
+
+fn Db::publish_shared_writes(self : Db) -> Unit {
+  self.publish_outflow_chats()
   if self.pending_mesh_announcements_write {
     self.pending_mesh_announcements_write = false
     let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
@@ -810,11 +1643,20 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_projects_live_write = false
     let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   }
-  if self.pending_opened_view_write {
-    self.pending_opened_view_write = false
-    // (a commit held as committing moves it as it ends)
-    if !self.committing_opened_view { let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1) }
+  if self.pending_thread_project_write {
+    self.pending_thread_project_write = false
+    if !self.committing_thread_project { let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1) }
   }
+  if self.pending_rig_adds_write {
+    self.pending_rig_adds_write = false
+    if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
+  }
+  if self.pending_pending_cards_write {
+    self.pending_pending_cards_write = false
+    if !self.committing_pending_cards { let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1) }
+  }
+  self.publish_jobs_added()
+  self.publish_opened_view()
   if self.pending_usage_15m_hist_write {
     self.pending_usage_15m_hist_write = false
     if !self.committing_usage_15m { let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1) }
@@ -826,12 +1668,23 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
 
 fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_outflow_chats_write = true
+  self.pending_outflow_all = true
+  self.pending_outflow_threads.clear()
+  self.pending_outflow_sessions.clear()
   self.pending_mesh_announcements_write = true
   self.pending_thread_ws_write = true
   self.pending_job_ws_write = true
   self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
+  self.pending_thread_project_write = true
+  self.pending_rig_adds_write = true
+  self.pending_pending_cards_write = true
+  self.pending_jobs_added_write = true
+  self.pending_jobs_added_all = true
+  self.pending_jobs_added_ids.clear()
   self.pending_opened_view_write = true
+  self.pending_opened_view_all = true
+  self.pending_opened_view_touches.clear()
   self.pending_usage_15m_hist_write = true
   self.pending_usage_15m_sessions.clear()
   self.pending_answers_all = true
@@ -866,9 +1719,13 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if job_ws_write_touches(tbl, sql) { self.pending_job_ws_write = true }
       if jobs_schedule_write_touches(tbl, sql) { self.pending_jobs_schedule_write = true }
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
-      if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
+      if outflow_chats_write_touches(tbl, sql) { self.note_outflow_touch() }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
-      if opened_view_write_touches(tbl, sql) { self.pending_opened_view_write = true }
+      if thread_project_write_touches(tbl, sql) { self.pending_thread_project_write = true }
+      if tbl == "rig_adds" { self.pending_rig_adds_write = true }
+      if pending_cards_write_touches(tbl, sql) { self.pending_pending_cards_write = true }
+      if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
+      if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
       if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.note_usage_15m_hist(tbl) }
       self.note_usage_range(usage_range_kinds(tbl, sql))

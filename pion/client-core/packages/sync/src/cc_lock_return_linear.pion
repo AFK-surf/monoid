@@ -399,7 +399,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
   }
   // The chain that follows, made and checked here before anyone is asked.
   let sub = self.membership.effective_sub()
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let invalid = lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))
   let first = match self.sign_lock_entry_here(return_unsigned(ws, 0, None, at, "genesis", plan.body)) {
     Ok(e) => e
@@ -417,7 +417,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
     }
   }
   let entries = [first, bind]
-  if successor.length() == 0 || successor == from.genesis || verified_workspace_chain(ws, entries, at) != Some(successor) {
+  if successor.length() == 0 || successor == from.genesis || verified_workspace_chain(ws, entries, at, c=self.verified_lock_crypto()) != Some(successor) {
     k(Err(invalid))
     return
   }
@@ -693,7 +693,7 @@ fn ClientCore::return_read_back_k(self : ClientCore, ws : String, rf : LockReadF
       }
     }
     let c = native_lock_crypto()
-    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
       Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
         k()
         return

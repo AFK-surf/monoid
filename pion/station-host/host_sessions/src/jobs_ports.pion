@@ -695,7 +695,7 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let event = PROC_BASE+self.next_proc
   let base_fence = if is_remote_sandbox { None } else { self.jobs.ensure_fence() }
   let fence = job_fence_of(base_fence,self.jobs.asks,id,is_remote_sandbox)
-  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path,windows=station_sys::os_name() == "win32"),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
   match station_sys::proc_spawn(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
     Ok(child) => {

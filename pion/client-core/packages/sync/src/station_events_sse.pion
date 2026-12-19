@@ -783,7 +783,8 @@ fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
 }
 
 fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) -> String {
-  "v1\u{0}" + viewer_email
+  // A v1 cache can have the current ETag but no pinFolders. Fetch all marks once.
+  "v2\u{0}" + viewer_email
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
@@ -1166,20 +1167,18 @@ fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> 
   }
   self.rd.let_go_kept()
   self.rd.pc_reloaded = true
-  match store::get_station_overview_json(b.db, self.station) {
+  match store::get_station_overview_split(b.db, self.station) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) =>
-    if found is Some(json) {
-      match base_codec::json_parse(json) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-          self.rd.kept = Some((self.db.id, gen, fs))
-          sql::SqlResult::Ok(Some(fs))
-        }
-        _ => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(loaded)) =>
+    match base_codec::json_parse(loaded.merged) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+        self.rd.kept = Some((self.db.id, gen, fs))
+        self.seed_cold_overview_split(b.db, gen, loaded, fs)
+        sql::SqlResult::Ok(Some(fs))
       }
-    } else {
-      sql::SqlResult::Ok(None)
+      _ => sql::SqlResult::Ok(None)
     }
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
   }
 }
 

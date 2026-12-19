@@ -73,6 +73,18 @@ export async function autoSignIn(page = globalThis) {
 // (an email's `a..b@` is a segment's middle, not one).
 const safePath = path => !/[\\?#]/.test(path) && !path.split("/").some(s => /^(\.|%2e){1,2}$/i.test(s));
 
+// Where the console is, as the browser's history keeps it: the page (`tab`), a workspace's or pool's own page and the
+// inner tab in the address, so a reload or a link opens there; the drawer open (`detail`, `item`) in the entry's state
+// alone, never in the address (a member's drawer names their email).
+const routeFields = ["org","tab","ws","pool","sub","detail","item"];
+const routeOf = from => Object.fromEntries(routeFields.map(k => [k, typeof from?.[k] === "string" ? from[k] : ""]));
+function routeUrl(r) {
+  const p = new URLSearchParams({org:r.org,tab:r.tab || "overview"});
+  for (const k of ["ws","pool","sub"]) if (r[k]) p.set(k,r[k]);
+  return "/?"+p;
+}
+const routeKey = r => JSON.stringify([routeUrl(r),r.detail,r.item]);
+
 export function bridge(page = globalThis) {
   const {sessionStorage: tab, localStorage: prefs, location, history} = page;
   const brand = /(^|\.)monoid\.(build|zone)$/i.test(location.hostname) ? "monoid" : "still.fail";
@@ -81,6 +93,9 @@ export function bridge(page = globalThis) {
     catch { tab.removeItem(key); return null; }
   }
   let current = read(account), refreshing, generation = 0;
+  // (the key of the history entry the console stands on: a move the person makes pushes an entry only where it goes
+  // elsewhere, and none before the console first said where it is)
+  let lastKey = "";
   // (`noneTab`: the page for one with no organization yet, which listens too, to be taken into one it is given)
   let socket, retry, delay=1000, selected="", noneTab=false;
   function stopEvents() {
@@ -137,7 +152,7 @@ export function bridge(page = globalThis) {
     if (tokens && (!tokens.access_token || !tokens.refresh_token)) throw Error("invalid_session");
     current = tokens;
     if (tokens) { tab.removeItem?.(selectAccount); tab.removeItem?.(autoTried); tab.setItem(account,JSON.stringify(tokens)); }
-    else { stopEvents(); tab.removeItem(account); }
+    else { stopEvents(); lastKey = ""; tab.removeItem(account); }
   }
   const send = (path,method,body,token) => page.fetch(path,{
     method, credentials:"include", redirect:"error", cache:"no-store",
@@ -178,12 +193,26 @@ export function bridge(page = globalThis) {
       if (result.status === 401) return {status:401,data:{...result.data,brand,...prefsOf(),auth:await loadMethods(page)}};
       if (result.status !== 200) return result;
     }
-    const q = new URLSearchParams(location.search);
-    return {status:200,data:{brand,org:q.get("org"),tab:q.get("tab"),...prefsOf(),signed:!!current,
+    return {status:200,data:{brand,...entryOf(),...prefsOf(),signed:!!current,
       ...(current ? {} : {auth:await loadMethods(page)})}};
+  }
+  // Where the address asks the console to open (a reload, a link): the page, a workspace's or pool's own and its tab.
+  function entryOf() {
+    const q = new URLSearchParams(location.search);
+    return {org:q.get("org"),tab:q.get("tab"),ws:q.get("ws"),pool:q.get("pool"),sub:q.get("sub")};
   }
   let navigating=false;
   page.addEventListener?.("pageshow",()=>{ navigating=false; });
+  // The browser's Back and Forward within the console: the entry's place handed to it, which only replaces (lastKey
+  // set first, so putting it back pushes nothing); entries of no organization, or once signed out, left alone.
+  page.addEventListener?.("popstate",ev=>{
+    if (!current) return;
+    const st = ev?.state && ev.state.orgConsole === 1 ? ev.state : null;
+    const q = new URLSearchParams(location.search);
+    const data = st ? routeOf(st) : {...routeOf(Object.fromEntries(q)),detail:"",item:""};
+    lastKey = data.org ? routeKey(data) : "";
+    page.__mbhost?.post?.("org",JSON.stringify({op:"popstate",data}));
+  });
   return dispatch;
   async function dispatch({op,path,method="GET",body,format,query,provider}) {
     if (op==="start") {
@@ -214,8 +243,7 @@ export function bridge(page = globalThis) {
       navigating=false;
       tab.removeItem(pending);
       const result=await login("password",{...body,name});
-      const q=new URLSearchParams(location.search);
-      if(result.status===200) result.data={org:q.get("org"),tab:q.get("tab")};
+      if(result.status===200) result.data=entryOf();
       return result;
     }
     if (op==="logout") {
@@ -224,6 +252,8 @@ export function bridge(page = globalThis) {
       tab.removeItem(pending);
       save(null);
       tab.setItem?.(selectAccount,"1");
+      // (the address let go of the organization left)
+      history?.replaceState?.(null,"","/");
       if(old) await send("/v1/auth/logout","POST",{all:false},old.refresh_token).catch(()=>{});
       return {status:200,data:{auth:await loadMethods(page)}};
     }
@@ -233,7 +263,12 @@ export function bridge(page = globalThis) {
         stopEvents();
         if (body.tab==="none") { noneTab=true; subscribe(); }
       }
-      if (body.org) history.replaceState(null,"","/?"+new URLSearchParams({org:body.org,tab:body.tab}));
+      if (body.org) {
+        const r = routeOf(body), state = {orgConsole:1,...r}, url = routeUrl(r), key = routeKey(r);
+        if (body.mode === "push" && lastKey !== "" && key !== lastKey && typeof history.pushState === "function") history.pushState(state,"",url);
+        else if (key !== lastKey || body.mode !== "push") history.replaceState?.(state,"",url);
+        lastKey = key;
+      } else lastKey = "";
       prefs.setItem("org.lang",body.lang);
       prefs.setItem("org.dark",String(body.dark));
       page.document?.documentElement?.classList?.toggle("dark",Boolean(body.dark));

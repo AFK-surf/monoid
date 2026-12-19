@@ -449,6 +449,23 @@ test "account choices and attention use the same names for old profiles" {
   pst_has(attention[0], "{\"kind\":\"account\",\"text\":\"「Named via label」需要重新登录\"}", "the warning uses the same label")
 }
 
+test "agent_attention reports failed profile checks with their detail instead of key refused" {
+  let detail = "登录该账号的 station account-pool-1 无响应，暂时无法使用"
+  let overview = pst_parse("{\"profiles\":[{\"id\":\"p-off\",\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"failed\",\"detail\":\"" + detail + "\"}},{\"id\":\"p-bare\",\"name\":\"bare@example.com\",\"check\":{\"state\":\"failed\",\"detail\":\"   \"}}]}")
+  let zh = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let en = PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" }
+  let off_zh = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), zh)
+  pst_must(off_zh.length() == 1, "one failed-check warning")
+  pst_has(off_zh[0], "{\"kind\":\"account\",\"text\":\"「lin@example.com」检查失败\",\"more\":\"" + detail + "\"}", "zh failed check keeps check.detail in more")
+  let off_en = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), en)
+  pst_must(off_en.length() == 1, "one failed-check warning in en")
+  pst_has(off_en[0], "{\"kind\":\"account\",\"text\":\"“lin@example.com” check failed\",\"more\":\"" + detail + "\"}", "en failed check keeps check.detail in more")
+  let bare = agent_attention(overview, pst_parse("{\"profile\":\"p-bare\"}"), zh)
+  pst_must(bare.length() == 1, "one bare failed-check warning")
+  pst_has(bare[0], "{\"kind\":\"account\",\"text\":\"「bare@example.com」检查失败\"}", "bare failed check omits key refused")
+  pst_must(cj_get(bare[0], "more").is_none(), "whitespace-only detail omits more")
+}
+
 test "model quotas stay with the selected model or the profile default" {
   let overview = pst_parse("{\"profiles\":[{\"id\":\"a\",\"name\":\"A\",\"runtimes\":[\"claude\"],\"model\":\"claude-opus-5-5\",\"models\":[\"claude-fable-5-1\",\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":30,\"resetsAt\":9000}],\"scoped\":[{\"label\":\"每周 · Fable\",\"usedPercent\":100,\"resetsAt\":9000,\"scope\":\"Fable\"}]}}]}")
   let base = pst_parse("{\"runtime\":\"claude\",\"profile\":\"a\"}")

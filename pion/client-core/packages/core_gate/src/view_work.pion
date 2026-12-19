@@ -185,7 +185,6 @@ let VW_OVER_SHOWN : Array[(String, Array[String])] = [
   ("card", ["rows", "bytes", "chatJsonRows"]),
   ("archived", ["rows", "bytes", "chatJsonRows"]),
   ("renamed", ["rows", "bytes", "chatJsonRows"]),
-  ("grown", ["rows"]),
   ("approved", ["rows", "bytes", "chatJsonRows"]),
   ("member", ["rows", "bytes"]),
   ("rates", ["rows", "bytes", "chatJsonRows"]),
@@ -224,8 +223,9 @@ let VW_OVER_HELD : Array[(String, Array[String])] = [
   ("archiving", ["rows", "bytes"]),
   ("off", ["rows", "bytes"]),
   ("rates", ["rows", "bytes"]),
-  ("message", ["rows"]),
-  ("thing", ["rows"]),
+  // Reusing list.body_again cuts both 1x (-12.1 KB) and 3x (-4.0 KB) on thread events, leaving 15 B more in 3x.
+  ("message", ["rows", "bytes"]),
+  ("thing", ["rows", "bytes"]),
 ]
 fn in_list(xs : Array[String], v : String) -> Bool {
   for x in xs { if x == v { return true } }
@@ -403,7 +403,52 @@ fn vw_compare(all : Array[base_codec::Json]) -> Result[Unit, String] {
   Ok(())
 }
 
+extern "C" fn vw_fork() -> Int = "fork"
+extern "C" fn vw_waitpid(pid : Int, status : Ptr, options : Int) -> Int = "waitpid"
+extern "C" fn vw_exit(code : Int) -> Unit = "_exit"
+
+fn view_work_parallel(w : World, root : String, dir : String) -> Result[Unit, String] {
+  let out_paths = [dir + "/s0.json", dir + "/s1.json", dir + "/s2.json"]
+  let pids : Array[Int] = []
+  for i in 0..<3 {
+    let pid = vw_fork()
+    if pid < 0 { return Err("fork failed for view-work scale " + i.to_string()) }
+    if pid == 0 {
+      let rc = view_work_scale_one(w, root, i, out_paths[i])
+      vw_exit(rc)
+    }
+    pids.push(pid)
+  }
+  let tail_pid = vw_fork()
+  if tail_pid < 0 { return Err("fork failed for view-work tail") }
+  if tail_pid == 0 {
+    let rc = view_work_tail_only(w, root)
+    vw_exit(rc)
+  }
+  pids.push(tail_pid)
+  let status_buf = Bytes::new(8)
+  let mut bad = false
+  for pid in pids {
+    let r = vw_waitpid(pid, bytes_data_ptr(status_buf), 0)
+    let st = status_buf[0].to_int() | (status_buf[1].to_int() << 8) | (status_buf[2].to_int() << 16) | (status_buf[3].to_int() << 24)
+    if r != pid || st != 0 { bad = true }
+  }
+  let _ = status_buf.length()
+  if bad { return Err("view-work parallel worker failed") }
+  let all : Array[base_codec::Json] = []
+  for p in out_paths {
+    all.push(decoded(fs_read_bytes(w, p)?.to_string())?)
+  }
+  vw_compare(all)?
+  io_println(w, "ok 1 - 3 x 96 subscriptions / 49 causes + sharedDelta1Row")
+  io_println(w, "ok 2 - menu reads")
+  Ok(())
+}
+
 fn view_work(w : World, root : String, dir : String) -> Result[Unit, String] {
+  if env_get(w, "VIEW_WORK_SERIAL") != Some("1") {
+    return view_work_parallel(w, root, dir)
+  }
   let path = root + "/pion/client-core/test/fixtures/view-work/"
   let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
   let scales = get_arr(corpus, "scales")
@@ -424,4 +469,64 @@ fn view_work(w : World, root : String, dir : String) -> Result[Unit, String] {
   io_println(w, "ok 2 - menu reads")
   view_pages(w, dir, scales[0], seed)?
   view_lists(w, dir, scales[0], seed)
+}
+
+fn view_work_scale_one(w : World, root : String, idx : Int, out_path : String) -> Int {
+  let dir = match temp_dir(w) { Ok(d) => d; Err(e) => { io_eprintln(w, e); return 1 } }
+  let res = (fn() -> Result[Unit, String] {
+    ensure(idx >= 0 && idx < 3, "scale index out of range")?
+    let path = root + "/pion/client-core/test/fixtures/view-work/"
+    let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
+    let scales = get_arr(corpus, "scales")
+    ensure(j_i(corpus, "version") == 1 && scales.length() == 3, "view-work corpus")?
+    let x = scales[idx]
+    let db = j_s(x, "dbFile")
+    ensure(db == "held1.sqlite.gz" || db == "held3.sqlite.gz", "unexpected view database " + db)?
+    let data = fixture_bytes(w, path + db)?
+    let m = vw_scale(w, dir + "/" + idx.to_string(), x, data)?
+    if env_get(w, "VIEW_WORK_PRINT") == Some("1") { io_println(w, j_s(x, "label") + " " + encoded(m)) }
+    let _ = fs_write_bytes(w, out_path, encoded(m).to_bytes())?
+    Ok(())
+  })()
+  let rc = gate_rm_rf(dir.as_cstr())
+  match res {
+    Err(e) => { io_eprintln(w, "not ok - view-work-scale " + idx.to_string() + ": " + e); return 1 }
+    Ok(_) => if rc == 0 { 0 } else { 1 }
+  }
+}
+
+fn view_work_tail_only(w : World, root : String) -> Int {
+  let dir = match temp_dir(w) { Ok(d) => d; Err(e) => { io_eprintln(w, e); return 1 } }
+  let res = (fn() -> Result[Unit, String] {
+    let path = root + "/pion/client-core/test/fixtures/view-work/"
+    let corpus = decoded(arc_asked(fixture_bytes(w, path + "corpus.json.gz")?.to_string()))?
+    let scales = get_arr(corpus, "scales")
+    ensure(j_i(corpus, "version") == 1 && scales.length() == 3, "view-work corpus")?
+    let seed = fixture_bytes(w, path + "held1.sqlite.gz")?
+    view_pages(w, dir, scales[0], seed)?
+    view_lists(w, dir, scales[0], seed)
+  })()
+  let rc = gate_rm_rf(dir.as_cstr())
+  match res {
+    Err(e) => { io_eprintln(w, "not ok - view-work-tail: " + e); return 1 }
+    Ok(_) => if rc == 0 { 0 } else { 1 }
+  }
+}
+
+fn view_work_compare_files(w : World, p0 : String, p1 : String, p2 : String) -> Int {
+  let res = (fn() -> Result[Unit, String] {
+    let all : Array[base_codec::Json] = []
+    for p in [p0, p1, p2] {
+      let raw = fs_read_bytes(w, p)?.to_string()
+      all.push(decoded(raw)?)
+    }
+    vw_compare(all)?
+    io_println(w, "ok 1 - 3 x 96 subscriptions / 49 causes + sharedDelta1Row")
+    io_println(w, "ok 2 - menu reads")
+    Ok(())
+  })()
+  match res {
+    Err(e) => { io_eprintln(w, "not ok - view-work-compare: " + e); 1 }
+    Ok(_) => 0
+  }
 }

@@ -165,6 +165,8 @@ test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" (
   let plain = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", None)))
   debug_assert(!plain.contains("\"dscp\""), plain)
   debug_assert(plain.contains("\"maxFrames\":2048") && HUB_OUTBOX_FRAMES == 2048, plain)
+  if HUB_MAX_PAYLOAD_BYTES != 33554432 { panic("expected HUB_MAX_PAYLOAD_BYTES == 33554432") }
+  if !plain.contains("\"maxBytes\":33554432") { panic("expected maxBytes=33554432 in hub ws.open args: " + plain) }
   let marked = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", Some(43))))
   debug_assert(marked.contains("\"dscp\":43"), marked)
   let ok = HubRuntime::new("/hub-unit", "", "", stream_test_plane("/hub-unit", "", false).hub.fs, 0L, dscp_env=Some("43"))
@@ -177,6 +179,155 @@ test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" (
   p.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
   p.hub_tick(100L, 1L)
   debug_assert(p.hub.opening == 0L, "invalid DSCP must refuse to open an unmarked Hub socket")
+}
+
+test "Hub connect ws.open shell call carries 32 MiB maxBytes" (w : World) {
+  station_sys::set_world(w)
+  if !host_shim::shell_active() {
+    let _ = host_shim::start(station_sys::tmpdir(), false)
+  }
+  let mut seq = 725001L
+  let next_id = fn() -> Int64 { let v = seq; seq += 1L; v }
+
+  let listen_id = next_id()
+  host_shim::shell_call(listen_id, "tcp.listen", "{\"host\":\"127.0.0.1\",\"port\":0}", None)
+  let mut lid = -1L
+  let mut port = 0
+  for _ in 0..<200 {
+    match host_shim::wait(100L) {
+      Some(ShellDone(d)) if d.id == listen_id => {
+        if d.error != "" { panic("tcp.listen failed: " + d.error) }
+        let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
+        lid = station_common::json_int64_field(j, "id").unwrap_or(-1L)
+        port = station_common::json_int64_field(j, "port").unwrap_or(0L).to_int()
+        break
+      }
+      _ => ()
+    }
+  }
+  if lid < 0L || port <= 0 { panic("tcp.listen did not bind a local port") }
+
+  let url = "ws://127.0.0.1:" + port.to_string() + "/v1/hub/ws"
+  let args_json = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args(url, None)))
+  if !args_json.contains("\"maxFrames\":2048") || !args_json.contains("\"maxBytes\":33554432") {
+    panic("hub_ws_open_args missing maxFrames/maxBytes: " + args_json)
+  }
+
+  let acc_id = next_id()
+  host_shim::shell_call(acc_id, "tcp.accept", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lid))])), None)
+
+  // Trigger a real Hub ws.open shell call through Plane::hub_tick and verify the opened
+  // WebSocket accepts a >16 MiB frame (16 MiB + 1 KiB), which the 16 MiB default would reject.
+  let p = stream_test_plane("/hub-max-bytes", "", false)
+  p.hub.settings = Some(station_mesh::HubSettings::{ url, mode: "resident", token: None, fallback: true })
+  p.hub.workspaces = ["w1"]
+  p.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
+  p.hub_tick(100L, 1L)
+  let open_id = p.hub.opening
+  if open_id == 0L { panic("Plane::hub_tick did not issue ws.open") }
+
+  let payload_len = 16778240 // 16 MiB + 1024 B (> 16 MiB default, <= 32 MiB HUB_MAX_PAYLOAD_BYTES)
+  let chunk_len = 1048576
+  let full_chunks = payload_len / chunk_len
+  let rem_len = payload_len - full_chunks * chunk_len
+  let chunk = Bytes::new(chunk_len)
+  let rem_chunk = Bytes::new(rem_len)
+  let hdr = Bytes::new(10)
+  hdr[0] = 0x82 as Byte // FIN + binary opcode
+  hdr[1] = 0x7F as Byte // unmasked + 64-bit extended length
+  hdr[6] = 0x01 as Byte
+  hdr[7] = 0x00 as Byte
+  hdr[8] = 0x04 as Byte
+  hdr[9] = 0x00 as Byte
+
+  let mut srv_conn = -1L
+  let mut srv_read_id = -1L
+  let mut ws_id = -1L
+  let mut ws_read_id = -1L
+  let mut write_id = -1L
+  let mut write_step = 0
+  let mut handshake_done = false
+  let mut req_buf = ""
+  let mut got_len = -1
+  let mut got_err = ""
+
+  for _ in 0..<400 {
+    if got_len >= 0 || got_err != "" { break }
+    match host_shim::wait(50L) {
+      Some(ShellDone(d)) => {
+        if d.id == acc_id {
+          if d.error != "" { panic("tcp.accept failed: " + d.error) }
+          let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
+          srv_conn = station_common::json_int64_field(j, "id").unwrap_or(-1L)
+          srv_read_id = next_id()
+          host_shim::shell_call(srv_read_id, "tcp.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), None)
+        } else if d.id == open_id {
+          if d.error != "" { panic("Plane::hub_tick ws.open failed: " + d.error) }
+          let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
+          ws_id = station_common::json_int64_field(j, "id").unwrap_or(-1L)
+          if ws_id < 0L { panic("ws.open returned invalid handle") }
+          ws_read_id = next_id()
+          host_shim::shell_call(ws_read_id, "ws.next", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ws_id))])), None)
+        } else if d.id == srv_read_id {
+          match d.bytes {
+            Some(b) if b.length() > 0 => {
+              if !handshake_done {
+                req_buf = req_buf + b.to_string()
+                if req_buf.contains("\r\n\r\n") {
+                  handshake_done = true
+                  let mut ws_key = ""
+                  for line in req_buf.split("\r\n") {
+                    if station_common::ascii_lower(line).starts_with("sec-websocket-key:") {
+                      ws_key = line.slice(18, line.length()).trim()
+                    }
+                  }
+                  if ws_key.length() == 0 { panic("missing Sec-WebSocket-Key") }
+                  let accept_val = dscp_ws_accept_key(ws_key)
+                  let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept_val + "\r\n\r\n"
+                  write_id = next_id()
+                  write_step = 0
+                  host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(resp.to_bytes()))
+                } else {
+                  srv_read_id = next_id()
+                  host_shim::shell_call(srv_read_id, "tcp.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), None)
+                }
+              }
+            }
+            _ => ()
+          }
+        } else if d.id == write_id {
+          if d.error != "" { panic("tcp.write failed at step " + write_step.to_string() + ": " + d.error) }
+          if write_step == 0 {
+            write_step = 1
+            write_id = next_id()
+            host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(hdr))
+          } else if write_step <= full_chunks {
+            write_step += 1
+            write_id = next_id()
+            host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(chunk))
+          } else if write_step == full_chunks + 1 {
+            write_step += 1
+            write_id = next_id()
+            host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(rem_chunk))
+          }
+        } else if d.id == ws_read_id {
+          if d.error != "" {
+            got_err = d.error
+          } else {
+            got_len = match d.bytes { Some(b) => b.length(); None => 0 }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+
+  if ws_id >= 0L { host_shim::shell_call(next_id(), "ws.close", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ws_id))])), None) }
+  if srv_conn >= 0L { host_shim::shell_call(next_id(), "tcp.close", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), None) }
+  if lid >= 0L { host_shim::shell_call(next_id(), "tcp.unlisten", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lid))])), None) }
+
+  if got_err != "" { panic("Hub ws.open rejected >16 MiB frame: " + got_err) }
+  if got_len != payload_len { panic("expected >16 MiB frame len " + payload_len.to_string() + ", got " + got_len.to_string()) }
 }
 
 test "a connector mailbox delivery retries twice then advances the cursor without closing the Hub" (w : World) {

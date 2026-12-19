@@ -256,7 +256,7 @@ fn handle_workspace_back(
         Ok(None) => ()
         Err(e) => { io_eprintln(w, "workspace backIn endCutOff (" + key + "): " + e); return }
       }
-      let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+      let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
         Ok(Some(r)) => r
         _ => return
       }

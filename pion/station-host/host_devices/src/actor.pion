@@ -131,6 +131,7 @@ enum DeviceCommand {
   CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
+  NotifyRigChanged(String)
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigOutboxEnqueueRecovery(String, String, String, Option[Channel[Result[Bool, String]]])
@@ -610,6 +611,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
+    DeviceCommand::NotifyRigChanged(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigOutboxEnqueueRecovery(_, _, _, reply) => { match reply { Some(ch) => { let _ = ch.send(Err(reason)) }; None => () } }

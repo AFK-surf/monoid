@@ -26,15 +26,20 @@ fn read_archiving_json(w : World, data : String) -> base_codec::Json {
   archiving_from_config(base_codec::json_obj(read_config_obj(w, data)))
 }
 
-fn archiving_from_config(cfg : base_codec::Json) -> base_codec::Json {
+fn archive_days_from_config(cfg : base_codec::Json) -> (Double, Double) {
   let days = match base_codec::json_get(cfg, "autoArchiveDays") {
-    Some(Num(d, _)) => d
-    _ => 30.0
+    Some(Num(d, _)) if d == d => if d > 0.0 { d } else { 0.0 }
+    _ => 1.0
   }
   let slack_days = match base_codec::json_get(cfg, "slackArchiveDays") {
-    Some(Num(d, _)) => d
-    _ => 7.0
+    Some(Num(d, _)) if d == d => if d > 0.0 { d } else { 0.0 }
+    _ => 3.0
   }
+  (days, slack_days)
+}
+
+fn archiving_from_config(cfg : base_codec::Json) -> base_codec::Json {
+  let (days, slack_days) = archive_days_from_config(cfg)
   // (`reviewed` always false: archiving by a model's review is gone, and apps from before require it: overview.ts
   // `archivingView`)
   base_codec::json_obj([
@@ -169,6 +174,9 @@ fn expire_archived_step(
   if age <= 0L {
     waits.archive.with_lock(fn(p) {
       p.scan = None
+      p.cleared_after = None
+      p.cleared_age = 0L
+      p.cleared_reconciled_ms = -1L
     })
     return None
   }
@@ -224,30 +232,47 @@ fn session_is_pinned_for_archive(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-fn autoarchive_config(w : World, data : String) -> Double {
+fn autoarchive_config(w : World, data : String) -> (Double, Double) {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
-  match base_codec::json_get(cfg, "autoArchiveDays") {
-    Some(Num(d, _)) if d > 0.0 => d
-    _ => 0.0
+  archive_days_from_config(cfg)
+}
+
+fn autoarchive_min_positive_days(pair : (Double, Double)) -> Double {
+  let (days, slack_days) = pair
+  if days > 0.0 && slack_days > 0.0 {
+    if days < slack_days { days } else { slack_days }
+  } else if days > 0.0 {
+    days
+  } else {
+    slack_days
   }
 }
 
+// The prep a pass lacks, asked once: marks, then bindings, each only while not ready. With both ready
+// the pass waited on its `s:`/`al:` keys alone, already queued by `enqueue_autoarchive_key`: asking the
+// bindings again put a no-op ahead of them in `next_work`, whose end woke the pass to ask it again, a
+// spin that never reached the keys.
 fn enqueue_autoarchive_prep_with_cancel(db : sql_db::Db, cancel : host_runtime::CancelToken) -> Bool {
   if !archive_pin_index_ready(db) {
     enqueue_archive_marks_with_cancel(cancel)
-  } else {
+  } else if !(station_store::session_bindings_ready(db).unwrap_or(false)) {
     enqueue_session_bindings_with_cancel(cancel)
+  } else {
+    match active_read_index_builder() {
+      Some(b) => !host_runtime::cancelled(cancel) && !host_runtime::cancelled(b.stop) && !host_runtime::cancelled(b.parent_stop)
+      None => false
+    }
   }
 }
 
-fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, now : Int64) -> Unit {
+fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, now : Int64, slack_days~ : Double = 0.0) -> Unit {
   autoarchive_pass_with_hooks(db, jobs, owner, days, now, fn() -> Unit {
     if !archive_pin_index_ready(db) {
       enqueue_archive_marks()
-    } else {
+    } else if !(station_store::session_bindings_ready(db).unwrap_or(false)) {
       enqueue_session_bindings()
     }
-  })
+  }, slack_days=slack_days)
 }
 
 pub fn autoarchive_pass_with_hooks(
@@ -257,8 +282,9 @@ pub fn autoarchive_pass_with_hooks(
   days : Double,
   now : Int64,
   on_need_bindings : () -> Unit,
+  slack_days~ : Double = 0.0,
 ) -> Unit {
-  let _ = autoarchive_pass_core(db, jobs, owner, days, now, on_need_bindings)
+  let _ = autoarchive_pass_core(db, jobs, owner, days, now, on_need_bindings, slack_days=slack_days)
 }
 
 fn archive_marks_handover_open() -> Bool {
@@ -283,8 +309,11 @@ fn autoarchive_pass_core(
   days : Double,
   now : Int64,
   on_need_prep : () -> Unit,
+  slack_days~ : Double = 0.0,
 ) -> Bool {
-  if days <= 0.0 { return false }
+  let has_days = days > 0.0
+  let has_slack = slack_days > 0.0
+  if !has_days && !has_slack { return false }
   if !archive_pin_index_ready(db) {
     if !archive_marks_handover_open() {
       on_need_prep()
@@ -300,6 +329,13 @@ fn autoarchive_pass_core(
     }
   }
   let cutoff = now - (days * 86400000.0).to_int64()
+  let slack_cutoff : Option[Int64] = if has_slack { Some(now - (slack_days * 86400000.0).to_int64()) } else { None }
+  let query_cutoff = match (has_days, slack_cutoff) {
+    (true, Some(sc)) => if cutoff > sc { cutoff } else { sc }
+    (true, None) => cutoff
+    (false, Some(sc)) => sc
+    (false, None) => return false
+  }
   // Wait for session_binding_rows before archiving sessions so we never guess which sessions are bound.
   if !(db.has_schema("table", "session_binding_meta").unwrap_or(false)) {
     let _ = station_store::install_session_binding_index(db)
@@ -321,12 +357,12 @@ fn autoarchive_pass_core(
     for _page in 0..<AUTO_ARCHIVE_MAX_PAGES {
       if more { break }
       let rows = if has_cursor {
-        match db.all(next_page_sql, [base_codec::json_int64(cutoff), base_codec::json_int64(cursor_at), base_codec::json_str(cursor_key)]) {
+        match db.all(next_page_sql, [base_codec::json_int64(query_cutoff), base_codec::json_int64(cursor_at), base_codec::json_str(cursor_key)]) {
           Ok(rs) => rs
           Err(_) => break
         }
       } else {
-        match db.all(first_page_sql, [base_codec::json_int64(cutoff)]) {
+        match db.all(first_page_sql, [base_codec::json_int64(query_cutoff)]) {
           Ok(rs) => rs
           Err(_) => break
         }
@@ -346,12 +382,12 @@ fn autoarchive_pass_core(
         if members.length() == 0 { continue }
         let mut all_ok = true
         for m in members {
-          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff, on_need_up_jobs=fn(sk : String) -> Unit { enqueue_autoarchive_key(KEY_SESSION_PREFIX + sk, on_need_prep) }) { all_ok = false; break }
+          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff, has_cutoff=has_days, slack_cutoff=slack_cutoff, on_need_up_jobs=fn(sk : String) -> Unit { enqueue_autoarchive_key(KEY_SESSION_PREFIX + sk, on_need_prep) }) { all_ok = false; break }
         }
         if !all_ok { continue }
         if archived_count >= AUTO_ARCHIVE_PER_PASS { more = true; break }
         let archived_tx = db.tx(fn(t : sql_db::Db) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
-          autoarchive_commit_tx(t, anchor, members, cutoff, now)
+          autoarchive_commit_tx(t, anchor, members, cutoff, now, has_cutoff=has_days, slack_cutoff=slack_cutoff)
         })
         match archived_tx {
           Ok(Some(outcome)) => {
@@ -369,7 +405,7 @@ fn autoarchive_pass_core(
       if rows.length() < AUTO_ARCHIVE_PAGE_SIZE { break }
     }
   }
-  if !more {
+  if !more && has_days {
     let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count, on_need_archive_last=fn(tid : Int64) -> Unit { enqueue_autoarchive_key(KEY_ARCHIVE_LAST_PREFIX + tid.to_string(), on_need_prep) })
     if own_more { more = true }
   }

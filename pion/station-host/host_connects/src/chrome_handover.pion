@@ -128,6 +128,22 @@ fn BrowserManager::adopt_chrome(self : BrowserManager, w : World, children : Sco
   self.chrome.users.adopt_targets(w,self.data_dir,chrome,contexts)
 }
 
+// Whether a target Chrome lists is the person's page `target`: a page outside every context the station made.
+fn user_page_target(info : base_codec::Json, target : String, contexts : Array[base_codec::Json]) -> Bool {
+  tab_string(info,"targetId") == target && tab_string(info,"type") == "page" && !json_strs_have(contexts,tab_string(info,"browserContextId"))
+}
+
+// Whether `xs` holds the JSON string `s`, by its text (`Json` has no `Eq`: `Array::contains` matched any string).
+fn json_strs_have(xs : Array[base_codec::Json], s : String) -> Bool {
+  for x in xs {
+    match x {
+      Str(v) if v == s => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 fn UserBrowserScreens::adopt_targets(self : UserBrowserScreens, w : World, data : String, chrome : ChromeProcess, contexts : Array[base_codec::Json]) -> Result[Unit,String] {
   let raw = match station_sys::read_file_under_nofollow_capped(data,USER_TABS_PATH,16777216L) { Ok(raw) => raw; _ => return Ok(()) }
   let doc = match base_codec::json_parse(raw.to_string()) { Ok(doc) => doc; _ => return Ok(()) }
@@ -138,8 +154,7 @@ fn UserBrowserScreens::adopt_targets(self : UserBrowserScreens, w : World, data 
     let target = tab_string(row,"targetId")
     if let Some(tab) = self.get(id) {
       for info in targets {
-        if tab_string(info,"targetId") == target && tab_string(info,"type") == "page" &&
-        !contexts.contains(base_codec::json_str(tab_string(info,"browserContextId"))) {
+        if user_page_target(info,target,contexts) {
           self.put(UserBrowserTab::{..tab,target,title:tab_string(info,"title")})
           break
         }

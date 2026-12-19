@@ -82,6 +82,27 @@ fn inbox_active_snooze(state : InboxState, key : String, now : Int64, seq : Opti
   }
 }
 
+/// When a snooze of the item `dk` (or its chat, `id_key`) ran out (`until`, at or before `now`): it is listed again from
+/// then, above what came while it was away. 0 where none ran out: none kept, let go of by hand (`until` 0) or woken
+/// early by a newer message (`seq > wake_seq`, or its `until` still ahead).
+fn inbox_woken_snooze_until(state : InboxState, dk : String, id_key : String, now : Int64, seq : Option[Int64]) -> Int64 {
+  let check = fn(key : String) -> Int64 {
+    if key.length() == 0 {
+      return 0L
+    }
+    match state.snoozed.get(key) {
+      Some(e) if e.until > 0L && e.until <= now => match (e.wake_seq, seq) {
+        (Some(ws), Some(cs)) if cs > ws => 0L
+        _ => e.until
+      }
+      _ => 0L
+    }
+  }
+  let a = check(dk)
+  let b = if id_key.length() > 0 && id_key != dk { check(id_key) } else { 0L }
+  if b > a { b } else { a }
+}
+
 fn inbox_item_with_fields(item : base_codec::Json, extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match item {
@@ -734,22 +755,24 @@ fn ClientCore::inbox_overlay_mark(
   // (a chat waiting or unread since a later notice than its row's last activity (a failure, a card, a login told
   // anew): listed at that notice's time, as it is kept, so the newest notice is the first and stays where it is read)
   let mut raised = false
-  if !summary && state.kept.length() > 0 {
+  // (and one whose snooze ran out at that snooze's end, so it comes back on top)
+  if !summary && (state.kept.length() > 0 || state.snoozed.length() > 0) {
     for i in 0..<kept.length() {
       let it = kept[i]
-      let k = match state.kept.get(im_str(it, "dismissKey")) {
+      let dk = im_str(it, "dismissKey")
+      let id_key = inbox_chat_identity_key(it)
+      let k = match state.kept.get(dk) {
         Some(k) => Some(k)
-        None => state.kept.get(inbox_chat_identity_key(it))
+        None => state.kept.get(id_key)
       }
-      match k {
-        Some(k) => {
-          let at = match base_codec::json_get(it, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-          if k.at > at {
-            kept[i] = inbox_item_at(it, k.at)
-            raised = true
-          }
-        }
-        None => ()
+      let at = match base_codec::json_get(it, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+      let seq = match base_codec::json_get(it, "seq") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()); _ => None }
+      let kept_at = match k { Some(k) => k.at; None => 0L }
+      let woken = inbox_woken_snooze_until(state, dk, id_key, now, seq)
+      let target = if woken > kept_at { woken } else { kept_at }
+      if target > at {
+        kept[i] = inbox_item_at(it, target)
+        raised = true
       }
     }
   }
@@ -766,6 +789,9 @@ fn ClientCore::inbox_overlay_mark(
       }
       None => ()
     }
+    let sys_at = match base_codec::json_get(sys, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+    let woken = if dk.length() > 0 { inbox_woken_snooze_until(state, dk, "", now, None) } else { 0L }
+    let sys = if woken > sys_at { inbox_item_at(sys, woken) } else { sys }
     let kind = im_str(sys, "kind")
     if kind == "alert" { d_alert += 1 } else if kind == "wait" { d_wait += 1 } else { d_unread += 1 }
     if inbox_badge_counts_kind(bk, kind) { d_badge += 1 }
@@ -789,7 +815,9 @@ fn ClientCore::inbox_overlay_mark(
           }
           None => ()
         }
-        kept.push(item)
+        let item_at = match base_codec::json_get(item, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+        let woken = inbox_woken_snooze_until(state, key, im_str(item, "dismissKey"), now, seq)
+        kept.push(if woken > item_at { inbox_item_at(item, woken) } else { item })
         added_kept += 1
       }
     }

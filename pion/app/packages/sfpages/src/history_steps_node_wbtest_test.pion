@@ -136,7 +136,8 @@ test "history task stays one line collapsed and opens its result in a single car
   t.tap_text(title)
   t.run_for(ui::move_most_ms)
   if !(t.rect_of(title) is Some(_)) { panic("assertion failed at history_steps_node_wbtest.mbt:163: task title stays visible when expanded") }
-  if !(t.rect_of(result) is Some(_)) { panic("assertion failed at history_steps_node_wbtest.mbt:164: task result card opens below title") }
+  if !(t.rect_of("moon test --target wasm-gc") is Some(_)) { panic("assertion failed at history_steps_node_wbtest.mbt:164: task result card opens below title") }
+  if !(t.rect_of("142 passed (18.4s)") is Some(_)) { panic("assertion failed at history_steps_node_wbtest.mbt:164: task result card shows second line") }
   if !(t.rect_of(sf::t("web-main.fold")) is Option::None) { panic("assertion failed at history_steps_node_wbtest.mbt:165: no 收起 words: the title's chevron turns") }
   t.tap_text(title)
   t.run_for(ui::move_most_ms)

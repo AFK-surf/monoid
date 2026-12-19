@@ -1040,8 +1040,8 @@ test "wide: a downloading update shows its progress where restart will be offere
   let before = collections::opt_unwrap(downloading).rect
   let (x, y, w, h) = before
   t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if !(t.find("正在下载 0.1.9999 · 40% · 22.4 MB") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:909: the download's progress in its tip") }
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  if !(t.find("40%") is Some(_) && t.find("正在下载更新") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:909: the download's progress in its card") }
   t.click(.Button, label="正在下载 0.1.9999")
   t.run_for(motion::dialog_ms)
   if !(t.find("正在下载 0.1.9999 · 40% · 22.4 MB") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:912: the download's details") }
@@ -1131,38 +1131,97 @@ test "wide: a newer build of the desktop app ready: 重启更新 sits in the rai
 }
 
 ///|
-test "wide: 重启更新 a mark alone, its tip as the pointer rests on it says what it does in every state it shows in: to which build; while still.fail cloud is asked first, that (the key staying); while it goes in, that" {
+test "wide: 重启更新 a mark alone, its card as the pointer rests on it says how it stands, each thing once: ready (from and to on one line, what it brings, when it goes in, the press); while still.fail cloud is asked first; while it goes in" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   sffixture::fixture_update("0.1.9999")
   sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
   t.frame()
   t.run_for(ui::move_most_ms)
-  let said = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0.contains(s) && w.5 > 0.5 }) }
-  if !(said("重启以更新到 0.1.9999").length() == 0) { panic("assert_eq failed at wide_rail_wbtest.mbt:1010") }
+  let said = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  let all = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join("|") }
+  if !(said("新版本已就绪").length() == 0) { panic("no card before the pointer rests on the key: \{all()}") }
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
   t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(sf::tip_delay_ms * 2.0)
-  let tip = said("重启以更新到 0.1.9999")
-  if !(tip.length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:1015: its tip: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  let title = said("新版本已就绪")
+  if !(title.length() == 1) { panic("its card's title once: \{all()}") }
   // beside the rail key to its right, inside the window
-  if !(tip[0].1 >= x + w) { panic("assertion failed at wide_rail_wbtest.mbt:1017: \{{ let tup = tip[0]; repr_tuple([utf16::debug_quote(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5)]) }} right of \{dmath::format_double_shortest(x + w)}") }
-  if !(tip[0].2 >= 0.0) { panic("assertion failed at wide_rail_wbtest.mbt:1018: \{{ let tup = tip[0]; repr_tuple([utf16::debug_quote(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5)]) }}") }
+  if !(title[0].1 >= x + w) { panic("the card right of the key: \{dmath::format_double_shortest(title[0].1)} >= \{dmath::format_double_shortest(x + w)}") }
+  if !(title[0].2 >= 0.0) { panic("the card inside the window") }
+  // each version once, on one line: this build's, then the newer one's, and how many builds newer
+  let from = said("0.1.1300")
+  let to = said("0.1.9999")
+  if !(from.length() == 1 && to.length() == 1) { panic("each version once: \{all()}") }
+  if !((from[0].2 - to[0].2).abs() < 0.5 && from[0].1 < to[0].1) { panic("from and to on one line, from first") }
+  if !(said("+8699").length() == 1) { panic("how many builds newer: \{all()}") }
+  if !(said("已下载").length() == 1) { panic("its tag: \{all()}") }
+  // when it goes in, said without the versions again (the old line ran them together: 0.1.9999 twice)
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "退出时自动安装" && w.5 > 0.5 })) { panic("when it goes in: \{all()}") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.contains("重启以更新到") || (w.0.contains(" · ") && w.0.contains("0.1.")) }) { panic("nothing run together: \{all()}") }
+  // what it brings: its first two, and how many more
+  if !(said("改进：对话列表滑到底时不再多停一下").length() == 1 && said("修复：图片预览关闭后偶尔留下一块空白").length() == 1) { panic("its news: \{all()}") }
+  if !(said("新增：设置里可以给 station 起别名").length() == 0 && said("还有 1 项").length() == 1) { panic("two of its news, then how many more: \{all()}") }
+  if !(t.query(.Button, label="立即重启并更新") is Some(_)) { panic("its press in the card") }
   // pressed, still.fail cloud asked first: the key stays, under way, said so
   sfbase::update.checking.set(true)
   t.frame()
-  t.run_for(sf::tip_delay_ms * 2.0)
+  t.run_for(ui::move_most_ms)
   let checking = t.query(.Button, label="正在检查最新版本")
-  if !(checking is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:1024: the key while it asks") }
-  if !(collections::opt_unwrap(checking).disabled) { panic("assertion failed at wide_rail_wbtest.mbt:1025: expected true") }
-  if !(said("正在检查最新版本").length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:1026: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  if !(checking is Some(_)) { panic("the key while it asks") }
+  if !(collections::opt_unwrap(checking).disabled) { panic("the key while it asks takes no press") }
+  if !(said("正在检查最新版本").length() == 1) { panic("the card says it asks: \{all()}") }
+  if t.query(.Button, label="立即重启并更新") is Some(_) { panic("no press while it asks") }
   sfbase::update.checking.set(false)
   // going in
   t.tells_update("{\"phase\":\"installing\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
   t.frame()
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if !(collections::opt_unwrap(t.query(.Button, label="正在重启")).disabled) { panic("assertion failed at wide_rail_wbtest.mbt:1032: expected true") }
-  if !(said("正在安装 0.1.9999").length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:1033: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  t.run_for(ui::move_most_ms)
+  if !(collections::opt_unwrap(t.query(.Button, label="正在重启")).disabled) { panic("the key while it goes in takes no press") }
+  if !(said("正在安装更新").length() == 1 && said("0.1.9999").length() == 1) { panic("the card while it goes in: \{all()}") }
+}
+
+///|
+test "wide: the update's card says each stage in its own words: coming (how far, how big, its bar), offered (its size, download now), failed (why, download again); its button presses what the key does and shuts it, as a press on the key shuts it" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  sffixture::fixture_update("0.1.9999")
+  sffixture::fixture_update_goes("0.1.9999", "downloading", percent=68, away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let said = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  let all = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join("|") }
+  let key = fn() { collections::opt_unwrap(t.query(.Button, label=update_said_now())).rect }
+  let (x, y, w, h) = key()
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  if !(said("正在下载更新").length() == 1 && said("68%").length() == 1) { panic("coming: \{all()}") }
+  if !(said(sf::file_size(23515867.0)).length() == 1) { panic("coming: its size beside the versions: \{all()}") }
+  if !(said("0.1.9999").length() == 1) { panic("coming: its version once: \{all()}") }
+  if !(t.query(.Button, label="查看下载详情") is Some(_)) { panic("coming: its press") }
+  // offered: its size its tag, download now
+  sffixture::fixture_update_goes("0.1.9999", "", away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(said("发现新版本").length() == 1 && said(sf::file_size(23515867.0)).length() == 1) { panic("offered: \{all()}") }
+  if !(t.query(.Button, label="立即下载") is Some(_)) { panic("offered: its press") }
+  // failed: why, download again
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(said("更新下载失败").length() == 1 && said("需重试").length() == 1 && said("下载的文件不完整，请重试").length() == 1) { panic("failed: \{all()}") }
+  // its button: the key's press, the card shut
+  sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="立即重启并更新")).rect
+  t.move_to(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(said("新版本已就绪").length() == 1) { panic("the card stays as the pointer goes into it: \{all()}") }
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  if !(t.update_asked().contains("apply")) { panic("its button applies the update: \{t.update_asked().join("|")}") }
+  t.run_for(ui::move_most_ms)
+  if !(said("新版本已就绪").length() == 0) { panic("its button shuts it: \{all()}") }
 }
 
 ///|
@@ -1376,7 +1435,7 @@ test "wide: switching rail places with same-width sidebars starts no fold motion
 }
 
 ///|
-test "wide: the sidebar folded, 更新 in the closed rail says what it offers as the pointer rests on it; pressed, its tip shut" {
+test "wide: the sidebar folded, 更新 in the closed rail says what it offers as the pointer rests on it; pressed, its card shut" {
   let t = wide_tester([], mode="chat")
   sffixture::fixture_update("0.1.9999")
   t.frame()
@@ -1387,13 +1446,13 @@ test "wide: the sidebar folded, 更新 in the closed rail says what it offers as
   let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
   if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1249: folded 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, workspace mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
   if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1250: folded 更新 bottom \{dmath::format_double_shortest(y + h)}, workspace top \{dmath::format_double_shortest(py)}") }
-  let tip = fn() { collections::arr_iter(t.words()).any(fn(s) { s.0 == update_tip_now() }) }
+  let tip = fn() { collections::arr_iter(t.words()).any(fn(s) { s.0 == "发现新版本" && s.5 > 0.5 }) }
   t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(sf::tip_delay_ms + ui::move_most_ms)
-  if !(tip()) { panic("assertion failed at wide_rail_wbtest.mbt:1254: its tip, the pointer resting on it") }
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  if !(tip()) { panic("assertion failed at wide_rail_wbtest.mbt:1254: its card, the pointer resting on it") }
   t.click(.Button, label=update_said_now())
   t.run_for(ui::move_most_ms)
-  if tip() { panic("assertion failed at wide_rail_wbtest.mbt:1257: its tip shut by the press, the pointer still on it") }
+  if tip() { panic("assertion failed at wide_rail_wbtest.mbt:1257: its card shut by the press, the pointer still on it") }
 }
 
 ///|
@@ -1517,12 +1576,6 @@ test "wide: lazy rail transfers key unmounts when transfers finish, remounts cle
 /// What the update key says now, and its tip (sfdesk brand.mbt's update_said).
 fn update_said_now() -> String {
   sfbase::update_stands().label
-}
-
-///|
-fn update_tip_now() -> String {
-  let stands = sfbase::update_stands()
-  stands.label + (if stands.note == "" { "" } else { " · " + stands.note })
 }
 
 ///|
@@ -1748,4 +1801,101 @@ test "wide: the settings' list is never folded nor shown a while over the page: 
   t.run_for(sfdesk::peek_leave_ms + ui::move_most_ms)
   t.frame()
   if !(t.find("返回会话") is Some(_)) { panic("assertion failed: the settings' list still open with the pointer off it") }
+}
+
+///|
+/// The update card's head right of the rail's key `key_right`, its title `title` (x, y, w, h): the middle of what its
+/// mark draws left of the title on the title's line (its glyph's tiles and lines, a download's ring whole), and any
+/// ground drawn under the mark (none now: the mark stands bare).
+fn rail_card_mark_middle(t : ui::Tester, key_right : Double, title : (Double, Double, Double, Double)) -> (Option[(Double, Double)], Int) {
+  let (tx, ty, _, th) = title
+  let x0 = key_right
+  let x1 = tx - 1.0
+  let y0 = ty - 6.0
+  let y1 = ty + th + 6.0
+  let within = fn(a : Double, b : Double, c : Double, d : Double) { a >= x0 && c <= x1 && b >= y0 && d <= y1 }
+  let mut left = x1
+  let mut top = y1
+  let mut right = x0
+  let mut bottom = y0
+  let mut any = false
+  let mut grounds = 0
+  for r in t.drawn_rects() {
+    if within(r.0, r.1, r.0 + r.2, r.1 + r.3) && r.2 >= 12.0 && r.3 >= 12.0 && r.2 <= 32.0 { grounds = grounds + 1 }
+  }
+  for r in t.drawn_rect_corners() {
+    if within(r.0, r.1, r.0 + r.2, r.1 + r.3) && r.2 >= 12.0 && r.3 >= 12.0 && r.2 <= 32.0 { grounds = grounds + 1 }
+  }
+  for s in t.drawn_shapes() {
+    if within(s.0, s.1, s.0 + s.2, s.1 + s.3) {
+      any = true
+      left = sf::dmin(left, s.0)
+      right = sf::dmax(right, s.0 + s.2)
+      top = sf::dmin(top, s.1)
+      bottom = sf::dmax(bottom, s.1 + s.3)
+    }
+  }
+  for l in t.drawn_lines() {
+    if within(sf::dmin(l.0, l.2), sf::dmin(l.1, l.3), sf::dmax(l.0, l.2), sf::dmax(l.1, l.3)) {
+      any = true
+      left = sf::dmin(left, sf::dmin(l.0, l.2))
+      right = sf::dmax(right, sf::dmax(l.0, l.2))
+      top = sf::dmin(top, sf::dmin(l.1, l.3))
+      bottom = sf::dmax(bottom, sf::dmax(l.1, l.3))
+    }
+  }
+  // a download's ring: its circle, whole however far it has come
+  for a in t.drawn_arcs() {
+    if within(a.0 - a.2, a.1 - a.2, a.0 + a.2, a.1 + a.2) {
+      any = true
+      left = sf::dmin(left, a.0 - a.2)
+      right = sf::dmax(right, a.0 + a.2)
+      top = sf::dmin(top, a.1 - a.2)
+      bottom = sf::dmax(bottom, a.1 + a.2)
+    }
+  }
+  (if any { Some(((left + right) / 2.0, (top + bottom) / 2.0)) } else { Option::None }, grounds)
+}
+
+///|
+test "wide: the update card's mark stands bare on its title's line, coming, failed and ready alike; ready's dot of light in the middle of its ring" {
+  let t = wide_tester([], mode="chat")
+  sffixture::fixture_update("0.1.9999")
+  sffixture::fixture_update_goes("0.1.9999", "downloading", percent=40, away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label=update_said_now())).rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+  let centred = fn(stage : String, title : String) {
+    let tw = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == title && w.5 > 0.5 }) {
+      Some(w) => w
+      Option::None => panic("\{stage}: its title \{title}")
+    }
+    let (m, grounds) = rail_card_mark_middle(t, x + w, (tw.1, tw.2, tw.3, tw.4))
+    if grounds != 0 { panic("\{stage}: a ground under the mark (\{grounds})") }
+    let (_, my) = match m {
+      Some(m) => m
+      Option::None => panic("\{stage}: the card's mark")
+    }
+    let ty = tw.2 + tw.4 / 2.0
+    // (the triangle's own ink sits 0.75 high in its square, as the icon set draws it optically)
+    let most = if stage == "failed" { 1.0 } else { 0.5 }
+    if !((my - ty).abs() <= most) { panic("\{stage}: the mark's middle \{dmath::format_double_shortest(my)}, its title line's \{dmath::format_double_shortest(ty)}") }
+  }
+  centred("coming", "正在下载更新")
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  centred("failed", "更新下载失败")
+  sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  centred("ready", "新版本已就绪")
+  // ready's tag: a 5 dot in the middle of its 11 ring, before 已下载
+  let rings = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - 11.0).abs() < 0.25 && (r.3 - 11.0).abs() < 0.25 && r.0 > x + w })
+  let dots = collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - 5.0).abs() < 0.25 && (r.3 - 5.0).abs() < 0.25 && r.0 > x + w })
+  if !(rings.length() == 1 && dots.length() >= 1) { panic("ready: its dot and ring (\{rings.length()}, \{dots.length()})") }
+  let ring = rings[0]
+  if !(collections::arr_iter(dots).any(fn(d) { (d.0 + 2.5 - (ring.0 + 5.5)).abs() <= 0.25 && (d.1 + 2.5 - (ring.1 + 5.5)).abs() <= 0.25 })) { panic("ready: the dot off its ring's middle") }
 }

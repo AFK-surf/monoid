@@ -15,7 +15,7 @@ fn lcb_publish(rig : CaRig, parts : Array[Bytes], sources : (Array[String]) -> R
   let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new()}
   let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
   let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
-  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
   let tf : Map[String,Int64] = Map::new()
   for b in parts { tf.set(crypto::sha256_hex(b),b.length().to_int64()) }
   let files : Map[String,Int64] = if shared { tf } else { Map::new() }
@@ -43,7 +43,7 @@ test "Live asks for pending transcript chunks at most eight at a time" (w : Worl
     let paths : Map[String,String] = Map::new()
     for h in hashes {
       let path = rig.root+"/"+h
-      debug_assert(station_sys::write_file_atomic(path,by_hash[h]),"write chunk")
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write chunk")
       paths.set(h,path)
     }
     Ok(paths)
@@ -70,7 +70,7 @@ test "Live asks for local attachments at most LOCAL_SOURCE_BATCH at a time and u
   let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new()}
   let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
   let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
-  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
   let by_hash : Map[String,Bytes] = Map::new()
   let files : Map[String,Int64] = Map::new()
   for i in 0..<70 {
@@ -84,7 +84,7 @@ test "Live asks for local attachments at most LOCAL_SOURCE_BATCH at a time and u
     let paths : Map[String,String] = Map::new()
     for h in hashes {
       let path = rig.root+"/"+h
-      debug_assert(station_sys::write_file_atomic(path,by_hash[h]),"write attachment")
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write attachment")
       paths.set(h,path)
     }
     Ok(paths)
@@ -124,7 +124,7 @@ test "Live makes a staged small chunk again when the chunk cache evicted it befo
     let paths : Map[String,String] = Map::new()
     for h in hashes {
       let path = rig.root+"/"+h
-      debug_assert(station_sys::write_file_atomic(path,by_hash[h]),"write chunk")
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write chunk")
       written.push(path)
       paths.set(h,path)
     }
@@ -154,7 +154,7 @@ test "Live asks again for a large chunk whose file the chunk cache evicted befor
     // (a batch's files are gone before they are read; asked for one by one they are made again)
     if hashes.length() == 1 {
       remade += 1
-      debug_assert(station_sys::write_file_atomic(rig.root+"/"+hashes[0],by_hash[hashes[0]]),"write chunk")
+      debug_assert(station_sys::write_file_mode(rig.root+"/"+hashes[0],by_hash[hashes[0]]),"write chunk")
     }
     let paths : Map[String,String] = Map::new()
     for h in hashes { paths.set(h,rig.root+"/"+h) }
@@ -189,7 +189,7 @@ test "Live asks for attachments that are also transcript chunks a batch at a tim
     let paths : Map[String,String] = Map::new()
     for h in hashes {
       let path = rig.root+"/"+h
-      debug_assert(station_sys::write_file_atomic(path,by_hash[h]),"write chunk")
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write chunk")
       written.push(path)
       paths.set(h,path)
     }
@@ -213,11 +213,11 @@ test "Live refuses an attachment kept from before that the transcript files name
   let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new()}
   let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
   let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
-  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
   let file = Bytes::new(100)
   let hash = crypto::sha256_hex(file)
   let path = rig.root+"/"+hash
-  debug_assert(station_sys::write_file_atomic(path,file),"write attachment")
+  debug_assert(station_sys::write_file_mode(path,file),"write attachment")
   let paths : Map[String,String] = Map::new()
   paths.set(hash,path)
   let files : Map[String,Int64] = Map::new()

@@ -253,7 +253,8 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     // (b) retrying the exact same PUT after clearing the failure returns 200 and converges both config.json and SQLite.
     {
       const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
-      db.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,model,workspace,ws,created_at,last_active_at) VALUES('c-single','connect','tok-single','c-single','claude','p','claude-opus-5-5',?,'w1',1000,1000)").run(fresh("single-wd"));
+      const singleNow = Date.now();
+      db.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,model,workspace,ws,created_at,last_active_at) VALUES('c-single','connect','tok-single','c-single','claude','p','claude-opus-5-5',?,'w1',?,?)").run(fresh("single-wd"), singleNow, singleNow);
       db.prepare("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES('c-single','c-single')").run();
       db.exec("CREATE TRIGGER fail_single_bind BEFORE UPDATE ON sessions WHEN NEW.key = 'c-single' BEGIN SELECT RAISE(ABORT, 'injected db write failure'); END;");
       db.close();
@@ -590,10 +591,11 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
       execFileSync("git", ["remote", "add", "origin", "https://example.com/org/unattached.git"], { cwd: unattached });
 
       const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
-      const ins = dbB.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,workspace,ws,created_at,last_active_at) VALUES(?,'chat',?,'chat','claude','p',?,'w1',1000,1000)");
+      const batchNow = Date.now();
+      const ins = dbB.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,workspace,ws,created_at,last_active_at) VALUES(?,'chat',?,'chat','claude','p',?,'w1',?,?)");
       for (let i = 1; i <= 206; i++) {
         const k = `z-chat-${String(i).padStart(3, "0")}`;
-        ins.run(k, `tok-${k}`, join(b.data, "sessions", k));
+        ins.run(k, `tok-${k}`, join(b.data, "sessions", k), batchNow, batchNow);
       }
       dbB.close();
     }

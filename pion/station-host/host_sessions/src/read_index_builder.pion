@@ -4,6 +4,7 @@ import "builders_legacy"
 import "builders_requested"
 import "builders_stateful"
 import "host_runtime"
+import "job_runs"
 import "readops_core"
 import "sql_db"
 import "station_store"
@@ -17,6 +18,7 @@ import "station_store"
 // `SessionUp` / `Said` scheduling, non-retry incompatible-version error propagation, and SQLITE_BUSY retry backoff.
 
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
+let KEY_SCHEDULE_SESSION_INDEX : String = "\u{0}schedule_session_index"
 let KEY_JOB_ENDED_TIME : String = "\u{0}job_ended_time"
 let KEY_JOB_WORKLOAD_ENDED : String = "\u{0}job_workload_ended"
 let KEY_TURN_WORKLOAD_ENDED : String = "\u{0}turn_workload_ended"
@@ -254,7 +256,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE]
+  [KEY_SCHEDULE_SESSION_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -438,6 +440,7 @@ enum ReadIndexWork {
   SessionDir
   ProcessJobs
   SandboxNames
+  ScheduleSessionIndex
   JobEnds
   JobEndedTime
   JobWorkloadEnded
@@ -588,6 +591,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                                         ReadIndexWork::SandboxNames
                                       } else if self.fg_writes.load() > 0 {
                                         ReadIndexWork::NoneWork
+                                      } else if p.contains(KEY_SCHEDULE_SESSION_INDEX) {
+                                        ReadIndexWork::ScheduleSessionIndex
                                       } else if p.contains(KEY_JOB_ENDS) {
                                         ReadIndexWork::JobEnds
                                       } else if p.contains(KEY_JOB_ENDED_TIME) {
@@ -643,6 +648,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
   let k = work_key(work)
   if k == "" { return }
   let ws : Array[IndexWaiter] = []
+  let mut autoarchive_more = false
   let rerun = self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
       self.waiters.with_lock(fn(ws_map) {
@@ -655,6 +661,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
         }
         for waiter in ws_map.get(k).unwrap_or([]) { ws.push(waiter) }
         let _ = ws_map.remove(k)
+        autoarchive_more = autoarchive_keys_pending(bg)
         rerun
       })
     })
@@ -663,7 +670,17 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
   for waiter in ws {
     let _ = waiter.done.send(result)
   }
-  on_read_index_work_finished(self.db_path, work, result)
+  on_read_index_work_finished(self.db_path, work, result, autoarchive_more=autoarchive_more)
+}
+
+// Whether a `s:` or `al:` key queued in the background (`bg_keys`, where `enqueue_autoarchive_key` puts it) is
+// still to be built, a key run again counting. Never `pending`: a member's read waiting on a key alone may be let go
+// unbuilt when it is cancelled, and the pass would never be woken.
+fn autoarchive_keys_pending(bg : Map[String, Bool]) -> Bool {
+  for k in bg.keys() {
+    if k.starts_with(KEY_SESSION_PREFIX) || k.starts_with(KEY_ARCHIVE_LAST_PREFIX) { return true }
+  }
+  false
 }
 
 fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
@@ -703,7 +720,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit => true
+    ScheduleSessionIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit => true
     _ => false
   }
   if is_bg_lane {
@@ -751,6 +768,10 @@ fn ReadIndexBuilder::run_work_with(
     SandboxNames => match builders_legacy::sandbox_enable(db) {
       Ok(_) => builders_legacy::sandbox_step(db, limit=64)
       Err(e) => Err(e)
+    }
+    ScheduleSessionIndex => match job_runs::install_schedule_by_session_index(db) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(builders_core::StepError::Sql(e))
     }
     JobEnds => builders_legacy::job_ends_step(db)
     JobEndedTime => builders_legacy::job_ended_time_step(db)

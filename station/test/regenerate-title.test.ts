@@ -119,7 +119,11 @@ test("a keyed chat-completions provider receives a text-only title request", asy
     assert.equal(seen.authorization, undefined);
     assert.equal(seen.body.model, "sample");
     assert.equal(seen.body.tools, undefined);
+    assert.equal(seen.body.thinking, undefined);
     assert.deepEqual(seen.body.messages, [{ role: "system", content: "only a title" }, { role: "user", content: "conversation" }]);
+    const dsTitle = await completeTitle({ ...config, model: "deepseek-flash" }, "only a title", "conversation", AbortSignal.timeout(5000));
+    assert.equal(dsTitle, "登录修复");
+    assert.deepEqual(seen.body.thinking, { type: "disabled" });
     const r = new Rig();
     try {
       r.edit((raw) => raw.profiles.push({ id: "local", runtime: "dsh", home: "homes/local", model: "sample",

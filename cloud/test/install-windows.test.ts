@@ -212,6 +212,61 @@ test("another product's command the installer writes runs its release on its own
   }
 });
 
+test("InstallCli installs native <product>.exe, replaces in place, manages custom -Data sidecar, and removes legacy .cmd", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-cli-"));
+  try {
+    const home = join(dir, "张😀");
+    const bin = join(dir, "bin");
+    const defaultData = join(home, ".stillfail");
+    const defaultApp = join(defaultData, "app");
+    const customData = join(dir, "custom-data");
+    const customApp = join(customData, "app");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(defaultApp, { recursive: true });
+    mkdirSync(customApp, { recursive: true });
+    const src1 = join(dir, "src1.exe");
+    const src2 = join(dir, "src2.exe");
+    writeFileSync(src1, "cli-v1");
+    writeFileSync(src2, "cli-v2");
+    writeFileSync(join(bin, "stillfail.cmd"), "@legacy\r\n");
+    writeFileSync(join(bin, "stillfail.app"), "D:\\stale\\app");
+    const script = windowsInstallScript("https://ember.test");
+    const fn = script.match(/^function InstallCli\(.*?^}$/ms)![0];
+    assert.doesNotMatch(fn, /\bFail\b/, "InstallCli must throw rather than calling Fail so RollbackRestart catches errors");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\uFEFF" + [
+        "$ErrorActionPreference = 'Stop'",
+        "$product = 'stillfail'",
+        "$data = $env:TEST_DATA",
+        "$app = $env:TEST_APP",
+        fn,
+        "InstallCli (Join-Path $env:TEST_BIN 'stillfail.exe') $env:TEST_SRC",
+      ].join("\n"),
+    );
+    // 1. Default home install: copies binary, removes stale sidecar and legacy .cmd.
+    let res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: defaultData, TEST_APP: defaultApp, TEST_SRC: src1 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v1");
+    assert.equal(existsSync(join(bin, "stillfail.cmd")), false, "legacy .cmd removed");
+    assert.equal(existsSync(join(bin, "stillfail.app")), false, "stale sidecar removed for default home");
+    // 2. Custom -Data upgrade: replaces binary in place and writes UTF-8 sidecar without BOM.
+    res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: customData, TEST_APP: customApp, TEST_SRC: src2 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v2");
+    const sidecarBytes = readFileSync(join(bin, "stillfail.app"));
+    assert.notEqual(sidecarBytes[0], 0xef, "sidecar written without UTF-8 BOM");
+    assert.equal(sidecarBytes.toString("utf8"), customApp);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-ps1-"));
   try {
@@ -308,6 +363,71 @@ test("a Windows station updating itself installs only the release its signed wor
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a Windows station updating itself asks first for its build's own archive, the channel's name only where none is kept", () => {
+  for (const script of [windowsInstallScript("https://ember.test"), bundledWindowsInstallScript("en"), bundledWindowsInstallScript("zh")]) {
+    // Only a build that is a number and a hash that is one name the archive, its hash in lower case as kept.
+    // (anchored by \A and \z: .NET's $ also matches before a final newline, which would end up in the path)
+    assert.ok(script.includes("$env:STILLFAIL_RELEASE_BUILD -match '\\A[0-9]+\\z' -and $env:STILLFAIL_RELEASE_SHA256 -match '\\A[0-9a-fA-F]{64}\\z'"));
+    assert.doesNotMatch(script, /STILLFAIL_RELEASE_(BUILD|SHA256) -match '[^']*\$'/, "never $, which matches before a final newline too");
+    assert.ok(script.includes('$own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"'));
+    const own = script.indexOf('Download "$origin/releases/$own" $zip');
+    const named = script.indexOf('Download "$origin/releases/$release" $zip');
+    assert.ok(own > 0 && own < named && named < script.indexOf("Expand-Archive -Path $zip"), "its own archive first, before anything is opened");
+    // Its own archive not kept (404) falls back to the channel's name; anything else fails.
+    assert.ok(/Download "\$origin\/releases\/\$own" \$zip\n\s*\} catch \{\n\s*\$status = \$null\n\s*try \{ \$status = \[int\]\$_\.Exception\.Response\.StatusCode \} catch \{\}\n\s*if \(\$status -ne 404\) \{ throw \}\n\s*Download "\$origin\/releases\/\$release" \$zip/.test(script), "404 alone falls back");
+  }
+});
+
+test("a Windows station updating itself downloads its build's own archive, never what the channel's name holds by then", { skip: !powershell && "no PowerShell" }, async () => {
+  const { createHash } = await import("node:crypto");
+  const { execFile, execFileSync } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  for (const [name, own, ok, asked] of [
+    ["the channel's name already holds a newer release", 200, true, ["own"]],
+    ["its own archive not kept", 404, true, ["own", "named"]],
+    ["the cloud failing its own archive", 500, false, ["own"]],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "install-own-"));
+    const said: string[] = [];
+    let ownPath = "";
+    const server = createServer((req, res) => {
+      said.push(req.url ?? "");
+      if (req.url === ownPath) return void (own === 200 ? res.end(readFileSync(join(dir, "release.zip"))) : res.writeHead(own).end());
+      if (req.url === "/releases/beta/stillfail-station-win32-x64.zip") return void res.end(readFileSync(join(dir, own === 200 ? "newer.zip" : "release.zip")));
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const release = join(dir, "release", "stillfail", "bin");
+      mkdirSync(release, { recursive: true });
+      writeFileSync(join(release, "install.en.ps1"), "Set-Content -Path (Join-Path $env:STILLFAIL_DATA 'handed') -Value 'handed'\nexit 0\n");
+      execFileSync("zip", ["-qr", join(dir, "release.zip"), "stillfail"], { cwd: join(dir, "release") });
+      writeFileSync(join(release, "VERSION"), "newer\n");
+      execFileSync("zip", ["-qr", join(dir, "newer.zip"), "stillfail"], { cwd: join(dir, "release") });
+      const sha = createHash("sha256").update(readFileSync(join(dir, "release.zip"))).digest("hex");
+      ownPath = `/releases/station/archive/beta/8164-${sha}-win32-x64.zip`;
+      const data = join(dir, "data");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+      const script = join(dir, "install.ps1");
+      writeFileSync(script, bundledWindowsInstallScript("en"));
+      const done = await new Promise<{ code: number; out: string }>((resolve) =>
+        execFile(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
+          env: { ...process.env, STILLFAIL_ORIGIN: `http://127.0.0.1:${(server.address() as { port: number }).port}`, STILLFAIL_DATA: data, STILLFAIL_CHANNEL: "beta", STILLFAIL_RELEASE_SHA256: sha.toUpperCase(), STILLFAIL_RELEASE_BUILD: "8164", STILLFAIL_INSTALL_LANG: "en", PROCESSOR_ARCHITECTURE: "AMD64", USERPROFILE: dir },
+          timeout: 120_000,
+        }, (e, out, err) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, out: out + err })),
+      );
+      assert.equal(done.code === 0, ok, `${name}: ${done.out}`);
+      assert.doesNotMatch(done.out, /doesn't match its signature/, name);
+      assert.deepEqual([...new Set(said)], asked.map((a) => (a === "own" ? ownPath : "/releases/beta/stillfail-station-win32-x64.zip")), name);
+      assert.equal(existsSync(join(data, "handed")), ok, name);
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

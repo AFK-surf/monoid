@@ -5,7 +5,7 @@ import "signals"
 import "ui"
 import "view"
 
-// The recap drawn natively (a registered `Recap3dPlayer`, ThreeP on the native hosts): the page's
+// The recap drawn natively (a registered `Recap3dPlayer`, ThreeP on every host, the web's WebGL2 too): the page's
 // scene rendered into a `ui::ShaderTarget` laid over the whole window in its embedded mode (the
 // night is see-through over the app), with the page's playback (`i0`/`ai`/`li`/`ya`), its timed
 // captions and end title drawn as Invar words, its controls and keys, and its year view.
@@ -288,6 +288,48 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
   }
 }
 
+///| Non-blocking frame step for an async native player: uploads pixels on `Ready`, returns `Pending`
+///| without touching `fails` while the background worker compiles or renders, and `Failed` on error.
+fn RecapNative::draw_step(
+  self : RecapNative,
+  step_fn : (Int, Int, Int, Double, Double, Recap3dFrame) -> Recap3dStep,
+  w : Double,
+  h : Double,
+  dpr : Double,
+  f : (Double, Bool, Double),
+) -> Recap3dStep {
+  let (t, cover, opacity) = f
+  let target = match self.target {
+    Some(tg) if self.handle > 0 => tg
+    _ => return .Failed
+  }
+  let frame = Recap3dFrame::{
+    cover,
+    embedded: true,
+    year_view: self.oi,
+    opacity,
+    wind: self.wind,
+    reduced: ui::reduced_motion(),
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+  match step_fn(self.handle, w.to_int().max(1), h.to_int().max(1), dpr, t, frame) {
+    .Ready(pw, ph, px) => {
+      if !target.upload_rgba(px, pw, ph) {
+        return .Failed
+      }
+      self.shown_t.set(t)
+      self.shown_cover.set(cover)
+      self.year_shown.set(self.oi)
+      .Ready(pw, ph, px)
+    }
+    .Pending => .Pending
+    .Unavailable => .Unavailable
+    .Failed => .Failed
+  }
+}
+
 ///| Before a frame's time is taken: the film's picture follows the sound the host says it played (where it counts
 ///| none, or nothing more is heard, the picture keeps the clock). Taken back before `step`, by at most `nr_sync_step`
 ///| of this frame's own time `dt`, so the time this frame shows is never behind the last one shown, whatever the
@@ -457,8 +499,6 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       return
     }
     let at = ui::clock_now()
-    let dt = if nat.last_ms < 0.0 { 0.0 } else { (at - nat.last_ms) / 1000.0 }
-    nat.last_ms = at
     if nat.nav_until > 0.0 && at / 1000.0 > nat.nav_until {
       nat.nav_until = 0.0
       nat.nav_shown.set(false)
@@ -468,27 +508,71 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       return
     }
     if !nat.start(p) {
-      // (a player that cannot start leaves the recap its page, as with none registered)
+      // (a player that cannot start leaves the recap its summary card, as with none registered)
       nat.dispose(p)
       sess.fallback_reason.set("native")
       return
     }
-    nat.sync_audio(dt)
-    let f = nat.step(dt)
-    nat.pump_audio()
-    if nat.draw(p, w, h, slot.pixel_scale().max(1.0), f) {
-      nat.fails = 0
-      if !nat.ready.untracked() {
-        nat.ready.set(true)
-        sess.ready.set(true)
+    let dpr = slot.pixel_scale().max(1.0)
+    match p.step {
+      Some(step_fn) => {
+        let is_ready = nat.ready.untracked()
+        let f = if is_ready {
+          let dt = if nat.last_ms < 0.0 { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+          nat.last_ms = at
+          nat.sync_audio(dt)
+          let stepped = nat.step(dt)
+          nat.pump_audio()
+          stepped
+        } else {
+          // Hold playback clock at frame 0 until the first async frame arrives so cold compile never skips ahead.
+          nat.step(0.0)
+        }
+        match nat.draw_step(step_fn, w, h, dpr, f) {
+          .Ready(_, _, _) => {
+            nat.fails = 0
+            if !is_ready {
+              nat.last_ms = at
+              nat.ready.set(true)
+              sess.ready.set(true)
+            }
+          }
+          .Pending => ()
+          .Unavailable => {
+            // (no 3D backend on this host: the summary card, as a sync `create() <= 0` leaves it)
+            nat.dispose(p)
+            sess.fallback_reason.set("native")
+          }
+          .Failed => {
+            nat.fails = nat.fails + 1
+            if !is_ready || nat.fails >= nr_fails_max {
+              nat.dispose(p)
+              sess.fallback_reason.set("webgl")
+            }
+          }
+        }
       }
-    } else {
-      // (before its first frame a failure falls back at once; after it, a few in a row do: never a picture frozen
-      // while its sound plays on)
-      nat.fails = nat.fails + 1
-      if !nat.ready.untracked() || nat.fails >= nr_fails_max {
-        nat.dispose(p)
-        sess.fallback_reason.set("webgl")
+      None => {
+        let dt = if nat.last_ms < 0.0 { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+        nat.last_ms = at
+        nat.sync_audio(dt)
+        let f = nat.step(dt)
+        nat.pump_audio()
+        if nat.draw(p, w, h, dpr, f) {
+          nat.fails = 0
+          if !nat.ready.untracked() {
+            nat.ready.set(true)
+            sess.ready.set(true)
+          }
+        } else {
+          // (before its first frame a failure falls back at once; after it, a few in a row do: never a picture frozen
+          // while its sound plays on)
+          nat.fails = nat.fails + 1
+          if !nat.ready.untracked() || nat.fails >= nr_fails_max {
+            nat.dispose(p)
+            sess.fallback_reason.set("webgl")
+          }
+        }
       }
     }
   })
@@ -691,7 +775,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       card.grow(.Is(1.0), loc=nr_loc).clips(.Is(true), loc=nr_loc).radius(.Is(26.0), loc=nr_loc) |> ignore
       card.pick(fn() { sess.summary_json.get() }, fn(c, _) {
         c.grow(.Is(1.0), loc=nr_loc) |> ignore
-        recap_poster_canvas_node(c, sess.summary, false, false)
+        recap_poster_canvas_node(c, sess.summary, false)
       }, loc=nr_loc)
     }, loc=nr_loc)
     |> ignore
@@ -700,7 +784,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       recap_action_pill(row, fn() { sf::t("web-main.recap.yearBack") }, Some("chevron-left"), false, fn() { nat.close_year() })
       recap_action_pill(row, fn() {
         if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") }
-      }, Some("download"), true, fn() { recap_export_poster_3x(sess, false, false) })
+      }, Some("download"), true, fn() { recap_export_poster_3x(sess, false) })
     }, loc=nr_loc)
     |> ignore
   }, loc=nr_loc)

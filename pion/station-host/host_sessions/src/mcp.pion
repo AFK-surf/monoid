@@ -690,7 +690,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
           "chat_leave" => leave_chat(w,db,session,coerced,on_rows=owner_rows_sink(owner))
           // (and the chats other workspaces share with this one: xshare.pion)
-          "chat_list" => match chat_query(db,session,call_name,coerced) {
+          "chat_list" => match chat_query(db,session,call_name,coerced,home_ws=field(remoting.cloud_state(),"workspace")) {
             Ok(listed) => Ok(listed + shared_listing(remoting.xshare,workspace.unwrap_or(field(remoting.cloud_state(),"workspace")),coerced))
             Err(e) => Err(e)
           }
@@ -864,9 +864,28 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
             Some((there,_,_)) if there!=ws && remoting.xshare.is_none() => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result("that chat is not shared with your workspace",true)}.to_json()))
             _ => ()
           }
-          let local = match link { Some((_,station,key)) if station==own_station => key; _ => letter.to }
-          let target_ws : Option[String] = match link { Some((there,station,_)) if station==own_station => Some(there); _ => None }
-          let remote = remote_chat_reference(letter.to,own_station).is_some() || handed_to(db,session,home,local).is_some()
+          // If a stale link points to another station in our workspace whose chat already moved here
+          // (live locally), deliver locally instead of bouncing off the old station (where anti-loop refuses).
+          // If it moved here and then on to a third station, rewrite to its bare key so `handed_to` routes directly.
+          let local_moved_here = match link {
+            Some((there,station,key)) if station!=own_station && there==ws =>
+            match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) LIMIT 1",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
+              Ok(Some(_)) => true
+              _ => false
+            }
+            _ => false
+          }
+          let local_handed_on = match link {
+            Some((there,station,key)) if !local_moved_here && station!=own_station && there==ws =>
+            match handed_to(db,session,home,key) {
+              Some((next_station,_)) if next_station!=own_station => true
+              _ => false
+            }
+            _ => false
+          }
+          let local = match link { Some((_,station,key)) if station==own_station || local_moved_here || local_handed_on => key; _ => letter.to }
+          let target_ws : Option[String] = match link { Some((there,station,_)) if station==own_station || local_moved_here => Some(there); _ => None }
+          let remote = if local_moved_here { false } else { remote_chat_reference(letter.to,own_station).is_some() || handed_to(db,session,home,local).is_some() }
           if remote {
             let fields = match coerced { Obj(f) => f; _ => [] }
             base_codec::json_obj_set(fields,"to",base_codec::json_str(local))

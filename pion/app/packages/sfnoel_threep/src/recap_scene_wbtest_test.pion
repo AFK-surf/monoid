@@ -1,6 +1,9 @@
 // Tests of the recap scene's port: the page's helpers give the page's numbers, and a scene made
 // on a GPU answers frames of its drawing buffer (where the machine has none, the scene is refused
-// and the overlay keeps its page, which `sfnoel`'s tests cover).
+// and the overlay shows its summary card, which `sfnoel`'s tests cover).
+
+import "sfnoel"
+import "ui"
 
 fn recap_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -80,4 +83,189 @@ test "a size the renderer refused is asked again, not taken as done" {
     calls[0] = calls[0] + 1
     true
   }) && calls[0] == 3, "another pixel ratio resizes")
+}
+
+test "compile batch matches unprewarmed frame and leaves no render target bound" {
+  match RecapScene::new(64, 40, dark=true) {
+    Err(_) => () // (no GPU here)
+    Ok(s_cold) => {
+      let s_warm = match RecapScene::new(64, 40, dark=true) {
+        Ok(s) => s
+        Err(e) => {
+          s_cold.dispose()
+          panic("second scene: " + e)
+        }
+      }
+      let opts = RecapDrawOptions::{ ..RecapDrawOptions::at(30.5), embedded: true, web: true }
+      // Render without prewarming: skip compile() and let draw() compile pipelines lazily.
+      s_cold.compiled_for = s_cold.post.r.samples
+      match s_cold.draw(30.5, opts) {
+        Err(e) => panic("cold draw: " + e)
+        Ok(_) => ()
+      }
+      let px_cold = match s_cold.read_rgba() {
+        Ok(px) => px
+        Err(e) => panic("cold read_rgba: " + e)
+      }
+      // Prewarm via batched compile() and confirm no render target stays bound.
+      match s_warm.compile() {
+        Err(e) => panic("compile: " + e)
+        Ok(_) => ()
+      }
+      recap_check(s_warm.renderer.get_render_target() is None, "compile leaves no render target bound on success")
+      s_warm.compiled_for = s_warm.post.r.samples
+      match s_warm.draw(30.5, opts) {
+        Err(e) => panic("warm draw: " + e)
+        Ok(_) => ()
+      }
+      let px_warm = match s_warm.read_rgba() {
+        Ok(px) => px
+        Err(e) => panic("warm read_rgba: " + e)
+      }
+      recap_check(px_cold == px_warm, "prewarmed frame RGBA bytes match unprewarmed frame exactly")
+      // Trigger a compile failure while an offscreen pass target is bound and confirm cleanup.
+      let bad = threep::Mesh::new(
+        threep::PlaneGeometry::new(width=2.0, height=2.0),
+        shader(post_vs, "not valid glsl {{{", Map::new(), depth_test=false, depth_write=false),
+      )
+      s_warm.post.scene.add(bad)
+      recap_check(s_warm.compile() is Err(_), "broken shader fails compile")
+      recap_check(s_warm.renderer.get_render_target() is None, "compile leaves no render target bound on error")
+      s_cold.dispose()
+      s_warm.dispose()
+    }
+  }
+}
+
+test "async worker renders frame 0 deterministically and matches sync RGBA byte-for-byte" {
+  // Probe whether this host has a GPU before running the end-to-end GPU comparison.
+  let sync_player = recap_threep_player()
+  let sync_h = (sync_player.create)(true)
+  if sync_h <= 0 {
+    return // (no GPU here)
+  }
+  let f0 = sfnoel::Recap3dFrame::{
+    cover: true,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+  recap_check((sync_player.resize)(sync_h, 64, 40, 1.0), "sync resize")
+  let (sync_bw, sync_bh, sync_px0) = match (sync_player.render_to_rgba)(sync_h, 0.0, f0) {
+    Some(v) => v
+    None => {
+      (sync_player.dispose)(sync_h)
+      panic("sync render_to_rgba failed")
+    }
+  }
+  (sync_player.dispose)(sync_h)
+
+  // Deterministic async protocol check: zero sleep, zero wall-clock threshold.
+  let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let player = recap_threep_async_player_with_worker(worker)
+  let step_fn = match player.step {
+    Some(f) => f
+    None => panic("async player must provide step")
+  }
+  let handle = (player.create)(true)
+  recap_check(handle > 0, "async create must return positive handle")
+  // First step enqueues Render and returns Pending immediately without running GPU work on the UI thread.
+  recap_check(step_fn(handle, 64, 40, 1.0, 0.0, f0) is .Pending, "first async step should return Pending immediately")
+  (player.dispose)(handle)
+  worker.close()
+
+  // Actually run Start + Render(Frame 0) + Dispose through `recap_worker_run` (with a fresh pair for Ready check).
+  let (worker2, ctx2) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let player2 = recap_threep_async_player_with_worker(worker2)
+  let step_fn2 = match player2.step {
+    Some(f) => f
+    None => panic("async player must provide step")
+  }
+  let h2 = (player2.create)(true)
+  recap_check(step_fn2(h2, 64, 40, 1.0, 0.0, f0) is .Pending, "first step pending before worker drains")
+  worker2.close()
+  recap_worker_run(ctx2)
+  match step_fn2(h2, 64, 40, 1.0, 0.0, f0) {
+    .Ready(bw0, bh0, px0) => {
+      recap_check(bw0 == sync_bw && bh0 == sync_bh, "async frame 0 size matches sync")
+      recap_check(px0 == sync_px0, "async frame 0 RGBA bytes must match sync path 100% byte-for-byte")
+    }
+    _ => panic("expected Ready frame after recap_worker_run processed Start + Render")
+  }
+  (player2.dispose)(h2)
+  recap_worker_run(ctx)
+}
+
+test "async player enforces single-in-flight, drops stale generations, and propagates Unavailable without GPU" {
+  let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let player = recap_threep_async_player_with_worker(worker)
+  let step_fn = match player.step {
+    Some(f) => f
+    None => panic("expected step")
+  }
+  let f0 = sfnoel::Recap3dFrame::{
+    cover: true,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+  let h1 = (player.create)(true)
+  recap_check(h1 == 1, "first handle should be gen 1")
+  // Two consecutive steps while in-flight must only enqueue one Render command.
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Pending, "first step pending")
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Pending, "second step while in-flight stays pending")
+  // Dispose gen 1 and open gen 2 before gen 1's frame arrives.
+  (player.dispose)(h1)
+  let h2 = (player.create)(false)
+  recap_check(h2 == 2, "second handle should be gen 2")
+  recap_check(step_fn(h2, 64, 40, 1.0, 0.0, f0) is .Pending, "gen 2 step pending")
+  worker.close()
+  let mut starts = 0
+  let mut renders = 0
+  let mut disposes = 0
+  ctx.run_loop(fn(cmd, emit) {
+    match cmd {
+      .Start(_, _) => starts = starts + 1
+      .Render(gen, _, _, _, _, _) => {
+        renders = renders + 1
+        let px = Bytes::new(16)
+        emit(.Frame(gen, 2, 2, px))
+      }
+      .Dispose(_) => disposes = disposes + 1
+    }
+  })
+  recap_check(starts == 2 && renders == 2 && disposes == 1, "expected 2 starts, 2 single-in-flight renders, 1 dispose; got \{starts}/\{renders}/\{disposes}")
+  // Draining events on gen 2 drops stale gen 1 frame and returns gen 2 frame.
+  match step_fn(h2, 64, 40, 1.0, 0.0, f0) {
+    .Ready(bw, bh, px) => recap_check(bw == 2 && bh == 2 && px.length() == 16, "gen 2 frame delivered")
+    _ => panic("expected gen 2 Ready frame after dropping stale gen 1 frame")
+  }
+
+  // Unavailable event propagates as Recap3dStep::Unavailable so sfnoel falls back to HTML page ("native").
+  let (worker_u, ctx_u) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let player_u = recap_threep_async_player_with_worker(worker_u)
+  let step_u = match player_u.step {
+    Some(f) => f
+    None => panic("expected step")
+  }
+  let hu = (player_u.create)(true)
+  recap_check(step_u(hu, 64, 40, 1.0, 0.0, f0) is .Pending, "initial step pending")
+  worker_u.close()
+  ctx_u.run_loop(fn(cmd, emit) {
+    match cmd {
+      .Start(gen, _) => emit(.Unavailable(gen))
+      _ => ()
+    }
+  })
+  recap_check(step_u(hu, 64, 40, 1.0, 0.0, f0) is .Unavailable, "Unavailable event must map to Recap3dStep::Unavailable")
 }

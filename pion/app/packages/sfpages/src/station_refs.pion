@@ -128,7 +128,7 @@ fn workspace_me_email(src : sfbase::Source, ws_id : String) -> String {
 }
 
 // Workspace members from the `workspace` topic, excluding the current viewer, matched by name or email prefix.
-// Capped at `member_ref_empty_cap` (5) when query is empty so chat candidates stay visible, and `member_ref_query_cap` (8) when filtering.
+// Capped at `member_ref_empty_cap` (5) when query is empty and `member_ref_query_cap` (8) when filtering.
 // Waits until `me_email` is known (so self never appears during loading) and filters with `words::is_valid_member_email`
 // so every offered member is guaranteed to round-trip through mention parsing and notifications.
 fn member_ref_offers(ws_state : sfbase::TopicState, me_email : String, query : String) -> Array[RefOffer] {

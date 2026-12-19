@@ -148,24 +148,27 @@ test("the reader reads a session's history as the worker does", { skip: readerSk
 
   const open: Readers[] = [];
   const readers = (mb: boolean) => {
-    const r = readersOf(data, mb ? binary : null);
+    const r = readersOf(data, mb ? binary : null, 2);
     open.push(r);
     return r;
   };
   const read = (r: Readers, op: string, args: unknown, lang: "zh" | "en" = "zh") => r.read(op, args, lang).then((t) => JSON.parse(t), (e: Error & { status?: number }) => ({ error: e.message, status: e.status }));
   const all = async (r: Readers) => {
     const out: unknown[] = [];
+    const pages: Record<string, unknown>[] = [
+      {}, { before: "50", limit: "10" }, { before: "900", limit: "300", brief: "1" }, { limit: "0" }, { limit: "5000" }, { before: "1200", limit: "5000" }, { after: "0", limit: "5000" }, { before: "+12", limit: "007" },
+      { before: "99999999999999999999999" }, { before: "abc", limit: "-3" }, { after: "0", limit: "5" }, { after: "260", brief: "1" },
+      { after: "1000000" }, { from: "0", to: "9" }, { from: "250", to: "270", brief: "1" }, { from: "5", to: "2000" }, { from: "20" },
+      { from: "40", to: "3" }, { from: "18446744073709551615", to: "18446744073709551615" }, { before: 5 }, { limit: 5 },
+    ];
     for (const key of keys) {
+      // First query warms and writes the transcript mark file deterministically; the remaining page queries are pure reads.
       out.push(await read(r, "transcriptState", { key }));
+      const reqs: Promise<unknown>[] = [];
       for (const lang of ["zh", "en", undefined] as const) {
-        const pages: Record<string, unknown>[] = [
-          {}, { before: "50", limit: "10" }, { before: "900", limit: "300", brief: "1" }, { limit: "0" }, { limit: "5000" }, { before: "1200", limit: "5000" }, { after: "0", limit: "5000" }, { before: "+12", limit: "007" },
-          { before: "99999999999999999999999" }, { before: "abc", limit: "-3" }, { after: "0", limit: "5" }, { after: "260", brief: "1" },
-          { after: "1000000" }, { from: "0", to: "9" }, { from: "250", to: "270", brief: "1" }, { from: "5", to: "2000" }, { from: "20" },
-          { from: "40", to: "3" }, { from: "18446744073709551615", to: "18446744073709551615" }, { before: 5 }, { limit: 5 },
-        ];
-        for (const p of pages) out.push(await read(r, "timeline", { key, lang, ...p }, lang ?? "zh"));
+        for (const p of pages) reqs.push(read(r, "timeline", { key, lang, ...p }, lang ?? "zh"));
       }
+      out.push(...await Promise.all(reqs));
     }
     return out;
   };
@@ -204,10 +207,12 @@ test("the reader reads a session's history as the worker does", { skip: readerSk
     // Grown, the same readers going on from what they keep in memory: the line half written ends, more come.
     appendFileSync(long, said("half", "h").slice(30) + claudeLines(MARK_EVERY + 5, "g").join(""));
     appendFileSync(rollout, codexLines(7).join(""));
-    assert.deepEqual(await all(first.p), await all(first.w), "grown");
+    const [grownP, grownW] = await Promise.all([all(first.p), all(first.w)]);
+    assert.deepEqual(grownP, grownW, "grown");
     // Written anew, shorter, with more entries than a mark's worth: read again from its start, marked anew.
     writeFileSync(long, Array.from({ length: MARK_EVERY * 2 + 9 }, (_, i) => said(`n${i}`, `n${i}`)).join(""));
-    assert.deepEqual(await all(first.p), await all(first.w), "written anew");
+    const [anewP, anewW] = await Promise.all([all(first.p), all(first.w)]);
+    assert.deepEqual(anewP, anewW, "written anew");
     first.w.close(); first.p.close();
     const again = await both("written anew");
     again.w.close(); again.p.close();

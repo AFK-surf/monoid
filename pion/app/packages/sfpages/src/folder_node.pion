@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -45,7 +46,7 @@ fn FolderOf::rights(self : FolderOf, src : sfbase::Source) -> sfbase::DvRights {
 /// The folder's browsing, as the files' page shows it (`page`'s), `view` its way as it is now.
 pub fn FolderOf::browse(self : FolderOf, src : sfbase::Source, view : () -> String) -> Browse {
   let at = self.at
-  let open_row = fn(in_ : sfbase::DriveAt, e : sfbase::DvEntry) {
+  let open_row = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) {
     let near = if in_.path == at.path {
       signals::untracked(fn() { self.browse_of(src, view).arranged(src, in_.path) }).unwrap_or([e])
     } else {
@@ -85,7 +86,7 @@ fn FolderOf::browse_of(self : FolderOf, src : sfbase::Source, view : () -> Strin
 
 ///|
 /// A row's menu (FolderView itemsIn): about what is chosen when it is among it and more than it, else about it alone.
-fn row_items(src : sfbase::Source, f : FolderOf, b : Browse, in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> Array[Option[sf::MenuItem]] {
+fn row_items(src : sfbase::Source, f : FolderOf, b : Browse, in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Array[Option[sf::MenuItem]] {
   let all = b.chosen_with(src, in_.path, e)
   let root = in_.root.unwrap_or("")
   let st = (f.st)()
@@ -382,7 +383,7 @@ pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf,
           } else {
             match collections::arr_get(ch.names, 0) {
               Some(n) =>
-              match collections::arr_iter(sfbase::dv_entries(src, at.station, root, ch.folder).unwrap_or([])).find_first(fn(e) { e.name == n }) {
+              match sfbase::dv_entry_first(sfbase::dv_entries(src, at.station, root, ch.folder).unwrap_or([]), fn(e) { e.name == n }) {
                 Some(e) => One(sfbase::DriveAt::{ ..at, path: ch.folder }, e)
                 None => Previewed::Nothing
               }

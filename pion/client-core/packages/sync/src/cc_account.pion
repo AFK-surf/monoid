@@ -138,6 +138,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.device_pages.move_starts.clear()
   self.device_pages.notices_open.clear()
   self.device_pages.focus_chats.clear()
+  self.device_pages.chat_shaped.clear()
+  self.device_pages.chat_shaped_order.clear()
   self.device_pages.clear_list_touches()
   self.device_pages.cold_at = None
   self.device_pages.cold_turn += 1
@@ -305,6 +307,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.folder_lanes.clear()
   self.board_drafts_held.clear()
   self.ws_records_pending.clear()
+  self.ws_records_gen = self.ws_records_gen + 1
   // (the drafts' files going up are the account's: the next one's are asked anew)
   self.board_going.clear()
   // (what was chosen, drafted, borrowed or checked is the account's; the device's own records stay)

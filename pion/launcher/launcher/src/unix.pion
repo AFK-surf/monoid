@@ -285,7 +285,7 @@ fn prepare_next(w : World, s : State) -> Unit {
           path : path,
           meta : meta,
           started : t,
-          deadline : t + 3000L,
+          deadline : t + version_probe_ms.to_int64(),
           output : ""
         }
         return
@@ -323,6 +323,7 @@ fn advance_check(w : World, s : State, t : Int64, buf : Ptr) -> Unit {
   }
   s.checking = idle_check()
   if s.stopping || s.current.id <= 1 || s.current.ending { return }
+  if expired { warn(version_timed_out()) }
   let entry = Probe::{
     path : check.path,
     metadata : check.meta,

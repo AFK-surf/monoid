@@ -336,10 +336,28 @@ test "answers_cache: another connection's commit is told by data_version past th
     debug_assert(aw_agrees(other, ids, AW_NOW + 30002L + i.to_int64(), "other connection") == 0, "another connection: kept")
     debug_assert(aw_agrees(db, ids, AW_NOW + 30002L + i.to_int64(), "first connection again") == 0, "the first again: kept")
   }
-  // Past the window another connection reads again, and keeps what it read for both.
-  debug_assert(aw_agrees(other, ids, AW_NOW + 50000L, "other past the window") > 0, "another connection past the window: read")
-  debug_assert(aw_agrees(other, ids, AW_NOW + 50001L, "other kept") == 0, "then kept")
-  debug_assert(aw_agrees(db, ids, AW_NOW + 50002L, "first after other") == 0, "and the first reads what it kept")
+  // Past the window another connection inherits the hot cache via stq_file_stamp (0 rebuilds).
+  debug_assert(aw_agrees(other, ids, AW_NOW + 50000L, "other past the window") == 0, "another connection past the window inherits cache")
+  // 10 unrelated in-process writes keep answers cache alive past 15s.
+  for i in 0..<10 {
+    let jid = "aw-unrel-" + i.to_string()
+    aw_run(
+      other,
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1, 's', 'j', 'true', '/', ?1, 'running', 1, '/dev/null', 0)",
+      [base_codec::json_str(jid)],
+    )
+  }
+  debug_assert(aw_agrees(db, ids, AW_NOW + 70000L, "after 10 unrelated writes") == 0, "10 unrelated writes past 15s keep cache")
+  // Attack 2: raw external write + in-process write caught past 15s.
+  let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw2 open") }
+  debug_assert(raw2.exec("UPDATE entries SET text='raw2' WHERE thread=4 AND n=4").is_ok(), "raw2 write")
+  let _ = raw2.close()
+  aw_run(
+    other,
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('aw-after-raw', 's', 'j', 'true', '/', 'aw-after-raw', 'running', 1, '/dev/null', 0)",
+    [],
+  )
+  debug_assert(aw_agrees(db, ids, AW_NOW + 90000L, "attack2 caught") > 0, "external write + in-process write caught past 15s")
   other.close()
   db.close()
 }

@@ -12,6 +12,7 @@ fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
   let _ = pcb_ok(store::ensure_md_kept(db))
   let _ = pcb_ok(store::ensure_slack_said(db))
   let _ = pcb_ok(store::ensure_slack_who(db))
+  for ddl in store::WS_RECORDS_TABLES { prb_exec(db, ddl) }
   db
 }
 
@@ -89,9 +90,11 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
   }
   let tables = ["station"]
   for tbl in drop_workspace_station_tables() { tables.push(tbl) }
-  for tbl in drop_workspace_optional_tables() { tables.push(tbl) }
-  // Six workspace deletes, one range and one legacy ID per table.
-  membership_must(plan.length() == 6 + 2 * tables.length(), "redundant station deletes")
+  for tbl in drop_workspace_optional_tables() {
+    if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) { tables.push(tbl) }
+  }
+  // Six workspace deletes, one range and one legacy ID per table, one a table of the workspace's records.
+  membership_must(plan.length() == 6 + 2 * tables.length() + store::WS_RECORD_TABLES_OF_WS.length(), "redundant station deletes")
   let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", stations))
   for tbl in tables {
     let col = if tbl == "station" || tbl == "profile_pace" { "address" } else { "station" }

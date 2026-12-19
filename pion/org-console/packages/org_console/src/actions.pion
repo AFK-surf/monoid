@@ -50,13 +50,34 @@ fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0
       // (what was deleted leaves its own detail view)
       if change == "delete" || change == "poolDelete" { leave_detail(a) }
       if has(gone, a.team_filter) { a.team_filter = "" }
-      a.feedback = tr(a,"saved")
+      a.feedback = if change == "add" { added_summary(a, data) } else { tr(a,"saved") }
       reload_current(a)
     }
   })
   // A chain refused after its first writes stood says what stands now (`partly`), as does a batch into a department
   // refused at any of its people.
   if done > 0 || a.dialog == "teamAddMembers" { a.on_refusal = fn() { partly(a, done) } }
+}
+
+// What people added by email came to (`addOrgMembers`): who joined, was invited, was in already, and who is suspended
+// and went into no department till let back.
+fn added_summary(a : App, data : codec::Json) -> String {
+  let parts : Array[String] = []
+  for k in ["joined", "invited", "already"] {
+    let n = words_of(data, k).length()
+    if n > 0 { parts.push(tr(a, added_key(k)).replace("{n}", n.to_string())) }
+  }
+  let held = words_of(data, "suspended")
+  if held.length() > 0 { parts.push(tr(a, "addDone.suspended").replace("{n}", held.length().to_string()).replace("{who}", held.join(", "))) }
+  if parts.length() == 0 { tr(a, "saved") } else { parts.join(tr(a, "addDone.sep")) }
+}
+
+fn added_key(k : String) -> String {
+  match k {
+    "joined" => "addDone.joined"
+    "invited" => "addDone.invited"
+    _ => "addDone.already"
+  }
 }
 
 // After a refusal at step `done`: people put into a department one by one leave the dialog choosing only those not in
@@ -294,8 +315,8 @@ fn expiry(a : App) -> String {
   }
 }
 
-// An intervention lasts at most two hours (directory/orgs.ts INTERVENTION_MAX_S) and says why.
-// (the longest sent ten seconds short of two hours, so a clock a little ahead of the cloud's is never refused)
+// An intervention (a short stay of one's own that says why, its admins told: directory/orgs.ts `addBinding`) offers
+// two hours at most; a lasting one of one's own is the workspace's "add member". (The longest ten seconds short.)
 let intervene_spans : Array[String] = ["1800", "3600", "7190"]
 let rule_spans : Array[String] = ["", "604800", "2592000", "7776000"]
 
@@ -431,7 +452,7 @@ fn submit(a : App) -> Unit {
   let named = obj([("name", q(value))])
   let ws = str(a.item, "workspace")
   match a.dialog {
-    "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a) })
+    "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a, at=data) })
     "create" => write(a, "POST", "/workspaces", obj([("name", q(value)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
     "adopt" => {
       let target = if a.option != "" { a.option } else { value }

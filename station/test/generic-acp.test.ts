@@ -164,3 +164,11 @@ test("two ACP harnesses with the same opaque ID keep independent sessions throug
   await freshEnv.dispose();
   await assert.rejects(rawAcpSessionId(ids.get(b.key)!, a.profile.id, a.profile.home), /does not belong/);
 });
+
+test("Qoder's first login offers only models its CLI accepts", () => {
+  const caps = { _meta: { qoder: {} } };
+  const models = { currentModelId: "auto", availableModelIds: ["first", "second"] };
+  assert.deepEqual(acpCatalog({ models }, caps).models, ["first", "second"]);
+  assert.deepEqual(acpCatalog({ models }).models, ["auto", "first", "second"]);
+  assert.deepEqual(acpCatalog({ models: { ...models, availableModelIds: ["first", "auto"] } }, caps).models, ["auto", "first"]);
+});

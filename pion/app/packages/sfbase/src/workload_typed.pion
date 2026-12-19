@@ -4,22 +4,6 @@ import "core_bus"
 import "settings"
 import "signals"
 
-#derive(Eq)
-pub struct WorkloadBucket {
-  pub at : Double
-  pub label : String
-  pub tick : String
-  pub agent : Double
-  pub job : Double
-  pub task : Double
-  pub peak : Option[Double]
-  pub cpu : Option[Double]
-  pub cpu_peak : Option[Double]
-  pub mem : Option[Double]
-  pub mem_peak : Option[Double]
-  pub st : String
-}
-
 pub fn workload_typed_of(v : codec::Json) -> Option[core_bus::TypedWorkloadView] {
   match (chats_typed_lookup.v)(v) {
     Some(core_bus::TypedView::UsageWorkload(snap)) => Some(snap)
@@ -27,9 +11,9 @@ pub fn workload_typed_of(v : codec::Json) -> Option[core_bus::TypedWorkloadView]
   }
 }
 
-pub fn workload_bucket_of_json(v : codec::Json) -> WorkloadBucket {
+pub fn workload_bucket_of_json(v : codec::Json) -> core_bus::TypedWorkloadBucket {
   let s = Some(v)
-  WorkloadBucket::{
+  core_bus::TypedWorkloadBucket::{
     at: settings::number(s, "at"), label: settings::text(s, "label"), tick: settings::text(s, "tick"),
     agent: settings::number(s, "agent"), job: settings::number(s, "job"), task: settings::number(s, "task"),
     peak: opt_number(s, "peak"), cpu: opt_number(s, "cpu"), cpu_peak: opt_number(s, "cpuPeak"),
@@ -37,22 +21,15 @@ pub fn workload_bucket_of_json(v : codec::Json) -> WorkloadBucket {
   }
 }
 
-pub fn workload_buckets_of(v : Option[codec::Json]) -> Array[WorkloadBucket] {
-  guard v is Some(head) else { return [] }
-  guard workload_typed_of(head) is Some(snap) else { return collections::arr_map(settings::items(v, "buckets"), workload_bucket_of_json) }
-  let out : Array[WorkloadBucket] = Array::with_capacity(snap.buckets.length())
-  for b in snap.buckets {
-    out.push(WorkloadBucket::{
-      at: b.at, label: b.label, tick: b.tick, agent: b.agent, job: b.job, task: b.task,
-      peak: b.peak, cpu: b.cpu, cpu_peak: b.cpu_peak, mem: b.mem, mem_peak: b.mem_peak, st: b.st,
-    })
-  }
-  out
+pub fn workload_buckets_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedWorkloadBucket] {
+  guard v is Some(head) else { return [].take_imm() }
+  if workload_typed_of(head) is Some(snap) { return snap.buckets }
+  collections::arr_map(settings::items(v, "buckets"), workload_bucket_of_json).take_imm()
 }
 
 /// The buckets of `v`, those read last (`last`) where `v` is the very head they were read of: a head its holder keeps
 /// while another span is asked may no longer be found typed once the app lets that view go, and would read as none.
-pub fn workload_buckets_held(last : signals::Ref[(Option[codec::Json], Array[WorkloadBucket])], v : Option[codec::Json]) -> Array[WorkloadBucket] {
+pub fn workload_buckets_held(last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], v : Option[codec::Json]) -> ImmArray[core_bus::TypedWorkloadBucket] {
   if v is Some(h) && last.v.0 is Some(was) && physical_equal(h, was) {
     return last.v.1
   }

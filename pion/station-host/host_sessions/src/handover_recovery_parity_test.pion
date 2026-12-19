@@ -22,6 +22,7 @@ import "station_sys"
 fn hr_open_db(dir : String) -> sql_db::Db {
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   db
 }
@@ -237,7 +238,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
     WarmTurn::{mar: None,
       input: RunnerInput::{
         compact: false, data: dir, profile_home: dir, mcp_url: "http://127.0.0.1:0/mcp", credential: "tok",
-        model: "", effort: "", instructions: "", skills_dir: None, resume: "",
+        model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
         key: skey, turn: tid, inbox: inbox, sessions: box, events: admin, stop: host_runtime::CancelToken::new(),
       },
       prompt: "resume",

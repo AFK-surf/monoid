@@ -98,6 +98,8 @@ permissions:
   actions: read
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
   PIPELINE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
   # The workflow comes from the merge commit. Keep this fallback fixed for heads that predate the manifest.
   # Add suites and change counts only in the checked-out tree.
@@ -263,6 +265,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
@@ -519,6 +533,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
@@ -849,6 +875,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-core-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: matrix.target != 'linux-x64'
         uses: ./.github/actions/node
       - if: matrix.target == 'linux-x64'
@@ -885,9 +923,8 @@ jobs:
           restore-keys: pion-station-zig-sysroot-v1-${{ matrix.target }}-0.16.0-
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        # (linux-x64 also builds the client core's stdio driver for its gate: a slot of its own, seeded from
-        # station-host-token's, which builds the same host and core)
-        with: { slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", seed: "${{ matrix.target == 'linux-x64' && 'station-host-token' || '' }}" }
+        # (linux-x64 builds the portable host and the client core's stdio driver: seed host objects from station-host-linux-bin's slot)
+        with: { slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", seed: "${{ matrix.target == 'linux-x64' && 'station-host-e2e-faults-0' || '' }}" }
       - name: Build the portable host and check what it links
         id: build-portable
         env:
@@ -1026,6 +1063,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
@@ -1137,6 +1186,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - name: Download shared Linux station-host binary
@@ -1240,7 +1301,7 @@ jobs:
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$rescue_bin" \
               bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
-              node --import "$preload" --test --test-reporter=tap --test-concurrency=3 \
+              node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
               "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" || rc=$?
             if [ "$rc" -ne 0 ]; then
               cat "$RUNNER_TEMP/e2e.tap" || true
@@ -1303,6 +1364,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-core-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-core-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
@@ -1310,7 +1383,7 @@ jobs:
           pnpm-save: 'false'
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: station-host-token, seed: station-host-e2e-faults-0 }
+        with: { slot: station-host-token }
       - name: Restore the client core's compiler
         uses: actions/cache@v6
         with:
@@ -1471,7 +1544,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-station-host-upkeep-paths |
             .github
             scripts
             station/test
@@ -1487,6 +1560,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-station-host-upkeep-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - name: Ensure X11 screen test tools
@@ -1587,7 +1672,7 @@ jobs:
             set -o pipefail
             rc_u=0
             ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
+              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -1617,30 +1702,22 @@ jobs:
           rc=0
           if wait "$p_bhc"; then
             p_bhc=""
-            t_apt0=$(date +%s)
-            while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
-            apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
-            echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
-            if [ "$apt_rc" -ne 0 ]; then
-              cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
-              exit "$apt_rc"
-            fi
             (
               set -euo pipefail
               rc_hc=0
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
-              (
-                set -euo pipefail
-                bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
-                bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
-              ) & p_hc2=$!
-              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
+              # Launch all non-X11 I/O-bound contract lanes and host_connects unit tests immediately after p_bhc
+              # (none of these need Xvfb/xdotool/ffmpeg), splitting the 35-40s serial chains into balanced ~18-20s
+              # lanes so 4 vCPUs do not sit idle behind a single sleeping process.
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-a 2>&1 | sed -u 's/^/[connects-core-a] /' ) & p_hc1a=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-b 2>&1 | sed -u 's/^/[connects-core-b] /' ) & p_hc1b=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /' ) & p_hc2b=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only --without-x11 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3a=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
               (
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host \
+                  env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
@@ -1667,9 +1744,24 @@ jobs:
                 at "host_connects unit tests ended"
                 exit "$rc_u2"
               ) & p_u2=$!
-              wait "$p_hc1" || rc_hc=1
-              wait "$p_hc2" || rc_hc=1
-              wait "$p_hc3" || rc_hc=1
+              t_apt0=$(date +%s)
+              while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
+              apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
+              echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
+              p_hc2a="" p_hc3b=""
+              if [ "$apt_rc" -ne 0 ]; then
+                cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
+                rc_hc="$apt_rc"
+              else
+                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2a=$!
+                ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --x11-desktop-e2e 2>&1 | sed -u 's/^/[connects-x11] /' ) & p_hc3b=$!
+              fi
+              wait "$p_hc1a" || rc_hc=1
+              wait "$p_hc1b" || rc_hc=1
+              if [ -n "$p_hc2a" ]; then wait "$p_hc2a" || rc_hc=1; fi
+              wait "$p_hc2b" || rc_hc=1
+              wait "$p_hc3a" || rc_hc=1
+              if [ -n "$p_hc3b" ]; then wait "$p_hc3b" || rc_hc=1; fi
               wait "$p_hc4" || rc_hc=1
               wait "$p_u2" || rc_hc=1
               rm -f "$hc_bin"
@@ -1715,6 +1807,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - name: Download shared Linux station-host binary
@@ -1831,6 +1935,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *station-host-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - name: Download shared Linux station-host binary
@@ -1936,7 +2052,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-pion-main-unit-paths |
             /.github/workflows/pion-station-main.yml
             /.github/workflows/pipeline.yml
             /.github/actions/
@@ -1947,6 +2063,19 @@ jobs:
             /pion/station-host/tests/ci-tap-suites.json
             /pion/client-core/packages/*/pion.toml
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-pion-main-unit-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Plan pion-station-main jobs
         id: plan
@@ -2099,7 +2228,7 @@ jobs:
           # (what this job's own steps read, not the whole tree: `sparse-checkout disable` fetched all of the blobless
           # checkout's files, 25 s of it; whole directories, so hashFiles over pion/station*, pion/rules and pion/base
           # (actions/pion-cas's keys) and the anti-drift grep below see every file they saw before)
-          git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout add \
+          bash scripts/git-sparse-expand.sh add \
             /station/src/ /station/test/ /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
             /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
@@ -2273,6 +2402,18 @@ jobs:
           sparse-checkout: &c-sys-shims-paths |
             pion/station/packages/host_shim/native
             pion/station-main/packages/station_sys/native
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *c-sys-shims-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Run station_sys C11 tests on macOS (Plain, ASan+UBSan, TSan)
         run: |
@@ -2332,6 +2473,18 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: *c-sys-shims-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *c-sys-shims-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Run station_sys C11 tests on Windows (MinGW gcc -Wall -Wextra -Werror)
         shell: bash
@@ -2371,9 +2524,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-wait-shell-paths |
             .github/actions/node
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-wait-shell-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Wait for same-SHA native targets
         env:
@@ -2425,7 +2590,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: |
+          sparse-checkout: &pion-station-main-launcher-guards-and-harness-paths |
             .github
             scripts
             shared
@@ -2441,6 +2606,18 @@ jobs:
             pion/base
             pion/rules
             pion/sched
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout: *pion-station-main-launcher-guards-and-harness-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station, pnpm-save: 'false' }

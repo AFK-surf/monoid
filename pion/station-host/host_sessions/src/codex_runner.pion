@@ -65,7 +65,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
 fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Unit {
   let input = t.input
   let now = now_ms()
-  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",live:codex_live_new()})
+  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()})
   state.loaded.set(input.key, (input.resume, ""))
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)
@@ -390,7 +390,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     // (stopped at once, as before it is followed)
     if stopping { host_runtime::cancel(turn_stop) }
     interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
-    let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+    let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
     owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
     cmft_adopt_running_turn(w, db, owner, key, row)

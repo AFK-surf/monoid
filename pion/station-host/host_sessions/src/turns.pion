@@ -540,7 +540,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
@@ -804,6 +804,7 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   let _ = owner.nudging.remove(key)
   cancel_waiting(owner, key)
+  let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
     owner.borrow.release_slot(key)
     owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
@@ -831,6 +832,12 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   let target = base_codec::json_str(key)
   let turn_id = new_id(w)
   if turn_id == "" { return Err((500, "cannot allocate turn id")) }
+  // Fail over off a withdrawn, disabled, or spent profile before waiting for a loan or planning launch
+  // (parity with Node actor.ts `prepareTurn` -> `runOn`; covers `profile_retire` -> `switched_go_on` -> `resume_turn`).
+  let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
+  let home = home_workspace(w, owner.data)
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
   // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
   // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
   if !fail_on_plan_err && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) && park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", ParkedResume(key, ResumeInThread(thread, words))) { return Ok(()) }
@@ -897,10 +904,13 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
   let wrote : Array[(Int64, Int64)] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
-    let tid = row_id(row,"thread")?
+    let tid = match row_id(row,"thread") {
+      Ok(id) if id > 0L => id
+      _ => match session_notice_thread(t,key)? { Some(id) => id; None => return Ok(()) }
+    }
     let (n, ts) = station_says_in_tx(t,key,tid,text,at,notice=notice)?
     if bind_retry {
-      let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
+      let _ = t.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)],key)?
     }
     wrote.push((tid, n))
     Ok(())

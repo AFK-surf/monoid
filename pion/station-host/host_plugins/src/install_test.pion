@@ -78,14 +78,23 @@ test "install: in safe mode no head signature, another member's name or a key no
   ck(status_of(install_here(d, WS, reg::canonical_json(r1), blobs_of([w]), 0L, policy_is(locked()), admitted(), BlobCache::new())) == 200, "owner's install")
   // device 1 removed: the head here is no longer taken; owner 2 signs the same body again at the same epoch
   let after = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }])
-  ck(must(read_here(d, WS, after), "read").contains(("headOk", base_codec::json_bool(false))), "head stale")
+  ck(head_ok_of(must(read_here(d, WS, after), "read")) == Some(false), "head stale")
   let r2 = must(reg::sign_registry_head(seed(2), sub_of(2), r1), "re-sign")
   ck(status_of(install_here(d, WS, reg::canonical_json(r2), "{}", 1L, policy_is(locked()), admitted(), BlobCache::new())) == 409, "both heads good: a copy as good")
   ck(status_of(install_here(d, WS, reg::canonical_json(r2), "{}", 1L, policy_is(after), admitted(), BlobCache::new())) == 200, "signed again")
   let disk = must(load_registry(d, WS), "disk")
   ck(disk.epoch == 1L && reg::canonical_json(disk) == reg::canonical_json(r2), "no epoch spent")
-  ck(must(read_here(d, WS, after), "read").contains(("headOk", base_codec::json_bool(true))), "head good again")
+  ck(head_ok_of(must(read_here(d, WS, after), "read")) == Some(true), "head good again")
   remove_tree(d)
+}
+
+/// What a read says of `headOk`, by its value (`Json` has no `Eq`: `Array::contains` matched any `Bool`).
+fn head_ok_of(fields : Array[(String, base_codec::Json)]) -> Option[Bool] {
+  for f in fields {
+    let (k, v) = f
+    if k == "headOk" { match v { base_codec::Json::Bool(b) => return Some(b); _ => return None } }
+  }
+  None
 }
 
 /// A file of the repository, wherever the test runs in it.

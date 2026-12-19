@@ -191,12 +191,16 @@ test("blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of a
     const me = s.ep.id();
     const myVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ1";
     s.vaults.putVault(s.vault(myVaultId, "Alice"));
-    // 200 asks of vaults she is no member of, 500 of revoked devices in hers with later times.
-    for (let i = 0; i < 200; i++) {
-      const other = `v_01HZZZZZZZZZZZZZZZZZZZZ${String(i).padStart(3, "0")}`;
-      s.vaults.putAsk(s.signAsk(s.signer, other, hex64("a", i), 1000 + i));
-    }
-    for (let i = 0; i < 500; i++) s.vaults.putAsk(s.signAsk(s.signer, myVaultId, hex64("f", i), 5000 + i));
+    s.db.exec("BEGIN");
+    try {
+      // 200 asks of vaults she is no member of, 500 of revoked devices in hers with later times.
+      for (let i = 0; i < 200; i++) {
+        const other = `v_01HZZZZZZZZZZZZZZZZZZZZ${String(i).padStart(3, "0")}`;
+        s.vaults.putAsk(s.signAsk(s.signer, other, hex64("a", i), 1000 + i));
+      }
+      for (let i = 0; i < 500; i++) s.vaults.putAsk(s.signAsk(s.signer, myVaultId, hex64("f", i), 5000 + i));
+      s.db.exec("COMMIT");
+    } catch (e) { s.db.exec("ROLLBACK"); throw e; }
     const myAsk = s.signAsk(s.signer, myVaultId, me, 2000);
     s.vaults.putAsk(myAsk);
     assert.deepEqual(await s.read(), [myAsk]);
@@ -205,10 +209,14 @@ test("blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of a
     const secondVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ2";
     s.vaults.putVault(s.vault(secondVaultId, "Second"));
     const second = [s.signAsk(s.signer, secondVaultId, me, 1900)];
-    for (let i = 0; i < 63; i++) {
-      const emptyId = `v_01HZZZZZZZZZZZZZZZZZZZZ${i.toString(36).toUpperCase().padStart(3, "0").replace(/O/g, "8").replace(/I/g, "9").replace(/L/g, "7").replace(/U/g, "6")}`;
-      s.vaults.putVault(s.vault(emptyId, `Empty-${i}`));
-    }
+    s.db.exec("BEGIN");
+    try {
+      for (let i = 0; i < 63; i++) {
+        const emptyId = `v_01HZZZZZZZZZZZZZZZZZZZZ${i.toString(36).toUpperCase().padStart(3, "0").replace(/O/g, "8").replace(/I/g, "9").replace(/L/g, "7").replace(/U/g, "6")}`;
+        s.vaults.putVault(s.vault(emptyId, `Empty-${i}`));
+      }
+      s.db.exec("COMMIT");
+    } catch (e) { s.db.exec("ROLLBACK"); throw e; }
     for (let i = 0; i < 4; i++) second.push(s.signAsk(eKeys[i]!, secondVaultId, eIds[i]!, 1901 + i));
     for (const x of second.slice(1)) s.vaults.putAsk(x);
     s.vaults.putAsk(second[0]!);
@@ -220,10 +228,14 @@ test("blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of a
     // A third vault: 68 newer asks of active devices whose signatures do not hold (a rotated key) above the one valid ask.
     const thirdVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ3";
     s.vaults.putVault(s.vault(thirdVaultId, "Third"));
-    for (let i = 0; i < 68; i++) {
-      const bad = s.signAsk(eKeys[i]!, thirdVaultId, eIds[i]!, 9000 + i);
-      s.vaults.putAsk({ ...bad, sig: { ...bad.sig, sig: "00".repeat(64) } });
-    }
+    s.db.exec("BEGIN");
+    try {
+      for (let i = 0; i < 68; i++) {
+        const bad = s.signAsk(eKeys[i]!, thirdVaultId, eIds[i]!, 9000 + i);
+        s.vaults.putAsk({ ...bad, sig: { ...bad.sig, sig: "00".repeat(64) } });
+      }
+      s.db.exec("COMMIT");
+    } catch (e) { s.db.exec("ROLLBACK"); throw e; }
     const validUnderStale = s.signAsk(s.signer, thirdVaultId, me, 1500);
     s.vaults.putAsk(validUnderStale);
     assert.deepEqual((await s.read()).filter((x) => x.vault === thirdVaultId), [validUnderStale], "past 68 stale rotated-key rows to the valid ask");
@@ -231,7 +243,11 @@ test("blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of a
     // A big vault: 2,000 asks of revoked devices, newer, above hers; 300 active devices in the lock read without a cliff.
     const bigVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ4";
     s.vaults.putVault(s.vault(bigVaultId, "Big"));
-    for (let i = 0; i < 2000; i++) s.vaults.putAsk(s.signAsk(s.signer, bigVaultId, hex64("d", i), 20000 + i));
+    s.db.exec("BEGIN");
+    try {
+      for (let i = 0; i < 2000; i++) s.vaults.putAsk(s.signAsk(s.signer, bigVaultId, hex64("d", i), 20000 + i));
+      s.db.exec("COMMIT");
+    } catch (e) { s.db.exec("ROLLBACK"); throw e; }
     const bigAsk = s.signAsk(s.signer, bigVaultId, me, 1200);
     s.vaults.putAsk(bigAsk);
     assert.deepEqual((await s.read()).filter((x) => x.vault === bigVaultId), [bigAsk]);
@@ -239,10 +255,14 @@ test("blackbox HTTP: GET /vault/asks returns only the viewer's vaults' asks of a
     // 130 asks of her own device by signers the lock no longer names, newer: never crowding out her signer's.
     const rotVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ5";
     s.vaults.putVault(s.vault(rotVaultId, "Rotated"));
-    for (let i = 0; i < 130; i++) {
-      const stale = { ...s.signAsk(s.signer, rotVaultId, me, 30000 + i), sig: { key: `ed25519:${i.toString(16).padStart(64, "0")}`, alg: "Ed25519" as const, sig: "00".repeat(64) } };
-      s.vaults.putAsk(stale);
-    }
+    s.db.exec("BEGIN");
+    try {
+      for (let i = 0; i < 130; i++) {
+        const stale = { ...s.signAsk(s.signer, rotVaultId, me, 30000 + i), sig: { key: `ed25519:${i.toString(16).padStart(64, "0")}`, alg: "Ed25519" as const, sig: "00".repeat(64) } };
+        s.vaults.putAsk(stale);
+      }
+      s.db.exec("COMMIT");
+    } catch (e) { s.db.exec("ROLLBACK"); throw e; }
     const validAfter130 = s.signAsk(s.signer, rotVaultId, me, 1100);
     s.vaults.putAsk(validAfter130);
     const last = await s.read();
@@ -265,10 +285,14 @@ test("blackbox HTTP: GET /vault/asks: 128 rows of rotated-out signers never take
   try {
     const legVaultId = "v_01HZZZZZZZZZZZZZZZZZZZZZZ6";
     s.vaults.putVault(s.vault(legVaultId, "LegacyRot257"));
-    for (let i = 0; i < 128; i++) {
-      const stale: KeyAsk = { v: 1, ws: "w1", vault: legVaultId, device: dIds[i]!, box: s.box, at: 9500 + i, sig: { key: `ed25519:dead${i.toString(16).padStart(60, "0")}`, alg: "Ed25519", sig: "00".repeat(64) } };
-      s.vaults.putAsk(stale);
-    }
+    s.db.exec("BEGIN");
+    try {
+      for (let i = 0; i < 128; i++) {
+        const stale: KeyAsk = { v: 1, ws: "w1", vault: legVaultId, device: dIds[i]!, box: s.box, at: 9500 + i, sig: { key: `ed25519:dead${i.toString(16).padStart(60, "0")}`, alg: "Ed25519", sig: "00".repeat(64) } };
+        s.vaults.putAsk(stale);
+      }
+      s.db.exec("COMMIT");
+    } catch (e) { s.db.exec("ROLLBACK"); throw e; }
     const valid257 = s.signAsk(dKeys[256]!, legVaultId, dIds[256]!, 2500);
     s.vaults.putAsk(valid257);
     assert.deepEqual((await s.read()).filter((x) => x.vault === legVaultId), [valid257], "rows of rotated signers filtered before the scan budget");

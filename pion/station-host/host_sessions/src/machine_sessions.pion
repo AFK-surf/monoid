@@ -708,7 +708,7 @@ fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::
   let _ = fs_mkdir_p(w, owner.data + "/repos")
   db.tx(fn(t : sql_db::Db) -> Result[(String, Int64, Int64), sql_db::SqlError] {
     let (key, thread) = new_chat(w, t, owner.data, "", base_codec::json_str(viewer.email), base_codec::json_str(found.runtime), base_codec::json_str(profile), match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }, base_codec::json_null(), if viewer.home { base_codec::json_null() } else { base_codec::json_str(viewer.workspace) }, now)?
-    let _ = t.run("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(found.id)])?
+    let _ = t.run_opened_view_session("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(found.id)], key, false)?
     let _ = t.run("UPDATE threads SET title = ?2 WHERE id = ?1", [sql_db::int64_to_json(thread), title])?
     let notice_key = if found.runtime == "agy" { "station.session.imported" } else { "station.session.continued" }
     let args : Array[(String, String)] = if found.runtime == "agy" {
@@ -720,7 +720,7 @@ fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::
     for a in args { coded.push((a.0, base_codec::json_str(a.1))) }
     let msg = station_store::NewMessage::{ thread: thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(words.tr(notice_key, args)), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: now }
     let (n, _) = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(notice_key, args=coded))))?
-    let _ = t.run("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer.email), sql_db::int64_to_json(thread), sql_db::int64_to_json(n), sql_db::int64_to_json(now)])?
+    let _ = t.run_outflow_thread("INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at", [base_codec::json_str(viewer.email), sql_db::int64_to_json(thread), sql_db::int64_to_json(n), sql_db::int64_to_json(now)], thread)?
     Ok((key, thread, n))
   })
 }

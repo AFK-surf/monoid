@@ -967,6 +967,57 @@ test "memory.put: asked of the station at once, never queued; answered as the st
   cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "http_409", "409 told: " + err_code(frame_of(ops_frames(core), 42)))
 }
 
+/// The `error` of a failed frame: its message, and its `errorCode`'s key ("" where it has none).
+fn err_fields(f : Option[base_codec::Json]) -> (String, String) {
+  match f {
+    Some(j) => match base_codec::json_get(j, "error") {
+      Some(e) => {
+        let message = match base_codec::json_get(e, "message") { Some(base_codec::Json::Str(m)) => m; _ => "" }
+        let key = match base_codec::json_get(e, "errorCode") {
+          Some(c) => match base_codec::json_get(c, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+          None => ""
+        }
+        (message, key)
+      }
+      None => ("", "")
+    }
+    None => ("", "")
+  }
+}
+
+test "memory.put: a station's code of its refusal goes to the page with the words said in the viewer's language; no code, or a no-route one, goes none" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  core.lang = "zh"
+  let station = OPS_WS + "/st1"
+  let ask = fn(id : Int, call : String) {
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":{\"station\":\"" + station + "\",\"path\":\"skills/a/SKILL.md\",\"text\":\"x\"}}")
+    let _ = rt.run_ready()
+  }
+  ask(51, "memory.put")
+  st.answer(404, "{\"error\":\"no such skill\",\"errorCode\":{\"key\":\"station.refused.memory.skillGone\"}}")
+  let _ = rt.run_ready()
+  let frame = frame_of(ops_frames(core), 51)
+  let coded = err_fields(frame)
+  cc_calls_ops_must(coded.1 == "station.refused.memory.skillGone", "the code goes: " + coded.1)
+  cc_calls_ops_must(coded.0 == "这台 station 上已没有这个 Skill；请返回 Skill 列表", "said in zh: " + coded.0)
+  cc_calls_ops_must(err_code(frame) == "http_404", "its status told as before: " + err_code(frame))
+  // (a station from before codes: its words, no code)
+  ask(52, "memory.put")
+  st.answer(404, "{\"error\":\"no such skill\"}")
+  let _ = rt.run_ready()
+  let plain = err_fields(frame_of(ops_frames(core), 52))
+  cc_calls_ops_must(plain.0 == "no such skill" && plain.1 == "", "no code: " + plain.0 + " " + plain.1)
+  // (a no-route code is never kept: the page reads that as a station from before)
+  ask(53, "memory.put")
+  st.answer(404, "{\"error\":\"no route PUT /memory\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"PUT\",\"path\":\"/memory\"}}}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_fields(frame_of(ops_frames(core), 53)).1 == "", "no route has no code")
+}
+
 test "signin.fill: an origin of white space alone is none, as ops.ts trims it: never sent to fill-for" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)

@@ -540,3 +540,135 @@ test "a known detail write invalidates only its key and a raw write invalidates 
   db.close()
   s.dispose()
 }
+
+fn sar_card_sig(c : store::SessionAgentCard) -> String {
+  let jobs = match c.jobs { Some(xs) => base_codec::json_stringify(base_codec::json_arr(xs)); None => "none" }
+  let sjobs = match c.session_jobs { Some(xs) => base_codec::json_stringify(base_codec::json_arr(xs)); None => "none" }
+  (if c.detail_is_obj { "1" } else { "0" }) + "|" + sar_text(c.summary) + "|" + sar_text(c.detail_session) + "|" + jobs + "|" + sjobs
+}
+
+fn sar_card_of(db : sql::Sql, st : String, key : String) -> String {
+  match store::session_agent_cards_many(db, st, [key]).get(key) {
+    Some(c) => sar_card_sig(c)
+    None => "missing"
+  }
+}
+
+fn sar_cold_card_of(db : sql::Sql, st : String, key : String) -> String {
+  db.row_caches.clear()
+  sar_card_of(db, st, key)
+}
+
+test "RC1a: cached jobs overlay skips session_job group_concat after summary batch update and fails closed on writes" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "rc1a-overlay")).db
+  let st = "ws/a"
+  for key in ["a", "b"] {
+    sar_session(db, st, key, 1, Some("{\"key\":\"" + key + "\",\"turns\":1}"), None, Some("{\"session\":{\"key\":\"" + key + "\"},\"jobs\":[]}"))
+    let b = sql::Burst::new(db)
+    for j in 0..<20 {
+      let _ = sar_ok(store::session_detail_job_in_burst(b, st, key, base_codec::json_obj([("id", base_codec::json_str("j" + j.to_string())), ("status", base_codec::json_str("running"))])))
+    }
+    let _ = sar_ok(b.commit())
+  }
+  // Prime caches (including CACHE_SESSION_JOBS_OVERLAY)
+  let _ = store::session_agent_cards_many(db, st, ["a", "b"])
+  // Update summary for "a" via batch preserve (invalidates card for "a" but preserves overlay)
+  let before = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary=? WHERE station=? AND key=?", params=[sql::SqlParam::Text("{\"key\":\"a\",\"turns\":2}"), sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  store::session_summary_caches_preserved(db, before, st, ["a"], true)
+  let at = s.ran.length()
+  let got_a = sar_card_of(db, st, "a")
+  sar_must(s.ran.length() == at + 1, "expected 1 CARD_CHECK_ONE query, got " + (s.ran.length() - at).to_string())
+  sar_must(!s.ran[at].contains("session_job") && !s.ran[at].contains("group_concat") && !s.ran[at].contains("session_detail_jobs"), "must skip session_job scan: " + s.ran[at])
+  // Mutating another session's job keeps "a"'s overlay cached
+  let b_other = sql::Burst::new(db)
+  let _ = sar_ok(store::session_detail_job_in_burst(b_other, st, "b", base_codec::json_obj([("id", base_codec::json_str("j_new"))])))
+  let _ = sar_ok(b_other.commit())
+  let before2 = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary=? WHERE station=? AND key=?", params=[sql::SqlParam::Text("{\"key\":\"a\",\"turns\":3}"), sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  store::session_summary_caches_preserved(db, before2, st, ["a"], true)
+  let at2 = s.ran.length()
+  let got_a2 = sar_card_of(db, st, "a")
+  sar_must(s.ran.length() == at2 + 1 && !s.ran[at2].contains("session_job") && !s.ran[at2].contains("group_concat"), "other session job write must not force group_concat on a")
+  sar_must(got_a2 == sar_cold_card_of(db, st, "a"), "rc1a matches cold read")
+  let _ = got_a
+  // Mutating target session's job invalidates overlay and re-reads fresh jobs
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let b_target = sql::Burst::new(db)
+  let _ = sar_ok(store::session_detail_job_in_burst(b_target, st, "a", base_codec::json_obj([("id", base_codec::json_str("j_target"))])))
+  let _ = sar_ok(b_target.commit())
+  let after_target = sar_card_of(db, st, "a")
+  sar_must(after_target.contains("j_target") && after_target == sar_cold_card_of(db, st, "a"), "target job write invalidated overlay")
+  // Direct external DELETE FROM session_detail_jobs, UPDATE session SET detail, DELETE FROM session all fail-closed
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let _ = sar_ok(db.run_typed("DELETE FROM session_detail_jobs WHERE station=? AND key=?", params=[sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  sar_must(sar_card_of(db, st, "a") == sar_cold_card_of(db, st, "a"), "direct delete session_detail_jobs fail-closed")
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let _ = sar_ok(db.run_typed("UPDATE session SET detail='{\"jobs\":[{\"id\":\"inline\"}]}' WHERE station=? AND key=?", params=[sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  sar_must(sar_card_of(db, st, "a") == sar_cold_card_of(db, st, "a"), "inline detail update fail-closed")
+  let _ = sar_ok(db.run_typed("DELETE FROM session WHERE station=? AND key=?", params=[sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  sar_must(sar_card_of(db, st, "a") == "missing", "delete session fail-closed")
+  db.close()
+  s.dispose()
+}
+
+test "RC1b: session_summary_caches_preserved_one updates card in place with 0 SQL and falls back on edge cases" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "rc1b-inplace")).db
+  let st = "ws/a"
+  sar_session(db, st, "a", 1, Some("{\"connect\":\"ember\",\"key\":\"a\",\"turns\":1}"), None, Some("{\"session\":{\"key\":\"a\"},\"jobs\":[]}"))
+  let b = sql::Burst::new(db)
+  for j in 0..<5 {
+    let _ = sar_ok(store::session_detail_job_in_burst(b, st, "a", base_codec::json_obj([("id", base_codec::json_str("j" + j.to_string()))])))
+  }
+  let _ = sar_ok(b.commit())
+  // Prime caches
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let _ = store::elsewhere_probes_many(db, st, ["a"], false, fn(_ : String) -> Bool { false })
+  // Canonical summary update -> 0 SQL on subsequent read
+  let new_sum = "{\"connect\":\"ember\",\"key\":\"a\",\"turns\":2}"
+  let before = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary=? WHERE station=? AND key=?", params=[sql::SqlParam::Text(new_sum), sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  store::session_summary_caches_preserved_one(db, before, st, "a", true, new_sum, true)
+  let at = s.ran.length()
+  let got = sar_card_of(db, st, "a")
+  sar_must(s.ran.length() == at, "RC1b must execute 0 SQL on canonical summary update, got " + (s.ran.length() - at).to_string())
+  sar_must(got.contains("\"turns\":2"), "RC1b reflects updated summary")
+  let cold = sar_cold_card_of(db, st, "a")
+  sar_must(got == cold, "RC1b matches cold read:\n" + got + "\nvs\n" + cold)
+  // Listed flip still matches cold read with 0 SQL
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let before_list = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET listed=0, summary=? WHERE station=? AND key=?", params=[sql::SqlParam::Text(new_sum), sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  store::session_summary_caches_preserved_one(db, before_list, st, "a", false, new_sum, false)
+  let at_list = s.ran.length()
+  let got_list = sar_card_of(db, st, "a")
+  sar_must(s.ran.length() == at_list, "listed flip 0 SQL")
+  sar_must(got_list == sar_cold_card_of(db, st, "a"), "listed flip matches cold read")
+  // Non-canonical / duplicate-key summary falls back to SQL
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let dup_sum = "{\"connect\":\"first\",\"connect\":\"last\",\"key\":\"a\"}"
+  let before_dup = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary=? WHERE station=? AND key=?", params=[sql::SqlParam::Text(dup_sum), sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  store::session_summary_caches_preserved_one(db, before_dup, st, "a", false, dup_sum, false)
+  let at_dup = s.ran.length()
+  let got_dup = sar_card_of(db, st, "a")
+  sar_must(s.ran.length() > at_dup, "non-canonical summary must fall back to SQL")
+  sar_must(got_dup == sar_cold_card_of(db, st, "a"), "non-canonical summary matches cold read")
+  // Unprimed key falls back safely
+  sar_session(db, st, "unprimed", 1, Some("{\"key\":\"unprimed\"}"), None, Some("{\"session\":{\"key\":\"unprimed\"}}"))
+  let before_u = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary='{\"key\":\"unprimed\",\"turns\":9}' WHERE station=? AND key=?", params=[sql::SqlParam::Text(st), sql::SqlParam::Text("unprimed")]))
+  store::session_summary_caches_preserved_one(db, before_u, st, "unprimed", true, "{\"key\":\"unprimed\",\"turns\":9}", true)
+  sar_must(sar_card_of(db, st, "unprimed") == sar_cold_card_of(db, st, "unprimed"), "unprimed key matches cold read")
+  // Deleted session_detail falls back safely
+  let _ = store::session_agent_cards_many(db, st, ["a"])
+  let _ = sar_ok(db.run_typed("DELETE FROM session_detail WHERE station=? AND key=?", params=[sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  let before_del = db.table_generation("session")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary='{\"key\":\"a\",\"turns\":4}' WHERE station=? AND key=?", params=[sql::SqlParam::Text(st), sql::SqlParam::Text("a")]))
+  store::session_summary_caches_preserved_one(db, before_del, st, "a", false, "{\"key\":\"a\",\"turns\":4}", true)
+  sar_must(sar_card_of(db, st, "a") == sar_cold_card_of(db, st, "a"), "deleted session_detail fail-closed")
+  db.close()
+  s.dispose()
+}

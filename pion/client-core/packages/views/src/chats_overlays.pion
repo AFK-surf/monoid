@@ -195,7 +195,7 @@ pub fn collect_changing_overlays(
   (by_id, by_thread)
 }
 
-fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOverlay {
+pub fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOverlay {
   let dismissed = a.dismissed.copy()
   for n in b.dismissed { dismissed.push(n) }
   let closed_cards = a.closed_cards.copy()

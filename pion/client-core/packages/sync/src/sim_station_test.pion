@@ -36,6 +36,17 @@ struct SimChatRow {
   json : String
 }
 
+// Whether `xs` holds the JSON number `n`, by its value (`Json` has no `Eq`: `Array::contains` matched any number).
+fn sim_ints_have(xs : Array[base_codec::Json], n : Int) -> Bool {
+  for x in xs {
+    match x {
+      base_codec::Json::Num(v, _) => if v == n.to_double() { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
 fn sim_mark_chat_row(chat : SimChatRow, said : base_codec::Json, kept : Bool) -> base_codec::Json {
   let row = sim_shared_json(chat.json)
   let cols : Array[base_codec::Json] = [
@@ -179,6 +190,8 @@ struct SimAccountDb {
   pace_parts : Map[String, String]
   mut has_profile_pace_table : Bool
   profile_pace_rows : Map[String, Array[base_codec::Json]]
+  /// A workspace's records (store's ws_records.pion), as ws_records_sync_test.pion's `ws_answer` keeps them.
+  ws_recs : Map[String, String]
   // (what its shell answers through: itself, let go of by `dispose`)
   holder : Array[SimAccountDb]
 }
@@ -268,6 +281,7 @@ fn SimAccountDb::new(rt : effect::Runtime, open_id : Int = 1) -> SimAccountDb {
     pace_parts: Map::new(),
     has_profile_pace_table: false,
     profile_pace_rows: Map::new(),
+    ws_recs: Map::new(),
     holder,
   }
   holder.push(db)
@@ -368,6 +382,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
     if stmt == store::sql_ensure_profile_pace() {
       self.has_profile_pace_table = true
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if store::WS_RECORDS_TABLES.contains(stmt) {
+      self.ws_recs.set("made", "1")
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == "BEGIN IMMEDIATE" {
@@ -551,6 +569,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     Some(r) => return r
     None => ()
   }
+  match self.ws_answer(op, stmt, p) {
+    Some(r) => return r
+    None => ()
+  }
   match self.said_answer(op, stmt, p) {
     Some(r) => return r
     None => ()
@@ -692,7 +714,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for e in self.entries.get(p_str(p, 0) + " " + p_str(p, 1)).unwrap_or([]) {
       let (en, ej) = e
       let hit = match base_codec::json_parse(p_str(p, 2)) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ids)) => ids.contains(base_codec::json_int(en))
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ids)) => sim_ints_have(ids, en)
         _ => false
       }
       if hit {
@@ -863,24 +885,84 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt == store::sql_chat_unsorted() || stmt == store::sql_chat_unsorted(empty=true) || stmt == store::sql_chat_unlocked() {
+  } else if stmt == store::sql_chat_unsorted() || stmt == store::sql_chat_unsorted(empty=true) || stmt == store::sql_chat_unlocked() || stmt == store::sql_chat_organize_personal() {
     let set = p_str(p, 0)
     let include = stmt == store::sql_chat_unlocked()
+    let personal = stmt == store::sql_chat_organize_personal()
     let limit = p_int(p, 1)
+    let place : Map[String, Int] = Map::new()
+    let parts = set.split("\u{1}")
+    let mut pi = 0
+    for part in parts {
+      if part != "" && !place.contains(part) {
+        place.set(part, pi)
+        pi += 1
+      }
+    }
+    let matched : Array[(store::ChatWindowRow, String)] = []
     for key in self.chat_order {
-      if rows.length() >= limit { break }
       match self.chats.get(key) {
-        Some(c) if c.archived == 0 && c.thread.is_some() && (if include { set == c.station } else { set.contains("\u{1}" + c.station + "\u{1}") }) => {
+        Some(c) if c.archived == 0 && c.thread.is_some() && set.contains("\u{1}" + c.station + "\u{1}") => {
+          if personal && c.pinned_at.is_some() { continue }
           let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
           let flag = fn(v : Option[base_codec::Json]) -> Bool { match v { Some(base_codec::Json::Bool(true)) => true; _ => false } }
           if flag(base_codec::json_get(j, "hidden")) || flag(base_codec::json_get(base_codec::json_get(j, "opener").unwrap_or(base_codec::json_null()), "led")) { continue }
-          let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => x; _ => "" }
-          if project != "" && !(include && !flag(base_codec::json_get(j, "projectLocked"))) { continue }
-          if !include && (match base_codec::json_get(j, "project") { Some(base_codec::Json::Str("")) => true; _ => false }) != (stmt == store::sql_chat_unsorted(empty=true)) { continue }
+          if personal {
+            if base_codec::json_get(j, "pinFolder") is Some(base_codec::Json::Str(_)) { continue }
+          } else {
+            let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+            if project != "" && !(include && !flag(base_codec::json_get(j, "projectLocked"))) { continue }
+            if !include && (match base_codec::json_get(j, "project") { Some(base_codec::Json::Str("")) => true; _ => false }) != (stmt == store::sql_chat_unsorted(empty=true)) { continue }
+          }
+          matched.push((store::ChatWindowRow::{ station: c.station, archived: c.archived, id: c.id, pinned_at: c.pinned_at, last_active: c.last_active, ord: c.ord }, c.json))
+        }
+        _ => ()
+      }
+    }
+    for i in 1..<matched.length() {
+      let cur = matched[i]
+      let mut j = i
+      while j > 0 && store::window_before(cur.0, matched[j - 1].0, place) {
+        matched[j] = matched[j - 1]
+        j -= 1
+      }
+      matched[j] = cur
+    }
+    for i in 0..<matched.length() {
+      if i >= limit { break }
+      let (w, raw_json) = matched[i]
+      let cols : Array[base_codec::Json] = [
+        base_codec::json_str(w.station), base_codec::json_int(w.archived), base_codec::json_str(w.id),
+        match w.pinned_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() },
+        base_codec::json_int64(w.last_active), base_codec::json_num(w.ord),
+      ]
+      if include || personal { cols.push(base_codec::json_str(raw_json)) }
+      rows.push(base_codec::json_arr(cols))
+    }
+  } else if stmt.starts_with("SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent WHERE c.archived = 0 AND c.pinned_at") && stmt.contains("c.last_active = ?") {
+    let set = p_str(p, 0)
+    let personal = stmt.contains("c.pin_folder IS NULL")
+    let pinned = stmt.contains("c.pinned_at = ?2")
+    let want_pin : Option[Int64] = if pinned { Some(p_int64(p, 1)) } else { None }
+    let want_la = if pinned { p_int64(p, 2) } else { p_int64(p, 1) }
+    let tie_limit = if pinned { p_int(p, 3) } else { p_int(p, 2) }
+    for key in self.chat_order {
+      if tie_limit >= 0 && rows.length() >= tie_limit { break }
+      match self.chats.get(key) {
+        Some(c) if c.archived == 0 && c.thread.is_some() && c.pinned_at == want_pin && c.last_active == want_la && set.contains("\u{1}" + c.station + "\u{1}") => {
+          let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+          let flag = fn(v : Option[base_codec::Json]) -> Bool { match v { Some(base_codec::Json::Bool(true)) => true; _ => false } }
+          if flag(base_codec::json_get(j, "hidden")) || flag(base_codec::json_get(base_codec::json_get(j, "opener").unwrap_or(base_codec::json_null()), "led")) { continue }
+          if personal {
+            if base_codec::json_get(j, "pinFolder") is Some(base_codec::Json::Str(_)) { continue }
+          } else {
+            let project = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+            if project != "" && flag(base_codec::json_get(j, "projectLocked")) { continue }
+          }
           rows.push(base_codec::json_arr([
             base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id),
             match c.pinned_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() },
-            base_codec::json_int64(c.last_active), base_codec::json_num(c.ord),
+            base_codec::json_int64(c.last_active), base_codec::json_num(c.ord), base_codec::json_str(c.json),
           ]))
         }
         _ => ()
@@ -1535,7 +1617,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     if self.lists.get(p_str(p, 0)).is_some() {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
     }
-  } else if stmt == "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?" {
+  } else if stmt == "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + excluded.rev WHERE excluded.rev <> 0" || stmt == "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?" {
     self.lists.set(p_str(p, 0), true)
     changed = 1
   } else if stmt == store::sql_log_put("letter") || stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES ") {
@@ -2724,7 +2806,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
-  } else if stmt.starts_with("INSERT OR REPLACE INTO profile_pace_part ") {
+  } else if stmt.starts_with("INSERT INTO profile_pace_part ") || stmt.starts_with("INSERT OR REPLACE INTO profile_pace_part ") {
     self.pace_parts.set(p_str(p, 0) + ":" + p_str(p, 1), p_str(p, 2))
     changed = 1
   } else if stmt.starts_with("DELETE FROM profile_pace_part") {
@@ -2744,7 +2826,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       Some(r) => rows.push(base_codec::json_arr(r))
       None => ()
     }
-  } else if stmt == "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)" {
+  } else if stmt.starts_with("INSERT INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)") || stmt == "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)" {
     self.has_profile_pace_table = true
     if !p_str(p, 6).contains("\"split\":") {
       for kind in ["cache", "speed"] { self.pace_parts.remove(p_str(p, 0) + ":" + kind) }
@@ -3704,7 +3786,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       match self.chats.get(key) {
         Some(chat) if chat.station == p_str(p, 0) => {
           let thread_match = match threads {
-            base_codec::Json::Arr(items) => items.contains(base_codec::json_int(chat.thread.unwrap_or(-1)))
+            base_codec::Json::Arr(items) => sim_ints_have(items, chat.thread.unwrap_or(-1))
             _ => false
           }
           if ids.contains(chat.id) || thread_match {

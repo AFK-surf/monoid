@@ -278,7 +278,7 @@ fn acp_set_model(sid : String, model : String) -> AcpAsk {
 // Once its session is open (`res`: session/new's or session/load's answer), what it runs with (each driver's `opened`
 // and `ready`): Antigravity CLI's catalog checked and its model set; Devin in Bypass Permissions; Hermes Agent's model;
 // Kiro's model and effort; Grok Build's models' windows.
-fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result[Array[AcpAsk],String] {
+fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json, caps : base_codec::Json = base_codec::Json::Null) -> Result[Array[AcpAsk],String] {
   match self.runtime {
     "agy" => {
       // (its backend not reached as it started: no model it would take, agy.ts `ready` AgyNoCatalog)
@@ -315,9 +315,15 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result
       self.absorb(prop(res,"configOptions"))
       let picker = station_drivers::kiro_option(self.options,"model")
       let current = match picker { Some(m) => field(m,"currentValue"); None => field(prop(res,"models"),"currentModelId") }
-      if self.asked == "" { self.model = current; return Ok([]) }
-      if current == self.asked { return Ok(fx_thought(self,sid)) }
-      Ok([match picker { Some(m) => acp_set_option(sid,field(m,"id"),self.asked); None => acp_set_model(sid,self.asked) }])
+      let mut wanted = self.asked
+      if current == "auto" && (wanted == "" || wanted == "auto") {
+        let (models,_) = generic_catalog(res,caps=caps)
+        if models.length() > 0 && !models.contains(current) { wanted = models[0] }
+      }
+      if wanted == "" { self.model = current; return Ok([]) }
+      self.model = wanted
+      if current == wanted { return Ok(fx_thought(self,sid)) }
+      Ok([match picker { Some(m) => acp_set_option(sid,field(m,"id"),wanted); None => acp_set_model(sid,wanted) }])
     }
     "grok" => {
       let models = prop(res,"models")

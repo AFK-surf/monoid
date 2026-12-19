@@ -60,7 +60,8 @@ fn caps(c : Config, path : String, meta : String, t : Int64) -> Array[String] {
     }
     i = i + 1
   }
-  let (n, s) = probe([path, "--version"], 3000, false)
+  let (n, s) = probe([path, "--version"], version_probe_ms, false)
+  if n == -2 { warn(version_timed_out()) }
   let parts = words(s)
   if n != -1 {
     let e = Probe::{
@@ -154,7 +155,7 @@ fn previous(w : World, c : Config, failed : String, needed : String) -> Engine {
   let dir = c.run + "pion-last-good/"
   let v = parse(read(w, dir + "meta.json"))
   if str(v, "version") == "" || (failed != "" && str(v, "stamp") == failed) { return empty_engine() }
-  let e = match pion(c, dir + pion_file, "pion-prev", "run", needed) {
+  let e = match pion(c, kept_binary(dir), "pion-prev", "run", needed) {
     Ok(found) => found
     Err(_) => return empty_engine()
   }
@@ -276,16 +277,81 @@ fn holds(v : json::JsonValue, e : Engine) -> Bool {
   return listed("node,pion-prev", str(v, "fallbackEngine")) && str(v, "pionVersion") == e.version && (key == "" || e.key == "" || key == e.key)
 }
 
+// The last good Pion is kept as a release holds it (`<kept>/station/<pion_file>`, the release's BUILD in `<kept>`): the
+// Pion station's `--version` reads the BUILD two directories above itself (station-host version.pion), so one kept
+// alone said `0.1.0` and never matched the version it was kept as. meta.json, removed first and written last, commits
+// it; the flat file an older launcher kept goes once the new layout is.
 fn save_good(w : World, c : Config, e : Engine) -> Unit {
   let dir = c.run + "pion-last-good/"
   let meta = dir + "meta.json"
-  let target = dir + pion_file
+  let target = kept_binary(dir)
+  let build = dir + "BUILD"
   if e.kind != "pion" || e.key == "" || stamp(e.program).split("/")[0] != e.key || e.program.starts_with(dir) { return }
-  let old = parse(read(w, meta))
-  if str(old, "stamp") == e.key && str(old, "version") == e.version && fs_exists(w, target) { return }
-  if fs_mkdir_p(w, dir) && save_file(e.program.as_cstr(), target.as_cstr(), meta.as_cstr()) == 0 && stamp(e.program).split("/")[0] == e.key {
-    let _ = put(meta, "{\"version\":" + quote(e.version) + ",\"stamp\":" + quote(e.key) + ",\"savedAtMs\":" + clock_now_ms(w).to_string() + "}\n")
-    if stamp(e.program).split("/")[0] != e.key { forget(meta) }
+  let rel = release_of(e.program)
+  let wanted : Option[String] = if rel == "" {
+    None
+  } else {
+    match fs_read(w, rel + "BUILD") {
+      Ok(b) => Some(b)
+      Err(_) => None
+    }
   }
+  let same_build = match wanted {
+    Some(b) => fs_exists(w, build) && read(w, build) == b
+    None => !fs_exists(w, build)
+  }
+  let old = parse(read(w, meta))
+  if str(old, "stamp") == e.key && str(old, "version") == e.version && fs_exists(w, target) && same_build { return }
+  if !fs_mkdir_p(w, dir + "station") || save_file(e.program.as_cstr(), target.as_cstr(), meta.as_cstr()) != 0 { return }
+  let kept = match wanted {
+    Some(b) => put(build, b)
+    None => {
+      forget(build)
+      !fs_exists(w, build)
+    }
+  }
+  if !kept || stamp(e.program).split("/")[0] != e.key { return }
+  let _ = put(meta, "{\"version\":" + quote(e.version) + ",\"stamp\":" + quote(e.key) + ",\"savedAtMs\":" + clock_now_ms(w).to_string() + "}\n")
+  if stamp(e.program).split("/")[0] != e.key {
+    forget(meta)
+    return
+  }
+  forget(dir + pion_file)
 }
+
+// The kept Pion in `dir` (`<run>/pion-last-good/`).
+fn kept_binary(dir : String) -> String { dir + "station/" + pion_file }
+
+// The release holding `program` (`<app>/station/<pion_file>`), with a trailing separator; "" for none.
+fn release_of(program : String) -> String {
+  let mut i = program.length() - 1
+  let mut seps = 0
+  while i >= 0 {
+    let ch = program.code_unit_at(i)
+    if ch == 47 || ch == 92 {
+      seps = seps + 1
+      if seps == 2 { return program.slice(0, i + 1) }
+    }
+    i = i - 1
+  }
+  ""
+}
+
+// The version of the release holding `program` (`<app>/BUILD` -> `"0.1.<n>"`); "" for none or invalid.
+fn release_version(w : World, program : String) -> String {
+  let rel = release_of(program)
+  if rel == "" { return "" }
+  let build = read(w, rel + "BUILD").trim()
+  if whole(build) < 0 { return "" }
+  "0.1." + build
+}
+
+// How long `stillfail-station-pion --version` may take: a new release's first run on a loaded Mac pages in its whole
+// image and waits on code-signing checks, which took over 3 s, so it fell back to Node. As long as the front's probe.
+let version_probe_ms : Int = 10000
+
+fn version_timed_out() -> String {
+  "stillfail-station-pion --version timed out after " + (version_probe_ms / 1000).to_string() + "s"
+}
+
 let never : Int64 = 9000000000000000L

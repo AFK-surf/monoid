@@ -481,9 +481,18 @@ fn ClientCore::profile_put_shown(self : ClientCore, station : String, p : base_c
 
 /// Station `station`'s overview, or a part of it (an object of some of its fields), with what is put of it shown: each
 /// thing it has, but its profiles (each shown as it is read: `profile_shown`); and its counts held over what is kept
-/// (`overview_readings.pion`), where it says them (`counts`, or a list part's `running`: `whole` false).
-fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base_codec::Json, whole : Bool = true) -> base_codec::Json {
-  let o = self.counts_held_shown(station, o, whole)
+/// (`overview_readings.pion`), where it says them (`counts`, or a list part's `running`: `whole` false), and its connects
+/// where `o` is its `connects` part (`connects`; another part's are a projection of them).
+fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base_codec::Json, whole : Bool = true, connects : Bool = false) -> base_codec::Json {
+  let mut o = self.counts_held_shown(station, o, whole)
+  match self.overview_readings.connects_of(self.db.id, station) {
+    Some(cs) if connects && present::cj_get(o, "connects").is_some() => o = present::cj_with(o, "connects", cs)
+    _ => ()
+  }
+  match self.overview_readings.updates_of(self.db.id, station) {
+    Some(us) if whole && present::cj_get(o, "updates").is_some() => o = present::cj_with(o, "updates", us)
+    _ => ()
+  }
   if self.puts.shown.length() == 0 || !present::cj_is_obj(o) {
     return o
   }

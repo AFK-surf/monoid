@@ -403,10 +403,21 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),
     done: next.is_none(),
   }
+  let chat_before = opened_chat_gen(self.db)
+  let agent_before = chat_agent_gen(self.db)
+  let named_guard = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
+  let _ = named_guard.settle(self.db)
   let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches) })
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }
     sql::SqlResult::Ok(put) => {
+      let chat_after = opened_chat_gen(self.db)
+      if chat_after > chat_before && named_guard.is_current(self.db) {
+        let agent_after = chat_agent_gen(self.db)
+        self.opened_meta.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.opened_pack.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.job_chats_memo.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, agent_before, agent_after, drop_station_all=true, archived=true)
+      }
       if page.clear { self.archives_unconfirmed.remove(r.station) }
       r.ord = put.last
       r.upper = end

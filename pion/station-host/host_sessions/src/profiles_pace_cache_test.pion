@@ -51,35 +51,42 @@ fn ppcc_cache(db : sql_db::Db, ws : String, quarter : Int64, session : String, p
 fn ppcc_env(tag : String) -> (String, sql_db::Db) {
   let dir = station_sys::tmpdir() + "/pace-cache-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   ppcc_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir")
-  ppcc_must(station_sys::write_file_atomic(dir + "/config.json", PPCC_CONFIG.to_bytes()), "config.json")
-  ppcc_must(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"W1\"}".to_bytes()), "cloud.json")
+  ppcc_must(station_sys::write_file_mode(dir + "/config.json", PPCC_CONFIG.to_bytes(), 420, false), "config.json")
+  ppcc_must(station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"W1\"}".to_bytes(), 420, false), "cloud.json")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic("ddl: " + e.message) }
   match station_store::install_usage_15m(db, 1L) { Ok(_) => (); Err(e) => panic("15m: " + e.message) }
   match builders_usage::install_usage_cache_in(db, 1L) { Ok(_) => (); Err(e) => panic("cache: " + e.message) }
-  for p in ["pa", "pb", "p-home-only"] {
-    for back in [150L, 40L, 3L, 1L, 0L] {
-      let h = PPCC_HOUR - back
-      ppcc_quota(db, p, h, h * PACE_HOUR_MS + 1000L, PPCC_WINS)
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for p in ["pa", "pb", "p-home-only"] {
+      for back in [150L, 40L, 3L, 1L, 0L] {
+        let h = PPCC_HOUR - back
+        ppcc_quota(t, p, h, h * PACE_HOUR_MS + 1000L, PPCC_WINS)
+      }
     }
-  }
-  let mut n = 0
-  for back in [120L, 30L, 5L, 1L, 0L] {
-    let at = (PPCC_HOUR - back) * PACE_HOUR_MS + 60000L
-    for p in [("pa", "claude", "claude-opus-5-5"), ("pb", "codex", "gpt-6.1-terra"), ("p-home-only", "claude", "claude-fable-5-2")] {
-      n += 1
-      ppcc_usage(db, "u" + n.to_string(), at, "s-" + p.0, p.0, p.1, p.2)
-      ppcc_usage(db, "v" + n.to_string(), at + 1000L, "t-" + p.0, p.0, p.1, p.2)
+    let mut n = 0
+    for back in [120L, 30L, 5L, 1L, 0L] {
+      let at = (PPCC_HOUR - back) * PACE_HOUR_MS + 60000L
+      for p in [("pa", "claude", "claude-opus-5-5"), ("pb", "codex", "gpt-6.1-terra"), ("p-home-only", "claude", "claude-fable-5-2")] {
+        n += 1
+        ppcc_usage(t, "u" + n.to_string(), at, "s-" + p.0, p.0, p.1, p.2)
+        ppcc_usage(t, "v" + n.to_string(), at + 1000L, "t-" + p.0, p.0, p.1, p.2)
+      }
     }
-  }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("seed1: " + e.message) }
   // (one session's quarters kept, the others still noted and made in memory as read)
   match station_store::usage_cache_step(db, PPCC_HOUR * PACE_HOUR_MS) { Ok(_) => (); Err(e) => panic("step: " + e.message) }
-  ppcc_usage(db, "late", PPCC_HOUR * PACE_HOUR_MS + 90000L, "s-pa", "pa", "claude", "claude-opus-5-5")
-  for ws in ["W1", "W2", ""] {
-    ppcc_cache(db, ws, PPCC_HOUR * 4L - 100L, "c-" + ws, "pa")
-    ppcc_cache(db, ws, PPCC_HOUR * 4L - 2L, "c-" + ws, "pb")
-    ppcc_cache(db, ws, PPCC_HOUR * 4L, "c-" + ws, "p-home-only")
-  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ppcc_usage(t, "late", PPCC_HOUR * PACE_HOUR_MS + 90000L, "s-pa", "pa", "claude", "claude-opus-5-5")
+    for ws in ["W1", "W2", ""] {
+      ppcc_cache(t, ws, PPCC_HOUR * 4L - 100L, "c-" + ws, "pa")
+      ppcc_cache(t, ws, PPCC_HOUR * 4L - 2L, "c-" + ws, "pb")
+      ppcc_cache(t, ws, PPCC_HOUR * 4L, "c-" + ws, "p-home-only")
+    }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("seed2: " + e.message) }
   (dir, db)
 }
 

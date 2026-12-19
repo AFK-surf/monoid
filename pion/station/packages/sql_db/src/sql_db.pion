@@ -97,6 +97,12 @@ fn is_tx_word(sql : String) -> Bool {
   false
 }
 
+/// Whether `sql` begins a transaction (`BEGIN ...` or top-level `SAVEPOINT ...`), case-insensitive.
+fn is_begin_or_savepoint_word(sql : String) -> Bool {
+  let (w0, _) = tg_next_word(sql, 0)
+  w0 == "begin" || w0 == "savepoint"
+}
+
 struct KeptStmt {
   stmt : sqlite_ffi::Stmt
   /// The SQL it was prepared from (its key in `Kept`) and its slot in `Kept`'s recency list.
@@ -274,12 +280,16 @@ pub struct Db {
   mut pending_jobs_schedule_write : Bool
   mut pending_projects_live_write : Bool
   mut pending_opened_view_write : Bool
+  mut pending_opened_view_all : Bool
+  pending_opened_view_touches : Array[OpenedViewTouch]
+  mut opened_view_touch : Option[OpenedViewTouch]
+  mut opened_view_returning_sessions : Option[Bool]
   /// A commit that may change the opened chats view is under way on this connection (table_gen.pion
   /// `begin_opened_view_commit`): the process's `opened_view_committing` held up till it ends.
   mut committing_opened_view : Bool
-  /// The opened chats view's generation as a read snapshot (`read_snapshot_err`, `read_snapshot_within`) began on it,
-  /// none once anything was written in it or it ended (`opened_view_cache_gen`).
-  mut read_snap_opened_gen : Option[Int]
+  /// The opened chats view's generation and ring seq as a read snapshot (`read_snapshot_err`, `read_snapshot_within`)
+  /// began on it, none once anything was written in it or it ended (`opened_view_cache_gens`).
+  mut read_snap_opened_gen : Option[(Int, Int)]
   /// What this connection wrote that may change the cards answered and has not told: every thread, or those
   /// `run_thread_entry` named; the thread the statement running names; a commit of them under way
   /// (`begin_answers_commit`); their generation as a read snapshot began on it (`answers_cache_gen`).
@@ -288,6 +298,30 @@ pub struct Db {
   mut answers_thread : Option[Int64]
   mut committing_answers : Bool
   mut read_snap_answers_gen : Option[Int]
+  mut pending_thread_project_write : Bool
+  mut committing_thread_project : Bool
+  mut read_snap_thread_project_gen : Option[Int]
+  mut pending_rig_adds_write : Bool
+  mut committing_rig_adds : Bool
+  mut pending_pending_cards_write : Bool
+  mut committing_pending_cards : Bool
+  mut pending_jobs_added_write : Bool
+  mut pending_jobs_added_all : Bool
+  pending_jobs_added_ids : Array[String]
+  mut jobs_added_touch : Option[String]
+  mut committing_jobs_added : Bool
+  /// What this connection wrote that may change an outflowChats answer and has not told (table_gen.pion
+  /// `outflow_chats_touched_since`): every chat, or the threads and sessions its writers named; the thread or session
+  /// the statement running names (`run_thread_entry`, `run_outflow_thread`, `run_outflow_session`); a commit of them
+  /// under way (`begin_outflow_commit`); their generation and last commit told as a read snapshot began on it
+  /// (`outflow_chats_cache_gen`).
+  mut pending_outflow_all : Bool
+  pending_outflow_threads : Array[Int64]
+  pending_outflow_sessions : Array[String]
+  mut outflow_thread : Option[Int64]
+  mut outflow_session : Option[String]
+  mut committing_outflow : Bool
+  mut read_snap_outflow_gen : Option[(Int, Int)]
   mut pending_usage_15m_hist_write : Bool
   /// A commit that may change past usage groups is under way on this connection (table_gen.pion
   /// `begin_usage_15m_commit`): the process's `usage_15m_committing` held up till it ends.
@@ -317,6 +351,24 @@ pub struct Db {
   mut usage_range_session : Option[String]
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
+  /// Process-level file commit stamp tracking (file_stamp.pion).
+  mut file_stamp_key : String
+  mut conn_has_temp : Bool
+  mut in_read_snapshot : Bool
+  mut read_snap_ext_token : Option[(String, Int)]
+  mut tx_before_tc : Int64
+  mut tx_had_write : Bool
+  mut tx_untracked_write : Bool
+  mut file_commit_active : Bool
+  mut file_commit_key : String
+  mut file_commit_sole : Bool
+  mut file_commit_pre_has : Bool
+  mut file_commit_pre_w0 : Int64
+  mut file_commit_pre_w1 : Int64
+  mut file_commit_pre_w2 : Int64
+  mut file_commit_pre_w3 : Int64
+  mut file_commit_before_tc : Int64
+  mut file_commit_untracked : Bool
 }
 
 pub fn Db::set_query_observer(
@@ -761,6 +813,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
     pending_opened_view_write: false,
+    pending_opened_view_all: false,
+    pending_opened_view_touches: [],
+    opened_view_touch: None,
+    opened_view_returning_sessions: None,
     committing_opened_view: false,
     read_snap_opened_gen: None,
     pending_answers_all: false,
@@ -768,6 +824,25 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    pending_thread_project_write: false,
+    committing_thread_project: false,
+    read_snap_thread_project_gen: None,
+    pending_rig_adds_write: false,
+    committing_rig_adds: false,
+    pending_pending_cards_write: false,
+    committing_pending_cards: false,
+    pending_jobs_added_write: false,
+    pending_jobs_added_all: false,
+    pending_jobs_added_ids: [],
+    jobs_added_touch: None,
+    committing_jobs_added: false,
+    pending_outflow_all: false,
+    pending_outflow_threads: [],
+    pending_outflow_sessions: [],
+    outflow_thread: None,
+    outflow_session: None,
+    committing_outflow: false,
+    read_snap_outflow_gen: None,
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
@@ -782,11 +857,31 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
+    file_stamp_key: "",
+    conn_has_temp: false,
+    in_read_snapshot: false,
+    read_snap_ext_token: None,
+    tx_before_tc: 0L,
+    tx_had_write: false,
+    tx_untracked_write: false,
+    file_commit_active: false,
+    file_commit_key: "",
+    file_commit_sole: false,
+    file_commit_pre_has: false,
+    file_commit_pre_w0: 0L,
+    file_commit_pre_w1: 0L,
+    file_commit_pre_w2: 0L,
+    file_commit_pre_w3: 0L,
+    file_commit_before_tc: 0L,
+    file_commit_untracked: false,
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
   // every shared generation on each attach because it treats an unknown write target conservatively.
   match db.set_synchronous_normal() {
-    Ok(_) => Ok(db)
+    Ok(_) => {
+      db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
+      Ok(db)
+    }
     Err(e) => {
       db.close()
       Err(sql_error(e.code, e.message))
@@ -811,6 +906,8 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   shared_schema_forget_path(path)
+  file_stamp_forget_path(path)
+  db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
   bump_all_shared_writes()
   Ok(db)
 }
@@ -850,6 +947,10 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
     pending_opened_view_write: false,
+    pending_opened_view_all: false,
+    pending_opened_view_touches: [],
+    opened_view_touch: None,
+    opened_view_returning_sessions: None,
     committing_opened_view: false,
     read_snap_opened_gen: None,
     pending_answers_all: false,
@@ -857,6 +958,25 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    pending_thread_project_write: false,
+    committing_thread_project: false,
+    read_snap_thread_project_gen: None,
+    pending_rig_adds_write: false,
+    committing_rig_adds: false,
+    pending_pending_cards_write: false,
+    committing_pending_cards: false,
+    pending_jobs_added_write: false,
+    pending_jobs_added_all: false,
+    pending_jobs_added_ids: [],
+    jobs_added_touch: None,
+    committing_jobs_added: false,
+    pending_outflow_all: false,
+    pending_outflow_threads: [],
+    pending_outflow_sessions: [],
+    outflow_thread: None,
+    outflow_session: None,
+    committing_outflow: false,
+    read_snap_outflow_gen: None,
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
@@ -871,6 +991,23 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
+    file_stamp_key: "",
+    conn_has_temp: false,
+    in_read_snapshot: false,
+    read_snap_ext_token: None,
+    tx_before_tc: 0L,
+    tx_had_write: false,
+    tx_untracked_write: false,
+    file_commit_active: false,
+    file_commit_key: "",
+    file_commit_sole: false,
+    file_commit_pre_has: false,
+    file_commit_pre_w0: 0L,
+    file_commit_pre_w1: 0L,
+    file_commit_pre_w2: 0L,
+    file_commit_pre_w3: 0L,
+    file_commit_before_tc: 0L,
+    file_commit_untracked: false,
   }
 }
 
@@ -904,25 +1041,46 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_opened_gen = None
   self.end_answers_commit()
   self.read_snap_answers_gen = None
+  self.end_thread_project_commit()
+  self.read_snap_thread_project_gen = None
+  self.end_rig_adds_commit()
+  self.end_pending_cards_commit()
+  self.end_jobs_added_commit()
+  self.end_outflow_commit()
+  self.read_snap_outflow_gen = None
   self.end_usage_15m_commit()
   self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
   self.read_snap_usage_gen = None
+  self.end_file_commit(false)
+  self.in_read_snapshot = false
+  self.read_snap_ext_token = None
+  self.tx_untracked_write = false
+  self.tx_had_write = false
 }
 
-/// The opened chats view's generation (`opened_view_write_gen`) a cache of it may be read or kept under on this
-/// connection now: none for a store of no file of its own, a connection closed, stopped or out of its budget, while a
-/// commit of this process that may change it is under way, and within a transaction but a read snapshot's in which
-/// nothing was written and the generation stayed as it began.
-pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
+/// The opened chats view's generation and ring seq (`opened_view_write_gen`, `opened_view_told_seq`) a cache of it
+/// may be read or kept under on this connection now: none for a store of no file of its own, a connection closed,
+/// stopped or out of its budget, while a commit of this process that may change it is under way, and within a
+/// transaction but a read snapshot's in which nothing was written and the generation stayed as it began.
+pub fn Db::opened_view_cache_gens(self : Db) -> Option[(Int, Int)] {
   if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
     return None
   }
   if self.raw.autocommit() {
-    return capture_opened_view_gen()
+    return capture_opened_view_gens()
   }
   match self.read_snap_opened_gen {
-    Some(g) => if !opened_view_committing() && opened_view_write_gen() == g { Some(g) } else { None }
+    Some((g, s)) => if !opened_view_committing() && opened_view_write_gen() == g { Some((g, s)) } else { None }
+    None => None
+  }
+}
+
+/// The opened chats view's generation (`opened_view_write_gen`) a cache of it may be read or kept under on this
+/// connection now.
+pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
+  match self.opened_view_cache_gens() {
+    Some((g, _)) => Some(g)
     None => None
   }
 }
@@ -938,6 +1096,37 @@ pub fn Db::answers_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_answers_gen {
     Some(g) => if !answers_committing() && answers_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The `threads.project` generation (`thread_project_write_gen`) a cache may be read or kept under on this connection
+/// now, none as for `opened_view_cache_gen`.
+pub fn Db::thread_project_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_thread_project_gen()
+  }
+  match self.read_snap_thread_project_gen {
+    Some(g) => if !thread_project_committing() && thread_project_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The outflowChats generation and the number of the last commit told (`outflow_chats_touched_since`) a cache of its
+/// chats may be read or kept under on this connection now, none as for `opened_view_cache_gen`: in a read snapshot,
+/// what they were as it began while the generation stays.
+pub fn Db::outflow_chats_cache_gen(self : Db) -> Option[(Int, Int)] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_outflow_gen()
+  }
+  match self.read_snap_outflow_gen {
+    Some((g, s)) => if !outflow_chats_committing() && outflow_chats_write_gen() == g { Some((g, s)) } else { None }
     None => None
   }
 }
@@ -1116,6 +1305,8 @@ fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError
   match done {
     Ok(_) => {
       shared_schema_forget_path(self.path)
+      file_stamp_forget_path(self.path)
+      self.file_stamp_key = file_stamp_key_for_path(self.path).unwrap_or("")
       bump_all_shared_writes()
       self.kept.drop_all()
       Ok(())
@@ -1139,7 +1330,13 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     None => ()
   }
   // (what may change the opened chats view held as committing while SQLite commits it: schema_after_exec lets go)
-  if !is_tx_control_sql(sql) && was_auto {
+  if was_auto && is_begin_or_savepoint_word(sql) {
+    self.tx_before_tc = self.raw.total_changes()
+    self.tx_had_write = false
+    self.tx_untracked_write = false
+  } else if !is_tx_control_sql(sql) && was_auto {
+    let untracked = self.note_file_write_sql(sql)
+    self.begin_file_commit(self.raw.total_changes(), untracked)
     let touches = match sql_write_target_table(sql) {
       Some(tbl) => opened_view_write_touches(tbl, sql)
       None => true
@@ -1150,6 +1347,31 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if answers { self.begin_answers_commit() }
+    let tproj = match sql_write_target_table(sql) {
+      Some(tbl) => thread_project_write_touches(tbl, sql)
+      None => true
+    }
+    if tproj { self.begin_thread_project_commit() }
+    let rig_adds = match sql_write_target_table(sql) {
+      Some(tbl) => tbl == "rig_adds"
+      None => true
+    }
+    if rig_adds { self.begin_rig_adds_commit() }
+    let pending_cards = match sql_write_target_table(sql) {
+      Some(tbl) => pending_cards_write_touches(tbl, sql)
+      None => true
+    }
+    if pending_cards { self.begin_pending_cards_commit() }
+    let jobs_added = match sql_write_target_table(sql) {
+      Some(tbl) => jobs_added_write_touches(tbl, sql)
+      None => true
+    }
+    if jobs_added { self.begin_jobs_added_commit() }
+    let outflow = match sql_write_target_table(sql) {
+      Some(tbl) => outflow_chats_write_touches(tbl, sql)
+      None => true
+    }
+    if outflow { self.begin_outflow_commit() }
     let hist = match sql_write_target_table(sql) {
       Some(tbl) => usage_15m_hist_touches(tbl, sql)
       None => true
@@ -1161,11 +1383,24 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     }
     if ranged { self.begin_usage_range_commit() }
   } else if !was_auto && is_commit_word(sql) {
+    if self.tx_had_write {
+      self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
+    }
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
+    if self.pending_thread_project_write { self.begin_thread_project_commit() }
+    if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
+    if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
+    if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
+    if self.pending_outflow_chats_write { self.begin_outflow_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
     if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
     if self.has_pending_usage_range() { self.begin_usage_range_commit() }
+  } else if !was_auto && !is_tx_control_sql(sql) {
+    self.tx_had_write = true
+    if self.note_file_write_sql(sql) {
+      self.tx_untracked_write = true
+    }
   }
   // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
   let ms0 = self.meter_start()
@@ -1174,7 +1409,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   let strict = !off && (ms0 & 1L) == 1L
   let t0 = self.timing_t0(ms0)
   let done = self.raw.exec(sql)
-  self.schema_after_exec(sql, was_auto)
+  self.schema_after_exec(sql, was_auto, done is Ok(_))
   let mut over : Option[String] = None
   if !off {
     // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
@@ -1273,7 +1508,9 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
 
 /// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.
 pub fn Db::set_journal_wal(self : Db) -> Result[Unit, SqlError] {
-  self.conn_pragmas("PRAGMA journal_mode = WAL")
+  let out = self.conn_pragmas("PRAGMA journal_mode = WAL")
+  if out is Ok(_) { file_stamp_forget_path(self.path) }
+  out
 }
 
 /// Refuses (`on`) or lets again this connection's writes (`PRAGMA query_only`), moving no write generation.
@@ -1311,7 +1548,7 @@ pub fn Db::set_store_open_pragmas(
   if wait_ms < 0 || cache_kib <= 0 || wal_pages < 0 || journal_size_limit < -1 {
     return Err(sql_error(1, "invalid store connection settings"))
   }
-  self.conn_pragmas(
+  let out = self.conn_pragmas(
     "PRAGMA busy_timeout = " +
     wait_ms.to_string() +
     "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
@@ -1323,6 +1560,8 @@ pub fn Db::set_store_open_pragmas(
     journal_size_limit.to_string() +
     ";",
   )
+  if out is Ok(_) { file_stamp_forget_path(self.path) }
+  out
 }
 
 /// A file written once and thrown away if anything fails (a replica's export): no journal, no sync, a page cache of
@@ -1331,11 +1570,13 @@ pub fn Db::set_offline_export_pragmas(self : Db, cache_kib : Int) -> Result[Unit
   if cache_kib <= 0 {
     return Err(sql_error(1, "cache size must be above 0 KiB"))
   }
-  self.conn_pragmas(
+  let out = self.conn_pragmas(
     "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -" +
     cache_kib.to_string() +
     "; PRAGMA temp_store = FILE;",
   )
+  if out is Ok(_) { file_stamp_forget_path(self.path) }
+  out
 }
 
 // Matches `station/mb/src/sql/sql.mbt:286-302` 1:1.
@@ -1491,7 +1732,7 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
     Ok(self.raw.changes())
   }
   reset_stmt(kept.stmt)
-  self.flush_shared_writes()
+  self.flush_shared_writes_with(outcome is Ok(_))
   match self.observer {
     Some(obs) => obs(sql, params, 0, obs_vm)
     None => ()
@@ -1528,7 +1769,8 @@ pub fn Db::run_usage_monotonic_at(self : Db, sql : String, params : Array[base_c
 
 /// `Db::run` of one plain `INSERT INTO sessions` making the session `session_key`: what it may change of usage's
 /// quarters is what is kept of that key alone (`usage_range_sessions`), which the insert's triggers take to its
-/// workspace. Any other statement runs as `Db::run` runs it, every session taken as moved.
+/// workspace, and of the opened chats view is `OpenedViewTouch::SessionInserted(session_key)`. Any other statement
+/// runs as `Db::run` runs it, every session taken as moved.
 pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
   let (w0, p0) = tg_next_word(sql, 0)
   let (w1, _) = tg_next_word(sql, p0)
@@ -1536,8 +1778,124 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
     return self.run(sql, params)
   }
   self.usage_range_session = Some(session_key)
+  if is_plain_insert_sessions_sql(sql) {
+    self.opened_view_touch = Some(OpenedViewTouch::SessionInserted(session_key))
+  }
   let out = self.run(sql, params)
   self.usage_range_session = None
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of a single-statement `INSERT [OR ...] INTO jobs ... VALUES (...)` adding `job_id` alone
+/// (`is_job_insert_sql`). Any non-matching statement runs as `Db::run` (conservative `JobAddedTouch::All`).
+pub fn Db::run_job_insert(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  job_id : String,
+) -> Result[Int, SqlError] {
+  if job_id == "" || !is_job_insert_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.jobs_added_touch = Some(job_id)
+  let out = self.run(sql, params)
+  self.jobs_added_touch = None
+  out
+}
+
+/// `Db::run` of a plain `UPDATE opened_chats SET ...` touching child `child_key` alone (`is_opened_view_child_sql`).
+/// When `!affects_waiting`, the `SET` list must not touch `state`, `led`, parent/child keys, or rowid aliases.
+/// Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_child(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  child_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_child_sql(sql, affects_waiting) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Child(child_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of a plain `UPDATE opened_chats SET ...` touching local parent `parent_key` alone
+/// (`is_opened_view_child_sql`). When `!affects_waiting`, the `SET` list must not touch `state`, `led`,
+/// parent/child keys, or rowid aliases. Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_parent(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  parent_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_child_sql(sql, affects_waiting) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Parent(parent_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of an `INSERT` into `opened_chats` linking `parent_key` and `child_key` (`is_opened_view_link_sql`).
+/// Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_link(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  parent_key : String,
+  child_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_link_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Link(parent_key, child_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of a plain `UPDATE sessions SET ...` touching `session_key` alone (`is_opened_view_session_sql`).
+/// When `!affects_waiting`, the `SET` list must not touch `key`, `archived_at`, or rowid aliases.
+/// Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_session(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  session_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_session_sql(sql, affects_waiting) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::all` of a plain `UPDATE sessions SET ... RETURNING key, ...` (`is_opened_view_session_sql`).
+/// Records per-key `OpenedViewTouch::Session(k, affects_waiting)` for returned rows (0 rows = 0 touches;
+/// missing/empty `"key"` or > `OPENED_VIEW_TOUCHES_MOST` rows degrades conservatively to `All`).
+/// Any non-matching statement runs as `Db::all` (conservative `All`).
+pub fn Db::all_opened_view_sessions(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  affects_waiting : Bool,
+) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_opened_view_session_sql(sql, affects_waiting) {
+    return self.all(sql, params)
+  }
+  self.opened_view_returning_sessions = Some(affects_waiting)
+  let out = self.all(sql, params)
+  self.opened_view_returning_sessions = None
   out
 }
 
@@ -1551,8 +1909,10 @@ pub fn Db::run_thread_entry(self : Db, sql : String, params : Array[base_codec::
     return self.run(sql, params)
   }
   self.answers_thread = Some(thread)
+  self.outflow_thread = Some(thread)
   let out = self.run(sql, params)
   self.answers_thread = None
+  self.outflow_thread = None
   out
 }
 
@@ -1564,6 +1924,98 @@ pub fn Db::run_thread_entry_json(self : Db, sql : String, params : Array[base_co
     self.run_thread_entry(sql, params, d.to_int64())
     _ => self.run(sql, params)
   }
+}
+
+/// The thread a JSON value names, where it is an integer a double holds exactly.
+fn outflow_thread_of(thread : base_codec::Json) -> Option[Int64] {
+  match thread {
+    base_codec::Json::Num(d, _) if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+/// `Db::run` of one write of thread `thread`'s rows of `reads` or `outflow_chat_order` alone (`is_outflow_thread_sql`):
+/// what it may change of an outflowChats answer is that chat's alone (`outflow_chats_touched_since`). The caller names
+/// the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
+pub fn Db::run_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
+  if !is_outflow_thread_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.outflow_thread = Some(thread)
+  let out = self.run(sql, params)
+  self.outflow_thread = None
+  out
+}
+
+/// `Db::run_outflow_thread` of the thread `thread` names (an integer a double holds exactly); any other runs as
+/// `Db::run` runs it.
+pub fn Db::run_outflow_thread_json(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) => self.run_outflow_thread(sql, params, t)
+    None => self.run(sql, params)
+  }
+}
+
+/// `Db::first` (a write with `RETURNING`) as `Db::run_outflow_thread` tells it.
+pub fn Db::first_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) if is_outflow_thread_sql(sql) => {
+      self.outflow_thread = Some(t)
+      let out = self.first(sql, params)
+      self.outflow_thread = None
+      out
+    }
+    _ => self.first(sql, params)
+  }
+}
+
+/// `Db::all` (a write with `RETURNING`) as `Db::run_outflow_thread` tells it.
+pub fn Db::all_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) if is_outflow_thread_sql(sql) => {
+      self.outflow_thread = Some(t)
+      let out = self.all(sql, params)
+      self.outflow_thread = None
+      out
+    }
+    _ => self.all(sql, params)
+  }
+}
+
+/// `Db::run` of one write of session `session_key`'s turns alone (`is_outflow_session_sql`: an `INSERT INTO turns` or
+/// an `UPDATE turns` moving no turn to another session): what it may change of an outflowChats answer is what its
+/// chats read of that session's latest turn (`outflow_chats_touched_since`). The caller names the session every turn
+/// it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
+pub fn Db::run_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
+  if !is_outflow_session_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.outflow_session = Some(session_key)
+  let out = self.run(sql, params)
+  self.outflow_session = None
+  out
+}
+
+/// `Db::first` (a write with `RETURNING`) as `Db::run_outflow_session` tells it.
+pub fn Db::first_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Option[Map[String, base_codec::Json]], SqlError] {
+  if !is_outflow_session_sql(sql) {
+    return self.first(sql, params)
+  }
+  self.outflow_session = Some(session_key)
+  let out = self.first(sql, params)
+  self.outflow_session = None
+  out
+}
+
+/// `Db::all` (a write with `RETURNING`) as `Db::run_outflow_session` tells it.
+pub fn Db::all_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_outflow_session_sql(sql) {
+    return self.all(sql, params)
+  }
+  self.outflow_session = Some(session_key)
+  let out = self.all(sql, params)
+  self.outflow_session = None
+  out
 }
 
 /// `Db::run` of a write to `usage_cache_15m` or `usage_cache_dirty` alone that changes what a read of the cache
@@ -1633,7 +2085,10 @@ fn Db::all_timed(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes()
+      if !kept.reads_only && self.opened_view_returning_sessions is Some(_) {
+        self.note_opened_view_returning_failed()
+      }
+      self.flush_shared_writes_with(false)
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1641,6 +2096,10 @@ fn Db::all_timed(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
+  match self.opened_view_returning_sessions {
+    Some(aw) if !kept.reads_only => self.note_opened_view_returning_rows(rows, aw)
+    _ => ()
+  }
   self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
@@ -1831,7 +2290,7 @@ pub fn Db::all_rows(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes()
+      self.flush_shared_writes_with(false)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1904,7 +2363,7 @@ pub fn Db::all_ordered(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes()
+      self.flush_shared_writes_with(false)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -2030,19 +2489,35 @@ pub fn Db::read_snapshot_err[T, E](
   map_sql : (SqlError) -> E,
   f : () -> Result[T, E],
 ) -> Result[T, E] {
-  let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
-  let answers_gen = if self.raw.autocommit() { capture_answers_gen() } else { None }
-  let usage_gen = if self.raw.autocommit() { capture_usage_15m_gens() } else { None }
+  let was_auto = self.raw.autocommit()
+  let ext_token = if was_auto && !self.tx_had_write { self.external_write_token() } else { None }
+  let snap_gen = if was_auto { capture_opened_view_gens() } else { None }
+  let answers_gen = if was_auto { capture_answers_gen() } else { None }
+  let thread_project_gen = if was_auto { capture_thread_project_gen() } else { None }
+  let outflow_gen = if was_auto { capture_outflow_gen() } else { None }
+  let usage_gen = if was_auto { capture_usage_15m_gens() } else { None }
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
+  if was_auto {
+    self.in_read_snapshot = true
+    self.read_snap_ext_token = ext_token
+  }
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
+  self.read_snap_thread_project_gen = thread_project_gen
+  self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
+  if was_auto {
+    self.in_read_snapshot = false
+    self.read_snap_ext_token = None
+  }
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
+  self.read_snap_thread_project_gen = None
+  self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
   match self.exec("COMMIT") {
     Ok(_) => ()
@@ -2174,11 +2649,21 @@ pub fn Db::savepoint_swallow_err[T, E](
   body : (Db) -> Result[T, E],
   map_err : (SqlError) -> E,
 ) -> Result[T, E] {
+  let was_auto = self.raw.autocommit()
+  let ext_token = if was_auto && !self.tx_had_write { self.external_write_token() } else { None }
   match self.exec("SAVEPOINT " + name) {
     Ok(_) => ()
     Err(e) => return Err(map_err(e))
   }
+  if was_auto {
+    self.in_read_snapshot = true
+    self.read_snap_ext_token = ext_token
+  }
   let res = body(self)
+  if was_auto {
+    self.in_read_snapshot = false
+    self.read_snap_ext_token = None
+  }
   let _ = self.exec("RELEASE " + name)
   res
 }
@@ -2291,20 +2776,31 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
   }
   let t0 = clock_monotonic_us()
-  let snap_gen = capture_opened_view_gen()
+  let ext_token = if !self.tx_had_write { self.external_write_token() } else { None }
+  let snap_gen = capture_opened_view_gens()
   let answers_gen = capture_answers_gen()
+  let thread_project_gen = capture_thread_project_gen()
+  let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
   self.arm(b)
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return self.begin_failed(e, t0)
   }
+  self.in_read_snapshot = true
+  self.read_snap_ext_token = ext_token
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
+  self.read_snap_thread_project_gen = thread_project_gen
+  self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
+  self.in_read_snapshot = false
+  self.read_snap_ext_token = None
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
+  self.read_snap_thread_project_gen = None
+  self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
   let by = self.raw.budget_by()
   let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }

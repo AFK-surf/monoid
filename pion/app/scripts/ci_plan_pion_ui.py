@@ -82,6 +82,7 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/check-toolchain.sh",
     "pion/app/scripts/ci_build_pion_toolchain.sh",
     "pion/app/scripts/ci_plan_pion_ui.py",
+    "scripts/pion-fetch-retry.sh",
 })
 
 SCHED_INPUTS = (
@@ -179,9 +180,11 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (what the app's UI links itself whatever the core: its words and their JSON, the shell its on-device
     # speech-to-text provider reaches the network by, and their workspaces' manifests)
     # (and the core's bus its frames come on, `core_bus`, which the app's `core` takes them off whatever the host)
+    # (and the workspace records the app reads, `ws_records`, with the rules package it is made of)
     (("pion/client-core/packages/i18n/", "pion/client-core/packages/words/", "pion/base/packages/base_codec/",
       "pion/client-core/packages/core_bus/", "pion/base/packages/shell/",
-      "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
+      "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock",
+      "pion/rules/packages/ws_records/", "pion/rules/packages/form/", "pion/rules/pion.toml", "pion/rules/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
     (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock"),
@@ -779,7 +782,7 @@ def job_of(run_name: str) -> str:
 
 
 _JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*\|\s*$")
+_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
 
 
 def checkouts(text: str) -> dict[str, list[str]]:
@@ -933,6 +936,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/gen-pion-i18n.mjs",
     "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.sh",
+    "scripts/git-history.test.mjs",
     "scripts/github-ci-wait-test.sh",
     "scripts/i18n-words.ts",
     "scripts/installers.ts",
@@ -950,11 +954,13 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
     "scripts/option-digits.py",
+    "scripts/org-console-words.allow",
     "scripts/pion-app-words.allow",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
+    "scripts/pion-fetch-retry.test.mjs",
     "scripts/pion-station-e2e-gate.mjs",
     "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",

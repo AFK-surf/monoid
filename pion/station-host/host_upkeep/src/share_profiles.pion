@@ -511,13 +511,14 @@ fn email_of_disk(data : String, p : base_codec::Json) -> Option[String] {
       }
       None
     }
+    // (its token first, the address kept beside it only where the token says none: a new login is read at once)
     "agy" => {
-      match read_json_disk(home + "/agy/account.json") {
-        Some(j) => match jstr(j,"email") { "" => (); e => return Some(e) }
+      match read_json_disk(agy_token_file(home)) {
+        Some(j) => match jstr(j,"id_token_email") { "" => (); e => return Some(e) }
         None => ()
       }
-      match read_json_disk(agy_token_file(home)) {
-        Some(j) => match jstr(j,"id_token_email") { "" => None; e => Some(e) }
+      match read_json_disk(agy_account_file(home)) {
+        Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }
         None => None
       }
     }

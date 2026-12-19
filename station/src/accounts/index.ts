@@ -161,6 +161,11 @@ const PROBE_AGAIN_MS = 60_000;
 /// last less than this, so it is not swapped soon after.
 const HANDED_MARGIN_MS = 3600_000;
 const CHECK_ON_START_MS = 3_000;
+/// How old a subscription's model list may grow before the station asks it again by itself: providers tell no station
+/// of a model they begin to offer (Gemini Helium came out with the stations up, 2026-12-18), so a list read at start
+/// stood until the next restart. Asked on the allowance round (`QUOTA_EVERY_MS`, its `timer:` the provider's lack of a
+/// push) and as a borrower asks (`lentHealth`), spread over the hour (`refreshDueModels`).
+const MODELS_EVERY_MS = 60 * 60_000;
 /// How long background profile check/quota DB writes coalesce into one SQLite transaction (burst debouncing).
 const STATUS_WRITE_BATCH_MS = 250;
 /// Backoff before retrying a failed background profile_status/profile_quota_hours batch commit.
@@ -528,6 +533,9 @@ export class Accounts {
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
   private readonly checksRediscovering = new Map<string, Promise<ProfileCheck>>();
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
+  /// When each profile's check was last begun here (`#check`): a check that found the same keeps its `checkedAt`, so
+  /// this alone says when its models were last asked (`modelsDue`).
+  private readonly modelsAskedAt = new Map<string, number>();
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
@@ -740,6 +748,9 @@ export class Accounts {
     this.background.every(CONSOLE_RENEW_EVERY_MS, () => this.renewConsoles());
     this.background.every(KIMI_RENEW_EVERY_MS, () => this.renewKimis());
     this.background.every(QUOTA_EVERY_MS, () => {
+      // timer: providers push no quota or new model changes
+      // (a station nobody follows serves its own and its borrowers' sessions all the same: their models are read too)
+      this.refreshDueModels();
       if (this.deps.following?.() === true) this.refreshQuotas(false);
       // A borrowed account its host could not lend stays out of the pool until asked again: with nobody following (a
       // station serving only Slack or Feishu), nothing else would, and sessions would go on falling over to accounts
@@ -843,6 +854,11 @@ export class Accounts {
     return this.currentSettings().byId.get(id);
   }
 
+  /// Whether local profile `id`'s auth was explicitly revoked (`revoke`), even if a subsequent check failed transiently.
+  isAuthRevoked(id: string): boolean {
+    return this.authRevoked.has(id);
+  }
+
   /// How a profile is doing, for the pool: its last check and allowance, and which Codex account the allowance is of.
   health(id: string): ProfileHealth {
     const profile = this.profile(id);
@@ -920,6 +936,9 @@ export class Accounts {
     // pick follows them), never by asking its login again (`recheck` revokes it). A check that fails keeps them and
     // their plan, so the next ask tries again.
     if (this.tierStale(id, this.quotas.get(id)?.plan)) await this.check(id).catch(() => undefined);
+    // (a list an hour old is read again behind the answer: the borrower takes it as it asks next, or as it is told the
+    // share changed, `keepCheck`)
+    else this.refreshModelsIfDue(id);
     return this.health(id);
   }
 
@@ -2522,6 +2541,19 @@ export class Accounts {
     ) {
       this.#unchecking = this.uncheckOutdated().catch(() => {});
     }
+    // Its copies on other stations ask again for the models found here (a station nobody follows asks its host only as
+    // it is told): a list read the first time tells nobody, none had it.
+    const profile = this.profile(id);
+    if (
+      before !== undefined &&
+      (
+        !sameModels(before.models, check.models) ||
+        JSON.stringify(before.modelEfforts ?? null) !== JSON.stringify(check.modelEfforts ?? null) ||
+        JSON.stringify(before.modelEffortDefaults ?? null) !== JSON.stringify(check.modelEffortDefaults ?? null)
+      ) &&
+      profile !== undefined &&
+      !borrowed(profile)
+    ) this.deps.shared?.statusUpdated?.(id);
     this.changed();
     return true;
   }
@@ -2774,6 +2806,7 @@ export class Accounts {
     if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
+    this.modelsAskedAt.set(id, this.background.now());
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
@@ -3516,6 +3549,39 @@ export class Accounts {
     } else {
       this.background.spawn(() => this.askedCheck(profile.id, stationLang()).catch(() => undefined));
     }
+  }
+
+  /// Whether own subscription `id`'s models are to be asked again (`MODELS_EVERY_MS`): one checked, still signed in and
+  /// not blocked (`quotaPollingPaused`), whose last check began (or, none begun this run, was kept) an hour ago. A
+  /// borrowed one's host reads its own. A station told not to check by itself (`checkOnStart: false`) asks none.
+  private modelsDue(id: string, now: number): boolean {
+    if (this.closed || this.deps.checkOnStart === false || this.isConsoleOnly()) return false;
+    const profile = this.profile(id);
+    if (!profile || profile.enabled === false || borrowed(profile) || accessKind(profile) !== "subscription") return false;
+    const check = this.checks.get(id);
+    if (check === undefined || this.quotaPollingPaused(id)) return false;
+    return now - (this.modelsAskedAt.get(id) ?? check.checkedAt ?? 0) >= MODELS_EVERY_MS;
+  }
+
+  /// Asks own subscription `id`'s models again in the background when due (`modelsDue`): not again while one is under
+  /// way (its ask is stamped as it begins), never by its login (`recheck` revokes it). A check that fails keeps the
+  /// models found before (`#check`).
+  private refreshModelsIfDue(id: string) {
+    const now = this.background.now();
+    if (!this.modelsDue(id, now)) return;
+    this.modelsAskedAt.set(id, now);
+    this.background.spawn(() => this.check(id, stationLang(), false, true).catch(() => undefined));
+  }
+
+  /// The allowance round's share of the hour's model reads: the oldest due first, at most what spreads every own
+  /// subscription over `MODELS_EVERY_MS` (all are due at once an hour after the start's checks).
+  private refreshDueModels() {
+    const now = this.background.now();
+    const own = this.profiles().filter((p) => p.enabled !== false && !borrowed(p) && accessKind(p) === "subscription");
+    const most = Math.max(1, Math.ceil((own.length * QUOTA_EVERY_MS) / MODELS_EVERY_MS));
+    const asked = (id: string) => this.modelsAskedAt.get(id) ?? this.checks.get(id)?.checkedAt ?? 0;
+    const due = own.filter((p) => this.modelsDue(p.id, now)).sort((a, b) => asked(a.id) - asked(b.id));
+    for (const p of due.slice(0, most)) this.refreshModelsIfDue(p.id);
   }
 
   // One permit per station. Pass it directly to the next caller so a new arrival cannot steal it.

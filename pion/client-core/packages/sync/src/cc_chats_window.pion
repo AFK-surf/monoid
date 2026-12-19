@@ -42,10 +42,16 @@ struct ChatsWindows {
   made : Map[String, Int]
   turns : Map[String, Int]
   mut turn : Int
+  /// The personal Arc list's rows read apart, as `chat` stands (`arc_folder_rows`, `arc_top_named`).
+  arc_folders : store::DbKeyedCache[Array[store::ArcApartRow]]
+  arc_tops : store::DbKeyedCache[Array[store::ArcTopHit]]
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
-  ChatsWindows::{ last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0 }
+  ChatsWindows::{
+    last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0,
+    arc_folders: store::DbKeyedCache::new(["chat"], max_entries=8), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
+  }
 }
 
 fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
@@ -56,6 +62,8 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.bases.clear()
   self.made.clear()
   self.turns.clear()
+  self.arc_folders.clear()
+  self.arc_tops.clear()
 }
 
 fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {

@@ -1,3 +1,4 @@
+import "core_bus"
 import "dmath"
 import "sf"
 import "sfbase"
@@ -19,8 +20,8 @@ test "an archived row draws its station mark only when it is available and align
     ()
   }
 
-  let item = fn() -> sfbase::ArchiveItem {
-    sfbase::ArchiveItem::{
+  let item = fn() -> core_bus::TypedArchiveItem {
+    core_bus::TypedArchiveItem::{
       ..sfbase::archive_empty_item(), station: "ws/st", session: "session", title: "Archived row",
       last: "Last message", place: "Example station", station_icon: "https://example.test/station.png", station_emoji: emoji.get(),
     }

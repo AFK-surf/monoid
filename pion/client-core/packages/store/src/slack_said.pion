@@ -588,7 +588,7 @@ pub fn slack_who_fill_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool
     let user = slack_id(user_raw)
     let at = r[7]
     match db.run(
-      "INSERT INTO slack_who (station, user, first, who, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (station, user) DO UPDATE SET first = min(slack_who.first, excluded.first), who = CASE WHEN excluded.at >= slack_who.at THEN excluded.who ELSE slack_who.who END, at = max(slack_who.at, excluded.at)",
+      "INSERT INTO slack_who (station, user, first, who, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (station, user) DO UPDATE SET first = min(slack_who.first, excluded.first), who = CASE WHEN excluded.at >= slack_who.at THEN excluded.who ELSE slack_who.who END, at = max(slack_who.at, excluded.at) WHERE slack_who.first IS NOT min(slack_who.first, excluded.first) OR slack_who.at IS NOT max(slack_who.at, excluded.at) OR slack_who.who IS NOT (CASE WHEN excluded.at >= slack_who.at THEN excluded.who ELSE slack_who.who END)",
       params=[ss_str(st), ss_str(user), at, ss_str(who), at],
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

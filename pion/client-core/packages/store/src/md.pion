@@ -315,7 +315,7 @@ pub fn sql_opened() -> String {
 }
 
 pub fn sql_note_opened() -> String {
-  "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0"
+  "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0 WHERE log_use.opened IS NOT excluded.opened OR log_use.evicted IS NOT 0"
 }
 
 pub fn sql_md_make() -> String {
@@ -634,6 +634,16 @@ pub fn MdStores::evicting(self : MdStores) -> Bool {
   self.budget.evicting
 }
 
+fn MdStores::own_flush_known_all(self : MdStores, gen_before : Int64) -> Unit {
+  self.default_store.own_flush_known(gen_before)
+  for st in self.stores.keys() {
+    match self.stores.get(st) {
+      Some(ms) => ms.own_flush_known(gen_before)
+      None => ()
+    }
+  }
+}
+
 /// Flush pending `md_kept` / `log_use` writes for the given station list in one `Burst` transaction,
 /// performing at most one bounded eviction page when `allow_evict` is true.
 pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow_evict : Bool = true) -> sql::SqlResult[Bool] {
@@ -659,6 +669,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
       return sql::SqlResult::Ok(false)
     }
   }
+  let gen_before = self.db.table_generation("md_kept")
   if pending_stores.length() == 1 {
     let res = pending_stores[0].flush_turn(allow_evict=allow_evict)
     match res {
@@ -666,7 +677,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
         self.budget.size = None
         self.budget.evicting = false
       }
-      _ => ()
+      sql::SqlResult::Ok(_) => self.own_flush_known_all(gen_before)
     }
     return res
   }
@@ -674,7 +685,6 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
   for i in 0..<pending_stores.length() {
     kept_before.push(pending_stores[i].kept_there)
   }
-  let gen_before = self.db.table_generation("md_kept")
   let burst = sql::Burst::new(self.db)
   let last_idx = pending_stores.length() - 1
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
@@ -696,11 +706,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
         pending_stores[i].read.clear()
       }
     }
-    sql::SqlResult::Ok(_) => {
-      for ms in pending_stores {
-        ms.own_flush_known(gen_before)
-      }
-    }
+    sql::SqlResult::Ok(_) => self.own_flush_known_all(gen_before)
   }
   res
 }

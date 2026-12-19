@@ -53,6 +53,7 @@ on:
       - "pion/plugin_sdk/pion.toml"
       - "pion/plugin_sdk/pion.lock"
       - "scripts/native.ts"
+      - "scripts/pion-fetch-retry.sh"
       # (invar's SFDELTA1 decoder the service worker carries, which the web build holds to the pinned invar's)
       - "web/vendor/invar-wasm-delta.mjs"
       - ".node-version"
@@ -99,6 +100,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
+
 jobs:
   plan:
     # Main reuses merge_group tree evidence and up to 5 consecutive planned skips; merge_group runs full diff rules;
@@ -117,6 +122,7 @@ jobs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
+      cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
       host: ${{ steps.plan.outputs.host }}
       host_win: ${{ steps.plan.outputs.host_win }}
       client_core_test: ${{ steps.plan.outputs.client_core_test }}
@@ -132,10 +138,26 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-plan-paths |
             scripts/git-history.sh
+            scripts/with-timeout.sh
             pion/app/scripts/ci_plan_pion_ui.py
+            pion/app/scripts/check-toolchain.sh
+            pion/app/TOOLCHAIN
+            pion/ui/pion.lock
+            pion/app/pion.lock
             .github/workflows/pion-ui.yml
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-plan-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Plan pion-ui jobs from branch diff against origin/main
         id: plan
@@ -252,6 +274,40 @@ jobs:
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        if: steps.plan.outputs.ui_suites == 'true' && github.event_name != 'schedule'
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Probe whether UI CAS is warm for the pinned toolchain and lockfiles
+        id: cas-probe
+        if: steps.plan.outputs.ui_suites == 'true' && github.event_name != 'schedule'
+        uses: actions/cache/restore@v6
+        with:
+          lookup-only: true
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-probe
+          restore-keys: |
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+
+      - name: Classify cold UI pin
+        id: cold-pin
+        env:
+          UI_SUITES: ${{ steps.plan.outputs.ui_suites }}
+          MATCHED_KEY: ${{ steps.cas-probe.outputs.cache-matched-key }}
+          PION_SHA: ${{ steps.pin.outputs.pion_sha }}
+        run: |
+          if [ "${UI_SUITES:-}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" != "schedule" ] && [ -z "${MATCHED_KEY:-}" ]; then
+            echo "cold_ui_pin=true" >> "$GITHUB_OUTPUT"
+            echo "UI CAS probe: cold pin (no warm ui-motion CAS for pion_sha=${PION_SHA:-unknown}); enabling pion-ui-cold-cas prewarm"
+          else
+            echo "cold_ui_pin=false" >> "$GITHUB_OUTPUT"
+            echo "UI CAS probe: warm or skipped (ui_suites=${UI_SUITES:-false}, event=${GITHUB_EVENT_NAME:-unknown}, matched=${MATCHED_KEY:-none}); skipping pion-ui-cold-cas"
+          fi
+
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -288,7 +344,7 @@ jobs:
         with:
           # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
           # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-ui-check-paths |
             .github
             pion/org-console
             client/i18n/catalog
@@ -305,6 +361,20 @@ jobs:
             shared/shapes
             bin/stillfail.ps1
             scripts/native.ts
+            scripts/pion-fetch-retry.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
+          # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
+          sparse-checkout: *pion-ui-pion-ui-check-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
         run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
@@ -434,6 +504,9 @@ jobs:
             "$RUNNER_TEMP/station_snap_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
+            # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
+            "$RUNNER_TEMP/setup_lang_test"
           ) &
           PID_STATIC_C=$!
           (
@@ -532,10 +605,10 @@ jobs:
           PID_WORDS=$!
           (
             set -euo pipefail
-            "$PIONC" fetch pion/app >/dev/null
-            "$PIONC" fetch pion/ui >/dev/null
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
             # (the organization console's checkouts too: checked and tested beside pion/ui and pion/app on the restored CAS)
-            "$PIONC" fetch pion/org-console >/dev/null
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/org-console >/dev/null
             # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
             # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; overlapped with pionc fmt --check, read-only on
             # ~/.cache/pion/git so it does not pollute the git cache; what is invar's own told apart: its listener left
@@ -746,7 +819,7 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ -z "$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -754,13 +827,15 @@ jobs:
           fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            # Keep only the obj/ + sig/ + ccver/ rows this run used (and ssa/'s .syms sidecars): `pionc cache pack-ci`
-            # drops testbin/, testmeta/, bin/, ssa/, older commits' rows and killed runs' temporaries (pins/, ssa_tmp/,
-            # ws_stage/, *.tmp.*), never ~/.cache/pion/git (--git-dir names no directory). Fails closed: no unpacked save.
+            # Keep obj/ + sig/ + ccver/ for native checks/tests AND ssa/ + bin/ for the wasm32 builds (`pion_core.wasm`
+            # and `pion_ui.wasm`: wasm32 makes no obj/, its package rows live in ssa/ and linked outputs in bin/; keeping
+            # them avoids a cold wasm32 rebuild on every warm run, matching `pion-ui-web-build`). `pionc cache pack-ci`
+            # drops testbin/, testmeta/, older commits' rows and killed runs' temporaries (pins/, ssa_tmp/, ws_stage/,
+            # *.tmp.*), never ~/.cache/pion/git (--git-dir names no directory). Fails closed: no unpacked save.
             # (pack-ci keeps staging dirs it cannot tell are dead, such as a cut run's fresh ssa_tmp/ and ws_stage/
             # entries: on this one-job hosted runner, its builds ended, they are removed first)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+            if "$PIONC" cache pack-ci --drop-testbin --used-since "$JOB_START_EPOCH" \
               --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
               echo "Saving packed CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
               echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -796,9 +871,182 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-ui-check took ${ELAPSED}s (> 60s budget)"
           fi
 
-  pion-app-sfpages:
+  pion-ui-cold-cas:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true' && needs.plan.outputs.cold_ui_pin == 'true' && github.event_name != 'schedule' }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pion-ui-pion-ui-cold-cas-paths |
+            .github
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/station/packages/sqlite_ffi
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
+            pion/base
+            pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-ui-cold-cas-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Detect fast linker (lld/gold)
+        run: |
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v8-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          restore-keys: |
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
+            pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
+
+      - name: Prewarm shared sfapp CAS variants (plain, 60fps judge, 120fps judge)
+        run: |
+          set -euo pipefail
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          T0="$(date +%s)"
+          "$PIONC" test --release --no-run --json -o "$RUNNER_TEMP/prewarm-plain.bin" pion/app/packages/sfapp >/dev/null
+          T1="$(date +%s)"
+          "$PIONC" test --release --no-run --json -D INVAR_TEST_FPS=60 -D INVAR_TEST_MOTION=judge -o "$RUNNER_TEMP/prewarm-60.bin" pion/app/packages/sfapp >/dev/null
+          T2="$(date +%s)"
+          "$PIONC" test --release --no-run --json -D INVAR_TEST_FPS=120 -D INVAR_TEST_MOTION=judge -o "$RUNNER_TEMP/prewarm-120.bin" pion/app/packages/sfapp >/dev/null
+          T3="$(date +%s)"
+          rm -f "$RUNNER_TEMP"/prewarm-*.bin
+          echo "Prewarm sfapp CAS: plain=$((T1 - T0))s, 60fps-judge=$((T2 - T1))s, 120fps-judge=$((T3 - T2))s, total=$((T3 - T0))s"
+
+      - name: Pack and archive prewarmed cold Pion CAS
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+          "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+            --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"
+          tar --zstd -cf "$RUNNER_TEMP/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion" cas
+          ls -lh "$RUNNER_TEMP/pion-ui-cold-cas.tar.zst"
+
+      - name: Upload prewarmed cold Pion CAS
+        uses: actions/upload-artifact@v7
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/pion-ui-cold-cas.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-ui-cold-cas took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-app-sfpages:
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
     env:
@@ -819,7 +1067,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-sfpages-paths |
             .github
             pion/ui
             pion/app
@@ -829,6 +1077,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-sfpages-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -907,6 +1167,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -917,6 +1178,21 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
+
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
@@ -925,7 +1201,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
             --shard 1/1 \
@@ -949,8 +1225,10 @@ jobs:
       - name: Check sfpages cache save budget (main / workflow_dispatch)
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -1013,7 +1291,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-web-build-paths |
             .github
             pion/org-console
             website/assets/fonts
@@ -1027,6 +1305,17 @@ jobs:
             pion/rules
             scripts
             web/vendor
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-web-build-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
@@ -1163,9 +1452,9 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/app >/dev/null &
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null &
           PID_FETCH_APP=$!
-          "$PIONC" fetch pion/client-core >/dev/null &
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core >/dev/null &
           PID_FETCH_CORE=$!
           RC_FETCH=0
           wait "$PID_FETCH_APP" || RC_FETCH=1
@@ -1325,8 +1614,8 @@ jobs:
           fi
 
   pion-app-pages-test:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1342,7 +1631,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-pages-test-paths |
             .github
             pion/ui
             pion/app
@@ -1352,6 +1641,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-pages-test-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1430,6 +1731,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -1440,6 +1742,21 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
+
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
@@ -1448,7 +1765,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard 1/1 \
@@ -1460,19 +1777,17 @@ jobs:
       - name: Check pages-test cache save budget (main / workflow_dispatch)
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
-          min_left=45
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            min_left=25
-          fi
+          min_left=15
           if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
@@ -1496,15 +1811,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      - name: Run sfreplay_flows suite (4/4)
-        if: github.event_name != 'schedule'
-        run: |
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "4/4" \
-            --weights-file pion/app/scripts/replay-flows-weights.json \
-            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1533,7 +1839,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-sfapp-smoke-paths |
             .github
             pion/ui
             pion/app
@@ -1543,6 +1849,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-sfapp-smoke-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1642,7 +1960,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           (
             set -euo pipefail
@@ -1691,6 +2009,7 @@ jobs:
               --include-file style_ref_wbtest_test.pion \
               --include-file reader_layout_wbtest_test.pion \
               --include-file place_top_wbtest_test.pion \
+              --include-file files_shelf_idle_wbtest_test.pion \
               --chunk-size 8 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
@@ -1775,7 +2094,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-rules-sched-paths |
             .github
             pion/app/TOOLCHAIN
             pion/app/TOOLCHAIN_SEED
@@ -1786,6 +2105,19 @@ jobs:
             pion/sched
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
+            scripts/pion-fetch-retry.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
+          sparse-checkout: *pion-ui-pion-rules-sched-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1883,8 +2215,8 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          "$PIONC" fetch pion/rules >/dev/null
-          "$PIONC" fetch pion/sched >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/rules >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/sched >/dev/null
           # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
           # `set -e` off and go on past a failure)
           (
@@ -2034,8 +2366,8 @@ jobs:
           fi
 
   pion-app-ui-motion:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
@@ -2055,7 +2387,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-ui-motion-paths |
             .github
             pion/ui
             pion/app
@@ -2065,6 +2397,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-ui-motion-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2147,6 +2491,7 @@ jobs:
       # continue-on-error passes, adding no entry)
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -2161,6 +2506,21 @@ jobs:
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
+
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
@@ -2169,7 +2529,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}" \
@@ -2202,8 +2562,10 @@ jobs:
       - name: Check ui-motion cache save budget (main / workflow_dispatch)
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -2245,8 +2607,8 @@ jobs:
           fi
 
   pion-app-pages-motion:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -2262,7 +2624,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-pages-motion-paths |
             .github
             pion/ui
             pion/app
@@ -2272,6 +2634,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-pages-motion-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2352,6 +2726,7 @@ jobs:
       # when the pages-motion cache is empty.
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -2367,6 +2742,21 @@ jobs:
             pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
+
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
@@ -2375,7 +2765,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "1/1" \
@@ -2403,15 +2793,22 @@ jobs:
       - name: Check pages-motion cache save budget (main / workflow_dispatch)
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 10 ]; then
+          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
+          min_left=45
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_left=25
+          fi
+          if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2423,7 +2820,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "Skipping CAS cache save (${left}s before JOB_END, 10s reserve required)"
+            echo "Skipping CAS cache save (${left}s before JOB_END, ${min_left}s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -2436,6 +2833,15 @@ jobs:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
+      - name: Run sfreplay_flows suite (4/4)
+        if: github.event_name != 'schedule'
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard "4/4" \
+            --weights-file pion/app/scripts/replay-flows-weights.json \
+            --chunk-size 2 --jobs 4
+
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -2446,8 +2852,8 @@ jobs:
           fi
 
   pion-app-realsize:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -2463,7 +2869,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-realsize-paths |
             .github
             pion/ui
             pion/app
@@ -2473,6 +2879,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-realsize-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2551,6 +2969,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -2563,6 +2982,21 @@ jobs:
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
+
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
@@ -2571,7 +3005,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           # All sfapp_realsize tests run on every push with 0 known-red in one shared worker pool
           # beside the graduated 60/120fps motion judge gates; realsize-weights.json starts the heavy
@@ -2589,8 +3023,10 @@ jobs:
       - name: Check CAS save budget
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -2660,7 +3096,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-fullstack-paths |
             .github
             pion/ui
             pion/app
@@ -2676,6 +3112,18 @@ jobs:
             pion/station-main/packages/station_ops
             pion/station-main/packages/station_common
             pion/station-main/packages/station_sys
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-fullstack-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2779,7 +3227,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/fullstack >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/fullstack >/dev/null
           T0="$(date +%s)"
           # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
@@ -2832,8 +3280,8 @@ jobs:
           fi
 
   pion-app-replay-flows:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
     env:
@@ -2854,7 +3302,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-replay-flows-paths |
             .github
             pion/ui
             pion/app
@@ -2864,6 +3312,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-replay-flows-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2942,6 +3402,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -2956,6 +3417,21 @@ jobs:
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
+
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
@@ -2963,14 +3439,16 @@ jobs:
       - name: Run replay tests (1,2,3/4) with motion at 60 and 120 fps (1/2)
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3/4 1/2
 
       - name: Check CAS save budget
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+          if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
             echo "Skipping the CAS save: no row compiled since the restore"
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -3034,7 +3512,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-host-build-paths |
             .github
             pion/ui
             pion/app
@@ -3045,6 +3523,17 @@ jobs:
             pion/base
             pion/rules
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-host-build-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # Share preview.yml's warm app-linux-x64 .deb cache and unpack in the background on exact
       # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
@@ -3169,7 +3658,7 @@ jobs:
           # Check out pion.lock's git dependencies before launching either gate so neither writes
           # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"
-          timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc" pion/app >/dev/null
           nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android-native.log" 2>&1
             rc=$?
             echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-native.log"
@@ -3437,7 +3926,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-host-windows-paths |
             .github
             pion/ui
             pion/app
@@ -3447,6 +3936,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-host-windows-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -3574,8 +4075,8 @@ jobs:
             python pion/app/scripts/win_git_cache.py join
           fi
           if [ "${{ steps.invar.outputs.cache-hit }}" != true ] || [ "${{ steps.git-cache.outputs.cache-hit }}" != true ]; then
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui > /dev/null
             echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
           fi
           "$PREFIX/bin/pionc.exe" --version
@@ -3840,7 +4341,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-app-host-windows-arm64-paths |
             .github
             pion/ui
             pion/app
@@ -3850,6 +4351,18 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-app-host-windows-arm64-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -3975,8 +4488,8 @@ jobs:
             python pion/app/scripts/win_git_cache.py join
           fi
           if [ "${{ steps.invar.outputs.cache-hit }}" != true ] || [ "${{ steps.git-cache.outputs.cache-hit }}" != true ]; then
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui > /dev/null
             echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
           fi
           "$PREFIX/bin/pionc.exe" --version
@@ -4218,7 +4731,7 @@ jobs:
       # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-client-core-test-paths |
             .github
             .node-version
             pion/client-core
@@ -4234,6 +4747,17 @@ jobs:
             shared
             pion/ui/packages/sf_assets_data
             scripts/with-timeout.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-ui-pion-client-core-test-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - uses: ./.github/actions/node
 
@@ -4641,7 +5165,7 @@ jobs:
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-client-core-contract-paths |
             .github
             .node-version
             pion/client-core
@@ -4676,6 +5200,22 @@ jobs:
             pion/app/e2e/tapes
             client/math
             pion/ui/packages/sf_assets_data
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
+          # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
+          # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
+          # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
+          # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
+          sparse-checkout: *pion-ui-pion-client-core-contract-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
 
       - uses: ./.github/actions/node
 
@@ -4758,23 +5298,7 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      # (sql_native's WAL worker on the SQLite the apps ship: the prebuilt shell's bundled SQLite and its `sf_sqlite3_*`
-      # exports, so no SQLite is built here; the bench is not run)
-      - name: WAL worker on the shell's SQLite (ASan/UBSan)
-        run: |
-          set -euo pipefail
-          T0="$(date +%s)"
-          SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
-          N=pion/client-core/packages/sql_native/native
-          W="$(mktemp -d)"
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
-            -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
-          (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
-          rm -rf "$W"
-          echo "WAL worker test: $(( $(date +%s) - T0 ))s"
-
-      - name: Live contract against the cloud's and the station's sources, and the core's gates beside it
+      - name: Live contract against the cloud's and the station's sources, WAL worker (ASan/UBSan), and the core's gates beside it
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -4784,19 +5308,35 @@ jobs:
             trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
           fi
           export NODE_COMPILE_CACHE="${contract_tmp:-$RUNNER_TEMP}/node-compile-cache"
+          # (sql_native's WAL worker on the SQLite the apps ship: the prebuilt shell's bundled SQLite and its `sf_sqlite3_*`
+          # exports, so no SQLite is built here; runs in parallel beside live-contract and core_gate with zero CAS dependency)
+          (
+            set -euo pipefail
+            TWAL="$(date +%s)"
+            SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
+            N=pion/client-core/packages/sql_native/native
+            W="$(mktemp -d)"
+            trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+              -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
+            (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
+            echo "WAL worker test: $(( $(date +%s) - TWAL ))s"
+          ) > "$RUNNER_TEMP/wal.log" 2>&1 &
+          PID_WAL=$!
           # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
-          # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at lower
-          # CPU priority (nice -n 10) so core_gate, core_gate_alloc (nice -n 2), and live-contract keep priority at T0.
+          # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at nice -n 2
+          # so core_gate and live-contract keep priority without starving warm wasm32 links past the tail.
           (
             set -euo pipefail
             TW="$(date +%s)"
             (
               set -euo pipefail
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
               rc_sv=0
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
               PID_W_VIEWS=$!
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
               PID_W_PRESENT=$!
               wait "$PID_W_VIEWS" || rc_sv=1
               wait "$PID_W_PRESENT" || rc_sv=1
@@ -4805,8 +5345,8 @@ jobs:
             PID_W_MAIN=$!
             (
               set -euo pipefail
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
-              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
+              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
             ) &
             PID_W_CRYPTO=$!
             rc_w=0
@@ -4877,7 +5417,7 @@ jobs:
                 export TMPDIR="$perf_tmp"
               fi
               TIMEFORMAT="core_gate perf: %3R s"
-              time nice -n 5 "$RUNNER_TEMP/core_gate" perf "$PWD"
+              time nice -n 2 "$RUNNER_TEMP/core_gate" perf "$PWD"
             ) > "$RUNNER_TEMP/perf.log" 2>&1 &
             PID_PERF=$!
             (
@@ -4888,7 +5428,7 @@ jobs:
                 export TMPDIR="$budgets_tmp"
               fi
               TIMEFORMAT="core_gate budgets: %3R s"
-              time nice -n 5 "$RUNNER_TEMP/core_gate" budgets "$PWD"
+              time nice -n 2 "$RUNNER_TEMP/core_gate" budgets "$PWD"
             ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
             PID_BUDGETS=$!
             rc=0
@@ -4935,11 +5475,13 @@ jobs:
             node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
           fi
           echo "Live contract: $(( $(date +%s) - T0 ))s"
+          wait "$PID_WAL" || rc=1
+          echo "WAL worker ended: $(( $(date +%s) - T0 ))s"
           wait "$PID_BESIDE" || rc=1
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_WASM" || rc=1
           echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" \
+          cat "$RUNNER_TEMP/wal.log" "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" \
             "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
 
@@ -4989,6 +5531,7 @@ jobs:
     needs:
       - plan
       - pion-ui-check
+      - pion-ui-cold-cas
       - pion-app-sfpages
       - pion-app-web-build
       - pion-app-pages-test
@@ -5015,6 +5558,7 @@ jobs:
         env:
           RES_PLAN: ${{ needs.plan.result }}
           RES_UI_CHECK: ${{ needs.pion-ui-check.result }}
+          RES_COLD_CAS: ${{ needs.pion-ui-cold-cas.result }}
           RES_SFPAGES: ${{ needs.pion-app-sfpages.result }}
           RES_WEB_BUILD: ${{ needs.pion-app-web-build.result }}
           RES_PAGES_TEST: ${{ needs.pion-app-pages-test.result }}
@@ -5036,6 +5580,7 @@ jobs:
           for pair in \
             "plan:$RES_PLAN" \
             "pion-ui-check:$RES_UI_CHECK" \
+            "pion-ui-cold-cas:$RES_COLD_CAS" \
             "pion-app-sfpages:$RES_SFPAGES" \
             "pion-app-web-build:$RES_WEB_BUILD" \
             "pion-app-pages-test:$RES_PAGES_TEST" \

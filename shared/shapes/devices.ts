@@ -71,6 +71,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["grants", vec("RigGrant")],
     ["requests", vec("RigRequestRow")],
     ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],
+    ["software", opt("SoftwareVersion"), { doc: "Its own station software as it last said it (version, latest, auto-update); absent from a rig before software reporting." }],
   ], { doc: "A rig of a workspace (the `rigs` topic's `rigs`)." }),
   DeviceGrant: struct([
     ["request", "String"],

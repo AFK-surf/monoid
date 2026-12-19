@@ -509,7 +509,12 @@ fn ClientCore::call_station_read(
         if eff_use_cache && reply.status >= 400 && reply.status < 500 {
           let _ = self.etag_cache.delete(eff_etag_key)
         }
-        protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
+        let err = station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
+        // (the memory page reads the code, not the words it was said in: a skill gone is not a station from before)
+        match (req.effect, station_error_code(reply.body)) {
+          (OpEffect::Memory, Some(c)) => protocol::CoreEvent::CodedErr(id, err, c, None)
+          _ => protocol::CoreEvent::Err(id, err)
+        }
       }
     }
     match (req.effect, ev) {

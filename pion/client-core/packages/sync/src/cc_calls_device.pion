@@ -181,6 +181,11 @@ fn ClientCore::prefs_doc_put(self : ClientCore, doc : base_codec::Json, defer_co
   self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_device_prefs_doc_in_burst(b, doc) })
 }
 
+/// Write `doc` to `account_doc("prefs")` in a savepoint of the deferred transaction (`soon_tx`).
+pub fn ClientCore::put_prefs_doc_soon(self : ClientCore, doc : base_codec::Json) -> sql::SqlResult[Unit] {
+  self.prefs_doc_put(doc, true)
+}
+
 /// Single authoritative read-modify-write path for partial prefs patches across `sync`:
 /// reads `self.current_prefs_doc()`, applies `store::apply_prefs_patch`, and persists via `self.commit_prefs_doc`.
 fn ClientCore::patch_prefs_doc(
@@ -224,7 +229,7 @@ fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) ->
 }
 
 /// `prefs.set`.
-fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let mut fill_flag = false
   let patch_pairs : Array[(String, base_codec::Json)] = []
   match params {
@@ -285,16 +290,30 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         self.history_focus_moved()
       }
       self.device_touch("prefs")
-      self.push_topic_changes("prefs")
-      self.refresh_chat_prefs(cur_prefs, committed, patch=Some(params))
+      if !defer_prefs_push {
+        self.push_topic_changes("prefs")
+      }
+      self.refresh_chat_prefs(cur_prefs, committed, patch=Some(params), defer_push=defer_prefs_push)
       if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() {
-        self.push_topic_changes("workspaceMarks")
+        if defer_prefs_push {
+          self.device_touch("workspaceMarks")
+        } else {
+          self.push_topic_changes("workspaceMarks")
+        }
       }
       if base_codec::json_get(params, "jobsSeen").is_some() || base_codec::json_get(params, "badgeKinds").is_some() {
-        self.push_topic_changes("longJobs")
+        if defer_prefs_push {
+          self.device_touch("longJobs")
+        } else {
+          self.push_topic_changes("longJobs")
+        }
       }
       if base_codec::json_get(params, "stationUpdatesDismissed").is_some() {
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
+        if defer_prefs_push {
+          self.device_touch("stationUpdates")
+        } else {
+          self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
+        }
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
@@ -303,7 +322,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
 
 /// `keys.set {action?, keys?}` (`keymap.ts` `change`): an action's keys (none: its own again), each taken from any other
 /// action that had it, said so; no action, every action's own again. Answers `{moved, said}`.
-fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let invalid = fn(error : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", error)]))))
   }
@@ -351,7 +370,9 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
     }
   }
   self.device_touch("prefs")
-  self.push_topic_changes("prefs")
+  if !defer_prefs_push {
+    self.push_topic_changes("prefs")
+  }
   let moved_j : Array[base_codec::Json] = []
   for m in moved {
     moved_j.push(base_codec::json_str(m))
@@ -787,7 +808,7 @@ pub fn ClientCore::flush_pending_device_meta(self : ClientCore) -> Unit {
 
 /// A secondary slot can commit a device change before the primary receives the call.
 /// Refresh both the router and the runtime where the primary first sees that change.
-pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Json, after : base_codec::Json, patch~ : Option[base_codec::Json] = None) -> Unit {
+pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Json, after : base_codec::Json, patch~ : Option[base_codec::Json] = None, defer_push : Bool = false) -> Unit {
   // A secondary slot supplies complete documents. Deleted keys no longer appear in the new one.
   let changed = fn(key : String) { match patch { Some(p) => base_codec::json_get(p, key).is_some(); None => true } }
   if changed("groupCollapsed") {
@@ -799,11 +820,15 @@ pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Js
   if hint_moved || gone_moved {
     for name in ["chats", "chatRow"] {
       self.device_touch(name)
-      self.push_topic_changes(name)
+      if !defer_push {
+        self.push_topic_changes(name)
+      }
     }
   }
   if gone_moved {
     self.device_touch("workspaceMarks")
-    self.push_topic_changes("workspaceMarks")
+    if !defer_push {
+      self.push_topic_changes("workspaceMarks")
+    }
   }
 }

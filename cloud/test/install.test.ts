@@ -562,6 +562,91 @@ printf 200
   }
 });
 
+test("a station updating itself downloads its build's own archive, never what the channel's name holds by then", () => {
+  /// A cloud whose files are `served` (path under /releases/ → the file it serves, or an HTTP status it fails with);
+  /// curl's stand-in says what it was asked and answers as the cloud would.
+  const cloud = (m: ReturnType<typeof machine>, served: Record<string, string | number>) => {
+    writeFileSync(join(m.root, "served"), Object.entries(served).map(([path, what]) => `${path} ${what}`).join("\n") + "\n");
+    writeFileSync(join(m.root, "stub", "curl"), `#!/bin/sh
+echo "curl $*" >> "$HOME/said"
+url=""; out=""
+while [ $# -gt 0 ]; do case "$1" in https://*) url=$1 ;; -o) out=$2; shift ;; esac; shift; done
+what=$(awk -v p="\${url#https://releases.test/releases/}" '$1 == p { print $2 }' "${join(m.root, "served")}")
+case "$what" in
+  '') printf 404; exit 22 ;;
+  [0-9][0-9][0-9]) printf %s "$what"; exit 22 ;;
+esac
+cp "$what" "$out"
+printf 200
+`, { mode: 0o755 });
+  };
+  const pauses = { STILLFAIL_DOWNLOAD_PAUSES: "0 0 0" };
+  for (const channel of ["beta", "stable"] as const) {
+    const named = `${channel === "beta" ? "beta/" : ""}stillfail-station-darwin-arm64.tar.gz`;
+    for (const [name, own, ok, asked] of [
+      // A newer release put under the channel's name while this one updates: its own archive still installs at once.
+      ["the channel's name already holds a newer release", "ok", true, ["own"]],
+      // An archive kept by no name yet (pruned, or a cloud from before): the channel's name, as before.
+      ["its own archive not kept", 404, true, ["own", "named"]],
+      ["the cloud failing its own archive", 500, false, ["own"]],
+    ] as const) {
+      const m = machine();
+      const data = join(m.home, ".stillfail");
+      try {
+        mkdirSync(join(data, "mesh"), { recursive: true });
+        writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+        const signed = join(m.root, "release.tar.gz");
+        const sha = sha256Of(signed);
+        // What the channel's name holds: the signed release, or (once a newer one is out) another one.
+        const newer = join(m.root, "newer.tar.gz");
+        writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "newer\n");
+        execFileSync("tar", ["-czf", newer, "-C", join(m.root, "release"), "stillfail"]);
+        const ownPath = `station/archive/${channel}/8164-${sha}-darwin-arm64.tar.gz`;
+        cloud(m, { [ownPath]: own === "ok" ? signed : own, [named]: own === "ok" ? newer : signed });
+        const told = { STILLFAIL_ORIGIN: "https://releases.test", STILLFAIL_INSTALL_LANG: "zh", STILLFAIL_CHANNEL: channel, STILLFAIL_RELEASE_SHA256: sha, STILLFAIL_RELEASE_BUILD: "8164", ...pauses };
+        const done = m.run([], told, bundledInstallScript("zh"));
+        assert.equal(done.status === 0, ok, `${channel}, ${name}: ${done.out}`);
+        const urls = [...done.said.matchAll(/^curl .*?(https:\/\/\S+)/gm)].map((u) => u[1]);
+        assert.deepEqual(urls, asked.map((a) => `https://releases.test/releases/${a === "own" ? ownPath : named}`), `${channel}, ${name}: ${done.said}`);
+        if (ok) assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n", `${channel}, ${name}`);
+        else assert.ok(!existsSync(join(data, "app")), `${channel}, ${name}: nothing installed`);
+        assert.doesNotMatch(done.out, /与签名不符/, `${channel}, ${name}`);
+      } finally {
+        m.done();
+      }
+    }
+  }
+  // A build that is no number (or none): never put in a path; the channel's name, as before.
+  for (const build of ["../123", "12a", "", "8164\n", "8164\n/x"]) {
+    const m = machine();
+    try {
+      mkdirSync(join(m.home, ".stillfail", "mesh"), { recursive: true });
+      writeFileSync(join(m.home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      const sha = sha256Of(join(m.root, "release.tar.gz"));
+      cloud(m, { "stillfail-station-darwin-arm64.tar.gz": join(m.root, "release.tar.gz") });
+      const done = m.run([], { STILLFAIL_ORIGIN: "https://releases.test", STILLFAIL_INSTALL_LANG: "zh", STILLFAIL_RELEASE_SHA256: sha, STILLFAIL_RELEASE_BUILD: build, ...pauses }, bundledInstallScript("zh"));
+      assert.equal(done.status, 0, `${JSON.stringify(build)}: ${done.out}`);
+      assert.deepEqual([...done.said.matchAll(/^curl .*?(https:\/\/\S+)/gm)].map((u) => u[1]), ["https://releases.test/releases/stillfail-station-darwin-arm64.tar.gz"], `${JSON.stringify(build)}: ${done.said}`);
+    } finally {
+      m.done();
+    }
+  }
+  // A hash that is not one (upper case, a newline after it): no archive of its own asked for either.
+  for (const hash of ["A".repeat(64), "a".repeat(64) + "\n", "a".repeat(63) + "\n"]) {
+    const m = machine();
+    try {
+      mkdirSync(join(m.home, ".stillfail", "mesh"), { recursive: true });
+      writeFileSync(join(m.home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      cloud(m, { "stillfail-station-darwin-arm64.tar.gz": join(m.root, "release.tar.gz") });
+      const done = m.run([], { STILLFAIL_ORIGIN: "https://releases.test", STILLFAIL_INSTALL_LANG: "zh", STILLFAIL_RELEASE_SHA256: hash, STILLFAIL_RELEASE_BUILD: "8164", ...pauses }, bundledInstallScript("zh"));
+      assert.equal(done.status, 1, `${JSON.stringify(hash)}: ${done.out}`);
+      assert.deepEqual([...done.said.matchAll(/^curl .*?(https:\/\/\S+)/gm)].map((u) => u[1]), ["https://releases.test/releases/stillfail-station-darwin-arm64.tar.gz"], `${JSON.stringify(hash)}: ${done.said}`);
+    } finally {
+      m.done();
+    }
+  }
+});
+
 test("a station hands its installer the release's raw tar a delta made: checked by its hash, unpacked and handed on, nothing downloaded", () => {
   const m = machine();
   const data = join(m.home, ".stillfail");

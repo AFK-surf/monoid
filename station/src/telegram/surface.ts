@@ -14,9 +14,10 @@ import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
-import { type ChatEvent, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
-import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, isPhoto } from "./client.ts";
+import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
+import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
+import { mediaGroupJson, postPlan } from "./plan.ts";
 import type { TailHow, TelegramState } from "./state.ts";
 
 type Json = any;
@@ -100,11 +101,64 @@ function filesOf(msg: Json): InboundFile[] {
     const best = msg.photo.reduce((a: Json, b: Json) => ((b.width ?? 0) * (b.height ?? 0) >= (a.width ?? 0) * (a.height ?? 0) ? b : a));
     out.push(file(best, `photo-${id}.jpg`, best.width && best.height ? { width: best.width, height: best.height } : {}));
   }
+  // (a GIF comes as an animation and, for compatibility, as the same file in `document`: the first one named stays)
+  if (msg.animation) out.push(file(msg.animation, msg.animation.file_name || `animation-${id}.${msg.animation.mime_type === "image/gif" ? "gif" : "mp4"}`));
   if (msg.document) out.push(file(msg.document, msg.document.file_name || `file-${id}`));
   if (msg.video) out.push(file(msg.video, msg.video.file_name || `video-${id}.mp4`));
+  if (msg.video_note) out.push(file(msg.video_note, `video-note-${id}.mp4`));
   if (msg.audio) out.push(file(msg.audio, msg.audio.file_name || `audio-${id}.mp3`));
   if (msg.voice) out.push(file(msg.voice, `voice-${id}.ogg`));
-  return out;
+  return out.filter((f, i) => out.findIndex((g) => g.id === f.id) === i);
+}
+
+/// Who a forwarded message came from (`forward_origin`), as a line of words; "" when it names no one (or is of a kind not
+/// known), and the message is then taken as none forwarded.
+export function forwardName(origin: Json): string {
+  const handle = (u: unknown) => (typeof u === "string" && u !== "" ? ` (@${u})` : "");
+  const signed = (s: unknown) => (typeof s === "string" && s.trim() !== "" ? ` · ${s.trim()}` : "");
+  const title = (c: Json) => (typeof c?.title === "string" ? c.title.trim() : "");
+  switch (origin?.type) {
+    case "user": {
+      const name = nameOf(origin.sender_user);
+      const username = origin.sender_user?.username;
+      return name.trim() === "" ? "" : `${name}${name === `@${username}` ? "" : handle(username)}`;
+    }
+    case "hidden_user":
+      return typeof origin.sender_user_name === "string" ? origin.sender_user_name.trim() : "";
+    case "chat":
+      return title(origin.sender_chat) === "" ? "" : `${title(origin.sender_chat)}${handle(origin.sender_chat?.username)}${signed(origin.author_signature)}`;
+    case "channel":
+      return title(origin.chat) === "" ? "" : `${title(origin.chat)}${handle(origin.chat?.username)}${signed(origin.author_signature)}`;
+    default:
+      return "";
+  }
+}
+
+/// The message a reply answers (`reply_to_message`), as the hub's quoted block takes it: a part the person picked
+/// (`quote`) before the whole text or caption, and the files of a person's message (a bot's are the agent's own uploads).
+/// null where it has neither words nor files.
+export function repliedOf(msg: Json, bot: { id: string }): ChatMessage | null {
+  const r = msg?.reply_to_message;
+  if (!r) return null;
+  const fromBot = r.from?.is_bot === true || String(r.from?.id) === bot.id;
+  const picked = typeof msg.quote?.text === "string" ? msg.quote.text.trim() : "";
+  const text = picked !== "" ? picked : (typeof r.text === "string" ? r.text : typeof r.caption === "string" ? r.caption : "").trim();
+  const files = fromBot ? [] : filesOf(r);
+  if (text === "" && files.length === 0) return null;
+  return { ts: String(r.message_id), user: String(r.from?.id ?? ""), text, fromBot, ...(files.length > 0 ? { files } : {}) };
+}
+
+/// The entities of a card's message to keep when it is edited: all but a custom emoji (it needs a sticker the bot has not
+/// got) and one whose place is not one.
+export function keptEntities(entities: unknown): Json[] {
+  if (!Array.isArray(entities)) return [];
+  return entities.filter((e: Json) => e && typeof e.type === "string" && e.type !== "custom_emoji" && Number.isInteger(e.offset) && e.offset >= 0 && Number.isInteger(e.length) && e.length > 0);
+}
+
+/// A card's message with its answer under it in italics (the words, then the entities of the words and of the answer's
+/// line), offsets and lengths in UTF-16 units as Telegram counts.
+export function answeredEdit(text: string, entities: Json[], line: string): { text: string; entities: Json[] } {
+  return { text: `${text}\n\n${line}`, entities: [...entities, { type: "italic", offset: text.length + 2, length: line.length }] };
 }
 
 /// What one update comes to. `ignore`: nothing (it is passed over, and its offset kept as any); `pair`: a person not
@@ -113,9 +167,9 @@ export type Parsed =
   | { type: "ignore" }
   | { type: "pair"; code: string | null; user: { id: string; name: string }; chat: number }
   | { type: "event"; event: ChatEvent; user: { id: string; name: string }; title: string | null }
-  | { type: "callback"; id: string; user: { id: string; name: string }; admitted: boolean; chat: number; message: number; channel: string; threadTs: string; data: string; label: string | null; text: string };
+  | { type: "callback"; id: string; user: { id: string; name: string }; admitted: boolean; chat: number; message: number; channel: string; threadTs: string; data: string; label: string | null; text: string; entities?: Json[] };
 
-export function parseUpdate(update: Json, bot: { id: string; username: string }, users: ReadonlySet<string>): Parsed {
+export function parseUpdate(update: Json, bot: { id: string; username: string }, users: ReadonlySet<string>, forwardedFrom = "Forwarded from {name}"): Parsed {
   if (update?.callback_query) return parseCallback(update.callback_query, users);
   const edited = update?.message === undefined && update?.edited_message !== undefined;
   const msg = update?.message ?? update?.edited_message;
@@ -127,6 +181,8 @@ export function parseUpdate(update: Json, bot: { id: string; username: string },
   const isPrivate = msg.chat.type === "private";
   const start = /^\/start(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(raw);
   if (isPrivate && !edited && !bound) {
+    // (a forwarded message is no one's own words: not a pairing code, whatever it says)
+    if (msg.forward_origin !== undefined) return { type: "ignore" };
     // Only a pairing code is heard from a person not bound: `/start CODE` (a deep link), or the code alone.
     if (start) return { type: "pair", code: start[1]?.toUpperCase() ?? null, user, chat: msg.chat.id };
     if (/^[2-9A-HJ-NP-Za-hj-np-z]{8}$/.test(raw.trim())) return { type: "pair", code: raw.trim().toUpperCase(), user, chat: msg.chat.id };
@@ -148,10 +204,15 @@ export function parseUpdate(update: Json, bot: { id: string; username: string },
   const files = filesOf(msg);
   if (text === "" && files.length === 0) return { type: "ignore" };
   const replied = msg.reply_to_message;
-  const quoted = replied && String(replied.from?.id) !== bot.id && !replied.forum_topic_created && replied.message_id !== topic ? String(replied.message_id) : undefined;
+  const quoted = replied && !replied.forum_topic_created && replied.message_id !== topic ? String(replied.message_id) : undefined;
+  // (said last, after what is taken from the words: a forwarded message's own `@bot` and entities speak of its text alone)
+  const origin = forwardName(msg.forward_origin);
+  const cut = forwardedFrom.indexOf("{name}");
+  const prefix = cut < 0 ? forwardedFrom : `${forwardedFrom.slice(0, cut)}${origin}${forwardedFrom.slice(cut + 6)}`;
+  const said = origin === "" ? text : `${prefix}${text !== "" ? `\n${text}` : ""}`;
   return {
     type: "event",
-    event: { type: "message", message: { channel, threadTs, ts, user: user.id, text, addressed, ...(files.length > 0 ? { files } : {}), ...(quoted !== undefined ? { quoted } : {}) } },
+    event: { type: "message", message: { channel, threadTs, ts, user: user.id, text: said, addressed, ...(files.length > 0 ? { files } : {}), ...(quoted !== undefined ? { quoted } : {}) } },
     user,
     title,
   };
@@ -172,6 +233,7 @@ function parseCallback(q: Json, users: ReadonlySet<string>): Parsed {
     const line = String(msg.text ?? "").split("\n").map((l) => new RegExp(`^${Number(m[1]) + 1}\\. (.*?)(?: — .*)?$`).exec(l)?.[1]).find((l) => l !== undefined);
     if (line !== undefined && line.startsWith(label.slice(0, -1))) label = line;
   }
+  const entities = keptEntities(msg.entities);
   return {
     type: "callback",
     id: String(q.id),
@@ -184,6 +246,7 @@ function parseCallback(q: Json, users: ReadonlySet<string>): Parsed {
     data,
     label: m ? label : null,
     text: typeof msg.text === "string" ? msg.text : "",
+    ...(entities.length > 0 ? { entities } : {}),
   };
 }
 
@@ -223,12 +286,13 @@ export function formatCard(message: string, card: Json | null | undefined, lang:
     return { text: join(body, `${tr(lang, "station.telegram.replyHint")}${placeholder !== "" ? ` · ${placeholder}` : ""}`), keyboard: null };
   }
   if (card?.type === "login") {
+    // (only what the station attached: a page an agent wrote into its card is never shown)
     const page = card.page && typeof card.page === "object" ? card.page : null;
-    const pick = (a: unknown, b: unknown) => (typeof a === "string" && a.trim() !== "" ? a.trim() : typeof b === "string" ? b.trim() : "");
-    const url = pick(page?.url, card.url);
-    const code = pick(page?.code, card.code);
-    const lines = [...(url !== "" ? [`Sign in: ${url}`] : []), ...(code !== "" ? [`Code: ${code}`] : [])];
-    return { text: join(body, lines.length > 0 ? lines.join("\n") : "Complete sign-in in the still.fail app."), keyboard: null };
+    const pick = (a: unknown) => (typeof a === "string" ? a.trim() : "");
+    const url = pick(page?.url);
+    const code = pick(page?.code);
+    const lines = [...(url !== "" ? [tr(lang, "station.telegram.loginOpen", { url })] : []), ...(code !== "" ? [tr(lang, "station.telegram.loginCode", { code })] : [])];
+    return { text: join(body, lines.length > 0 ? lines.join("\n") : tr(lang, "station.telegram.loginInApp")), keyboard: null };
   }
   return { text: body, keyboard: null };
 }
@@ -303,6 +367,9 @@ export class TelegramSurface implements Connection {
   private names = new Map<string, string>();
   /// Each person's `@username` as they last wrote it; a person who has none is dropped, so a removed username goes too.
   private handles = new Map<string, string>();
+  /// The messages replies quote (`<channel>:<ts>`), as the update that carried the reply gave them (the Bot API has no way
+  /// to fetch a message): what `quoted` reads, the oldest let go once there are many.
+  private replied = new Map<string, ChatMessage>();
 
   constructor(options: TelegramSurfaceOptions) {
     if (options.token.trim() === "" || options.botId.trim() === "") throw new Error("telegram.botToken and telegram.botId are required");
@@ -534,7 +601,7 @@ export class TelegramSurface implements Connection {
   }
 
   private async handleUpdate(update: Json, handler: Handler): Promise<void> {
-    const parsed = parseUpdate(update, { id: this.botIdValue, username: this.username }, this.users());
+    const parsed = parseUpdate(update, { id: this.botIdValue, username: this.username }, this.users(), tr(stationLang(), "station.telegram.forwardedFrom", { name: "{name}" }));
     if (parsed.type === "ignore") return;
     if (parsed.type === "pair") return this.paired(parsed);
     if (parsed.type === "callback") {
@@ -546,7 +613,19 @@ export class TelegramSurface implements Connection {
     this.noteHandle(user.id, update?.message?.from ?? update?.edited_message?.from);
     this.book?.person(personKey(this.connect, user.id), async () => ({ name: user.name, email: "" }), (known) => known.name !== user.name);
     if (title !== null && event.type === "message") this.book?.channel(channelKey(this.connect, event.message.channel), async () => title);
+    if (event.type === "message" && event.message.quoted !== undefined) {
+      const quoted = repliedOf(update.message, { id: this.botIdValue });
+      const key = `${event.message.channel}:${event.message.quoted}`;
+      this.replied.delete(key);
+      if (quoted !== null) this.replied.set(key, quoted);
+      if (this.replied.size > MAX_ANSWERED) this.replied.delete(this.replied.keys().next().value!);
+    }
     await handler(event);
+  }
+
+  /// The message a reply quotes, as its reply carried it (null once it is let go, or where it had no words or files).
+  async quoted(thread: ThreadRef, ts: string): Promise<ChatMessage | null> {
+    return this.replied.get(`${thread.channel}:${ts}`) ?? null;
   }
 
   /// A person not bound tries a code: told when it is wrong only while the connect has a code to guess, and not at all
@@ -583,7 +662,16 @@ export class TelegramSurface implements Connection {
     const who = this.knownPerson(p.user.id)?.name || p.user.name;
     await this.client.editMessageReplyMarkup(p.chat, p.message, { inline_keyboard: [] }, this.outboundAbort.signal).catch(() => {});
     if (this.outboundAbort.signal.aborted) return;
-    await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: `${p.text}\n\n${tr(lang, "station.telegram.answeredBy", { name: who, answer: p.label })}` }, this.outboundAbort.signal).catch(() => {});
+    const line = tr(lang, "station.telegram.answeredBy", { name: who, answer: p.label });
+    // The words keep their formatting by their entities (Telegram gives no markup), the answer's line in italics, no parse
+    // mode to read it by. A refusal other than "not modified" is tried once more as plain words.
+    const edit = answeredEdit(p.text, p.entities ?? [], line);
+    try {
+      await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: edit.text, entities: edit.entities }, this.outboundAbort.signal);
+    } catch (e) {
+      if (!(e instanceof TelegramApiError) || e.status !== 400 || /message is not modified/i.test(e.description) || this.outboundAbort.signal.aborted) return;
+      await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: `${p.text}\n\n${line}` }, this.outboundAbort.signal).catch(() => {});
+    }
   }
 
   private wasAnswered(key: string) {
@@ -642,15 +730,21 @@ export class TelegramSurface implements Connection {
     return e;
   }
 
+  /// The chat a refusal says a group became, where a request may still go there: once for a post (`moved`: it went to one
+  /// already), and never to the chat it was sent to.
+  private movedTo(e: TelegramApiError, chat: number | string, moved: boolean): string | null {
+    return !moved && e.migrateTo !== null && String(chat) !== e.migrateTo ? e.migrateTo : null;
+  }
+
   /// One text: as MarkdownV2, as plain words when Telegram cannot read its markup, as numbered words when it refuses its
   /// keyboard; to the supergroup a group became when Telegram says so. It answers under `replyTo` only where that is a
   /// message id: a button's answer is kept as `cb-<id>`, which Telegram refuses, and is posted plainly in the thread.
-  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo?: string): Promise<{ id: string; chat: number; how: TailHow | null }> {
+  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo: string | undefined, migrated: boolean): Promise<{ id: string; chat: number; how: TailHow | null }> {
     const base: Json = { chat_id: address.chat, ...(address.topic !== null ? { message_thread_id: address.topic } : {}), ...(replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {}) };
     // (`words` are the ones `params.text` says, as markup and as plain: what a failed parse falls back to)
     // (how the message that went was sent, for a card that ends on it later: as plain words, as numbered words, or both)
     let numbered = false;
-    const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number; how: TailHow | null }> => {
+    const attempt = async (params: Json, words: { md: string; v2: string }, moved: boolean): Promise<{ id: string; chat: number; how: TailHow | null }> => {
       try {
         const sent = await this.sending(() => this.client.sendMessage(params, this.outboundAbort.signal));
         const plain = params.parse_mode === undefined;
@@ -660,29 +754,102 @@ export class TelegramSurface implements Connection {
         if (!(e instanceof TelegramApiError)) throw e;
         if (e.status === 400 && /can't parse entities/i.test(e.description) && params.parse_mode !== undefined) {
           const { parse_mode: _, ...plain } = params;
-          return attempt({ ...plain, text: words.md }, words);
+          return attempt({ ...plain, text: words.md }, words, moved);
         }
         if (e.status === 400 && keyboard !== null && fallback !== null && fallback.length > 0 && params.reply_markup !== undefined && /button|reply markup|keyboard/i.test(e.description)) {
           // the numbered words, every message of them in order (the options are at their end), the last one's id
           const { reply_markup: _, ...bare } = params;
           numbered = true;
           let sent: { id: string; chat: number; how: TailHow | null } = { id: "", chat: params.chat_id as number, how: null };
-          for (const part of fallback) sent = await attempt({ ...bare, chat_id: sent.chat, text: params.parse_mode !== undefined ? part.v2 : part.md }, part);
+          for (const part of fallback) sent = await attempt({ ...bare, chat_id: sent.chat, text: params.parse_mode !== undefined ? part.v2 : part.md }, part, moved || sent.chat !== address.chat);
           return sent;
         }
-        if (e.migrateTo !== null && String(params.chat_id) !== e.migrateTo) {
+        if (this.movedTo(e, params.chat_id, moved) !== null) {
           log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
-          return attempt({ ...params, chat_id: Number(e.migrateTo) }, words);
+          return attempt({ ...params, chat_id: Number(e.migrateTo) }, words, true);
         }
         throw e;
       }
     };
-    return attempt({ ...base, text: chunk.v2, parse_mode: "MarkdownV2", ...(keyboard !== null ? { reply_markup: keyboard } : {}) }, chunk);
+    return attempt({ ...base, text: chunk.v2, parse_mode: "MarkdownV2", ...(keyboard !== null ? { reply_markup: keyboard } : {}) }, chunk, migrated);
   }
 
-  /// The agent's words (a question's with its keyboard), then each file as a message of its own. Files are checked
-  /// before anything is sent, so one that cannot go leaves no words posted alone. A question gives the id of the message
-  /// that has its buttons (where it is changed when it ends), anything else its first message's.
+  /// Photos as one message (one file) or one album (more), `caption` (a chunk) the words of the first: as MarkdownV2 shown
+  /// above the photos, as plain words when Telegram cannot read its markup; to the supergroup a group became when Telegram
+  /// says so (once: `migrated` says the post went there already); an album Telegram refuses for a reason of its own (a bad
+  /// photo) as its photos one by one, the caption on the first, as it stood (plain or not). Only where there is a caption
+  /// does it answer under `replyTo`. Gives the first message's id and where the last went.
+  private async sendPhotos(address: { chat: number; topic: number | null }, files: { name: string; path: string }[], caption: { md: string; v2: string } | null, replyTo: string | undefined, migrated: boolean): Promise<{ id: string; chat: number }> {
+    const signal = this.outboundAbort.signal;
+    const reply = caption !== null && replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {};
+    const single = async (chat: number, file: { name: string; path: string }, words: { md: string; v2: string } | null, plain: boolean, moved: boolean): Promise<{ id: string; chat: number }> => {
+      const extra = words === null ? {} : { caption: plain ? words.md : words.v2, ...(plain ? {} : { parse_mode: "MarkdownV2" }), show_caption_above_media: true, ...reply };
+      try {
+        const sent = await this.sending(() => this.client.sendFile("photo", chat, address.topic, file, signal, extra));
+        return { id: String(sent.message_id), chat };
+      } catch (e) {
+        this.assertActive();
+        if (!(e instanceof TelegramApiError)) throw e;
+        if (words !== null && !plain && e.status === 400 && /can't parse entities/i.test(e.description)) return single(chat, file, words, true, moved);
+        if (this.movedTo(e, chat, moved) !== null) {
+          log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
+          return single(Number(e.migrateTo), file, words, plain, true);
+        }
+        throw e;
+      }
+    };
+    if (files.length === 1) return single(address.chat, files[0]!, caption, false, migrated);
+    const album = async (chat: number, plain: boolean, moved: boolean): Promise<{ id: string; chat: number }> => {
+      const media = mediaGroupJson(files.length, caption === null ? null : plain ? caption.md : caption.v2, plain, true);
+      try {
+        const sent = await this.sending(() => this.client.sendMediaGroup(chat, address.topic, files, media, reply, signal));
+        const id = Array.isArray(sent) ? sent[0]?.message_id : sent?.message_id;
+        return { id: id != null ? String(id) : "", chat };
+      } catch (e) {
+        this.assertActive();
+        if (!(e instanceof TelegramApiError)) throw e;
+        if (caption !== null && !plain && e.status === 400 && /can't parse entities/i.test(e.description)) return album(chat, true, moved);
+        if (this.movedTo(e, chat, moved) !== null) {
+          log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
+          return album(Number(e.migrateTo), plain, true);
+        }
+        // (a chat or topic that is gone, or a move already made, is no album's own fault: its photos one by one would fail the same)
+        if (e.status !== 400 || e.migrateTo !== null || this.undeliverable(e)) throw e;
+        // (an album is taken whole or not at all: nothing of it is sent twice)
+        log.warn("telegram", "an album was refused; its photos go one by one", { connect: this.connect, error: e.description });
+        let firstId: string | null = null;
+        let at = chat;
+        for (const [i, f] of files.entries()) {
+          this.assertActive();
+          const sent = await single(at, f, i === 0 ? caption : null, plain, moved || at !== chat);
+          firstId ??= sent.id;
+          at = sent.chat;
+        }
+        return { id: firstId!, chat: at };
+      }
+    };
+    return album(address.chat, false, migrated);
+  }
+
+  /// A file as a document, to the supergroup a group became where Telegram says so (once, as a post's other sends).
+  private async sendDocument(address: { chat: number; topic: number | null }, file: { name: string; path: string }, migrated: boolean): Promise<{ id: string; chat: number }> {
+    try {
+      const sent = await this.sending(() => this.client.sendFile("document", address.chat, address.topic, file, this.outboundAbort.signal));
+      return { id: String(sent.message_id), chat: address.chat };
+    } catch (e) {
+      this.assertActive();
+      if (e instanceof TelegramApiError && this.movedTo(e, address.chat, migrated) !== null) {
+        log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
+        return this.sendDocument({ ...address, chat: Number(e.migrateTo) }, file, true);
+      }
+      throw e;
+    }
+  }
+
+  /// The agent's words (a question's with its keyboard), then its files: photos as albums (the words their caption where
+  /// they are short, one message and no question), the rest each as a document. Files are checked before anything is sent,
+  /// so one that cannot go leaves no words posted alone. A question gives the id of the message that has its buttons (where
+  /// it is changed when it ends), anything else its first message's.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
     this.assertActive();
     const address = addressOf(thread.channel, thread.threadTs);
@@ -698,25 +865,32 @@ export class TelegramSurface implements Connection {
     const chunks = markdownChunks(text);
     if (chunks.length === 0 && files.length === 0) throw new Error("nothing to post");
     const fallback = keyboard !== null ? fallbackChunks(chunks, numberedOptions(card)) : null;
+    const question = keyboard !== null || card?.type === "text" || card?.type === "options";
     let first: string | null = null;
     let asked: string | null = null;
     let chat = address.chat;
-    for (const [i, chunk] of chunks.entries()) {
+    for (const step of postPlan(chunks, files.map((f, i) => ({ name: f.name, size: sizes[i]! })), question, keyboard !== null)) {
       this.assertActive();
-      const last = i === chunks.length - 1;
-      const sent = await this.sendText({ ...address, chat }, chunk, last ? keyboard : null, last ? fallback : null, thread.replyTo);
-      chat = sent.chat;
-      first ??= sent.id;
-      // (a text card has no keyboard, and is ended on this message too: its last)
-      if (last && (keyboard !== null || card?.type === "text" || card?.type === "options")) {
-        asked = sent.id;
-        if (sent.how !== null) this.state.addTail(this.connect, `${sent.chat}:${sent.id}`, sent.how);
+      if (step.step === "text") {
+        const last = step.chunk === chunks.length - 1;
+        const sent = await this.sendText({ ...address, chat }, chunks[step.chunk]!, step.keyboard ? keyboard : null, last ? fallback : null, thread.replyTo, chat !== address.chat);
+        chat = sent.chat;
+        first ??= sent.id;
+        // (a text card has no keyboard, and is ended on this message too: its last)
+        if (last && question) {
+          asked = sent.id;
+          if (sent.how !== null) this.state.addTail(this.connect, `${sent.chat}:${sent.id}`, sent.how);
+        }
+      } else if (step.step === "document") {
+        const sent = await this.sendDocument({ ...address, chat }, files[step.file]!, chat !== address.chat);
+        chat = sent.chat;
+        first ??= sent.id;
+      } else {
+        const group = step.step === "photo" ? [step.file] : step.files;
+        const sent = await this.sendPhotos({ ...address, chat }, group.map((i) => files[i]!), step.caption ? chunks[0]! : null, thread.replyTo, chat !== address.chat);
+        chat = sent.chat;
+        first ??= sent.id;
       }
-    }
-    for (const [i, f] of files.entries()) {
-      this.assertActive();
-      const sent = await this.sending(() => this.client.sendFile(isPhoto(f.name, sizes[i]!) ? "photo" : "document", chat, address.topic, f, this.outboundAbort.signal));
-      first ??= String(sent.message_id);
     }
     return asked ?? first!;
   }

@@ -46,54 +46,6 @@ pub struct FoundMessage {
 }
 
 ///|
-/// Something found besides a chat or a message (SearchItem), and where it opens (`open`, the core's: None where it
-/// opens nowhere).
-
-#derive(Eq)
-pub struct FoundItem {
-  pub kind : String
-  pub key : String
-  pub station : String
-  pub station_name : String
-  pub station_emoji : String
-  pub station_icon : String
-  pub title : String
-  pub text : String
-  pub marks : Array[(Int, Int)]
-  pub chat_title : String
-  pub dir : Bool
-  pub ago : String
-  pub open : Option[FoundOpen]
-}
-
-///|
-/// Where something found opens (SearchOpen, the core's search-open.ts `openOf`): `to` chat, service (its chat, its page
-/// over it), task (its chat), station (its page), members (the workspace's), files (its station's: `root`, `path`
-/// under it, `how` read or play, else the folder `path` shown).
-
-#derive(Eq)
-pub struct FoundOpen {
-  pub to : String
-  pub station : String
-  pub chat : Option[String]
-  pub job : Option[String]
-  pub root : Option[String]
-  pub path : String
-  pub how : String
-}
-
-///|
-/// A kind of what was found (SearchGroup): its heading, what of it is listed, whether there is more of it.
-
-#derive(Eq)
-pub struct FoundGroup {
-  pub kind : String
-  pub title : String
-  pub items : Array[FoundItem]
-  pub more : Bool
-}
-
-///|
 /// What a few words find in a workspace (the `search` topic: SearchView).
 
 #derive(Eq)
@@ -104,7 +56,7 @@ pub struct SearchView {
   pub words : Array[String]
   pub messages : Array[FoundMessage]
   pub messages_more : Bool
-  pub groups : Array[FoundGroup]
+  pub groups : ImmArray[core_bus::TypedFoundGroup]
   pub local_reading : Bool
   pub reading : Bool
   pub wait_text : Option[String]
@@ -117,7 +69,8 @@ pub fn marks_of(v : Option[codec::Json], key : String) -> Array[(Int, Int)] {
   collections::arr_map(settings::items(v, key), fn(m) { (count(Some(m), "from"), count(Some(m), "to")) })
 }
 
-fn marks_typed(xs : ImmArray[(Int, Int)]) -> Array[(Int, Int)] {
+/// Marks as a list of words takes them.
+pub fn marks_typed(xs : ImmArray[(Int, Int)]) -> Array[(Int, Int)] {
   let out : Array[(Int, Int)] = Array::with_capacity(xs.length())
   for m in xs { out.push(m) }
   out
@@ -142,25 +95,6 @@ fn found_chat_typed(t : core_bus::TypedFoundChat) -> FoundChat {
 fn found_chats_typed(xs : ImmArray[core_bus::TypedFoundChat]) -> Array[FoundChat] {
   let out : Array[FoundChat] = Array::with_capacity(xs.length())
   for x in xs { out.push(found_chat_typed(x)) }
-  out
-}
-
-fn found_open_typed(o : core_bus::TypedFoundOpen) -> FoundOpen {
-  FoundOpen::{ to: o.to, station: o.station, chat: o.chat, job: o.job, root: o.root, path: o.path, how: o.how }
-}
-
-fn found_groups_typed(gs : ImmArray[core_bus::TypedFoundGroup]) -> Array[FoundGroup] {
-  let out : Array[FoundGroup] = Array::with_capacity(gs.length())
-  for g in gs {
-    let items : Array[FoundItem] = Array::with_capacity(g.items.length())
-    for i in g.items {
-      items.push(FoundItem::{
-        kind: i.kind, key: i.key, station: i.station, station_name: i.station_name, station_emoji: i.station_emoji, station_icon: i.station_icon,
-        title: i.title, text: i.text, marks: marks_typed(i.marks), chat_title: i.chat_title, dir: i.dir, ago: i.ago, open: collections::opt_map(i.open, found_open_typed),
-      })
-    }
-    out.push(FoundGroup::{ kind: g.kind, title: g.title, items, more: g.more })
-  }
   out
 }
 
@@ -217,15 +151,15 @@ pub fn search_view(v : codec::Json) -> SearchView {
       }
     }) },
     messages_more: settings::flag(s, "messagesMore"),
-    groups: if typed is Some(t) { found_groups_typed(t.groups) } else { collections::arr_map(settings::items(s, "groups"), fn(g) {
+    groups: if typed is Some(t) { t.groups } else { collections::arr_map(settings::items(s, "groups"), fn(g) {
       let o = Some(g)
-      FoundGroup::{
+      core_bus::TypedFoundGroup::{
         kind: settings::text(o, "kind"),
         title: settings::text(o, "title"),
         more: settings::flag(o, "more"),
         items: collections::arr_map(settings::items(o, "items"), fn(it) {
           let i = Some(it)
-          FoundItem::{
+          core_bus::TypedFoundItem::{
             kind: settings::text(i, "kind"),
             key: settings::text(i, "key"),
             station: settings::text(i, "station"),
@@ -234,12 +168,12 @@ pub fn search_view(v : codec::Json) -> SearchView {
             station_icon: settings::text(i, "stationIcon"),
             title: settings::text(i, "title"),
             text: settings::text(i, "text"),
-            marks: marks_of(i, "marks"),
+            marks: marks_of(i, "marks").take_imm(),
             chat_title: settings::text(i, "chatTitle"),
             dir: settings::flag(i, "dir"),
             ago: settings::text(settings::field(settings::field(i, "time"), "createdAt"), "ago"),
             open: match settings::field(i, "open") {
-              o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some(FoundOpen::{
+              o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some(core_bus::TypedFoundOpen::{
                 to: settings::text(o, "to"),
                 station: settings::text(o, "station"),
                 chat: settings::opt_text(o, "chat"),
@@ -251,9 +185,9 @@ pub fn search_view(v : codec::Json) -> SearchView {
               _ => Option::None
             },
           }
-        }),
+        }).take_imm(),
       }
-    }) },
+    }).take_imm() },
     local_reading: settings::flag(s, "localReading"),
     reading: settings::flag(wait, "reading"),
     wait_text: settings::opt_text(wait, "text"),
@@ -284,7 +218,7 @@ pub fn open_found_chat(src : Source, ch : FoundChat) -> Unit {
 /// its page over it, a task or anything else in a chat that chat; a station its page; a member the workspace's page; a
 /// file its place in its station's files (a text read, a video or a song played, else its folder shown). Nothing where
 /// it opens nowhere.
-pub fn open_found(it : FoundItem, src? : Source) -> Unit {
+pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
   let o = match it.open {
     Some(o) => o
     Option::None => return

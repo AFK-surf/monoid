@@ -183,6 +183,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
+    remoting.passwords = passwords
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
@@ -586,8 +587,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let cur_bgen = bindings_ready_gen()
         if cur_bgen != seen_bindings_gen {
           seen_bindings_gen = cur_bgen
-          auto_timer.on_bindings_ready()
-          auto_next_at = now_tick
+          auto_next_at = auto_timer.on_bindings_gen(now_tick, auto_next_at)
         }
         let cur_bfail = bindings_fail_gen()
         if cur_bfail != seen_bindings_fail_gen {
@@ -601,14 +601,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           )
         }
         let auto_iv = archive_interval.get(host_upkeep::config_generation(), station_sys::stat_raw(config_file), fn() -> Double {
-          autoarchive_config(w, data)
+          autoarchive_min_positive_days(autoarchive_config(w, data))
         })
         if serving && auto_iv > 0L && now_tick >= auto_next_at {
-          let auto_days = autoarchive_config(w, data)
-          if auto_days > 0.0 {
+          let (auto_days, slack_days) = autoarchive_config(w, data)
+          if auto_days > 0.0 || slack_days > 0.0 {
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
-            })
+            }, slack_days=slack_days)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
             let next_d = match auto_timer.next_delay_ms {
               Some(d) => if d < auto_iv { d } else { auto_iv }
@@ -1074,7 +1074,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
-                let _ = remoting.transport_changes_seq.fetch_add(1)
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
                 match done_opt {
@@ -1316,6 +1315,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   Archive(key) => {
                     cancel_waiting(owner,key)
+                    let _ = owner.failover.overloaded_retries.remove(key)
                     match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
                   }
                   Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
@@ -1453,6 +1453,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
+              Some(OverloadNotice(key,turn)) => {
+                match owner.active.get(key) {
+                  Some(run) if run.turn == turn => {
+                    let words = host_upkeep::config_lang(w, data)
+                    let text = words.tr("station.notice.overloaded", [])
+                    let coded = station_store::EntryNotice::coded(station_ops::notice_code("station.notice.overloaded"))
+                    let _ = turn_notice(w, db, key, turn, text, bind_retry=false, notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=data)
+                  }
+                  _ => ()
+                }
+              }
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
                 match builders_core::record_session_compaction_in_db(db, key, now_ms, None) {

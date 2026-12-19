@@ -615,7 +615,7 @@ export class Exporter {
     this.#db = o.open ? o.open(o.db) : new DatabaseSync(o.db, { readOnly: true, timeout: 5000 });
     mkdirSync(o.replica, { recursive: true }); // sync: in the export's own thread (worker.ts)
     this.#state = new DatabaseSync(join(o.replica, "export.db"), { timeout: EXPORT_STATE_WAIT_MS });
-    this.#state.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    this.#state.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;");
     this.#state.exec(STATE);
     // A database rolled back under its exporter (a backup put back): what it says now was never exported as it is.
     const at = this.#meta("entries");
@@ -641,11 +641,13 @@ export class Exporter {
     return s;
   }
 
+  #metaStmt: ReturnType<DatabaseSync["prepare"]> | null = null;
+  #setMetaStmt: ReturnType<DatabaseSync["prepare"]> | null = null;
   #meta(k: string): string | null {
-    return (this.#state.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: string } | undefined)?.v ?? null;
+    return ((this.#metaStmt ??= this.#state.prepare("SELECT v FROM meta WHERE k = ?")).get(k) as { v: string } | undefined)?.v ?? null;
   }
   #setMeta(k: string, v: string): void {
-    this.#state.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v);
+    (this.#setMetaStmt ??= this.#state.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v")).run(k, v);
   }
 
   /// Everything exported is forgotten: the next pass writes it all again, in new generations.

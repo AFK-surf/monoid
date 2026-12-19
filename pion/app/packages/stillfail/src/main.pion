@@ -278,6 +278,7 @@ fn main() -> Unit {
     "mouse" => ui::set_pointing(Some(ui::Pointing::Mouse))
     _ => ()
   }
+  chat_images.set_budget(sfbase::chat_images_default_budget(ui::platform()))
   // INVAR_CORE_TRACE=1: the app's conversation with its core kept on the log (CORETRACE …), for a Tester to give
   // again (src/core/replay.mbt). Only on a local cloud (STILLFAIL_APP_CLOUD on this machine: its made-up account): what a real
   // account's core says (its tokens, a vault's values) is never put on a log.
@@ -389,8 +390,6 @@ fn main() -> Unit {
   // (a browser's tab keeps the workspace it shows apart from the site's other tabs: sfbase's TabWorkspace)
   sfbase::tab_workspace_given(tab_workspace())
   sfbase::use_core_markdown(core_source)
-  // (the 2026 Christmas recap, fetched as it is first opened: the native apps carry none of it)
-  register_native_recap_request(core_source)
   // the faces the app carries (code's JetBrains Mono, as Android's): before its first frame
   sf::give_faces()
   sfapp::host_setup()

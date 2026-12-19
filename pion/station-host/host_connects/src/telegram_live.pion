@@ -383,7 +383,8 @@ pub fn run_telegram_worker(
       }
       None => ()
     }
-    match station_connects::tg_parse_update(update, cfg.telegram_bot_id, cfg.telegram_username, users) {
+    let forwarded = host_upkeep::config_lang(w, data).tr("station.telegram.forwardedFrom", [("name", "{name}")])
+    match station_connects::tg_parse_update(update, cfg.telegram_bot_id, cfg.telegram_username, users, forwarded_from=forwarded) {
       Ignore => Ok(())
       Pair(code, user, chat) => {
         // A person not paired tries a code: heard only while the connect has a code to guess, and not at all after too
@@ -444,7 +445,7 @@ pub fn run_telegram_worker(
         }
         telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.sent", []))
         telegram_clear_keyboard(w, stop, token, chat_s, msg_s)
-        telegram_edit_text_stop(w, stop, token, chat_s, msg_s, cb.text + "\n\n" + words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]), false)
+        telegram_edit_answered(w, stop, token, chat_s, msg_s, cb.text, cb.entities, words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]))
         Ok(())
       }
       Event(ev, user, title) => {
@@ -460,6 +461,17 @@ pub fn run_telegram_worker(
             let quoted = match m.quoted {
               Some(q) => q
               None => ""
+            }
+            // (Telegram has no way to fetch a message: what the reply quotes is kept here for the sessions actor, who takes it
+            // as it brings the reply in, `telegram_take_replied`)
+            if quoted != "" {
+              match base_codec::json_get(update, "message") {
+                Some(msg) => match station_connects::tg_replied_of(msg, cfg.telegram_bot_id) {
+                  Some(r) => telegram_record_replied(cfg.id, m.channel, m.ts, r.text, tg_files_json(r.files))
+                  None => ()
+                }
+                None => ()
+              }
             }
             tg_event(cfg, "telegram", m.channel, m.thread_ts, m.ts, m.user, m.text, m.addressed, tg_files_json(m.files), quoted)
           }

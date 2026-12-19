@@ -606,7 +606,7 @@ test "a chat admitted but not yet started holds its place, so a second admitted 
   let _ = owner.failed_input.remove(first)
   sched_must(why().starts_with(CONNECT_FULL), "waiting again: full, " + why())
   // Queued for an account's session, it is counted where it waits, not here.
-  sched_must(owner.failover.cap_queue.enqueue(first, CapPausedInfo::{ profile_id: "acct-east", profile_name: "acct-east", active: 1, cap: 1, protection: false, newest: "", turn: "", offered: false, choice: None }), "queued")
+  sched_must(owner.failover.cap_queue.enqueue(first, CapPausedInfo::{ profile_id: "acct-east", profile_name: "acct-east", active: 1, cap: 1, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }), "queued")
   sched_must(why() == "on acct-east", "queued for an account: room, " + why())
   let _ = owner.failover.cap_queue.remove(first)
   // Its message given (its turn done), the place is free again: none is kept past it.

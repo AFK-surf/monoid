@@ -31,6 +31,22 @@ struct ListMade {
   opener_out : Array[base_codec::Json]
 }
 
+/// The rows handed to `row_openers` (`in_rows`) and what it answered (`out_rows`), of those it changed or that name an
+/// opener alone: it answers each row by itself, and one it left as it was and that names none it answers so again;
+/// both whole where their lengths differ.
+fn keep_opener_pairs(in_rows : Array[base_codec::Json], out_rows : Array[base_codec::Json]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  if in_rows.length() != out_rows.length() { return (in_rows, out_rows) }
+  let ins : Array[base_codec::Json] = []
+  let outs : Array[base_codec::Json] = []
+  for i in 0..<out_rows.length() {
+    if !physical_equal(in_rows[i], out_rows[i]) || base_codec::json_get(in_rows[i], "opener").is_some() {
+      ins.push(in_rows[i])
+      outs.push(out_rows[i])
+    }
+  }
+  (ins, outs)
+}
+
 /// Whether reads of `db` may be reused across calls by its table generations.
 fn reuse_trusted(db : sql::Sql) -> Bool {
   store::row_cache_trusted(db) && !db.is_closed()

@@ -611,11 +611,12 @@ fn ClientCore::personal_refresh_k(
                   None => None
                 }
                 let mut no_competing = true
+                let pin = self.personal_pin_kept()
                 for i in 0..<cs.length() {
                   if cs[i].length() == 0 || self.personal_is_left(cs[i]) {
                     continue
                   }
-                  let r = personal_root_of(cs[i])
+                  let r = personal_root_by(cs[i], pin)
                   if wal_root != Some(r) {
                     no_competing = false
                   }

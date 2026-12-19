@@ -27,8 +27,12 @@ const LOCK_V = VARIANTS.filter((v) => v.removal === "device" && v.hashfield === 
 
 const ask = createRulesForkPool();
 const run = (js: Job[]) => (ask === null ? Promise.resolve([] as Out[]) : Promise.all(js.map((j) => ask<Out>(j))));
+// Queue the heavier scripted jobs first (split into 2 balanced halves per seed) so the smaller lock jobs fill worker tails.
+const scriptedOut = run(Array.from({ length: SCRIPTED }, (_, i) => [
+  { t: "scripted", from: i + 1, to: i + 1, part: 0 } as Job,
+  { t: "scripted", from: i + 1, to: i + 1, part: 1 } as Job,
+]).flat());
 const lockOut = run(seedJobs("lock", LOCK_V, 1, LOCK_SEEDS));
-const scriptedOut = run(Array.from({ length: SCRIPTED }, (_, i) => ({ t: "scripted", from: i + 1, to: i + 1 }) as Job));
 
 test("the rules export the fork choice and the list", () => {
   assert.deepEqual(missing, [], "missing Pion rules exports");

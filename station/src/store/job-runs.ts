@@ -35,6 +35,12 @@ const JOB_RUNS_UNBOUND_INDEX =
   "CREATE INDEX IF NOT EXISTS job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL";
 const JOB_RUNS_UNBOUND_INLINE_CAP = 512;
 
+/// Per-session schedules newest-first (`schedule_jobs_of`, `schedule_carried_of`, `schedules_stop_of_session_in_tx`).
+/// Built inline at open only through 512 jobs; larger existing DBs build it once in background via ReadIndexBuilder.
+export const JOBS_SCHEDULE_BY_SESSION_INDEX =
+  "CREATE INDEX IF NOT EXISTS jobs_schedule_by_session ON jobs (session_key, started_at DESC) WHERE kind = 'schedule'";
+const JOBS_SCHEDULE_BY_SESSION_INLINE_CAP = 512;
+
 function installUnbound(db: DatabaseSync): void {
   const ready = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'job_runs_unbound'").get() !== undefined ||
     db.prepare("SELECT 1 FROM job_runs LIMIT 1 OFFSET ?").get(JOB_RUNS_UNBOUND_INLINE_CAP) !== undefined;
@@ -43,6 +49,19 @@ function installUnbound(db: DatabaseSync): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     if (!ready()) db.exec(JOB_RUNS_UNBOUND_INDEX);
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
+function installScheduleBySession(db: DatabaseSync): void {
+  if (!has(db, "jobs", "started_at")) return;
+  const ready = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'jobs_schedule_by_session'").get() !== undefined ||
+    db.prepare("SELECT 1 FROM jobs LIMIT 1 OFFSET ?").get(JOBS_SCHEDULE_BY_SESSION_INLINE_CAP) !== undefined;
+  if (ready()) return;
+  if (db.isTransaction) return db.exec(JOBS_SCHEDULE_BY_SESSION_INDEX);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!ready()) db.exec(JOBS_SCHEDULE_BY_SESSION_INDEX);
     db.exec("COMMIT");
   } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
@@ -66,6 +85,7 @@ export function installJobRuns(db: DatabaseSync): void {
   db.exec(JOBS_DUE_INDEX);
   db.exec(JOBS_PAUSED_INDEX);
   installUnbound(db);
+  installScheduleBySession(db);
 }
 
 /// The index the station's one timer for schedules reads the next due by (`JOBS_DUE_INDEX`), and that read.

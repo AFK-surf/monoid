@@ -681,7 +681,7 @@ fn ClientCore::lock_accept_held_served(
         sigs_match = false
       } else {
         for j in 0..<(ah.seq + 1) {
-          if person_signed_entry_key(es[j]) != person_signed_entry_key(held_entries[j]) {
+          if !form_signed_entry_eq(es[j], held_entries[j]) {
             sigs_match = false
           }
         }

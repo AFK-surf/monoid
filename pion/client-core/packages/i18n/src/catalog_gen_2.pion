@@ -196,6 +196,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.rig.reason.join将只执行任务的 station「{name}」加入新的 workspace將只執行任務的 station「{name}」加入新的 workspaceAdd tasks-only station “{name}” to another workspaceタスク専用 station「{name}」を別のワークスペースに追加다른 워크스페이스에 작업 전용 station '{name}' 추가
   #|core-misc.rig.reason.revoke收回 station「{name}」的授权收回 station「{name}」的授權Take back the grant of the station “{name}”station「{name}」の許可を取り消しstation '{name}'의 권한 회수
   #|core-misc.rig.reason.settings更改 station「{name}」的设置變更 station「{name}」的設定Change the settings of the station “{name}”station「{name}」の設定を変更station '{name}'의 설정 변경
+  #|core-misc.rig.reason.software更新 station「{name}」的软件设置更新 station「{name}」的軟體設定Manage software updates for the station “{name}”station「{name}」のソフトウェア更新を管理station '{name}'의 소프트웨어 업데이트 관리
   #|core-misc.rig.unknown找不到这台 station找不到這台 stationThis station cannot be foundこの station が見つかりません이 station을 찾을 수 없습니다
   #|core-misc.rig.wrongCode安全码不对：和那台机器上显示的不一样安全碼不對：和那台機器上顯示的不一樣The security code is wrong: it differs from the one shown on that machineセキュリティコードが正しくありません。対象のマシンに表示されているコードと一致しません보안 코드가 일치하지 않습니다. 해당 기기에 표시된 코드와 다릅니다
   #|core-misc.screen.badInput无法识别的输入無法辨識的輸入Unrecognized input認識できない入力です인식할 수 없는 입력
@@ -361,8 +362,8 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.archive.no_match_subchats_hidden没有匹配的归档对话（已隐藏子会话，可在筛选中开启显示）沒有符合的封存對話（已隱藏子對話，可在篩選中開啟顯示）No matching archived chats (sub-chats hidden, turn on Include sub-chats in Filter)一致するアーカイブ済みチャットはありません（サブチャット非表示中・フィルターから表示できます）일치하는 보관된 대화가 없습니다 (하위 대화 숨김 — 필터에서 표시 가능)
   #|core-views.archive.none_online没有在线的 station沒有線上的 stationNo stations onlineオンラインの station がありません온라인 상태인 station이 없습니다
   #|core-views.archive.reading正在读取正在讀取Loading読み込み中불러오는 중
+  #|core-views.attention.check_failed「{name}」检查失败「{name}」檢查失敗“{name}” check failed「{name}」のチェックに失敗しました'{name}' 확인 실패
   #|core-views.attention.disk磁盘剩 {size}磁碟剩 {size}{size} disk freeディスク空き容量 {size}디스크 여유 {size}
-  #|core-views.attention.key_refused「{name}」的 key 被拒绝「{name}」的 key 被拒絕“{name}” key refused「{name}」のキーが拒否されました'{name}' 키 거부됨
   #|core-views.attention.login「{name}」需要重新登录「{name}」需要重新登入“{name}” needs sign-in「{name}」の再サインインが必要です'{name}' 다시 로그인 필요
   #|core-views.attention.quota_left{label}剩余 {left}%{label}剩餘 {left}%{label}: {left}% left{label} 残り {left}%{label}: {left}% 남음
   #|core-views.choose.acp_default默认模型預設模型Default modelデフォルトモデル기본 모델
@@ -492,6 +493,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.protocol.anthropicAnthropic MessagesAnthropic MessagesAnthropic MessagesAnthropic MessagesAnthropic Messages
   #|core-views.flow.protocol.chat_completionsChat CompletionsChat CompletionsChat CompletionsChat CompletionsChat Completions
   #|core-views.flow.protocol.responsesResponsesResponsesResponsesResponsesResponses
+  #|core-views.flow.qoder_login使用本站已有的 {name} 登录。首次登录请使用 {command}。使用本站已有的 {name} 登入。首次登入請使用 {command}。Uses the {name} login on this station. To sign in, use {command}.このステーションの {name} のログインを使用します。ログインするには {command} を使用してください。이 스테이션의 {name} 로그인을 사용합니다. 로그인하려면 {command}를 사용하세요.
   #|core-views.flow.region.china中国中國China中国중국
   #|core-views.flow.region.global国际國際Internationalグローバル글로벌
   #|core-views.flow.ultraGoogle AI Ultra · 合作工具Google AI Ultra · 合作工具Google AI Ultra · partner toolsGoogle AI Ultra · 提携ツールGoogle AI Ultra · 파트너 도구

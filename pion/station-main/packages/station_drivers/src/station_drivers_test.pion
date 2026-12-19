@@ -788,7 +788,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 100, "all 100 notes 121..220 present")
+  expect(notes.length() == 101, "all 101 notes 121..221 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -817,7 +817,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[97].0 == 218 && station_common::str_contains(notes[97].1, "In Feishu chats, chat_post now replaces local image references"), "note 218 present")
   expect(notes[98].0 == 219 && station_common::str_contains(notes[98].1, "Chat organization is personal"), "note 219 present")
   expect(notes[99].0 == 220 && station_common::str_contains(notes[99].1, "[@name](mailto:email)"), "note 220 present")
-  expect(latest_told(true) == 220, "latest_told(true) == 220")
+  expect(notes[100].0 == 221 && station_common::str_contains(notes[100].1, "In Telegram chats, chat_post now sends images as an album"), "note 221 present")
+  expect(latest_told(true) == 221, "latest_told(true) == 221")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -962,17 +963,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 9493, "out1 byte length must match TS 9493, got " + len1.to_string())
+  expect(len1 == 9690, "out1 byte length must match TS 9690, got " + len1.to_string())
   expect(
-    sha1 == "1c5075e6e54a61193bc2e5ba03500a681a7dc73c8e5df4cb167bfc4d267b3ba7",
+    sha1 == "3c6b02bb1bfa44d43f01d896b99aa58da49cbba0bf466ad326e1f57e9070733d",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9029, "out2 byte length must match TS 9029, got " + len2.to_string())
+  expect(len2 == 9226, "out2 byte length must match TS 9226, got " + len2.to_string())
   expect(
-    sha2 == "72dd7b91a404aca14d766894f6052f44b3c5a9d6a6a5abd2b3afedd5cec2bfb2",
+    sha2 == "cc1247a09647f0c9c6cf0f49300e05a2ba13195e0b57a2d569523f3c7117c1fb",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -1001,9 +1002,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8125, "out_cm byte length must match TS 8125, got " + len_cm.to_string())
+  expect(len_cm == 8322, "out_cm byte length must match TS 8322, got " + len_cm.to_string())
   expect(
-    sha_cm == "37e0ad9785042570bf0bc9014180de122e1692dd434423f366374e09f15f7d61",
+    sha_cm == "51bd34ead1d03b037d6e0999a8828826fcde5f83ef4520a054b60c574c639144",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -1025,9 +1026,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8075, "out_cm_empty byte length must match TS 8075, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8272, "out_cm_empty byte length must match TS 8272, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "2730ab79b12530da038adecaecf7d65ad5918c585f67983b38efbe35912272d3",
+    sha_cm_empty == "f5f175ff9a3a4ad5583842066a7490adb855a52bf96f6af2a9fb55c03947be5d",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1046,9 +1047,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 9418, "out_norm byte length must match TS 9418, got " + len_norm.to_string())
+  expect(len_norm == 9615, "out_norm byte length must match TS 9615, got " + len_norm.to_string())
   expect(
-    sha_norm == "927ef1d038adcc53ddcec7f2e8f6b41541aac6254ca2b1e2e71f67fb7156403f",
+    sha_norm == "45c55140a21632042ea8fb1c0306068a9a655b91d594933a28ba8f44df4b7346",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -3485,9 +3486,13 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(parse_agy_version("agy 1.5.25.1") is None, "4-part version rejected")
   expect(agy_version_supports_proxy("1.5.20\n"), "1.5.20 supported")
   expect(agy_version_supports_proxy("antigravity-cli v1.5.25 (abc)"), "1.5.25 supported")
+  expect(agy_version_supports_proxy("1.6.0\n"), "1.6.0 supported")
+  expect(agy_version_supports_proxy("agy v1.6.0"), "1.6.0 prefixed supported")
   expect(!agy_version_supports_proxy("1.5.20-rc.1"), "1.5.20-rc.1 rejected")
+  expect(!agy_version_supports_proxy("1.6.0-rc.1"), "1.6.0-rc.1 rejected")
   expect(!agy_version_supports_proxy("1.5.21"), "1.5.21 rejected")
-  expect(!agy_version_supports_proxy("agy 1.6.0 (was 1.5.25)"), "first semver token wins")
+  expect(!agy_version_supports_proxy("1.6.1"), "1.6.1 rejected")
+  expect(!agy_version_supports_proxy("agy 1.6.1 (was 1.6.0)"), "first semver token wins")
   expect(agy_has_custom_upstream_env([("CLOUD_CODE_URL", "https://custom.example")]), "CLOUD_CODE_URL")
   expect(agy_has_custom_upstream_env([("AGY_LLM_GATEWAY_PROXY_URL", "http://127.0.0.1:8888")]), "AGY_LLM_GATEWAY_PROXY_URL")
   expect(agy_has_custom_upstream_env([("https_proxy", "http://127.0.0.1:8080")]), "https_proxy")

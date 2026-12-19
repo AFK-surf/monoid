@@ -679,7 +679,7 @@ fn suite_wave5_handover_recovery_launcher(w : World) -> Unit {
       let (data, key, tid) = w5_seed_cut_off_chat(w, s, "ho-fallback-4")
       let _ = station_sys::unlink_under_nofollow(data + "/run", "handover.json")
       let db_bad = match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic("db_bad: " + e.message) }
-      rig_assert(db_bad.run("UPDATE sessions SET profile='nonexistent-profile' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "break profile")
+      rig_assert(db_bad.run("UPDATE sessions SET profile='nonexistent-profile', runtime='nonexistent-runtime' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "break profile")
       db_bad.close()
 
       let rig2 = HubTestRig::start_in_dir(w, s, data, launcher_handed_over=true)

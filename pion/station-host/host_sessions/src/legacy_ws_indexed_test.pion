@@ -91,6 +91,7 @@ fn lwi_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> 
 
 fn lwi_minimal_db(root : String) -> sql_db::Db {
   let db = match sql_db::Db::create(root + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   lwi_must(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, workspace TEXT, cwd TEXT)").is_ok(), "create sessions")
   lwi_must(db.exec("CREATE INDEX sessions_of_ws ON sessions (COALESCE(ws, ''), key)").is_ok(), "create sessions_of_ws")
   db
@@ -134,15 +135,18 @@ fn lwi_matrix(with_index : Bool) -> Unit {
     let eff_ws = lwi_eff(home_ws, sess_ws)
     let tag = label + "home=" + home_ws + " sess=" + sess_ws + ": "
     // 1. Old and new statements read the same rows over every kind of ws and path at once.
-    lwi_must(db.exec("DELETE FROM sessions").is_ok(), "clear")
-    for wi in 0..<LWI_WS.length() {
-      let ws = LWI_WS[wi]
-      lwi_put(db, "eq-" + wi.to_string(), ws, me)
-      lwi_put(db, "in-" + wi.to_string(), ws, child)
-      lwi_put(db, "out-" + wi.to_string(), ws, parent)
-      lwi_put(db, "un-" + wi.to_string(), ws, unrelated)
-      lwi_put(db, "empty-" + wi.to_string(), ws, "")
-    }
+    lwi_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("DELETE FROM sessions")?
+      for wi in 0..<LWI_WS.length() {
+        let ws = LWI_WS[wi]
+        lwi_put(t, "eq-" + wi.to_string(), ws, me)
+        lwi_put(t, "in-" + wi.to_string(), ws, child)
+        lwi_put(t, "out-" + wi.to_string(), ws, parent)
+        lwi_put(t, "un-" + wi.to_string(), ws, unrelated)
+        lwi_put(t, "empty-" + wi.to_string(), ws, "")
+      }
+      Ok(())
+    }).is_ok(), "seed combo")
     let (old_rows, _) = lwi_rows(db, LWI_OLD_SQL, lwi_old_params(home_ws, eff_ws, me, canon))
     let (new_rows, _) = lwi_rows(db, legacy_ws_other_query(eff_ws, home_ws), lwi_new_params(eff_ws, me, canon))
     lwi_must(old_rows.join("\n") == new_rows.join("\n"), tag + "rows differ: old=" + old_rows.join(",") + " new=" + new_rows.join(","))

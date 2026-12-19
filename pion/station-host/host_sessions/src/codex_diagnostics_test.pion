@@ -27,6 +27,8 @@ fn cxd_make_turn(
     effort: "high",
     instructions: "",
     skills_dir: None,
+    ws: "",
+    share: None,
     data: "/tmp/codex-diag",
     key: "chat:diag",
     turn: "st-turn-1",
@@ -54,6 +56,7 @@ fn cxd_make_turn(
     last_event_ms: 0L,
     retry_count: 0,
     last_retry_error: "",
+    overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
     live: codex_live_new(),
   }
 }

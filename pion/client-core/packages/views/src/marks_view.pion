@@ -67,30 +67,11 @@ fn parse_fails_gone(prefs_opt : Option[base_codec::Json], ws_id : String) -> Map
 
 /// Match `client/core-ts/src/views/marks.ts` `failureOf(station, row)`.
 pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
-  let mut at : Int64 = 0L
-  let agents = session_state::raw_sessions_of_row(row)
-  for i in 0..<agents.length() {
-    let raw = agents[i]
-    let a = raw.as_json()
-    let status = session_state::shown_status(raw)
-    if status != "failed" && status != "unexpected" && status != "aborted" {
-      continue
-    }
-    let when_opt : Option[Int64] = match base_codec::json_get(a, "lastTurn") {
-      Some(lt) => match j_opt_int64(lt, "endedAt") {
-        Some(v) => Some(v)
-        None => match j_opt_int64(lt, "startedAt") {
-          Some(v) => Some(v)
-          None => j_opt_int64(a, "lastActiveAt")
-        }
-      }
-      None => j_opt_int64(a, "lastActiveAt")
-    }
-    match when_opt {
-      Some(v) => if v > at { at = v }
-      None => ()
-    }
-  }
+  failure_key_at(station, row, failure_at_of(session_state::raw_sessions_of_row(row)))
+}
+
+/// `failure_key_of` with its agents' failure time (`failure_at_of`) in hand.
+fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> String {
   let id_part = match j_opt_str(row, "id") {
     Some(s) => s
     None => match j_opt_int(row, "thread") {
@@ -412,7 +393,12 @@ fn build_station_mark_slice(
           Some(id) => login_map.get(id).unwrap_or(("", None))
           None => ("", None)
         }
-        let at_ms = row.at
+        // (listed when it was told: a message of theirs that did not go as it was written, what waits on them or
+        // their failure as it was asked or failed, where after its last activity: `marks_at.pion`)
+        let at_ms = match unsent_opt {
+          Some(um) => outbox_item_at(row.at, um)
+          None => if tone == "wait" { row.wait_at } else if tone == "alert" { row.alert_at } else { row.at }
+        }
         let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
         match prev_rows.get(row.id) {
           Some(p) if physical_equal(p.row, row) && p.tone == tone && p.failure == failure_opt &&
@@ -514,7 +500,7 @@ fn build_station_mark_slice(
     if chat.mine { c.mine_alert += 1 }
     if chat.watch { c.watch_alert += 1 }
     c.item_alert += 1
-    let at_ms = chat.at
+    let at_ms = outbox_item_at(chat.at, m)
     match prev_unsent.get(ob_th) {
       Some(p) if physical_equal(p.chat, chat) && physical_equal(p.message, m) => {
         unsent_item_cache.set(ob_th, p)

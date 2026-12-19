@@ -34,6 +34,4 @@ test "sfapp_assets_native registers Inter and Share fonts cleanly" {
   register_all()
   check_app_assets(sfbase::has_inter_face(), "sfbase sees registered Inter face")
   check_app_assets(sfbase::share_file_count() == 2, "sfbase sees 2 share card weights")
-  // (the recap is the site's, fetched as it is opened: never carried in the app)
-  check_app_assets(!sfbase::has_christmas_recap_html(), "the Christmas recap HTML is not carried")
 }

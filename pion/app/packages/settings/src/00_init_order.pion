@@ -829,7 +829,7 @@ let new_profiles : collections::OrderedMap[String, NewProfile] = collections::or
 pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rigs_fixture.mbt:29:1:29:29
-let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [] }
+let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0 }
 
 // origin: run_more.mbt:10:1:59:74
 let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()
@@ -1726,6 +1726,7 @@ let words_keys : String =
 "android-settings.add.notEmail\u{1e}" +
 "android-settings.add.note\u{1e}" +
 "android-settings.add.one\u{1e}" +
+"android-settings.add.orgNote\u{1e}" +
 "android-settings.add.picked\u{1e}" +
 "android-settings.add.problemSep\u{1e}" +
 "android-settings.add.role\u{1e}" +
@@ -3014,6 +3015,7 @@ let words_keys : String =
 "web-pages.rigs.removeNote\u{1e}" +
 "web-pages.rigs.request.away\u{1e}" +
 "web-pages.rigs.revoke\u{1e}" +
+"web-pages.rigs.softwareOld\u{1e}" +
 "web-pages.rigs.state.offline\u{1e}" +
 "web-pages.rigs.state.online\u{1e}" +
 "web-pages.rigs.state.unknown\u{1e}" +
@@ -3760,6 +3762,7 @@ let en_packed : String =
 "{list} aren't valid emails; write them like name@example.com.\u{1f}{list} isn't a valid email; write it like name@example.com.\u{1e}" +
 "Added to “{name}” directly, without needing to accept, and told by email. People who've used {app} join immediately; others join when they first sign in with this email. Members can read every chat in this workspace, so keep credentials in Secrets.\u{1e}" +
 "Add\u{1e}" +
+"This workspace belongs to {org}: here you can only invite guests from outside the organization. Its own members are given access by an organization administrator in the organization console, by department or workspace.\u{1e}" +
 "{picked} of {n} selected\u{1f}{picked} of 1 selected\u{1e}" +
 "; \u{1e}" +
 "Role\u{1e}" +
@@ -4721,7 +4724,7 @@ let en_packed : String =
 "Features still being completed or explored, off by default on this device alone; turn any off to switch right back.\u{1e}" +
 "See and manage the plugins installed in your workspace in Settings › Plugins, and approve plugin install requests in chats\u{1e}" +
 "Workspace plugins\u{1e}" +
-"Redesign Remote with browser-style tabs, team and personal folders, one-click organize, a compact online machines list, the + New ⌘T quick launcher, standalone sign-in windows, and a mobile keep-alive recall strip. Turn off to restore the original Remote workbench immediately\u{1e}" +
+"Redesign Remote with a unified Arc sidebar, team and personal folders, one-click organize, a full-page remote picker, standalone sign-in windows, and a mobile floating tab. Turn off to restore the original Remote workbench immediately\u{1e}" +
 "New remote workspace\u{1e}" +
 "Connect to Telegram in Connects › Add, with a bot you create in @BotFather\u{1e}" +
 "Telegram connect\u{1e}" +
@@ -5048,6 +5051,7 @@ let en_packed : String =
 "This workspace's tasks on it stop, and every grant of it ends.\u{1e}" +
 "Approved; waiting for it to come online\u{1e}" +
 "Take back\u{1e}" +
+"This task-only station is running an older version that does not support remote version checks or automatic updates yet. Update it once on that machine first.\u{1e}" +
 "Offline\u{1e}" +
 "Online\u{1e}" +
 "State unknown\u{1e}" +
@@ -5782,6 +5786,7 @@ let ja_packed : String =
 "{list} は有効なメールアドレスではありません。name@example.com の形式で入力してください。\u{1e}" +
 "メンバーは承認不要で「{name}」に直接追加され、メールで通知されます。{app} の利用歴がある人はすぐに参加し、その他の人はこのメールアドレスで初回サインインした際に自動参加します。メンバーはこの workspace のすべてのチャットを読めるため、機密情報は「シークレット」に保存してください。\u{1e}" +
 "追加\u{1e}" +
+"このワークスペースは「{org}」のものです。ここでは組織外のゲストだけを招待できます。組織内のメンバーは、組織の管理者が管理コンソールで部署かワークスペースの権限を割り当てます。\u{1e}" +
 "Slack 内の {n} 人中 {picked} 人を選択\u{1e}" +
 " / \u{1e}" +
 "ロール\u{1e}" +
@@ -6743,7 +6748,7 @@ let ja_packed : String =
 "開発中または検証段階の新機能です。デフォルトではオフになっており、このデバイスでのみ有効になります。問題が発生した場合はいつでもオフに戻せます。\u{1e}" +
 "「設定 › プラグイン」でワークスペースにインストールしたプラグインを確認・管理し、チャットでプラグインのインストール依頼を承認します\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
-"ブラウザ風のタブバー、チーム/個人フォルダ、ワンクリック整理、コンパクトなオンラインマシン一覧、+ 新規 ⌘T クイックランチャー、独立したログインウィンドウ、モバイルの常駐リコールバーで「リモート」を刷新します。オフにすると元のリモートワークベンチにすぐ戻ります\u{1e}" +
+"統合 Arc サイドバー、チーム／個人フォルダ、ワンクリック整理、全画面のリモート接続ページ、独立したログインウィンドウ、モバイルのフローティングタブで「リモート」を刷新します。オフにすると元のリモートワークベンチにすぐ戻ります\u{1e}" +
 "新しいリモートワークスペース\u{1e}" +
 "「コネクト › 追加」で、@BotFather で作成したボットを使って Telegram に接続します\u{1e}" +
 "Telegram コネクト\u{1e}" +
@@ -7070,6 +7075,7 @@ let ja_packed : String =
 "このマシン上で実行中のワークスペースのタスクは停止し、既存の許可はすべて無効になります。\u{1e}" +
 "承認済み（オンライン待機中）\u{1e}" +
 "取り消す\u{1e}" +
+"このタスク専用 station は古いバージョンのため、リモートでのバージョン確認や自動更新にまだ対応していません。先にそのマシン上で一度更新してください。\u{1e}" +
 "オフライン\u{1e}" +
 "オンライン\u{1e}" +
 "状態不明\u{1e}" +
@@ -7804,6 +7810,7 @@ let ko_packed : String =
 "{list}은(는) 유효한 이메일이 아닙니다. name@example.com 형식으로 입력하세요.\u{1e}" +
 "수락 절차 없이 ‘{name}’에 바로 추가되며 이메일 알림이 발송됩니다. {app}에 로그인한 적이 있으면 즉시 합류하고, 그 외에는 이 이메일로 처음 로그인할 때 자동으로 합류합니다. 멤버는 이 workspace의 모든 대화를 볼 수 있으니 민감한 값은 ‘시크릿’에 보관하세요.\u{1e}" +
 "추가\u{1e}" +
+"이 워크스페이스는 ‘{org}’ 소속입니다. 여기서는 조직 외부 게스트만 초대할 수 있습니다. 조직 내부 구성원은 조직 관리자가 관리 콘솔에서 부서나 워크스페이스 권한을 배정합니다.\u{1e}" +
 "Slack 멤버 {n}명 중 {picked}명 선택됨\u{1e}" +
 "; \u{1e}" +
 "역할\u{1e}" +
@@ -8765,7 +8772,7 @@ let ko_packed : String =
 "아직 다듬는 중이거나 탐색 중인 새 기능으로, 기본적으로 꺼져 있으며 이 기기에서만 적용됩니다. 문제가 생기면 언제든 꺼서 원래대로 되돌릴 수 있습니다.\u{1e}" +
 "「설정 › 플러그인」에서 워크스페이스에 설치된 플러그인을 확인하고 관리하며, 대화에서 플러그인 설치 요청을 승인합니다\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
-"브라우저 스타일 탭 바, 팀/개인 폴더, 원클릭 정리, 컴팩트한 온라인 머신 목록, + 새로 만들기 ⌘T 빠른 실행 팝오버, 독립 로그인 창 및 모바일 유지 호출 바로 「원격」을 새롭게 구성합니다. 끄면 원래 원격 워크벤치로 바로 돌아갑니다\u{1e}" +
+"통합 Arc 사이드바, 팀/개인 폴더, 원클릭 정리, 전체 화면 원격 연결 페이지, 독립 로그인 창, 모바일 플로팅 탭으로 「원격」을 새롭게 구성합니다. 끄면 원래 원격 워크벤치로 바로 돌아갑니다\u{1e}" +
 "새 원격 작업 공간\u{1e}" +
 "「연결 › 추가」에서 @BotFather로 만든 봇으로 Telegram에 연결합니다\u{1e}" +
 "Telegram 연결\u{1e}" +
@@ -9092,6 +9099,7 @@ let ko_packed : String =
 "이 머신에서 실행 중인 이 워크스페이스의 작업이 중지되고 기존 권한이 모두 만료됩니다.\u{1e}" +
 "승인됨 (온라인 대기 중)\u{1e}" +
 "철회\u{1e}" +
+"이 작업 전용 station은 구버전이라 원격 버전 확인 및 자동 업데이트를 아직 지원하지 않습니다. 먼저 해당 머신에서 한 번 업데이트해 주세요.\u{1e}" +
 "오프라인\u{1e}" +
 "온라인\u{1e}" +
 "상태 알 수 없음\u{1e}" +
@@ -9826,6 +9834,7 @@ let zh_packed : String =
 "{list} 不是有效的邮箱，请写成 name@example.com 这样。\u{1e}" +
 "成员会直接加入「{name}」，无需对方接受，并会收到邮件通知：登录过 {app} 的人立即加入，其他人首次用此邮箱登录时自动加入。成员可以看到此 workspace 的全部对话，敏感信息请存进「密钥」。\u{1e}" +
 "添加\u{1e}" +
+"「{org}」的工作区只能在这里邀请组织外的外部访客。组织内部成员请由组织管理员在企业管理后台分配部门或工作区权限。\u{1e}" +
 "Slack 里 {n} 人，选中 {picked} 人\u{1e}" +
 "；\u{1e}" +
 "角色\u{1e}" +
@@ -10787,7 +10796,7 @@ let zh_packed : String =
 "尚未打磨完成或仍在探索的新功能，默认关闭且仅在本机生效；遇到问题可随时关闭回退。\u{1e}" +
 "在「设置 › 插件」中查看和管理工作区安装的插件，并在对话中审批插件的安装请求\u{1e}" +
 "工作区插件\u{1e}" +
-"以浏览器式工作区重做「远程」，支持侧栏分组、团队与个人文件夹、一键整理、机器直连列表与登录独立窗；关闭后立即恢复原工作台\u{1e}" +
+"以浏览器式工作区重做「远程」：统一单栏侧栏、团队与个人文件夹、一键整理、整页连接远程、登录独立窗，以及手机端浮动浮标；关闭后立即恢复原工作台\u{1e}" +
 "新版远程工作区\u{1e}" +
 "在「连接 › 添加」里用你在 @BotFather 创建的机器人连到 Telegram\u{1e}" +
 "Telegram 连接\u{1e}" +
@@ -11114,6 +11123,7 @@ let zh_packed : String =
 "它上面这个 workspace 的任务会停止，已有的授权全部失效。\u{1e}" +
 "已批准，等它上线\u{1e}" +
 "收回\u{1e}" +
+"这台只执行任务的 station 版本较旧，暂不支持远程查看与自动更新，请先在该机器上更新一次。\u{1e}" +
 "离线\u{1e}" +
 "在线\u{1e}" +
 "状态未知\u{1e}" +
@@ -11848,6 +11858,7 @@ let zh_tw_packed : String =
 "{list} 不是有效的信箱，請寫成 name@example.com 的格式。\u{1e}" +
 "成員會直接加入「{name}」，無需對方接受，並會收到郵件通知：登入過 {app} 的人立即加入，其他人首次以此信箱登入時自動加入。成員可以看到此 workspace 的全部對話，敏感資訊請存進「金鑰」。\u{1e}" +
 "新增\u{1e}" +
+"「{org}」的工作區只能在這裡邀請組織外的外部訪客。組織內部成員請由組織管理員在企業管理後台分配部門或工作區權限。\u{1e}" +
 "Slack 裡 {n} 人，已選取 {picked} 人\u{1e}" +
 "；\u{1e}" +
 "角色\u{1e}" +
@@ -12809,7 +12820,7 @@ let zh_tw_packed : String =
 "尚未打磨完成或仍在探索的新功能，預設關閉且僅在本機生效；遇到問題可隨時關閉退回。\u{1e}" +
 "在「設定 › 外掛」中查看和管理工作區安裝的外掛，並在對話中審批外掛的安裝請求\u{1e}" +
 "工作區外掛\u{1e}" +
-"以瀏覽器式工作區重做「遠端」，支援側欄分組、團隊與個人資料夾、一鍵整理、機器直連列表與登入獨立視窗；關閉後立即恢復原工作台\u{1e}" +
+"以瀏覽器式工作區重做「遠端」：統一單欄側欄、團隊與個人資料夾、一鍵整理、整頁連線遠端、登入獨立視窗，以及手機端浮動浮標；關閉後立即恢復原工作台\u{1e}" +
 "新版遠端工作區\u{1e}" +
 "在「連線 › 新增」中用你在 @BotFather 建立的機器人連到 Telegram\u{1e}" +
 "Telegram 連線\u{1e}" +
@@ -13136,6 +13147,7 @@ let zh_tw_packed : String =
 "它上面這個 workspace 的任務會停止，已有的授權全部失效。\u{1e}" +
 "已核准，等它上線\u{1e}" +
 "收回\u{1e}" +
+"這台只執行任務的 station 版本較舊，暫不支援遠端查看與自動更新，請先在該機器上更新一次。\u{1e}" +
 "離線\u{1e}" +
 "線上\u{1e}" +
 "狀態未知\u{1e}" +

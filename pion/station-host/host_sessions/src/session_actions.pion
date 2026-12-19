@@ -347,7 +347,7 @@ fn chosen_speed(run : base_codec::Json) -> String {
 // waiting already started the next turn, or the chat was archived or handed over meanwhile.
 fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
   if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return
   }
@@ -365,7 +365,7 @@ fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // (a turn a notice or a letter began has no thread of its own: gone on with in the one it is told in)
   let thread = afresh_thread(db, key, thread)
   if thread <= 0L { return }
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return
   }
@@ -426,6 +426,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   cancel_waiting(owner,key)
   net_forget(owner,key)
   let _ = owner.failover.refill_failures.remove(key)
+  let _ = owner.failover.overloaded_retries.remove(key)
   if stop_wait_in_db(db,key,refill=rate_limit) { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
@@ -688,7 +689,7 @@ fn sort_cut_off[T](rows : Array[(Bool,Int64,String,T,String)]) -> Unit {
 // A session cut off that may still be taken up: here, idle, not archived nor handed away; its chat and name as the
 // chat list names it (its own chat's, by hand or by its agent, else the session's), "" for none.
 fn interrupted_row(db : sql_db::Db, key : String) -> Option[Map[String,base_codec::Json]] {
-  let sql = "SELECT s.ws, s.last_active_at, t.id AS thread, COALESCE(NULLIF(t.title,''), NULLIF(t.auto_title,''), s.title, '') AS title FROM sessions s LEFT JOIN threads t ON t.id = (SELECT id FROM threads WHERE home = COALESCE(NULLIF(s.conv, ''), s.key) ORDER BY id LIMIT 1) WHERE s.key=?1 AND s.running=0 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)"
+  let sql = "SELECT s.ws, s.last_active_at, t.id AS thread, COALESCE(NULLIF(t.title,''), NULLIF(t.auto_title,''), s.title, '') AS title FROM sessions s LEFT JOIN threads t ON t.id = (SELECT id FROM threads WHERE home = COALESCE(NULLIF(s.conv, ''), s.key) ORDER BY id LIMIT 1) WHERE s.key=?1 AND s.running=0 AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)"
   match db.first(sql,[base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
 }
 

@@ -15,13 +15,22 @@ fn policies_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     col.gap(24.0)
     let labels : Array[String]=[]
     for k in policy_tabs {labels.push(tr(a,"rbacTab."+k))}
-    col.box(fn(t){t.rigid();segments(t,a,tr(a,"policies"),policy_tabs,labels,fn(){policy_tab(a)},fn(k){a.tab=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)})
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"policies"),policy_tabs,labels,fn(){policy_tab(a)},fn(k){pick_policy_tab(a,k)},stretch=a.narrow)})
     match policy_tab(a) {
       "bindings" => bindings_tab(col,a,layer)
       "guardrails" => guardrails_tab(col,a)
       _ => roles_tab(col,a,layer)
     }
   })
+}
+
+// The roles page's inner tab chosen: an entry of the history of its own.
+fn pick_policy_tab(a : App,k : String) -> Unit {
+  a.tab=k
+  a.detail=""
+  a.scroll.put(0.0)
+  route_push(a)
+  draw(a)
 }
 
 // The organization's own roles (a short line of what they are for while it has none), then the built-in ones.
@@ -234,11 +243,17 @@ fn held_row(s : view::View,a : App,b : codec::Json,title : String,lines : Array[
 fn open_role_binding(a : App,role_id : String) -> Unit {
   let r=match find(a.roles,"id",role_id) { Some(r) => r, None => { return } }
   if a.writing {return}
-  go(a,"policies")
+  // (one move, one entry: Back returns to the drawer it was opened from)
+  close(a)
+  reset_view(a)
+  leave_detail(a)
+  a.pending_detail=""
+  a.pending_item=""
+  a.page="policies"
   a.tab="roles"
   a.detail="roles"
   a.record=r
-  draw(a)
+  load_page(a,push=true)
 }
 
 // (a person's avatar or a team's glyph as wide as it, so names line up)

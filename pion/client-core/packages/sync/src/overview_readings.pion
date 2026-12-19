@@ -10,13 +10,13 @@
 // overview whole (a station's row, its list part's `running`, the chats' head): those read them through
 // `puts_overview_shown`, which puts the counts held over what is kept (`OverviewReadings::counts_of`), and are told by
 // `overview_readings_changed` as the counts shown move. Counts not of `SH_Counts`' shape, or none kept, are written whole
-// (their fit read again).
+// (their fit read again). Connects moving in their `sessions` alone are held as counts are (`connects_sessions_only`).
 
 import "base_codec"
 import "protocol"
 
 /// The keys a station tells raw in a patch (`OVERVIEW_READING_KEYS`).
-let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies", "counts"]
+let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies", "counts", "connects", "updates"]
 
 /// Free space at most this is low, told in steps of `LOW_DISK_STEP` (`events.ts` `LOW_DISK_BYTES`).
 let LOW_DISK_BYTES : Double = 10737418240.0
@@ -50,7 +50,9 @@ pub struct StationReadings {
   // What the batch told moved of the counts shown (`counts_moved`): 0 nothing; 1 the counts; 2 the counts and their
   // `running`. Set as a batch ends, told with `on_changed`.
   mut told_counts : Int
-  mut on_changed : (String, Bool, Bool) -> Unit
+  mut told_connects : Bool
+  mut told_updates : Bool
+  mut on_changed : (String, Bool, Bool, Bool, Bool) -> Unit
   mut before : Option[Array[(String, base_codec::Json)]]
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
@@ -87,7 +89,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, on_changed: fn(_st : String, _counts : Bool, _running : Bool) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -105,19 +107,45 @@ pub fn OverviewReadings::of(self : OverviewReadings, db_id : Int, station : Stri
 /// `station`'s counts held for database `db_id` over its overview kept (none: the counts kept are shown). Nothing is
 /// made where nothing is held.
 pub fn OverviewReadings::counts_of(self : OverviewReadings, db_id : Int, station : String) -> Option[base_codec::Json] {
+  self.held_key(db_id, station, "counts")
+}
+
+/// `station`'s connects held as `counts_of`'s counts (none: the connects kept are shown).
+pub fn OverviewReadings::connects_of(self : OverviewReadings, db_id : Int, station : String) -> Option[base_codec::Json] {
+  self.held_key(db_id, station, "connects")
+}
+
+pub fn OverviewReadings::updates_of(self : OverviewReadings, db_id : Int, station : String) -> Option[base_codec::Json] { self.held_key(db_id, station, "updates") }
+fn updates_station_item(v : base_codec::Json) -> Option[base_codec::Json] {
+  match v { base_codec::Json::Arr(xs) => { for x in xs { if base_codec::json_get(x, "id") is Some(base_codec::Json::Str("station")) { return Some(x) } }; None }; _ => None }
+}
+pub fn OverviewReadings::updates_station_of(self : OverviewReadings, db_id : Int, station : String) -> Option[base_codec::Json] { match self.updates_of(db_id, station) { Some(u) => updates_station_item(u); None => None } }
+pub fn OverviewReadings::software_over(self : OverviewReadings, db_id : Int, station : String, sw : base_codec::Json) -> base_codec::Json {
+  match (self.updates_station_of(db_id, station), sw) {
+    (Some(base_codec::Json::Obj(uf)), base_codec::Json::Obj(sf)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in sf { if f.0 != "percent" && f.0 != "progress" && f.0 != "checkedAt" { out.push(f) } }
+      for k in ["percent", "progress", "checkedAt"] { match base_codec::json_obj_get(uf, k) { Some(v) => out.push((k, v)); None => () } }
+      base_codec::json_obj(out)
+    }
+    _ => sw
+  }
+}
+
+fn OverviewReadings::held_key(self : OverviewReadings, db_id : Int, station : String, key : String) -> Option[base_codec::Json] {
   if self.db_id != db_id || self.by.length() == 0 {
     return None
   }
   match self.by.get(station) {
-    Some(fs) => readings_counts(fs)
+    Some(fs) => readings_key(fs, key)
     None => None
   }
 }
 
-/// The counts of readings `fs` (none: not among them).
-fn readings_counts(fs : Array[(String, base_codec::Json)]) -> Option[base_codec::Json] {
+/// Reading `key` of readings `fs` (none: not among them).
+fn readings_key(fs : Array[(String, base_codec::Json)], key : String) -> Option[base_codec::Json] {
   for f in fs {
-    if f.0 == "counts" { return Some(f.1) }
+    if f.0 == key { return Some(f.1) }
   }
   None
 }
@@ -133,11 +161,61 @@ fn counts_shaped(v : base_codec::Json) -> Bool {
     return false
   }
   for k in ["sessions", "running", "warm"] {
-    match base_codec::json_obj_get(fs, k) {
-      Some(base_codec::Json::Num(n, _)) if n == n.floor() && n >= -9223372036854775808.0 && n <= 9223372036854775808.0 => ()
+    if !whole_num(base_codec::json_obj_get(fs, k)) { return false }
+  }
+  true
+}
+
+fn whole_num(v : Option[base_codec::Json]) -> Bool {
+  v is Some(base_codec::Json::Num(n, _)) && n == n.floor() && n >= -9223372036854775808.0 && n <= 9223372036854775808.0
+}
+
+/// Whether connects `next` says what `was` says but each one's `sessions` (a whole number in both), in the same order.
+fn connects_sessions_only(was : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+  let (ws, ns) = match (was, next) {
+    (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) if ws.length() == ns.length() => (ws, ns)
+    _ => return false
+  }
+  for i in 0..<ns.length() {
+    if physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i]) { continue }
+    let (wf, nf) = match (ws[i], ns[i]) {
+      (base_codec::Json::Obj(wf), base_codec::Json::Obj(nf)) if wf.length() == nf.length() => (wf, nf)
       _ => return false
     }
+    if !(whole_num(base_codec::json_obj_get(wf, "sessions")) && whole_num(base_codec::json_obj_get(nf, "sessions")) && fields_same_but_sessions(wf, nf) && fields_same_but_sessions(nf, wf)) { return false }
   }
+  true
+}
+
+/// Whether each field of `a` but its one `sessions` is in `b` as it is in `a`.
+fn fields_same_but_sessions(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
+  let mut sessions = 0
+  for f in a {
+    if f.0 == "sessions" {
+      sessions += 1
+    } else if !(base_codec::json_obj_get(b, f.0) is Some(v) && protocol::json_equal(v, f.1)) {
+      return false
+    }
+  }
+  sessions == 1
+}
+
+fn updates_progress_types_ok(fs : Array[(String, base_codec::Json)]) -> Bool {
+  (match base_codec::json_obj_get(fs, "percent") { None | Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Null) => true; _ => false }) &&
+  (match base_codec::json_obj_get(fs, "progress") { None | Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) => true; _ => false }) &&
+  (match base_codec::json_obj_get(fs, "checkedAt") { None | Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Null) => true; _ => false })
+}
+fn updates_progress_only(was : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+  let (ws, ns) = match (was, next) { (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) if ws.length() == ns.length() => (ws, ns); _ => return false }
+  for i in 0..<ns.length() {
+    if physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i]) { continue }
+    let (wf, nf) = match (ws[i], ns[i]) { (base_codec::Json::Obj(wf), base_codec::Json::Obj(nf)) if base_codec::json_obj_get(wf, "id") is Some(base_codec::Json::Str(_)) => (wf, nf); _ => return false }
+    if !(updates_progress_types_ok(wf) && updates_progress_types_ok(nf) && fields_same_but_updates_progress(wf, nf) && fields_same_but_updates_progress(nf, wf)) { return false }
+  }
+  true
+}
+fn fields_same_but_updates_progress(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
+  for f in a { if f.0 != "percent" && f.0 != "progress" && f.0 != "checkedAt" && !(base_codec::json_obj_get(b, f.0) is Some(v) && protocol::json_equal(v, f.1)) { return false } }
   true
 }
 
@@ -293,6 +371,8 @@ fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[St
     if k == "counts" && !(counts_shaped(v) && (match was { Some(w) => counts_shaped(w); None => false })) {
       return None
     }
+    if k == "connects" && !connects_sessions_only(was, v) { return None }
+    if k == "updates" && !updates_progress_only(was, v) { return None }
     if k == "disk" && !disk_tier_same(was, v) {
       return None
     }
@@ -343,12 +423,29 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
       None => ()
     }
   }
+  let now = self.rd.held.of(self.db.id, self.station)
   self.rd.told_counts = match self.rd.before {
-    Some(held) => counts_moved(readings_counts(held), readings_counts(self.rd.held.of(self.db.id, self.station)))
+    Some(held) => counts_moved(readings_key(held, "counts"), readings_key(now, "counts"))
     // (no batch begun: whatever it told taken as moving them)
     None => 2
   }
+  self.rd.told_connects = match self.rd.before {
+    Some(held) => match (readings_key(held, "connects"), readings_key(now, "connects")) { (None, None) => false; (Some(a), Some(b)) => !protocol::json_equal(a, b); _ => true }
+    None => true
+  }
+  self.rd.told_updates = match self.rd.before { Some(held) => updates_station_progress_moved(readings_key(held, "updates"), readings_key(now, "updates")); None => true }
   self.rd.before = None
+}
+fn updates_station_progress_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) -> Bool {
+  match (was, now) {
+    (None, None) => false
+    (Some(a), Some(b)) => match (updates_station_item(a), updates_station_item(b)) {
+      (Some(sa), Some(sb)) => !protocol::json_equal(base_codec::json_get(sa, "percent").unwrap_or(base_codec::Json::Null), base_codec::json_get(sb, "percent").unwrap_or(base_codec::Json::Null)) || !protocol::json_equal(base_codec::json_get(sa, "progress").unwrap_or(base_codec::Json::Null), base_codec::json_get(sb, "progress").unwrap_or(base_codec::Json::Null))
+      (None, None) => false
+      _ => true
+    }
+    (Some(x), None) | (None, Some(x)) => match updates_station_item(x) { Some(s) => base_codec::json_get(s, "state") is Some(base_codec::Json::Str("updating")); None => false }
+  }
 }
 
 /// What the counts shown moved, held `was` before and `now` after (none held: those kept, whatever they are, so
@@ -374,10 +471,14 @@ fn StationEvents::tell_readings(self : StationEvents, written : Bool) -> Unit {
   }
   let told = self.rd.told
   let counts = self.rd.told_counts
+  let connects = self.rd.told_connects
+  let updates = self.rd.told_updates
   self.rd.told = 0
   self.rd.told_counts = 0
+  self.rd.told_connects = false
+  self.rd.told_updates = false
   if told == 2 || !written {
-    (self.rd.on_changed)(self.station, counts > 0, counts > 1)
+    (self.rd.on_changed)(self.station, counts > 0, counts > 1, connects, updates)
   }
 }
 
@@ -389,18 +490,29 @@ fn StationEvents::tell_readings(self : StationEvents, written : Bool) -> Unit {
 /// with their counts say it again (`stations`, `newChat`, through `host_touched_scoped` as a machine's reading is); where
 /// their `running` moved (`running_moved`), the chats' head, which counts each station's running agents, too. Nothing
 /// else reads them: the chats' rows, `live` and `longJobs` read none of the counts, and `fleet` counts running agents of
-/// the chat rows and links alone.
-pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String, counts_moved : Bool = false, running_moved : Bool = false) -> Unit {
+/// the chat rows and links alone. Connects moved (`connects_moved`) say again the pages showing them too.
+pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String, counts_moved : Bool = false, running_moved : Bool = false, connects_moved : Bool = false, updates_moved : Bool = false) -> Unit {
   self.overview_cache.full.remove(st)
   self.overview_cache.agent.remove(st)
+  if connects_moved { self.overview_cache.connects.remove(st) }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   if counts_moved {
     self.overview_cache.row_versions.set(st, self.overview_cache.row_versions.get(st).unwrap_or(0L) + 1L)
     // (its row of the stations' list and a new chat's page of its workspace, told as a reading of its machine is:
     // `host_touched_scoped`, once a frame however many moved)
     self.station_host.touch_rows_station(st)
   }
+  let lock_updates = updates_moved && self.upgrade_reads_updates(ws, st)
+  if updates_moved { self.page_overview_changed(st) }
+  if lock_updates { match self.lock_writes.reads.get(ws) { Some(part) => part.hand_over_view = None; None => () } }
   let include = fn(t : protocol::Topic) -> Bool {
-    if t.name != "overview" && t.name != "station" && t.name != "stationPart" && t.name != "agentCard" {
+    if connects_moved && t.name == "connects" {
+      return topic_scope(self, t) == ws
+    }
+    if updates_moved && t.name == "stationUpdates" { return ws.length() == 0 || topic_scope(self, t) == ws }
+    if lock_updates && t.name == "lock" { let named = topic_text(t, "workspace"); let scoped = topic_text(t, "scope"); return ws == (if named.length() > 0 { named } else if scoped.length() > 0 { scoped } else { self.workspace }) }
+    if updates_moved && t.name == "chat" { return self.chat_topic_at(t, st) }
+    if t.name != "overview" && t.name != "station" && t.name != "stationPart" && t.name != "agentCard" && !(connects_moved && t.name == "connect") {
       return false
     }
     let tst = topic_text(t, "station")
@@ -409,17 +521,18 @@ pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String, cou
     }
     if t.name == "stationPart" {
       let part = topic_text(t, "part")
-      return part != "profiles" && part != "machineLogins" && part != "archiving" && part != "connects"
+      return part != "profiles" && part != "machineLogins" && part != "archiving" && (connects_moved || part != "connects")
     }
     true
   }
   self.queue_view_refresh(include)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   if running_moved {
-    self.refresh_chats_after_overview(self.membership.station_workspace(st, fallback_ws=self.workspace))
+    self.refresh_chats_after_overview(ws)
     // (the runtime's own `chats` pages: its head alone, `ChatRefresh::ChatsHead` of the tally)
     self.outbox.tell(CoreEvent::OverlayApplied(st, "", "counts_running"))
   }
+  if updates_moved { self.outbox.tell(CoreEvent::OverlayApplied(st, "", "updates_reading")) }
 }
 
 /// Lets go of the overview held parsed and of the proof of the `profiles` part made of it.

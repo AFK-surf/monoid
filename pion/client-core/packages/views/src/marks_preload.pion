@@ -212,6 +212,9 @@ fn MarksMemo::preload_cold(
       Some(false) => Some(key)
       None => None
     }
+  } else if store::marks_sum_ready(db) == Some(true) {
+    // (a station read whole keeps its counts too, where the counts' table is made: never made by a read that keeps none)
+    Some(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(self.viewer), base_codec::json_str(ascii_lower(self.email))])))
   } else { None }
   let missing : Array[String] = []
   for st in cold { if !self.stations.contains(st) { missing.push(st) } }

@@ -42,8 +42,40 @@ fn MarksMemo::cold_marked_answered(self : MarksMemo, db : sql::Sql, r : ColdMark
   }
 }
 
+/// The marked rows and counts held, then the states of chats kept read (`MarksKeptPending`): how many rows each wrote.
 pub fn MarksMemo::flush_marks_rows(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Int] {
-  self.marks_pending.flush(db)
+  let marks = self.marks_pending.flush(db)
+  match self.kept_pending.flush(db) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => match marks {
+      sql::SqlResult::Ok(m) => sql::SqlResult::Ok(m + n)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+}
+
+pub fn MarksMemo::has_pending_marks_rows(self : MarksMemo) -> Bool {
+  self.marks_pending.has_pending() || self.kept_pending.has_pending()
+}
+
+/// Writes of `chat` from `gen_before` to `gen_after` whose rows are all of `station`, carried over what is held to be
+/// kept (`store::MarksRowPending::advance_over_chat_writes`) and over every other station kept as counts that stood at
+/// `gen_before` with no write lost since: `station`'s own kept counts are left to be read again.
+pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false) -> Unit {
+  self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~)
+  if station.length() == 0 || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
+  let losses = db.soon_rollback_count()
+  for addr in self.stations.keys() {
+    if addr == station { continue }
+    match self.stations.get(addr) {
+      Some(st) => match st.sum_snapshot {
+        Some(snap) => if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }
+        None => ()
+      }
+      None => ()
+    }
+  }
 }
 
 // Keep the index order even when hits and misses alternate. The second read addresses
@@ -211,7 +243,7 @@ struct MarksSumWant {
 /// the entries and threads its waiting rows were settled against (none where it names none waiting), the chats read by
 /// key (found or not), and whether its counts hold all that alerts.
 struct MarksSumSnapshot {
-  chat_gen : Int64
+  mut chat_gen : Int64
   losses : Int64
   waits_gen : Option[(Int64, Int64)]
   ids : Map[String, Bool]

@@ -39,7 +39,10 @@ test("each host serves its own static site, the API and the relay on their paths
     assert.equal(ping.headers.get("access-control-allow-origin"), "*", "a browser times it to pick the nearest relay");
     assert.equal((await h.fetch("/generate_204", { headers: { "x-iroh-challenge": "abc" } })).headers.get("x-iroh-response"), "response abc");
     assert.equal((await h.fetch("/v1/nothing-here")).status, 404);
-    assert.match((await h.fetch("/install.sh")).headers.get("content-type") ?? "", /shellscript/);
+    // (its body read: the installer is past 64 KiB, and a body left unread holds workerd's stream open, so close() waits)
+    const installer = await h.fetch("/install.sh");
+    assert.match(installer.headers.get("content-type") ?? "", /shellscript/);
+    await installer.text();
     // The static sites take no writes.
     assert.equal((await h.fetch("/", { method: "POST" })).status, 405);
   } finally {

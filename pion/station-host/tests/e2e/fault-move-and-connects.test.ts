@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { describe, after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -192,7 +192,9 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
     env: {
       PATH: env.PATH ?? toolsPath(), HOME: fresh("home"), TMPDIR: tmpdir(),
-      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
+      npm_config_registry: "http://127.0.0.1:1",
       ...env,
     },
   });
@@ -312,6 +314,7 @@ async function closingPlane(stateOf: (station: string) => object) {
   return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, sockets, upgrades, plane, connected, pushAll };
 }
 
+describe("fault-move-and-connects", { concurrency: 2 }, () => {
 test("the plane's presence socket closed as 4004 (removed): said so, asked nothing until enrolled again, then online; closed as 4000 (replaced) three times before it held: another station on this key said, a minute's wait, no storm", { skip, timeout: 60_000 }, async () => {
   const st = stationDir({ language: "en" });
   const peers = [{ id: st.id, name: "mac" }];
@@ -889,4 +892,5 @@ test("a chat moved to another station over real iroh: its files there byte for b
   assert.deepEqual(started(), [`alpha new ${sid}`, `beta resume ${sid}`, `alpha resume ${sid}`]);
   assert.deepEqual(await texts(alpha.door, threadA), [...said, "still here", "alpha-reply-3"]);
   await alpha.stop();
+});
 });

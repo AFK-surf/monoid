@@ -1067,11 +1067,11 @@ fn chat_floats_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef
       g.each(fn() { shown_keys.get() }, fn(k) { k }, fn(s, k) {
         match k.untracked() {
           "ask" =>
-          sf::float_pill_item_node(s, "bell", fn() { sf::t("web-main.chat.asks.go") }, chat_ask_press(src, r, jump, place, view), tips=tips, loc="src/sfpages/chat_jump_node.pion@stillfail")
+          sf::float_pill_item_node(s, "bell", fn() { sf::t("web-main.chat.asks.go") }, chat_ask_press(src, r, jump, place, view), tips=tips, order=0, loc="src/sfpages/chat_jump_node.pion@stillfail")
           |> ignore
           "outline" => chat_outline_item(s, src, r, jump, view, tips, stint)
           _ =>
-          sf::float_pill_item_node(s, "arrow-down", latest_label, latest_press, busy=latest_busy, tips=tips, shortcut="chat.latest", loc="src/sfpages/chat_jump_node.pion@stillfail")
+          sf::float_pill_item_node(s, "arrow-down", latest_label, latest_press, busy=latest_busy, tips=tips, shortcut="chat.latest", order=2, loc="src/sfpages/chat_jump_node.pion@stillfail")
           |> ignore
         }
       }, loc="src/sfpages/chat_jump_node.pion@stillfail")
@@ -1147,7 +1147,7 @@ fn chat_outline_item(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
     let current = outline_current(said_in_view(chat_whole(src, r, cv)), rd.top_seq, rd.at_end)
     open_outline(src, r, th, current, from=.Node(button.v), side=.Left, stint=signals::untracked(stint))
   }
-  button.v = sf::float_pill_item_node(o, "list", fn() { sf::t("web-main.outline.title") }, press, tips=tips, shortcut="chat.outline", loc="src/sfpages/chat_jump_node.pion@stillfail")
+  button.v = sf::float_pill_item_node(o, "list", fn() { sf::t("web-main.outline.title") }, press, tips=tips, shortcut="chat.outline", order=1, loc="src/sfpages/chat_jump_node.pion@stillfail")
   // (⌘G's outline beside it while it shows: chat_body_node's chat.outline)
   jump.outline_at = Some(button.v)
   o.owns(fn() { if collections::opt_map(jump.outline_at, fn(b) { b.id() }) == Some(button.v.id()) { jump.outline_at = Option::None } }) |> ignore

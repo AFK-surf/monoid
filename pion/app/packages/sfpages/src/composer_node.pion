@@ -2330,6 +2330,9 @@ fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : Str
     }
     had
   })
+  signals::start_batch()
+  composer_commit_quote_comments(src, w)
+  signals::end_batch()
   if quote_had {
     w.field.focus()
   }
@@ -3701,7 +3704,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
     } else {
       []
     }
-    let offers = collections::arr_concat(member_offers, chat_offers)
+    let offers = collections::arr_concat(chat_offers, member_offers)
     Some((start, query, topic, offers))
   }, loc="src/sfpages/composer_node.pion@stillfail")
   let found = fn() { matches.get() }
@@ -3746,7 +3749,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
   // sf's waited_past_node, from when it began to wait)
   let waiting = fn() {
     match (at(), found()) {
-      (Some(_), Some((_, _, topic, list))) => list.is_empty() && topic.value is None && topic.error is None
+      (Some(_), Some((_, _, topic, _))) => topic.value is None && topic.error is None
       _ => false
     }
   }
@@ -3758,7 +3761,18 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
       wait_since.set(box.cause_at())
     }
   })
-  box.reacts(fn() { collections::arr_map(offers(), ref_offer_key) }, fn(keys) {
+  let wait_long = sf::waited_past_node(box, fn() { wait_since.get() }, sf::later_ms, going=waiting)
+  let is_open = fn() {
+    match found() {
+      Some((_, _, topic, _)) => topic.value is Some(_) || topic.error is Some(_) || wait_long()
+      Option::None => false
+    }
+  }
+  box.reacts(fn() { (is_open(), collections::arr_map(offers(), ref_offer_key)) }, fn(st) {
+    let (open_now, keys) = st
+    if !open_now {
+      return
+    }
     if current_key.v != "" {
       for i in 0..<keys.length() {
         if keys[i] == current_key.v {
@@ -3774,18 +3788,15 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
     }
   })
   box.reacts(fn() { current.get() }, fn(idx) {
+    if !signals::untracked(is_open) {
+      return
+    }
     let keys = collections::arr_map(offers(), ref_offer_key)
     if idx >= 0 && idx < keys.length() {
       current_key.v = keys[idx]
     }
   })
-  let wait_long = sf::waited_past_node(box, fn() { wait_since.get() }, sf::later_ms, going=waiting)
-  sf::offers_node(box, box, fn() {
-    match found() {
-      Some((_, _, topic, list)) => !list.is_empty() || topic.value is Some(_) || topic.error is Some(_) || wait_long()
-      Option::None => false
-    }
-  }, fn() { collections::arr_map(offers(), ref_offer_key) }, current, fn(row, k, on) {
+  sf::offers_node(box, box, is_open, fn() { collections::arr_map(offers(), ref_offer_key) }, current, fn(row, k, on) {
     let offer = fn() { collections::ordered_map_get_mapkey(by_key.get(), k) }
     if k.starts_with("member/") {
       member_ref_row(row, fn() {

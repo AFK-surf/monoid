@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { Duration } from "effect";
 import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient } from "../src/telegram/client.ts";
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
+import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
 import { TelegramState } from "../src/telegram/state.ts";
-import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, formatCard, parseUpdate, passDue, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
+import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, parseUpdate, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
@@ -23,7 +24,7 @@ import { Hub, Retiring } from "../src/sessions/hub.ts";
 import { RemoteSurface, describe as describeConnect } from "../src/connects/remote.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { MessageWriteBusy, Store } from "../src/store/store.ts";
-import { FakeDriver, given, settle, testClock } from "./hub-fakes.ts";
+import { FakeDriver, Rig, given, settle, testClock } from "./hub-fakes.ts";
 
 type Json = any;
 
@@ -124,6 +125,12 @@ function makeFake() {
       case "sendPhoto":
       case "sendDocument":
         return json(200, { ok: true, result: { message_id: nextId++, chat: { id: params.chat_id } } });
+      case "sendMediaGroup": {
+        // (the real Bot API refuses an album whose items disagree on where the caption goes)
+        const items = JSON.parse(params.media) as { show_caption_above_media?: boolean }[];
+        if (new Set(items.map((m) => m.show_caption_above_media === true)).size > 1) return fail(400, "Bad Request: parameter show_caption_above_media must be the same for all messages");
+        return json(200, { ok: true, result: items.map(() => ({ message_id: nextId++, chat: { id: params.chat_id } })) });
+      }
       case "getFile":
         return json(200, { ok: true, result: { file_id: params.file_id, file_path: `docs/${params.file_id}` } });
       default:
@@ -250,6 +257,25 @@ describe("telegram markdown and cards", () => {
     assert.equal(escapeV2("a)b(c\\", "url"), "a\\)b(c\\\\");
   });
 
+  it("plans a post and writes an album's media as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.posts) assert.deepEqual(postPlan(v.chunks.map((md: string) => ({ md })), v.files, v.asked, v.keyboard).map(describeStep), v.out, v.name);
+    for (const v of vectors.mediaGroups) assert.equal(mediaGroupJson(v.count, v.caption, v.plain, v.above), v.out, v.name);
+  });
+
+  it("never links to anything but http, https or tg, and never says more than it was given (I1, I2)", () => {
+    const parts = ["![", "](", ")", "[", "a", "b.png", "http://x/y", "tg://u", "data:x", "file:///a/b", " ", "\\", "`", "*", "_", "~~", "C:\\d\\e.png", "../", "(", "]", "!", "\n"];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+    for (let n = 0; n < 4000; n++) {
+      const input = Array.from({ length: 1 + (next() % 12) }, () => parts[next() % parts.length]).join("");
+      for (const c of markdownChunks(input)) {
+        for (const m of c.v2.matchAll(/(?<!\\)\]\(((?:[^)\\]|\\.)*)\)/g)) assert.match(m[1]!, /^(https?|tg):\/\//i, `${JSON.stringify(input)} => ${JSON.stringify(c.v2)}`);
+        const visible = c.v2.replace(/\\(.)/g, "$1").replace(/(?<!\\)[`*_~]/g, "").replace(/\[|\]\([^)]*\)/g, "");
+        assert.ok(visible.length <= c.md.length, `${JSON.stringify(input)} => ${JSON.stringify(c.v2)}`);
+      }
+    }
+  });
+
   it("splits long text, closing and opening a code block at each cut, every piece at most 4096 once converted", () => {
     for (const v of vectors.chunks) assert.deepEqual(markdownChunks(v.input, v.limit), v.out, v.name);
     const long = markdownChunks(`${".".repeat(5000)}\n\n\`\`\`js\n${"x();\n".repeat(1500)}\`\`\``);
@@ -264,6 +290,11 @@ describe("telegram markdown and cards", () => {
 
   it("makes the card of a question as the vectors say, its callback data within 64 bytes", () => {
     for (const v of vectors.cards) assert.deepEqual(formatCard(v.message, v.card, v.lang), v.out, v.name);
+    // (a login card says only what the station attached, in the station's language)
+    const login = { type: "login", page: { url: "https://github.com/login/device", code: "ABCD-1234" } };
+    assert.equal(formatCard("x", login, "zh").text, "x\n\n登录：https://github.com/login/device\n代码：ABCD-1234");
+    assert.equal(formatCard("x", { type: "login" }, "zh").text, "x\n\n请在 still.fail app 里完成登录。");
+    assert.equal(formatCard("x", { type: "login" }, "ja").text, "x\n\nstill.fail アプリでサインインを完了してください。");
     const options = Array.from({ length: 12 }, (_, i) => ({ label: `option ${i}`, recommended: i === 3 }));
     const { keyboard } = formatCard("q", { type: "options", options }, "en");
     assert.equal(keyboard.inline_keyboard.at(-1)[0].text, "option 3");
@@ -284,6 +315,26 @@ describe("telegram updates", () => {
     assert.equal(find("largest photo").event.message.files[0].url, "tg-file:b");
     assert.equal(find("big document").event.message.files[0].url, null);
     assert.equal(find("group not addressed").event.message.addressed, false);
+    assert.equal(find("group reply to bot").event.message.quoted, "9");
+    assert.deepEqual(find("animation and its document").event.message.files.map((f: Json) => f.name), ["animation-40.mp4"]);
+    assert.equal(find("big animation").event.message.files[0].url, null);
+    assert.equal(find("forward of a file only").event.message.text, "Forwarded from Bob Ray");
+    assert.equal(find("stranger forwards a code").type, "ignore");
+  });
+
+  it("names the message a reply quotes and the edit of an answered card as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.replied) assert.deepEqual(JSON.parse(JSON.stringify(repliedOf(v.message, v.bot))), v.out, v.name);
+    for (const v of vectors.answeredEdits) assert.deepEqual(answeredEdit(v.text, v.entities, v.line), v.out, v.name);
+  });
+
+  it("says the forward's origin in the station's language, once, where the name is", () => {
+    const fwd = { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "{name} {name}" } };
+    const said = (u: Json, from?: string) => (parseUpdate(u, vectors.parse.bot, new Set(vectors.parse.users), from) as Json).event.message.text;
+    assert.equal(said(update(1, message(10, "hi", fwd)), "转发自 {name}"), "转发自 {name} {name}\nhi");
+    assert.equal(said(update(1, message(10, "hi", fwd)), "{name} says"), "{name} {name} says\nhi");
+    assert.equal(said(update(2, message(11, "hi", {}))), "hi");
+    // (an edit of a message is no forward: nothing is added to it)
+    assert.equal((parseUpdate(update(3, message(12, "hi", fwd), "edited_message"), vectors.parse.bot, new Set(vectors.parse.users)) as Json).event.text, "hi");
   });
 
   it("takes a stranger's message for nothing: no event, no answer, and its offset kept all the same", async () => {
@@ -1107,6 +1158,191 @@ describe("telegram posting", () => {
       assert.equal(w.fake.of("sendDocument").length, 1);
       assert.equal(w.fake.of("sendDocument")[0]!.params.chat_id, "-1001234567890");
       assert.equal(w.fake.of("sendDocument")[0]!.params.message_thread_id, "42");
+    });
+  });
+
+  const png = (w: { dir: string }, name: string, bytes = 2) => {
+    const path = join(w.dir, name);
+    writeFileSync(path, Buffer.alloc(bytes, 1));
+    return { name, path, size: bytes };
+  };
+
+  it("sends short words as the caption of one photo, shown above it and as the answer it is", async () => {
+    await withWorld({}, async (w) => {
+      const id = await w.surface().post({ ...thread, replyTo: "42" }, "Here is the *shot*.", [png(w, "a.png")]);
+      assert.equal(w.fake.of("sendMessage").length, 0);
+      const sent = w.fake.of("sendPhoto");
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.params.caption, "Here is the _shot_\\.");
+      assert.equal(sent[0]!.params.parse_mode, "MarkdownV2");
+      assert.equal(sent[0]!.params.show_caption_above_media, "true");
+      assert.deepEqual(JSON.parse(sent[0]!.params.reply_parameters), { message_id: 42, allow_sending_without_reply: true });
+      assert.equal(id, "500");
+    });
+  });
+
+  it("sends short words, three photos and a pdf as one album with the caption on its first photo, then the pdf", async () => {
+    await withWorld({}, async (w) => {
+      const files = [png(w, "a.png"), png(w, "b.png"), png(w, "c.jpg"), png(w, "d.pdf")];
+      const id = await w.surface().post(thread, "Look.", files);
+      const albums = w.fake.of("sendMediaGroup");
+      assert.equal(albums.length, 1);
+      const media = JSON.parse(albums[0]!.params.media);
+      assert.equal(media.length, 3);
+      assert.equal(media[0].caption, "Look\\.");
+      assert.equal(media[0].parse_mode, "MarkdownV2");
+      assert.equal(media[1].caption, undefined);
+      for (const [i, m] of media.entries()) {
+        assert.equal(m.media, `attach://photo${i}`);
+        assert.ok(albums[0]!.form![`photo${i}`] instanceof File);
+      }
+      assert.equal(w.fake.of("sendDocument").length, 1);
+      assert.equal(w.fake.of("sendMessage").length, 0);
+      assert.equal(id, "500");
+    });
+  });
+
+  it("sends the caption again as plain words when Telegram cannot read its markup", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMediaGroup = (p) => {
+        if (++tries === 1) return w.fake.fail(400, "Bad Request: can't parse entities: Can't find end of the entity") as unknown as Json;
+        return JSON.parse(p.media).map((_: unknown, i: number) => ({ message_id: 70 + i }));
+      };
+      assert.equal(await w.surface().post(thread, "a_b.", [png(w, "a.png"), png(w, "b.png")]), "70");
+      const calls = w.fake.of("sendMediaGroup");
+      assert.equal(calls.length, 2);
+      const second = JSON.parse(calls[1]!.params.media);
+      assert.equal(second[0].caption, "a_b.");
+      assert.equal("parse_mode" in second[0], false);
+    });
+  });
+
+  it("sends a question as a message with its buttons, then the photos without a caption; the question still ends on its message", async () => {
+    await withWorld({}, async (w) => {
+      const card = { type: "options", options: [{ label: "A" }, { label: "B" }] };
+      const id = await w.surface().post(thread, "Pick", [png(w, "a.png"), png(w, "b.png")], card);
+      assert.equal(w.fake.of("sendMessage").length, 1);
+      assert.ok(w.fake.of("sendMessage")[0]!.params.reply_markup);
+      const media = JSON.parse(w.fake.of("sendMediaGroup")[0]!.params.media);
+      assert.equal(media[0].caption, undefined);
+      assert.equal(id, "500");
+      await w.surface().cardEnded(thread, id, "Pick", card, { why: "replaced" });
+      assert.equal(w.fake.of("editMessageText").at(-1)!.params.message_id, 500);
+    });
+  });
+
+  it("sends long words as messages and the photos after them without a caption", async () => {
+    await withWorld({}, async (w) => {
+      await w.surface().post(thread, "x".repeat(1500), [png(w, "a.png")]);
+      assert.equal(w.fake.of("sendMessage").length, 1);
+      assert.equal(w.fake.of("sendPhoto")[0]!.params.caption, undefined);
+      assert.equal("reply_parameters" in w.fake.of("sendPhoto")[0]!.params, false);
+    });
+  });
+
+  it("splits eleven photos into an album of ten and a photo, and by their bytes into albums of at most 50 MB", async () => {
+    await withWorld({}, async (w) => {
+      await w.surface().post(thread, "Look.", Array.from({ length: 11 }, (_, i) => png(w, `p${i}.png`)));
+      assert.equal(JSON.parse(w.fake.of("sendMediaGroup")[0]!.params.media).length, 10);
+      assert.equal(w.fake.of("sendPhoto").length, 1);
+      assert.equal(w.fake.of("sendPhoto")[0]!.params.caption, undefined);
+    });
+    await withWorld({}, async (w) => {
+      await w.surface().post(thread, "Look.", Array.from({ length: 10 }, (_, i) => png(w, `p${i}.png`, 8 * 1024 * 1024)));
+      assert.deepEqual(w.fake.of("sendMediaGroup").map((c) => JSON.parse(c.params.media).length), [6, 4]);
+    });
+  });
+
+  it("sends an album to the supergroup a group became, and what follows it there", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = (p) => (p.chat_id === "-42" ? (w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: -1009 }) as unknown as Json) : JSON.parse(p.media).map((_: unknown, i: number) => ({ message_id: 80 + i })));
+      assert.equal(await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "Look.", [png(w, "a.png"), png(w, "b.png"), png(w, "c.txt")]), "80");
+      assert.deepEqual(w.fake.of("sendMediaGroup").map((c) => c.params.chat_id), ["-42", "-1009"]);
+      assert.equal(w.fake.of("sendDocument")[0]!.params.chat_id, "-1009");
+    });
+  });
+
+  it("sends the photos of an album Telegram refuses one by one, the caption on the first", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json;
+      assert.equal(await w.surface().post(thread, "Look.", [png(w, "a.png"), png(w, "b.png")]), "500");
+      const photos = w.fake.of("sendPhoto");
+      assert.equal(photos.length, 2);
+      assert.equal(photos[0]!.params.caption, "Look\\.");
+      assert.equal(photos[1]!.params.caption, undefined);
+    });
+  });
+
+  it("goes to a supergroup once per post, whatever each refusal says: no back and forth, no chat that is not a number", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMessage = (p) => w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: p.chat_id === -42 ? -1009 : -42 }) as unknown as Json;
+      await assert.rejects(() => w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "hi", []), /upgraded/);
+      assert.deepEqual(w.fake.of("sendMessage").map((c) => c.params.chat_id), [-42, -1009]);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = (p) => w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: p.chat_id === "-42" ? -1009 : -42 }) as unknown as Json;
+      await assert.rejects(() => w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "Look.", [png(w, "a.png"), png(w, "b.png")]), /upgraded/);
+      assert.deepEqual(w.fake.of("sendMediaGroup").map((c) => c.params.chat_id), ["-42", "-1009"]);
+    });
+    for (const bad of ["bad", " -1009", "+1009", 1.5, "", {}]) {
+      await withWorld({}, async (w) => {
+        w.fake.handlers.sendMessage = () => w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: bad }) as unknown as Json;
+        await assert.rejects(() => w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "hi", []), /upgraded/);
+        assert.equal(w.fake.of("sendMessage").length, 1, JSON.stringify(bad));
+      });
+    }
+  });
+
+  it("sends a document to the supergroup a group became, and the documents after it there", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendDocument = (p) => (p.chat_id === "-42" ? (w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: -1009 }) as unknown as Json) : { message_id: 90 });
+      assert.equal(await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "", [png(w, "a.txt"), png(w, "b.txt")]), "90");
+      assert.deepEqual(w.fake.of("sendDocument").map((c) => c.params.chat_id), ["-42", "-1009", "-1009"]);
+    });
+  });
+
+  it("follows a group that became a supergroup in the middle of an album's photos one by one", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json;
+      w.fake.handlers.sendPhoto = (p) => (p.chat_id === "-42" ? (w.fake.fail(400, "Bad Request: group chat was upgraded to a supergroup chat", { migrate_to_chat_id: -1009 }) as unknown as Json) : { message_id: 60 });
+      assert.equal(await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "Look.", [png(w, "a.png"), png(w, "b.png"), png(w, "c.txt")]), "60");
+      assert.deepEqual(w.fake.of("sendPhoto").map((c) => c.params.chat_id), ["-42", "-1009", "-1009"]);
+      assert.equal(w.fake.of("sendDocument")[0]!.params.chat_id, "-1009");
+    });
+  });
+
+  it("does not send an album's photos one by one where its chat is gone, and keeps plain words when it does", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, "Bad Request: chat not found") as unknown as Json;
+      await assert.rejects(() => w.surface().post(thread, "Look.", [png(w, "a.png"), png(w, "b.png")]), /chat not found/);
+      assert.equal(w.fake.of("sendPhoto").length, 0);
+    });
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMediaGroup = () => w.fake.fail(400, ++tries === 1 ? "Bad Request: can't parse entities: x" : "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json;
+      await w.surface().post(thread, "a_b.", [png(w, "a.png"), png(w, "b.png")]);
+      const photos = w.fake.of("sendPhoto");
+      assert.equal(photos[0]!.params.caption, "a_b.");
+      assert.equal("parse_mode" in photos[0]!.params, false);
+    });
+  });
+
+  it("a stop while an album is sent ends the post at once and asks Telegram nothing more", async () => {
+    await withWorld({}, async (w) => {
+      let release: (v: Json) => void = () => {};
+      w.fake.handlers.sendMediaGroup = () => new Promise<Json>((resolve) => (release = resolve));
+      const sending = w.surface().post(thread, "Look.", [png(w, "a.png"), png(w, "b.png")]);
+      let error: unknown = null;
+      const settled = sending.catch((e) => (error = e));
+      await settle();
+      assert.equal(w.fake.of("sendMediaGroup").length, 1);
+      await w.surface().stop();
+      release(w.fake.fail(400, "Bad Request: PHOTO_INVALID_DIMENSIONS") as unknown as Json);
+      await settled;
+      assert.match((error as Error).message, /Telegram connect stopped; cannot send/);
+      assert.equal(w.fake.of("sendMediaGroup").length, 1);
+      assert.equal(w.fake.of("sendPhoto").length, 0);
     });
   });
 
@@ -2039,5 +2275,108 @@ describe("telegram state and addresses", () => {
     assert.equal(addressOf("tg_1", "tg_2"), null);
     assert.equal(parseThreadAddress("tg_abc/tg_abc"), null);
     assert.equal(parseThreadAddress("tg_1/tg_2"), null);
+  });
+});
+
+describe("telegram answered cards and quoted replies", () => {
+  const press = (over: Json = {}) => ({
+    id: "q1",
+    from: ALICE,
+    data: "sf:0",
+    message: { message_id: 30, date: 1, chat: PRIVATE, text: "Pick bold 😀 one", entities: [{ type: "bold", offset: 5, length: 4 }, { type: "custom_emoji", offset: 10, length: 2, custom_emoji_id: "1" }], reply_markup: { inline_keyboard: [[{ text: "Yes", callback_data: "sf:0" }]] }, ...over },
+  });
+
+  it("edits an answered card with its entities and the answer in italics, and no parse mode", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      const edits = w.fake.of("editMessageText");
+      assert.equal(edits.length, 1);
+      const line = tr("zh", "station.telegram.answeredBy", { name: "Alice", answer: "Yes" });
+      assert.deepEqual(edits[0]!.params, { chat_id: PRIVATE.id, message_id: 30, text: `Pick bold 😀 one\n\n${line}`, entities: [{ type: "bold", offset: 5, length: 4 }, { type: "italic", offset: 18, length: line.length }] });
+    });
+  });
+
+  it("tries a refused edit once more as plain words, and not where the card is as it was or the connect stopped", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = (p) => ("entities" in p ? (w.fake.fail(400, "Bad Request: can't parse entities") as unknown as Json) : true);
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      const edits = w.fake.of("editMessageText");
+      assert.equal(edits.length, 2);
+      assert.deepEqual(Object.keys(edits[1]!.params).sort(), ["chat_id", "message_id", "text"]);
+      assert.ok(edits[1]!.params.text.startsWith("Pick bold 😀 one\n\n"));
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = () => w.fake.fail(400, "Bad Request: message is not modified") as unknown as Json;
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = () => w.fake.fail(500, "Internal Server Error") as unknown as Json;
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "only a refusal (400) is tried again");
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.editMessageText = async () => {
+        await w.surface().stop();
+        return w.fake.fail(400, "Bad Request: can't parse entities") as unknown as Json;
+      };
+      w.fake.push([update(1, press(), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "a stopped connect sends no more");
+    });
+  });
+
+  it("keeps what a reply quotes, for the hub to ask, and the bot's own without its files", async () => {
+    await withWorld({}, async (w) => {
+      const reply = (id: number, to: Json) => update(id, message(id, "and?", { reply_to_message: to }, GROUP));
+      w.fake.push([
+        reply(1, { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: GROUP, text: "the original" }),
+        reply(2, { message_id: 6, from: { id: 123456, is_bot: true, first_name: "My Bot" }, chat: GROUP, caption: "chart", document: { file_id: "d", file_unique_id: "ud", file_name: "a.zip", file_size: 5 } }),
+      ]);
+      await settle();
+      const thread = { channel: "tg_-1001234567890", threadTs: "tg_-1001234567890" };
+      assert.deepEqual(await w.surface().quoted(thread, "5"), { ts: "5", user: "55", text: "the original", fromBot: false });
+      assert.deepEqual(await w.surface().quoted(thread, "6"), { ts: "6", user: "123456", text: "chart", fromBot: true });
+      assert.equal(await w.surface().quoted(thread, "7"), null);
+      assert.equal(await w.surface().quoted({ channel: "tg_1", threadTs: "tg_1" }, "5"), null);
+    });
+  });
+
+  it("brings a quoted message the conversation lacks into the agent's text, and not one it has (hub)", async () => {
+    const rig = new Rig();
+    rig.edit((raw) => raw.connects.push({ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: "claude" } }));
+    const w = await world({ receive: async (_c, e) => { if (e.type === "message") await rig.accept(e.message, "mybot"); } });
+    try {
+      await rig.hub.shutdown();
+      rig.hub = rig.newHub({ chats: (id) => (id === "mybot" ? w.surface() : undefined) });
+      const said = () => rig.said(rig.store.threadAt("telegram:mybot", "tg_987654321", "tg_987654321")!.id);
+      w.fake.push([update(1, message(10, "first", { reply_to_message: { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: "line one\nline two" } }))]);
+      await settle();
+      assert.deepEqual(said().map((m) => m.text), ["> line one\n> line two\n\nfirst"]);
+      // (once for a conversation: a second reply to it, and a reply to what the conversation has, bring nothing)
+      w.fake.push([update(2, message(11, "second", { reply_to_message: { message_id: 5, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: "line one\nline two" } })), update(3, message(12, "third", { reply_to_message: { message_id: 10, from: ALICE, chat: PRIVATE, text: "first" } }))]);
+      await settle();
+      assert.deepEqual(said().map((m) => m.text), ["> line one\n> line two\n\nfirst", "second", "third"]);
+      // a login card to a Telegram thread reaches the surface (without a page: the words say to finish in the app)
+      rig.claude.last().reads();
+      const answer = await rig.call("mybot:tg_987654321:tg_987654321", "chat_post", { to: "tg_987654321/tg_987654321", text: "Sign in", card: { type: "login", login: "abc" } });
+      assert.ok(answer.startsWith("Posted to tg_987654321/tg_987654321"), answer);
+      assert.equal(w.fake.of("sendMessage").at(-1)!.params.text, "Sign in\n\n请在 still\\.fail app 里完成登录。");
+    } finally {
+      await w.close();
+      await rig.close();
+    }
+  });
+
+  it("says a forward in the station's language", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, message(10, "hi", { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Zed" } }))]);
+      await settle();
+      assert.equal((w.received[0] as Json).message.text, "转发自 Zed\nhi");
+    });
   });
 });

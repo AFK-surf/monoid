@@ -409,7 +409,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
     station: "",
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
   }) }
-  // what is open now (远程's 正在打开), each by its name: remote_live_offered
+  // what is open now (远程's 已打开), each by its name: remote_live_offered
   // (the new 远程's alone: 实验性功能's remoteWorkspace; none where the workspace's org hid 远程)
   for o in if sfbase::remote_workspace_on(src) && remote_ok { remote_live_offered() } else { [] } {
     all.push(o)

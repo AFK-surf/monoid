@@ -95,9 +95,10 @@ def plan(revision=''):
         if before != sha and count(before) >= version:
             raise SystemExit(f'0.1.{version} is not above the last stable release, 0.1.{count(before)}: nothing would update to it.')
     if branch:
-        if not runs(sha, branch):
+        ids = runs(sha, branch)
+        if not ids:
             raise SystemExit(f'No successful pipeline of {branch} at {sha}. Wait for it, or fix it on the branch.')
-        return {'sha': sha, 'version': str(version), 'web': 'build'}
+        return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[0])}
     ids = runs(sha, 'main')
     if not ids:
         raise SystemExit('No successful main pipeline for this release. Pick a base whose beta publication finished.')
@@ -105,8 +106,8 @@ def plan(revision=''):
     for run in ids:
         artifacts = json.loads(output('gh', 'api', f'repos/{REPO}/actions/runs/{run}/artifacts'))['artifacts']
         if any(a['name'] == name and not a['expired'] for a in artifacts):
-            return {'sha': sha, 'version': str(version), 'web': 'artifact'}
-    return {'sha': sha, 'version': str(version), 'web': 'build'}
+            return {'sha': sha, 'version': str(version), 'web': 'artifact', 'pipeline_run': str(run)}
+    return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[0])}
 
 
 if __name__ == '__main__':

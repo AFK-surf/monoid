@@ -1,0 +1,543 @@
+// Process-level SQLite file commit stamp tracker (`stq_file_stamp` over `sqlite_ffi`).
+// Distinguishes in-process `sql_db::Db` commits from external-process commits so 15 s
+// process-wide read caches do not suffer `PRAGMA data_version` self-invalidation storms
+// when another connection in the same station process writes unrelated tables.
+//
+// Invariant: `ext_gen` stays unchanged across an in-process commit only when that commit
+// was the sole in-flight commit on the file, did not run untracked/TEMP/DDL/multi-statement
+// SQL, and either left the file stamp identical (C1: 0-row / no-op) or increased
+// `total_changes()` and stepped the SQLite change counter by exactly 1 in the same journal
+// mode with `mxFrame > 0` in WAL mode (C2). Every other outcome (C3: delta >= 2, external
+// commit, mode switch, checkpoint/truncate, TEMP/DDL/0-row+change, overlapping commits)
+// conservatively increments `ext_gen`.
+
+import "sqlite_ffi"
+
+let FILE_STAMPS_MAX : Int = 16
+
+struct FileStamp {
+  w0 : Int64
+  w1 : Int64
+  w2 : Int64
+  w3 : Int64
+}
+
+struct FileStampState {
+  seq : Int
+  ext_gen : Int
+  has_stamp : Bool
+  w0 : Int64
+  w1 : Int64
+  w2 : Int64
+  w3 : Int64
+  in_flight : Int
+}
+
+let FILE_STAMPS : Mutex[Map[String, FileStampState]] = Mutex::new(Map::new())
+let FILE_STAMPS_SEQ : AtomicInt = AtomicInt::new(0)
+let FILE_STAMPS_ACTIVE : AtomicInt = AtomicInt::new(0)
+let FILE_STAMPS_COMMIT_SEQ : AtomicInt = AtomicInt::new(0)
+
+/// Monotonic sequence bumped inside `FILE_STAMPS` on every commit begin/end/forget.
+pub fn file_stamp_commit_seq() -> Int {
+  FILE_STAMPS_COMMIT_SEQ.load()
+}
+
+fn file_stamp_zero() -> FileStamp {
+  FileStamp::{ w0: 0L, w1: 0L, w2: 0L, w3: 0L }
+}
+
+fn file_stamp_from_state(st : FileStampState) -> FileStamp {
+  FileStamp::{ w0: st.w0, w1: st.w1, w2: st.w2, w3: st.w3 }
+}
+
+fn stamp_eq(a : FileStamp, b : FileStamp) -> Bool {
+  a.w0 == b.w0 && a.w1 == b.w1 && a.w2 == b.w2 && a.w3 == b.w3
+}
+
+/// True iff `after` is in the same SQLite journal mode as `pre`, its 32-bit change counter
+/// stepped by exactly +1 (mod 2^32), and in WAL mode `mxFrame > 0`.
+fn stamp_stepped_by_one(pre : FileStamp, after : FileStamp) -> Bool {
+  let mask32 = (1L << 32L) - 1L
+  let pre_mode = (pre.w0 >> 32L) & mask32
+  let after_mode = (after.w0 >> 32L) & mask32
+  if pre_mode != after_mode || (pre_mode != 1L && pre_mode != 2L) {
+    return false
+  }
+  let pre_chg = pre.w0 & mask32
+  let after_chg = after.w0 & mask32
+  if ((pre_chg + 1L) & mask32) != after_chg {
+    return false
+  }
+  if pre_mode == 2L {
+    let after_mx_frame = (after.w1 >> 32L) & mask32
+    if after_mx_frame <= 0L {
+      return false
+    }
+  }
+  true
+}
+
+fn file_stamp_read(path : String) -> Option[FileStamp] {
+  match sqlite_ffi::file_stamp(path) {
+    Some((w0, w1, w2, w3)) => Some(FileStamp::{ w0, w1, w2, w3 })
+    None => None
+  }
+}
+
+fn file_stamp_eligible_path(path : String) -> Bool {
+  path != "" && path != ":memory:" && !path.starts_with("file:")
+}
+
+fn file_stamp_key_for_path(path : String) -> Option[String] {
+  if !file_stamp_eligible_path(path) {
+    return None
+  }
+  match sqlite_ffi::file_id(path) {
+    Some(id) if id != "" => Some(id + "\u{0}" + path)
+    _ => None
+  }
+}
+
+/// Clears all process-level file stamp tracking state (for tests).
+pub fn clear_file_stamp_cache() -> Unit {
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    m.clear()
+    FILE_STAMPS_ACTIVE.store(0)
+  })
+}
+
+/// Invalidates any tracked file stamp entries for `path` (`Db::create`, `Db::backup_from_raw`,
+/// or journal mode switches). Keeps the entry with bumped `ext_gen` and `has_stamp = false`
+/// so prior tokens can never spuriously match after inode reuse.
+fn file_stamp_forget_path(path : String) -> Unit {
+  if path == "" || FILE_STAMPS_ACTIVE.load() == 0 {
+    return
+  }
+  let tail = "\u{0}" + path
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    let matched : Array[String] = []
+    for k in m.keys() {
+      if k.ends_with(tail) {
+        matched.push(k)
+      }
+    }
+    for k in matched {
+      match m.get(k) {
+        Some(st) => {
+          let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
+          m.set(
+            schema_own_str(k),
+            FileStampState::{
+              ..st,
+              seq: FILE_STAMPS_SEQ.fetch_add(1),
+              ext_gen: st.ext_gen + 1,
+              has_stamp: false,
+            },
+          )
+        }
+        None => ()
+      }
+    }
+  })
+}
+
+fn Db::can_check_external_stamp(self : Db) -> Bool {
+  !self.closed &&
+  !self.sticky &&
+  !self.stop_said() &&
+  file_stamp_eligible_path(self.path) &&
+  !self.schema.dirty &&
+  !self.tx_had_write &&
+  (self.raw.autocommit() || self.in_read_snapshot)
+}
+
+/// Captures a `(file_key, ext_gen)` token for `self` before a cache fill. Returns `None` for
+/// closed, write-transaction, `:memory:`/URI stores, unreadable stamps, or while an in-process
+/// commit on the file is in flight.
+pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
+  if !self.can_check_external_stamp() {
+    return None
+  }
+  if !self.raw.autocommit() && self.in_read_snapshot {
+    return self.read_snap_ext_token
+  }
+  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
+  let file_key = match file_stamp_key_for_path(self.path) {
+    Some(k) => k
+    None => return None
+  }
+  self.file_stamp_key = file_key
+  let cur = match file_stamp_read(self.path) {
+    Some(s) => s
+    None => return None
+  }
+  let mut out : Option[(String, Int)] = None
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    if FILE_STAMPS_COMMIT_SEQ.load() != ver0 {
+      return
+    }
+    let seq = FILE_STAMPS_SEQ.fetch_add(1)
+    match m.get(file_key) {
+      Some(st) => {
+        if st.in_flight > 0 {
+          return
+        }
+        let next_gen = if st.has_stamp && !stamp_eq(file_stamp_from_state(st), cur) {
+          st.ext_gen + 1
+        } else {
+          st.ext_gen
+        }
+        m.set(
+          schema_own_str(file_key),
+          FileStampState::{
+            seq,
+            ext_gen: next_gen,
+            has_stamp: true,
+            w0: cur.w0,
+            w1: cur.w1,
+            w2: cur.w2,
+            w3: cur.w3,
+            in_flight: 0,
+          },
+        )
+        out = Some((file_key, next_gen))
+      }
+      None => {
+        if m.length() >= FILE_STAMPS_MAX {
+          let mut victim : Option[(String, Int)] = None
+          for k in m.keys() {
+            let st = m[k]
+            if st.in_flight == 0 {
+              match victim {
+                Some((_, s)) if s <= st.seq => ()
+                _ => victim = Some((k, st.seq))
+              }
+            }
+          }
+          if victim is None {
+            for k in m.keys() {
+              let st = m[k]
+              match victim {
+                Some((_, s)) if s <= st.seq => ()
+                _ => victim = Some((k, st.seq))
+              }
+            }
+          }
+          match victim {
+            Some((k, _)) => {
+              let _ = m.remove(k)
+            }
+            None => ()
+          }
+        }
+        m.set(
+          schema_own_str(file_key),
+          FileStampState::{
+            seq,
+            ext_gen: 0,
+            has_stamp: true,
+            w0: cur.w0,
+            w1: cur.w1,
+            w2: cur.w2,
+            w3: cur.w3,
+            in_flight: 0,
+          },
+        )
+        FILE_STAMPS_ACTIVE.store(m.length())
+        out = Some((file_key, 0))
+      }
+    }
+  })
+  out
+}
+
+/// Checks whether no external process has written to `self`'s database file since
+/// `(expected_file_key, expected_ext_gen)` was captured. Re-checks `file_id` (defending
+/// against inode replacement) and compares the live `stq_file_stamp`.
+pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ext_gen : Int) -> Bool {
+  if !self.can_check_external_stamp() {
+    return false
+  }
+  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
+  match file_stamp_key_for_path(self.path) {
+    Some(k) if k == expected_file_key => ()
+    _ => return false
+  }
+  let cur_opt = file_stamp_read(self.path)
+  let mut unchanged = false
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    if FILE_STAMPS_COMMIT_SEQ.load() != ver0 {
+      return
+    }
+    let st = match m.get(expected_file_key) {
+      Some(s) => s
+      None => return
+    }
+    let seq = FILE_STAMPS_SEQ.fetch_add(1)
+    match cur_opt {
+      Some(cur) =>
+      if st.in_flight == 0 && st.ext_gen == expected_ext_gen && st.has_stamp && stamp_eq(file_stamp_from_state(st), cur) {
+        m.set(schema_own_str(expected_file_key), FileStampState::{ ..st, seq })
+        unchanged = true
+      } else if st.in_flight == 0 && (!st.has_stamp || !stamp_eq(file_stamp_from_state(st), cur)) {
+        m.set(
+          schema_own_str(expected_file_key),
+          FileStampState::{
+            seq,
+            ext_gen: st.ext_gen + 1,
+            has_stamp: true,
+            w0: cur.w0,
+            w1: cur.w1,
+            w2: cur.w2,
+            w3: cur.w3,
+            in_flight: 0,
+          },
+        )
+      }
+      None =>
+      if st.in_flight == 0 {
+        m.set(
+          schema_own_str(expected_file_key),
+          FileStampState::{ ..st, seq, ext_gen: st.ext_gen + 1, has_stamp: false },
+        )
+      }
+    }
+  })
+  unchanged
+}
+
+/// Whether `sql` mentions `TEMP`, `TEMPORARY`, or `ATTACH` outside string literals, indicating
+/// this connection may subsequently write to non-main tables whose `total_changes()` cannot
+/// prove a main-file commit.
+fn sql_creates_temp_or_attach(sql : String) -> Bool {
+  let (w0, p0) = tg_next_word(sql, 0)
+  if w0 == "attach" {
+    return true
+  }
+  if w0 == "create" {
+    let (w1, _) = tg_next_word(sql, p0)
+    if w1 == "temp" || w1 == "temporary" {
+      return true
+    }
+  }
+  // Multi-statement SQL may contain CREATE TEMP / ATTACH after `;`: scan keywords outside quotes.
+  if sql.contains(";") {
+    let n = sql.length()
+    let mut i = 0
+    while i < n {
+      let u = sql.code_unit_at(i)
+      if u == 39 || u == 34 || u == 96 {
+        i += 1
+        while i < n {
+          if sql.code_unit_at(i) == u {
+            if i + 1 < n && sql.code_unit_at(i + 1) == u {
+              i += 2
+              continue
+            }
+            i += 1
+            break
+          }
+          i += 1
+        }
+        continue
+      }
+      if tg_is_ident(u) {
+        let start = i
+        while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
+        let w = tg_ascii_lower(sql.slice(start, i))
+        if w == "temp" || w == "temporary" || w == "attach" {
+          return true
+        }
+        continue
+      }
+      i += 1
+    }
+  }
+  false
+}
+
+/// Records whether `sql` is an untracked write for file-stamp purposes (TEMP/TEMPORARY, ATTACH,
+/// DETACH, ROLLBACK TO, VACUUM, DDL, PRAGMA, multi-statement, or unknown write target).
+fn Db::note_file_write_sql(self : Db, sql : String) -> Bool {
+  if sql_creates_temp_or_attach(sql) {
+    self.conn_has_temp = true
+    return true
+  }
+  if self.conn_has_temp {
+    return true
+  }
+  match sql_write_target_table(sql) {
+    Some(_) => false
+    None => true
+  }
+}
+
+/// Brackets an autocommit write or explicit `COMMIT`/`END`/`RELEASE` before SQLite executes it.
+/// Zero syscalls when no cached file is registered (`FILE_STAMPS_ACTIVE == 0`).
+fn Db::begin_file_commit(self : Db, before_tc : Int64, untracked : Bool) -> Unit {
+  if self.file_commit_active || FILE_STAMPS_ACTIVE.load() == 0 {
+    return
+  }
+  if self.file_stamp_key == "" {
+    if !file_stamp_eligible_path(self.path) {
+      return
+    }
+    match file_stamp_key_for_path(self.path) {
+      Some(k) => self.file_stamp_key = k
+      None => return
+    }
+  }
+  let key = self.file_stamp_key
+  let mut hit = false
+  let mut sole = false
+  let mut pre_has = false
+  let mut pre = file_stamp_zero()
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    match m.get(key) {
+      Some(st) => {
+        let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
+        let next_in_flight = st.in_flight + 1
+        hit = true
+        sole = next_in_flight == 1
+        pre_has = st.has_stamp
+        pre = file_stamp_from_state(st)
+        m.set(schema_own_str(key), FileStampState::{ ..st, in_flight: next_in_flight })
+      }
+      None => ()
+    }
+  })
+  if hit {
+    self.file_commit_active = true
+    self.file_commit_key = key
+    self.file_commit_sole = sole
+    self.file_commit_pre_has = pre_has
+    self.file_commit_pre_w0 = pre.w0
+    self.file_commit_pre_w1 = pre.w1
+    self.file_commit_pre_w2 = pre.w2
+    self.file_commit_pre_w3 = pre.w3
+    self.file_commit_before_tc = before_tc
+    self.file_commit_untracked = untracked
+  }
+}
+
+/// Finalizes an in-flight file commit started by `begin_file_commit` on every exit path
+/// (success, error, or close).
+fn Db::end_file_commit(self : Db, succeeded : Bool) -> Unit {
+  if !self.file_commit_active {
+    return
+  }
+  let key = self.file_commit_key
+  self.file_commit_active = false
+  let auto = !self.closed && self.raw.autocommit()
+  if !auto {
+    // Still inside an open transaction (e.g. inner savepoint RELEASE) or closed: release slot only.
+    FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+      match m.get(key) {
+        Some(st) => {
+          let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
+          let next_in_flight = if st.in_flight > 0 { st.in_flight - 1 } else { 0 }
+          m.set(schema_own_str(key), FileStampState::{ ..st, in_flight: next_in_flight })
+        }
+        None => ()
+      }
+    })
+    return
+  }
+  let sole = self.file_commit_sole
+  let pre_has = self.file_commit_pre_has
+  let pre = FileStamp::{
+    w0: self.file_commit_pre_w0,
+    w1: self.file_commit_pre_w1,
+    w2: self.file_commit_pre_w2,
+    w3: self.file_commit_pre_w3,
+  }
+  let before_tc = self.file_commit_before_tc
+  let untracked = self.file_commit_untracked
+  self.tx_untracked_write = false
+  self.tx_had_write = false
+  let after_tc = self.raw.total_changes()
+  let after_opt = if succeeded && sole { file_stamp_read(self.path) } else { None }
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    let st = match m.get(key) {
+      Some(s) => s
+      None => return
+    }
+    let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
+    let next_in_flight = if st.in_flight > 0 { st.in_flight - 1 } else { 0 }
+    if !succeeded {
+      m.set(schema_own_str(key), FileStampState::{ ..st, in_flight: next_in_flight })
+      return
+    }
+    if !sole {
+      m.set(
+        schema_own_str(key),
+        FileStampState::{ ..st, ext_gen: st.ext_gen + 1, has_stamp: false, in_flight: next_in_flight },
+      )
+      return
+    }
+    if !(pre_has && st.has_stamp && stamp_eq(file_stamp_from_state(st), pre)) {
+      match after_opt {
+        Some(after) if next_in_flight == 0 =>
+        m.set(
+          schema_own_str(key),
+          FileStampState::{
+            ..st,
+            ext_gen: st.ext_gen + 1,
+            has_stamp: true,
+            w0: after.w0,
+            w1: after.w1,
+            w2: after.w2,
+            w3: after.w3,
+            in_flight: 0,
+          },
+        )
+        _ =>
+        m.set(
+          schema_own_str(key),
+          FileStampState::{ ..st, ext_gen: st.ext_gen + 1, has_stamp: false, in_flight: next_in_flight },
+        )
+      }
+      return
+    }
+    match after_opt {
+      // C1: 0-row / no-op commit left file stamp identical.
+      Some(after) if stamp_eq(after, pre) =>
+      m.set(schema_own_str(key), FileStampState::{ ..st, in_flight: next_in_flight })
+      // C2: Sole in-process tracked commit with total_changes > before and change counter +1.
+      Some(after) if after_tc > before_tc && !untracked && stamp_stepped_by_one(pre, after) =>
+      m.set(
+        schema_own_str(key),
+        FileStampState::{
+          ..st,
+          has_stamp: true,
+          w0: after.w0,
+          w1: after.w1,
+          w2: after.w2,
+          w3: after.w3,
+          in_flight: next_in_flight,
+        },
+      )
+      // C3: Delta >= 2, external commit, mode switch, DDL, multi-stmt exec, TEMP/0-row+change, etc.
+      Some(after) =>
+      m.set(
+        schema_own_str(key),
+        FileStampState::{
+          ..st,
+          ext_gen: st.ext_gen + 1,
+          has_stamp: true,
+          w0: after.w0,
+          w1: after.w1,
+          w2: after.w2,
+          w3: after.w3,
+          in_flight: next_in_flight,
+        },
+      )
+      None =>
+      m.set(
+        schema_own_str(key),
+        FileStampState::{ ..st, ext_gen: st.ext_gen + 1, has_stamp: false, in_flight: next_in_flight },
+      )
+    }
+  })
+}

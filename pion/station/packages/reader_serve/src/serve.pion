@@ -10,6 +10,7 @@ import "host_shim"
 import "js_json"
 import "jscase"
 import "reader_data"
+import "readops_chats"
 import "sql_db"
 
 pub let SERVE_ACCEPT_RETRY_MS : Int64 = 100.to_int64()
@@ -1434,6 +1435,8 @@ fn slow_read(op : String, took_us : Int64, cpu_ms : Int64, ready_at : Int64, beg
 
 /// Production entrypoint for `stillfail-pion --data <dir> [--sep <sep>] --serve <socket>`.
 pub fn run_serve(data : String, sep : String, socket : String) -> Int {
+  // Standalone pion-reader subprocess serves an out-of-process Node writer whose commits do not move this process's write generations.
+  readops_chats::set_search_chats_cache_off(true)
   let shell_dir = data + "/shell"
   if !host_shim::start(shell_dir, true) {
     let _ = host_shim::write_stderr_line("serve: shell start failed")

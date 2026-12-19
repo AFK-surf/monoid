@@ -441,6 +441,8 @@ pub fn plan_update_coded(
       ("STILLFAIL_ORIGIN", base),
       ("STILLFAIL_CHANNEL", channel),
       ("STILLFAIL_RELEASE_SHA256", build.sha256),
+      // (the installer downloads this build's own archive by it, never the channel's name a newer release takes meanwhile)
+      ("STILLFAIL_RELEASE_BUILD", release.build.to_string()),
       ("STILLFAIL_NODE_SHA256", build.node_sha256),
       ("STILLFAIL_INSTALL_LANG", station_ops::installer_lang_code(i18n.lang)),
     ],

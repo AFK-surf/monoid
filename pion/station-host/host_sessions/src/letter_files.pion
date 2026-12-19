@@ -202,7 +202,7 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
   if sender == to { return Some("use chat_post for your own conversation") }
   if text.trim() == "" { return Some("a letter needs text") }
   let row = match letter_thread(db,sender,to,now=now,caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws) { Ok(r) => r; Err(e) => return Some(e.message) }
-  let targets = match recipients(db,sql_db::row_val(row,"id"),Some(sql_db::row_val(row,"ws"))) { Ok(t) => t; Err(e) => return Some(e.message) }
+  let targets = match recipients(db,sql_db::row_val(row,"id"),Some(sql_db::row_val(row,"ws")),home_ws~) { Ok(t) => t; Err(e) => return Some(e.message) }
   let dest = match db.first("SELECT workspace FROM sessions WHERE key=?",[base_codec::json_str(targets[0])]) {
     Ok(Some(r)) => text_column(r,"workspace")
     Ok(None) => return Some("unknown chat")

@@ -2400,6 +2400,8 @@ test "remote_node guards close and browser open while screens/terminals are reta
     icon: "terminal",
     title: "proj",
     under: "/work/proj",
+    machine: "",
+    status: "",
     agent: false,
     lit: false,
     mine: false,
@@ -2407,7 +2409,7 @@ test "remote_node guards close and browser open while screens/terminals are reta
     cwd: "/work/proj",
     watch: false,
     last: true,
-    peek: false,
+
   }
   let tab_row : RemoteRow = RemoteRow::{
     key: "s/ws1/st1/browser:u_1",
@@ -2417,6 +2419,8 @@ test "remote_node guards close and browser open while screens/terminals are reta
     icon: "web",
     title: "Docs",
     under: "",
+    machine: "",
+    status: "",
     agent: false,
     lit: false,
     mine: false,
@@ -2424,7 +2428,7 @@ test "remote_node guards close and browser open while screens/terminals are reta
     cwd: "",
     watch: false,
     last: true,
-    peek: false,
+
   }
   // Retained (-3): closing rows or opening browser tab from retained screens triggers 0 calls.
   remote_row_close(src, "ws1", term_row)
@@ -2556,6 +2560,8 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     icon: "terminal",
     title: "proj",
     under: "/work/proj",
+    machine: "",
+    status: "",
     agent: false,
     lit: false,
     mine: false,
@@ -2563,7 +2569,7 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     cwd: "/work/proj",
     watch: false,
     last: true,
-    peek: false,
+
   }
   let tab_row : RemoteRow = RemoteRow::{
     key: "s/ws1/st1/browser:u_1",
@@ -2573,6 +2579,8 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     icon: "web",
     title: "Docs",
     under: "",
+    machine: "",
+    status: "",
     agent: false,
     lit: false,
     mine: false,
@@ -2580,7 +2588,7 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     cwd: "",
     watch: false,
     last: true,
-    peek: false,
+
   }
   // 1. Fresh but capability revoked (open: false / control: false): 0 write calls.
   remote_row_close(src, "ws1", term_row)

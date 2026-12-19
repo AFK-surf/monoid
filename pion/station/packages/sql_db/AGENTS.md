@@ -24,8 +24,8 @@
   an inode taken again could carry the same cookie.
 - Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
   and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
-  Only `mesh_announcements`, outflow chat answers, live projects, the opened-chats view, the cards answered and the next schedule due in `jobs` may defer the file check for up to 15 seconds
-  while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
+  Only `mesh_announcements`, `rig_adds`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
+  while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
@@ -43,6 +43,17 @@
 - What is kept of the cards answered (`answers_touched_since`) is told every write to the tables they read, every
   thread at once, but a write of one thread's rows through `Db::run_thread_entry` (that thread alone). Name there only
   the thread every row the statement and its triggers write is of; another process's writes are told by none.
+- What is kept of outflowChats chat by chat (`outflow_chats_touched_since`) is told every write that moves
+  `outflow_chats_write_gen`, every chat at once, but a write of one thread's rows through `Db::run_thread_entry` or
+  `Db::run_outflow_thread` (`reads`, `outflow_chat_order`) and of one session's turns through `Db::run_outflow_session`
+  (that thread or session alone). The same rule for what is named; no trigger on those tables may write another chat's
+  rows an answer reads (host_sessions `outflow_threads_cache_test.pion` holds it to a real store's triggers).
+- What is kept of the opened chats view (`opened_view_touched_since`) is told every write that moves
+  `opened_view_write_gen`, every entry at once (`All`), except whitelisted writes through `Db::run_opened_view_child`,
+  `Db::run_opened_view_parent`, `Db::run_opened_view_link`, `Db::run_opened_view_session`,
+  `Db::all_opened_view_sessions`, and plain `INSERT INTO sessions` via `Db::run_usage_session` (which record per-key
+  touches and whether `waiting_led_all` is affected). Name only the key(s) the statement writes; another process's
+  writes are told by `data_version` alone.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

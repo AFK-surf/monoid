@@ -20,8 +20,8 @@ let PWA_MODELS : Array[String] = [
 let PWA_META : String = "UPDATE profile_pace SET etag = ?, rev = ?, updated_at = ? WHERE address = ?"
 let PWA_HEAD : String = "UPDATE profile_pace SET etag = ?, rev = ?, from_hour = ?, max_hour = ?, max_quarter = ?, updated_at = ? WHERE address = ?"
 let PWA_BODY : String = "UPDATE profile_pace SET etag = ?, rev = ?, from_hour = ?, max_hour = ?, max_quarter = ?, body = ?, updated_at = ? WHERE address = ?"
-let PWA_PUT : String = "INSERT OR REPLACE INTO profile_pace ("
-let PWA_PART : String = "INSERT OR REPLACE INTO profile_pace_part ("
+let PWA_PUT : String = "INSERT INTO profile_pace ("
+let PWA_PART : String = "INSERT INTO profile_pace_part ("
 
 fn pwa_must(cond : Bool, what : String) -> Unit {
   if !cond { panic("pace write amp: " + what) }

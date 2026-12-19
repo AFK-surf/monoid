@@ -14,7 +14,7 @@ let SP_D : String = "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 
 fn sp_sharing(root : String) -> Sharing {
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
-  Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\",\"st-mate\"]}]}")), asks: Map::new(), next: 0L, passing: true, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(), sel: ShareSelectors::new(), pool: pool_empty(), pool_untold: Map::new(), pool_retry_ms: SHARE_RETRY_MS, pool_retry_at: 0L, pool_c: PoolConsumer::new() }
+  Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\",\"st-mate\"]}]}")), rosters_unreadable: false, asks: Map::new(), next: 0L, passing: true, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(8), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(), sel: ShareSelectors::new(), pool: pool_empty(), pool_untold: Map::new(), pool_retry_ms: SHARE_RETRY_MS, pool_retry_at: 0L, pool_c: PoolConsumer::new() }
 }
 
 fn sp_refused(r : Result[base_codec::Json, String]) -> Bool {
@@ -191,14 +191,15 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-share-pool-k-" + clock_monotonic_us().to_string()
   let sub = "\"access\":{\"kind\":\"subscription\"}"
-  let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-sub-1\"},{\"id\":\"codex-sub\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-sub\",\"enabled\":false},{\"id\":\"codex-far\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-far\"},{\"id\":\"agy-sub\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-sub\"},{\"id\":\"claude-token\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-token\"},{\"id\":\"deepseek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-made-up\"}}]}"
+  let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-sub-1\"},{\"id\":\"codex-sub\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-sub\"},{\"id\":\"codex-off\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-off\",\"enabled\":false},{\"id\":\"codex-far\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-far\"},{\"id\":\"agy-sub\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-sub\"},{\"id\":\"claude-token\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-token\"},{\"id\":\"deepseek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-made-up\"}}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let now = sh_now(None)
-  for d in ["claude-sub-1", "codex-sub", "codex-far", "agy-sub/agy/.gemini/antigravity-cli", "claude-token"] { debug_assert(station_sys::mkdir_p(root + "/homes/" + d), "mkdir " + d) }
+  for d in ["claude-sub-1", "codex-sub", "codex-off", "codex-far", "agy-sub/agy/.gemini/antigravity-cli", "claude-token"] { debug_assert(station_sys::mkdir_p(root + "/homes/" + d), "mkdir " + d) }
   debug_assert(station_sys::write_file_atomic(root + "/homes/claude-sub-1/.credentials.json", sp_claude_creds(now + 30L * 60000L).to_bytes()), "claude near its end")
   // (a setup token says no end: nothing to renew)
   debug_assert(station_sys::write_file_atomic(root + "/homes/claude-token/.credentials.json", sp_claude_creds(0L).to_bytes()), "claude token")
   debug_assert(station_sys::write_file_atomic(root + "/homes/codex-sub/auth.json", sp_codex_auth(now + 2L * 3600000L).to_bytes()), "codex near its end")
+  debug_assert(station_sys::write_file_atomic(root + "/homes/codex-off/auth.json", sp_codex_auth(now + 2L * 3600000L).to_bytes()), "codex disabled near its end")
   debug_assert(station_sys::write_file_atomic(root + "/homes/codex-far/auth.json", sp_codex_auth(now + 10L * 86400000L).to_bytes()), "codex far")
   debug_assert(station_sys::write_file_atomic(agy_token_file(root + "/homes/agy-sub"), ("{\"token\":{\"access_token\":\"ya29.made-up\",\"refresh_token\":\"1//rt-made-up\",\"expiry\":\"" + iso_ms(now + 30L * 60000L) + "\"}}").to_bytes()), "agy near its end")
   let sharing = sp_sharing(root)
@@ -215,14 +216,13 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   debug_assert(sharing.pool_keep_delay(now) == 0L, "due at once as it becomes a pool")
   sharing.pool_keep_due(None, now)
   debug_assert(sharing.pool_keep_delay(now) == POOL_KEEP_SOON_MS, "again soon")
-  // Its sessions actor there: each login near its end renewed once (paused too), one far from it, a setup token and a
-  // key left alone.
+  // Its sessions actor there: each enabled login near its end renewed once; disabled, far, setup token and key left alone.
   sharing.sessions = Some((renew_q, homes, 0L))
   let later = now + POOL_KEEP_SOON_MS
   sharing.pool_keep_due(None, later)
   let asked : Array[String] = []
   while true { match renew_q.try_recv() { Ok(Some(id)) => asked.push(id); _ => break } }
-  debug_assert(asked == ["claude-sub-1", "codex-sub"], "claude and codex near their end")
+  debug_assert(asked == ["claude-sub-1", "codex-sub"], "claude and enabled codex near their end; codex-off skipped")
   match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => debug_assert(id == "agy-sub", "agy renewed"); _ => panic("the agy sign-in near its end renewed") }
   debug_assert(sharing.pool_keep_delay(later) == POOL_KEEP_MS, "then every POOL_KEEP_MS")
   sharing.pool_keep_due(None, later + 1000L)
@@ -236,6 +236,131 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   // No longer a pool: no keep.
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"none\"}"))
   debug_assert(sharing.pool_keep_delay(later) == -1L, "none")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "a pool station skips disabled and terminal profile_status accounts in pool_keep_due and resumes on recovery" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-term-" + clock_monotonic_us().to_string()
+  let sub = "\"access\":{\"kind\":\"subscription\"}"
+  let make_cfg = fn(off_enabled : Bool) -> String {
+    let off = if off_enabled { "true" } else { "false" }
+    "{\"profiles\":[" +
+    "{\"id\":\"claude-off\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-off\",\"enabled\":" + off + "}," +
+    "{\"id\":\"codex-off\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-off\",\"enabled\":" + off + "}," +
+    "{\"id\":\"agy-off\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-off\",\"enabled\":" + off + "}," +
+    "{\"id\":\"claude-login\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-login\"}," +
+    "{\"id\":\"codex-revoked\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-revoked\"}," +
+    "{\"id\":\"claude-blocked\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-blocked\"}," +
+    "{\"id\":\"claude-ok\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-ok\"}," +
+    "{\"id\":\"codex-exhausted\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-exhausted\"}," +
+    "{\"id\":\"agy-unknown\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-unknown\"}" +
+    "]}"
+  }
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", make_cfg(false).to_bytes()), "mkdir root")
+  let now = sh_now(None)
+  for d in ["claude-off", "codex-off", "agy-off/agy/.gemini/antigravity-cli", "claude-login", "codex-revoked", "claude-blocked", "claude-ok", "codex-exhausted", "agy-unknown/agy/.gemini/antigravity-cli"] {
+    debug_assert(station_sys::mkdir_p(root + "/homes/" + d), "mkdir " + d)
+  }
+  for id in ["claude-off", "claude-login", "claude-blocked", "claude-ok"] {
+    debug_assert(station_sys::write_file_atomic(root + "/homes/" + id + "/.credentials.json", sp_claude_creds(now + 10L * 60000L).to_bytes()), "claude " + id)
+  }
+  for id in ["codex-off", "codex-revoked", "codex-exhausted"] {
+    debug_assert(station_sys::write_file_atomic(root + "/homes/" + id + "/auth.json", sp_codex_auth(now + 2L * 3600000L).to_bytes()), "codex " + id)
+  }
+  for id in ["agy-off", "agy-unknown"] {
+    debug_assert(station_sys::write_file_atomic(agy_token_file(root + "/homes/" + id), ("{\"token\":{\"access_token\":\"ya29.made-up\",\"refresh_token\":\"1//rt-made-up\",\"expiry\":\"" + iso_ms(now + 10L * 60000L) + "\"}}").to_bytes()), "agy " + id)
+  }
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status table")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-login"), base_codec::json_str("{\"state\":\"login\"}"), base_codec::json_null()]).is_ok(), "insert login")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("codex-revoked"), base_codec::json_str("{\"state\":\"ok\",\"codexRevoked\":true}"), base_codec::json_null()]).is_ok(), "insert codexRevoked")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-blocked"), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"blocked\",\"restricted\":true}")]).is_ok(), "insert blocked")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-ok"), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")]).is_ok(), "insert ok")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("codex-exhausted"), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")]).is_ok(), "insert exhausted")
+  db.close()
+
+  let sharing = sp_sharing(root)
+  let renew_q : Channel[String] = Channel::new(32)
+  let homes : Channel[Bool] = Channel::new(4)
+  sharing.sessions = Some((renew_q, homes, 0L))
+  let _ = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}"))
+  sharing.pool_keep_due(None, now)
+  let asked : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked.push(id); _ => break } }
+  debug_assert(asked == ["claude-ok", "codex-exhausted"], "only healthy enabled claude/codex renewed: got " + asked.join(","))
+  let agy_asked : Array[String] = []
+  while true { match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => agy_asked.push(id); _ => break } }
+  debug_assert(agy_asked == ["agy-unknown"], "only enabled agy renewed: got " + agy_asked.join(","))
+
+  // Clear in-flight renewals, re-enable disabled profiles, and recover terminal profile_status rows.
+  for id in ["claude-ok", "codex-exhausted", "agy-unknown"] { sharing.renewed(None, id, "") }
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", make_cfg(true).to_bytes()), "re-enable config")
+  let db2 = match sql_db::Db::attach(root + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic("db2: " + e.message) }
+  for id in ["claude-login", "codex-revoked", "claude-blocked"] {
+    debug_assert(db2.run("UPDATE profile_status SET check_json=?2, quota_json=?3 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"ok\"}")]).is_ok(), "recover " + id)
+  }
+  db2.close()
+
+  let next = now + POOL_KEEP_MS
+  sharing.pool_keep_due(None, next)
+  let asked2 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked2.push(id); _ => break } }
+  debug_assert(asked2 == ["claude-off", "codex-off", "claude-login", "codex-revoked", "claude-blocked", "claude-ok", "codex-exhausted"], "recovered and re-enabled profiles resume renewing: got " + asked2.join(","))
+  let agy_asked2 : Array[String] = []
+  while true { match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => agy_asked2.push(id); _ => break } }
+  debug_assert(agy_asked2 == ["agy-off", "agy-unknown"], "re-enabled agy resumes renewing: got " + agy_asked2.join(","))
+
+  // Even when `profile_status` in `stillfail.db` still says `"ok"` (unfollowed idle pool station), a permanent
+  // renewal refusal (`over_here`) trips `keep_refused` so the next `pool_keep_due` skips that profile until
+  // `status_updated` / `LoginUpdated` or a successful `renewed` clears it.
+  for id in ["claude-off", "codex-off", "claude-login", "codex-revoked", "claude-blocked", "codex-exhausted", "agy-off", "agy-unknown"] {
+    sharing.renewed(None, id, "")
+  }
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "permanent refusal recorded in keep_refused")
+  let next2 = next + POOL_KEEP_MS
+  sharing.pool_keep_due(None, next2)
+  let asked3 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked3.push(id); _ => break } }
+  debug_assert(!asked3.contains("claude-ok"), "permanently refused profile skipped even while profile_status stays ok: got " + asked3.join(","))
+  while true { match sharing.agy.asks.try_recv() { Ok(Some(_)) => (); _ => break } }
+  for id in asked3 { sharing.renewed(None, id, "") }
+
+  // Recovery via `status_updated` clears `keep_refused` and resumes keepalive on the next pass.
+  sharing.status_updated(None, "claude-ok")
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "status_updated clears keep_refused")
+  let next3 = next2 + POOL_KEEP_MS
+  sharing.pool_keep_due(None, next3)
+  let asked4 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked4.push(id); _ => break } }
+  debug_assert(asked4.contains("claude-ok"), "claude-ok resumes renewing after status_updated: got " + asked4.join(","))
+
+  // A subsequent permanent refusal followed by an external credential replacement (new `expiresAt` on disk)
+  // automatically clears `keep_refused` and resumes renewing on the next pass.
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set again")
+  for id in asked4 { if id != "claude-ok" { sharing.renewed(None, id, "") } }
+  while true { match sharing.agy.asks.try_recv() { Ok(Some(_)) => (); _ => break } }
+  let next4 = next3 + POOL_KEEP_MS
+  debug_assert(station_sys::write_file_atomic(root + "/homes/claude-ok/.credentials.json", sp_claude_creds(next4 + 12L * 60000L).to_bytes()), "write replaced creds with new expiresAt")
+  sharing.pool_keep_due(None, next4)
+  let asked5 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked5.push(id); _ => break } }
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "external credential replacement clears keep_refused")
+  debug_assert(asked5.contains("claude-ok"), "claude-ok resumes renewing after external credential replacement: got " + asked5.join(","))
+
+  // Console `profile_ops` re-enable (`enabled: true`) also clears `keep_refused`.
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set before profile_ops")
+  let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"profile_ops\":[{\"id\":\"op-re-enable\",\"profile_id\":\"claude-ok\",\"enabled\":true}]}"))
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "profile_ops enabled:true clears keep_refused")
+
+  // A subsequent permanent refusal followed by a successful `renewed` also clears `keep_refused`.
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set before renewed ok")
+  sharing.renewed(None, "claude-ok", "")
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "successful renewed clears keep_refused")
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 

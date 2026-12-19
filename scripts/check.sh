@@ -51,6 +51,13 @@ esac
 [ -n "$changed" ] || exit 0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Share Node's compile cache across all script checks and tests in this run so TypeScript stripping and module
+# compilation (typescript, scripts/lex.ts, scripts/native.ts, etc.) happen once instead of in every child process.
+if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+  NODE_COMPILE_CACHE="$tmp/node-compile-cache"
+  mkdir -p "$NODE_COMPILE_CACHE"
+  export NODE_COMPILE_CACHE
+fi
 touches() { printf '%s\n' "$changed" 2>/dev/null | grep -qE "$1"; }
 # (those of $1 but not of $2)
 touches_but() { printf '%s\n' "$changed" 2>/dev/null | grep -E "$1" | grep -qvE "$2"; }
@@ -512,6 +519,18 @@ if part ts; then
   if touches '^scripts/e2e-local'; then
     step "CI: sparse E2E source checkout" node --test scripts/e2e-local-sparse.test.mjs
   fi
+  # A sparse checkout's lazy blob fetch, retried after a network reset and failing with git's own status after three.
+  if touches '^scripts/git-sparse-expand'; then
+    step "CI: sparse checkout widening retries" node --test scripts/git-sparse-expand.test.mjs
+  fi
+  # History deepening and PLAN_RANGE fetches, bounded by per-attempt timeout and retried with real exit status.
+  if touches '^scripts/git-history'; then
+    step "CI: git history fetch timeout and retries" node --test scripts/git-history.test.mjs
+  fi
+  # A networked pionc fetch, bounded by per-attempt timeout and retried so one stalled git-remote-https cannot hang a job.
+  if touches '^scripts/pion-fetch-retry'; then
+    step "CI: pionc fetch timeout and retries" node --test scripts/pion-fetch-retry.test.mjs
+  fi
   if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
     step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs
   fi
@@ -730,9 +749,9 @@ if part ts; then
     step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
-  # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages or
-  # pion/ui/packages beyond its list
-  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui}-words.allow), which only falls; a person's words go through the
+  # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages,
+  # pion/ui/packages or pion/org-console/packages beyond its list
+  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,org-console}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
   # (what each list is held against, set whatever is touched: every step below reads it)
   case "$mode" in
@@ -779,6 +798,13 @@ if part ts; then
   if touches '^pion/ui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-ui-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion ui words: no Chinese literal in pion/ui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-ui $words_args
+  fi
+  if touches '^pion/org-console/packages/|^scripts/i18n-words\.ts$|^scripts/org-console-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "org console words: no Chinese literal in pion/org-console/packages beyond the list that only falls" node scripts/i18n-words.ts --target org-console $words_args
+  fi
+  if touches '^client/i18n/catalog/[^/]+/org\.json$|^pion/org-console/'; then
+    step "org console words.pion is what the catalog generates" python3 pion/org-console/scripts/words.py --check
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .

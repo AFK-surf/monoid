@@ -49,14 +49,33 @@ fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last
   sql::SqlResult::Ok(())
 }
 
-/// How long a prefix to read again of `n`'s window once `found` (at least one, at most `n`) of its first `n + 1` rows
-/// were these stations' visible ones: what that density says reaches `n + 1` and more, at least twice as long, at
-/// most `n * 8 + 64` and 1,536 rows.
-fn window_prefix_cap(n : Int, found : Int) -> Int {
+/// The most rows a visible prefix of `n`'s window reads of the covering index: `n * 8 + 64`, at most 1,536.
+fn window_prefix_hard(n : Int) -> Int {
+  if n * 8 + 64 < 1536 { n * 8 + 64 } else { 1536 }
+}
+
+/// How long a prefix `n`'s window reads first: `n + 1`, and as many more as rows are kept apart (`apart_n`, at most
+/// `2 * n`), which lead the index (pinned and foldered chats) and would leave a prefix of `n + 1` short every time; a
+/// window under 16 rows reads `n + 1` alone, as its rows kept apart cost more than a second read saves.
+fn window_prefix_first_limit(n : Int, apart_n : Int) -> Int {
+  if apart_n <= 0 || n < 16 { return n + 1 }
+  let cap_apart = if apart_n < n * 2 { apart_n } else { n * 2 }
+  let hard = window_prefix_hard(n)
+  if n + 1 + cap_apart < hard { n + 1 + cap_apart } else { hard }
+}
+
+/// How long a prefix to read again of `n`'s window once `found` (at least one, at most `n`) of its first `sampled`
+/// (`n + 1` unless told) rows were these stations' visible ones: the rows read past `n + 1` (those kept apart at its
+/// head) and what the density of the `n + 1` after them says reaches `n + 1` and more, at least `n + 1` past what was
+/// read, at most `window_prefix_hard`.
+fn window_prefix_cap(n : Int, found : Int, sampled : Int = -1) -> Int {
   if found <= 0 { return 0 }
-  let est = ((n + 1) * (n + 1)) / found + 16
-  let want = if est > (n + 1) * 2 { est } else { (n + 1) * 2 }
-  let hard = if n * 8 + 64 < 1536 { n * 8 + 64 } else { 1536 }
+  let base = if sampled > 0 { sampled } else { n + 1 }
+  let add = if base > n + 1 { base - (n + 1) } else { 0 }
+  let est = add + ((n + 1) * (n + 1)) / found + 16
+  let min_step = base + n + 1
+  let want = if est > min_step { est } else { min_step }
+  let hard = window_prefix_hard(n)
   if want < hard { want } else { hard }
 }
 

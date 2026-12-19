@@ -330,6 +330,35 @@ test "shared marks: a burst's marks are read again by key after shared_mark is w
   s.dispose()
 }
 
+test "shared marks: fetch folder pins once after an upgrade from a cache without them" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = smf_db(s, "smf-folder-upgrade")
+  let old = smf_marks(0)
+  let folders = gp_parse("{\"c-1\":{\"folder\":\"blue\",\"at\":1234}}")
+  let st = SmfStation::{ marks: [j_set_field(old, "pinFolders", folders)], log: [] }
+
+  // Older clients kept the ETag for the full response but discarded pinFolders.
+  let before = smf_link(db, st)
+  match before.ev.apply_marks_to_db(old, true, marks_tag=Some((SMF_TAG, "v1\u{0}" + SMF_ME))) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match before.ev.apply_sse_batch([smf_chat_shared(smf_row(1))]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let folder = fn() { smf_one(db, "SELECT coalesce(pin_folder, 'none') FROM chat WHERE id = 'c-1'") }
+  smf_must(folder() == "none", "the old client has no folder for c-1")
+  let _ = db.flush_soon()
+
+  smf_fetch(rt, smf_link(db, st))
+  smf_must(st.log[0].1 == 200 && folder() == "blue", "the first read must restore the missing folder")
+  smf_fetch(rt, smf_link(db, st))
+  smf_must(st.log[1].1 == 304 && folder() == "blue", "the next restart must reuse the complete cache")
+  s.dispose()
+}
+
 test "shared marks: GET /marks asks with its tag reading no shared_mark, a 304 replays what was kept, after a restart reads it once" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)

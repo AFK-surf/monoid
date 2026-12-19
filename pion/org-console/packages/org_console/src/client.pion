@@ -389,8 +389,12 @@ fn audience_team(n : view::View, a : App, t : codec::Json) -> Unit {
 // ticked again, rather than the list jumping or the row going at the click.
 fn audience_people(a : App) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
+  let guests = rows(a.review, "guests")
   for sub in a.team_added {
-    out.push(match find(a.members, "sub", sub) { Some(m) => m, None => json(obj([("sub", q(sub)), ("name", q("")), ("email", q(""))])) })
+    out.push(match find(a.members, "sub", sub) {
+      Some(m) => m
+      None => match find(guests, "sub", sub) { Some(g) => g, None => json(obj([("sub", q(sub)), ("name", q("")), ("email", q(""))])) }
+    })
   }
   for m in a.members { if member_status(m) == "active" && !has(a.team_added, str(m, "sub")) { out.push(m) } }
   out

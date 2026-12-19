@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "motion"
@@ -229,7 +230,7 @@ test "nothing found; still being looked for, what could not be, what the core sa
 ///|
 test "what was found opens where the core says (SearchItem.open): a file read, a service its chat and its page, a station its page" {
   fresh_app()
-  let base : sfbase::FoundItem = sfbase::FoundItem::{
+  let base : core_bus::TypedFoundItem = core_bus::TypedFoundItem::{
     kind: "file",
     key: "f",
     station: "s",
@@ -242,18 +243,18 @@ test "what was found opens where the core says (SearchItem.open): a file read, a
     chat_title: "那个对话",
     dir: false,
     ago: "",
-    open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a/b"), path: "c.txt", how: "read" }),
+    open: Some(core_bus::TypedFoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a/b"), path: "c.txt", how: "read" }),
   }
   sfbase::open_found(base)
   if !(sfbase::app.nav.top() == sfbase::Page::DriveRead(sfbase::DriveAt::{ station: "s", root: Some("/a/b"), path: "c.txt" })) { panic("assertion failed at search_wbtest.mbt:229: expected true") }
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a"), path: "b", how: "" }) })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Some(core_bus::TypedFoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a"), path: "b", how: "" }) })
   if !(sfbase::app.nav.top() == sfbase::Page::Drive(sfbase::DriveAt::{ station: "s", root: Some("/a"), path: "b" })) { panic("assertion failed at search_wbtest.mbt:231: expected true") }
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Some(sfbase::FoundOpen::{ to: "service", station: "s", chat: Some("k"), job: Some("j"), root: Option::None, path: "", how: "" }) })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Some(core_bus::TypedFoundOpen::{ to: "service", station: "s", chat: Some("k"), job: Some("j"), root: Option::None, path: "", how: "" }) })
   if !(sfbase::app.nav.top() == sfbase::Page::Service("s", "j")) { panic("assertion failed at search_wbtest.mbt:233: expected true") }
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Some(sfbase::FoundOpen::{ to: "station", station: "s", chat: Option::None, job: Option::None, root: Option::None, path: "", how: "" }) })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Some(core_bus::TypedFoundOpen::{ to: "station", station: "s", chat: Option::None, job: Option::None, root: Option::None, path: "", how: "" }) })
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s"))) { panic("assertion failed at search_wbtest.mbt:235: expected true") }
   // opening nowhere: where it was
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Option::None })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Option::None })
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s"))) { panic("assertion failed at search_wbtest.mbt:238: expected true") }
 }
 

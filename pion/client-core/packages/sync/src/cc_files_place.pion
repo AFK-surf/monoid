@@ -16,6 +16,7 @@ import "views"
 
 /// The most places of files kept: the oldest go (`PLACES_KEPT`).
 pub let DRIVE_PLACES_KEPT : Int = 500
+let CHAT_SHAPED_MAX : Int = 16
 
 /// What the device's own pages hold beside the account's (`FontFiles`, the `drive_place` table) and the topics they
 /// told since the runtime last asked (`take_device_touched`).
@@ -25,6 +26,9 @@ struct DevicePages {
   /// (`evaluate_prefs_topic`).
   prefs_memo : views::PrefsViewMemo
   mut prefs_shaped : Option[(base_codec::Json, base_codec::Json)]
+  /// Bounded LRU of the last shaped `ChatView` per chat topic key (`(raw, shaped)`), for incremental `as_shaped_struct_reuse`.
+  chat_shaped : Map[String, (base_codec::Json, base_codec::Json)]
+  chat_shaped_order : Array[String]
   /// `device/drive_place` as read, in its order (`None`: not read, or not read whole: nothing written over it).
   mut places : Option[Array[(String, base_codec::Json)]]
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
@@ -48,7 +52,33 @@ struct DevicePages {
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
+  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, chat_shaped: Map::new(), chat_shaped_order: [], places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
+}
+
+fn DevicePages::put_chat_shaped(self : DevicePages, key : String, raw : base_codec::Json, shaped : base_codec::Json) -> Unit {
+  let order = self.chat_shaped_order
+  let mut idx = -1
+  for i in 0..<order.length() {
+    if order[i] == key {
+      idx = i
+      break
+    }
+  }
+  if idx >= 0 {
+    for i in idx..<(order.length() - 1) {
+      order[i] = order[i + 1]
+    }
+    order[order.length() - 1] = key
+  } else if order.length() >= CHAT_SHAPED_MAX {
+    self.chat_shaped.remove(order[0])
+    for i in 0..<(order.length() - 1) {
+      order[i] = order[i + 1]
+    }
+    order[order.length() - 1] = key
+  } else {
+    order.push(key)
+  }
+  self.chat_shaped.set(key, (raw, shaped))
 }
 
 /// A topic of the device's pages told again.

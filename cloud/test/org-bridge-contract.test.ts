@@ -316,13 +316,12 @@ test("one managing people alone is told which departments it may not put itself 
     const teams = ok(await mia.api("GET", `${o}/teams`), "teams").teams as { id: string; self_blocked_subs?: string[] }[];
     assert.deepEqual(teams.find((t) => t.id === blocked)!.self_blocked_subs, [sub.mia]);
     assert.deepEqual(teams.find((t) => t.id === free)!.self_blocked_subs, []);
-    // (said of the reader's own accounts alone: the owner is told of its own, never of mia's; a lasting rule lets no
-    // one in by putting themselves in, an owner either)
+    // (said of the reader's own accounts alone: the owner, managing every workspace, is refused none)
     const own = ok(await tab(h, await h.login("olga")).api("GET", `${o}/teams`), "owner's teams").teams as { id: string; self_blocked_subs?: string[] }[];
-    assert.deepEqual(own.find((t) => t.id === blocked)!.self_blocked_subs, [sub.olga]);
+    assert.deepEqual(own.find((t) => t.id === blocked)!.self_blocked_subs, []);
     assert.deepEqual(own.find((t) => t.id === free)!.self_blocked_subs, []);
     const put = await mia.api("PUT", `${o}/teams/${blocked}/members/${encodeURIComponent(sub.mia)}`);
-    assert.equal(put.status, 403, JSON.stringify(put.data));
+    assert.deepEqual([put.status, put.data.error], [403, "forbidden"], JSON.stringify(put.data));
     ok(await mia.api("PUT", `${o}/teams/${free}/members/${encodeURIComponent(sub.mia)}`), "into a department letting it in nowhere");
     ok(await mia.api("PUT", `${o}/teams/${blocked}/members/${encodeURIComponent(sub.max)}`), "another into the department");
   } finally {
@@ -338,10 +337,10 @@ test("an account of the caller's email not in the org is told of, and inviting t
     const ws = await orgWorkspace(olga, org, "Builds");
     const kept = await team(olga, org, "Kept");
     const blocked = await team(olga, org, "Builders");
-    // (mia in for good by a department of hers; managing people and workspaces over the org)
+    // (mia in for good by a department of hers; managing people over the org, not its workspaces)
     await json(olga("PUT", `${o}/teams/${kept}/members/${encodeURIComponent(sub.mia)}`));
     for (const t of [kept, blocked]) await json(olga("POST", `${o}/bindings`, { principal_type: "team", principal_id: t, role_id: "ws_member", scope_type: "workspace", scope_id: ws, expires_at: null }));
-    await json(olga("POST", `${o}/bindings`, { principal_type: "user", principal_id: sub.mia, role_id: "org_admin", scope_type: "org" }));
+    await json(olga("POST", `${o}/bindings`, { principal_type: "user", principal_id: sub.mia, role_id: "people_admin", scope_type: "org" }));
     // (another account of mia's email, in no org: an invitation of the email would bring it in)
     const other = (await h.login("mia-other")).subject;
     const directory = await h.object("DIRECTORY", "primary");
@@ -352,7 +351,12 @@ test("an account of the caller's email not in the org is told of, and inviting t
     // (mia herself, in for good already, gains nothing by either; the other account would by both)
     assert.deepEqual(teams.find((t) => t.id === kept)!.self_blocked_subs, [other]);
     const asked = await mia.api("POST", `${o}/members`, { emails: ["mia@example.test"], teams: [blocked] });
-    assert.deepEqual([asked.status, asked.data.error], [403, "break_glass_required"]);
+    assert.deepEqual([asked.status, asked.data.error], [403, "forbidden"]);
+    // Managing the org's workspaces too, she is told of none and invites her email in.
+    await json(olga("POST", `${o}/bindings`, { principal_type: "user", principal_id: sub.mia, role_id: "org_admin", scope_type: "org" }));
+    const now = ok(await mia.api("GET", `${o}/teams`), "teams as admin").teams as { id: string; self_blocked_subs: string[] }[];
+    assert.deepEqual([now.find((t) => t.id === blocked)!.self_blocked_subs, now.find((t) => t.id === kept)!.self_blocked_subs], [[], []]);
+    ok(await mia.api("POST", `${o}/members`, { emails: ["mia@example.test"], teams: [blocked] }), "invites her email in");
   } finally {
     await h.close();
   }
@@ -368,21 +372,28 @@ test("a department is told which parents moving it would let its caller in longe
     const s = await team(olga, org, "S", p);
     const q = await team(olga, org, "Q");
     const q2 = await team(olga, org, "Q2");
-    await json(olga("PUT", `${o}/teams/${s}/members/${encodeURIComponent(sub.olga)}`));
-    // (given by another: the old parent's half hour without a reason, an intervention's hour under Q, an hour without one under Q2)
+    const r = await team(olga, org, "R");
+    for (const who of [sub.olga, sub.mia]) await json(olga("PUT", `${o}/teams/${s}/members/${encodeURIComponent(who)}`));
+    await json(olga("POST", `${o}/bindings`, { principal_type: "user", principal_id: sub.mia, role_id: "people_admin", scope_type: "org" }));
+    // (given by another: the old parent's half hour, an intervention's hour under Q, an hour without a reason under Q2)
     const now = h.now();
     const rule = (t: string, expires_at: number, reason?: string) => json(adam("POST", `${o}/bindings`, { principal_type: "team", principal_id: t, role_id: "ws_member", scope_type: "workspace", scope_id: ws, expires_at, ...(reason ? { reason } : {}) }));
     await rule(p, now + 1800);
     await rule(q, now + 3600, "on call");
     await rule(q2, now + 3600);
-    const c = tab(h, await h.login("olga"));
-    const teams = ok(await c.api("GET", `${o}/teams`), "teams").teams as { id: string; self_move_blocked: string[] }[];
-    const blockedUnder = teams.find((t) => t.id === s)!.self_move_blocked;
-    assert.ok(blockedUnder.includes(q2) && !blockedUnder.includes(q), JSON.stringify(blockedUnder));
-    assert.deepEqual(teams.find((t) => t.id === q)!.self_move_blocked, []);
-    const refused = await c.api("PATCH", `${o}/teams/${s}`, { parent_id: q2 });
-    assert.deepEqual([refused.status, refused.data.error], [403, "break_glass_required"]);
-    ok(await c.api("PATCH", `${o}/teams/${s}`, { parent_id: q }), "moved under an intervention");
+    // HR, not managing the workspace, may not move its own department where that lets it in longer, reason or not.
+    const hr = tab(h, await h.login("mia"));
+    const asHr = ok(await hr.api("GET", `${o}/teams`), "teams").teams as { id: string; self_move_blocked: string[] }[];
+    assert.deepEqual([...asHr.find((t) => t.id === s)!.self_move_blocked].sort(), [q, q2].sort());
+    assert.deepEqual(asHr.find((t) => t.id === q)!.self_move_blocked, []);
+    const refused = await hr.api("PATCH", `${o}/teams/${s}`, { parent_id: q2 });
+    assert.deepEqual([refused.status, refused.data.error], [403, "forbidden"]);
+    ok(await hr.api("PATCH", `${o}/teams/${s}`, { parent_id: r }), "moved where it lets nobody in");
+    // The owner, managing every workspace, is refused no move.
+    const owner = tab(h, await h.login("olga"));
+    const asOwner = ok(await owner.api("GET", `${o}/teams`), "owner's teams").teams as { id: string; self_move_blocked: string[] }[];
+    assert.deepEqual(asOwner.find((t) => t.id === s)!.self_move_blocked, []);
+    ok(await owner.api("PATCH", `${o}/teams/${s}`, { parent_id: q2 }), "moved under a passing rule");
   } finally {
     await h.close();
   }

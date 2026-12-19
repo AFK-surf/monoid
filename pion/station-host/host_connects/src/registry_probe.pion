@@ -10,6 +10,8 @@ fn registry_kind_package(kind : String) -> String {
   match kind {
     "claude" => "@anthropic-ai/claude-code"
     "codex" => "@openai/codex"
+    "qoder" => "@qoder-ai/qodercli"
+    "qodercn" => "@qodercn-ai/qoderclicn"
     "dsh" => "@deepseek-ai/dsh"
     "grok" => "@xai-official/grok"
     "cursor" => "@cursor/sdk"
@@ -51,7 +53,11 @@ pub fn latest_agy(
   base_override : Option[String],
 ) -> Option[String] {
   let b = match build { Some(v) if v != "" => v; _ => return None }
-  let url = agy_manifest_url(base_override, b)
+  let effective_base = match base_override {
+    Some(r) => Some(r)
+    None => env_get(w, "STILLFAIL_AGY_MANIFESTS_URL")
+  }
+  let url = agy_manifest_url(effective_base, b)
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => parse_registry_version(200, body)
     _ => { io_eprintln(w, "updates: the runtime's latest version not read: agy"); None }
@@ -95,7 +101,14 @@ pub fn latest_of(
     Some(r) => Some(r)
     None => env_get(w, "npm_config_registry")
   }
-  let url = registry_latest_url(reg, kind)
+  let url = if kind == "devin" && registry_override is None {
+    match env_get(w, "STILLFAIL_DEVIN_MANIFEST_URL") {
+      Some(u) if u != "" => u
+      _ => registry_latest_url(reg, kind)
+    }
+  } else {
+    registry_latest_url(reg, kind)
+  }
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => parse_registry_version(200, body)
     _ => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); None }

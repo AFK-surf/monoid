@@ -1,6 +1,8 @@
 import "host_native"
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "proc"
 import "station_drivers"
 import "net"
@@ -22,6 +24,10 @@ struct RunnerInput {
   instructions : String
   // Workspace shared skills directory for Antigravity CLI (None for project-cwd, terminal, or external sessions).
   skills_dir : Option[String]
+  // The session's workspace, "" for none: passed to `share.lend` when renewing a borrowed Claude login mid-turn.
+  ws : String
+  // Share actor handle for renewing borrowed Claude logins mid-turn (`share.lend`); None when sharing is absent.
+  share : Option[host_upkeep::ShareHandle]
   data : String
   key : String
   turn : String
@@ -152,23 +158,71 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
   }
 }
 
-// The login a Claude process on profile home `home` runs on, where the station renews it as it runs (agents/claude.ts
-// `renewer`): its credentials' directory and whether it is the machine's. None for a login that does not renew (a
-// setup token's), one lent here by another station (its lender's to renew: borrow.pion, not reached from a runner's
-// thread), or another runtime's or kind's.
-fn claude_login_renews(data : String, machine_dir : String, home : String) -> Option[(String, Bool)] {
+// How a Claude process's login on profile home `home` is renewed when it asks for a new token mid-turn
+// (agents/claude.ts `renewer`): locally via Claude Code's OAuth refresh (`LocalOAuth(dir, machine)`), from its
+// lending station via `share.lend` (`Borrowed(profile_id)`), or none (`SetupToken`, read from disk).
+enum ClaudeRenewal {
+  LocalOAuth(String, Bool)
+  Borrowed(String)
+  SetupToken
+}
+
+fn claude_login_renewal(data : String, machine_dir : String, home : String) -> ClaudeRenewal {
   let cfg = match host_native::config_snapshot(data) {
-    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return None }
-    Err(_) => return None
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return SetupToken }
+    Err(_) => return SetupToken
   }
-  let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
+  let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return SetupToken }
   for p in entries {
     if field(p, "runtime") != "claude" || home_of_profile(data, p) != home { continue }
-    if is_borrowed(p) || field(prop(p, "access"), "kind") != "subscription" { return None }
-    if prop(p, "machine") is Bool(true) { return if machine_dir == "" { None } else { Some((machine_dir, true)) } }
-    let raw = match station_sys::read_file_strict(home + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => return None }
-    let oauth = match base_codec::json_parse(raw) { Ok(j) => prop(j, "claudeAiOauth"); Err(_) => return None }
-    return if field(oauth, "refreshToken") != "" { Some((home, false)) } else { None }
+    if field(prop(p, "access"), "kind") != "subscription" { return SetupToken }
+    if is_borrowed(p) {
+      let pid = field(p, "id")
+      return if pid == "" { SetupToken } else { Borrowed(pid) }
+    }
+    if prop(p, "machine") is Bool(true) { return if machine_dir == "" { SetupToken } else { LocalOAuth(machine_dir, true) } }
+    let raw = match station_sys::read_file_strict(home + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => return SetupToken }
+    let oauth = match base_codec::json_parse(raw) { Ok(j) => prop(j, "claudeAiOauth"); Err(_) => return SetupToken }
+    return if field(oauth, "refreshToken") != "" { LocalOAuth(home, false) } else { SetupToken }
+  }
+  SetupToken
+}
+
+// Bounded wait for a mid-turn borrowed Claude token renewal (`share.lend`, host_upkeep `LEND_MOST_MS` = 24 s plus
+// mesh round-trip; matches `profile_reset.pion` `lend_profile_sync`).
+let BORROWED_RENEW_TIMEOUT_US : Int64 = 30000000L
+
+// A renewed token for a borrowed Claude subscription `profile_id` whose current token `rejected` was refused, asked of
+// its host via `share.lend` on the runner's own thread, stopped promptly with its turn.
+fn claude_renewed_borrowed_token(
+  share : Option[host_upkeep::ShareHandle],
+  stop : host_runtime::CancelToken,
+  profile_id : String,
+  ws : String,
+  rejected : String,
+  timeout_us~ : Int64 = BORROWED_RENEW_TIMEOUT_US,
+) -> Option[String] {
+  let sh = match share { Some(s) => s; None => return None }
+  let q = host_mesh::ReplyQueue::new(1)
+  if !sh.send(host_upkeep::ShareMsg::Lend(profile_id, ws, rejected, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })) {
+    return None
+  }
+  let deadline = clock_monotonic_us() + timeout_us
+  while true {
+    if host_runtime::cancelled(stop) || clock_monotonic_us() >= deadline { return None }
+    let left_ms = (deadline - clock_monotonic_us()) / 1000L
+    let wait_ms = if left_ms <= 0L { 1L } else if left_ms < 100L { left_ms } else { 100L }
+    match q.recv_timeout(wait_ms) {
+      Ok(Some(rep)) => return match rep.result {
+        Ok(ans) => {
+          let token = field(ans.json(), "token")
+          if token == "" { None } else { Some(token) }
+        }
+        Err(_) => None
+      }
+      Ok(None) => return None
+      Err(_) => ()
+    }
   }
   None
 }
@@ -234,7 +288,10 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
                 let _ = slide_mid_turn_wait_by_data(input.data,input.key)
               } else if kind == "result" {
                 consumed(taken)
-                if refused { return Err("Failed to authenticate") }
+                if refused {
+                  if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                  return Err("Failed to authenticate")
+                }
                 if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Other }
                 return Err("other: oversized agent reply")
               }
@@ -256,10 +313,10 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
             let id = field(frame,"request_id")
             let response = if credential.token.is_some() || !credential.known {
-              let refreshed = match claude_login_renews(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
+              let refreshed = match claude_login_renewal(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
                 // (the machine's login, or a local subscription's that renews: renewed as Claude Code's own refresh does
                 // it, the token the process was refused named, agents/claude.ts `renewer`)
-                Some((dir, machine)) => {
+                LocalOAuth(dir, machine) => {
                   let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
                   match oauth {
                     Some(renew) => renew(dir, machine, rejected)
@@ -269,8 +326,14 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
                     }
                   }
                 }
-                // (a setup token's login, or one lent here: its file's token, as before)
-                None => match w {
+                // (a subscription borrowed from another station: asked of its host via `share.lend`, agents/claude.ts
+                // `renewer` -> `lent.token(profile, rejected)`)
+                Borrowed(profile_id) => {
+                  let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
+                  claude_renewed_borrowed_token(input.share, input.stop, profile_id, input.ws, rejected)
+                }
+                // (a setup token's login: its file's token, as before)
+                SetupToken => match w {
                   Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
                   None => match setup_token_at(input.profile_home, host_shim::wall_ms()) { Ok(value) => value; Err(_) => None }
                 }
@@ -313,13 +376,19 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
             Ok(true) => {
               consumed(taken)
-              if refused { return Err("Failed to authenticate") }
+              if refused {
+                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                return Err("Failed to authenticate")
+              }
               return Ok(())
             }
             Ok(false) => ()
             Err((kind, err_msg)) => {
               consumed(taken)
-              if refused { return Err("Failed to authenticate") }
+              if refused {
+                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                return Err("Failed to authenticate")
+              }
               if fail_kind.length() > 0 { fail_kind[0] = kind }
               return Err(err_msg)
             }
@@ -329,7 +398,10 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
       }
       Idle => ()
       Closed => {
-        if refused { return Err("Failed to authenticate") }
+        if refused {
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+          return Err("Failed to authenticate")
+        }
         if limited { return Err("claude exited during the turn: rate_limit_error") }
         return Err("agent disconnected before the turn ended")
       }

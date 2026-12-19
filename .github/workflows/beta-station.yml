@@ -44,9 +44,20 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &beta-station-plan-paths |
             .github/actions/node
             scripts/
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-plan-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh --tags main
       - id: plan
         env:
@@ -71,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git sparse-checkout disable
+          bash scripts/git-sparse-expand.sh disable
           all=$(node scripts/native.ts missing --linux --mac)
           missing_natives=$(printf '%s\n' "$all" \
             | grep -E '^(launcher|mesh|runner|rescue|screen|screen-linux|agent-desktop|helper|cli|mar|pion-reader|station-pion|shell-station|shell-apple-station):(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)$' \
@@ -90,6 +101,15 @@ jobs:
       - run: echo "JOB_END=$(( $(date +%s) + 695 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Wait for missing station native archives
         env:
@@ -149,7 +169,7 @@ jobs:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &beta-station-station-paths |
             .github/actions/natives
             .github/actions/node
             .github/actions/setup
@@ -160,6 +180,17 @@ jobs:
             scripts
             shared
             station
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # scripts/release-included.ts needs history for the signed list of changes
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
@@ -215,7 +246,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &beta-station-deltas-station-paths |
             /scripts/
             /shared/delta.ts
             /.node-version
@@ -223,6 +254,18 @@ jobs:
             /pion/app/android/delta/
             /pion/app/android/jzlib/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-deltas-station-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Unhand station feed, then unstage, diff, and put each platform independently
         env:
@@ -280,6 +323,15 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # the changelog's entries are numbered by the commits up to them
       - uses: ./.github/actions/node
       - if: env.RELEASES != ''
@@ -335,6 +387,20 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/deployed-marker.py
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Record the published revision
         env:
           GH_TOKEN: ${{ github.token }}

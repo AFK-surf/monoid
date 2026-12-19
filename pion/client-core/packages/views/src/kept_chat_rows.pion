@@ -84,24 +84,24 @@ fn listed_payload_sql(active_only : Bool, shared : Bool) -> String {
   if active_only && shared {
     return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
     "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
-    "AND instr(r.key,?2)=1 " +
+    "AND instr(r.key,?2)=1 AND r.whole<>'' " +
     "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=0 AND c.id=j.value->>2"
   }
   if active_only {
     return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
     "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
-    "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 " +
+    "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 AND r.whole<>'' " +
     "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=0 AND c.id=j.value->>2"
   }
   if shared {
     return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
     "LEFT JOIN chat_row r ON j.value->>1=0 AND r.station=j.value->>0 AND r.id=j.value->>2 " +
-    "AND instr(r.key,?2)=1 " +
+    "AND instr(r.key,?2)=1 AND r.whole<>'' " +
     "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
   }
   "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
   "LEFT JOIN chat_row r ON j.value->>1=0 AND r.station=j.value->>0 AND r.id=j.value->>2 " +
-  "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 " +
+  "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 AND r.whole<>'' " +
   "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
 }
 
@@ -174,7 +174,9 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
     match self.pending_listed.get(key) { Some(v) => batch.push(v); _ => () }
   }
   self.pending_listed.clear()
-  let _ = db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9",
+  // (a chat kept read's state beside it (`marks_kept.pion`) stays: made of the same record)
+  let _ = db.run("INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
+    "ON CONFLICT(station,id) DO UPDATE SET key=excluded.key,whole=excluded.whole,sent=excluded.sent WHERE chat_row.key IS NOT excluded.key OR chat_row.whole IS NOT excluded.whole OR chat_row.sent IS NOT excluded.sent",
     params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
 }
 

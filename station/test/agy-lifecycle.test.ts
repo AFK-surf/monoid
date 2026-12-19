@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
@@ -53,15 +53,16 @@ const signedInBefore = (home: string, fields: Record<string, unknown>) => {
 };
 
 test("signed in again over a sign-in there is (a person's and a company's): `agy` runs in an empty HOME of its own, so it asks how to sign in; the new sign-in replaces the old once done, and the empty HOME goes", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
-  for (const enterprise of [false, true]) {
+  await Promise.all(([false, true] as const).map(async (enterprise) => {
     const home = join(data, `again-${enterprise}`);
     const dump = join(data, `again-${enterprise}-dump`);
     const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, ...(enterprise ? { FAKE_AGY_LICENSES: "1" } : {}) } as Record<string, string>;
     signedInBefore(home, { token: { access_token: "ya29.old", token_type: "Bearer" }, auth_method: enterprise ? "gcp" : "oauth", id_token_email: "before@x.test", ...(enterprise ? { project_id: "old-project" } : {}) });
     const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
-    const wait = async (state: LoginState) => until(() => logins.get("a")?.state === state);
+    const id = enterprise ? "a-ent" : "a-per";
+    const wait = async (state: LoginState) => until(() => logins.get(id)?.state === state);
     try {
-      await logins.start({ id: "a", runtime: "agy", home, ...(enterprise ? { enterprise } : {}) }, "en");
+      await logins.start({ id, runtime: "agy", home, ...(enterprise ? { enterprise } : {}) }, "en");
       await wait("needs_code");
       const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
       assert.equal(run.unifiedLogin, "0");
@@ -70,7 +71,7 @@ test("signed in again over a sign-in there is (a person's and a company's): `agy
       assert.ok(run.home.startsWith(join(data, "run", "agy-login")), run.home);
       // The old one untouched while the new is under way.
       assert.equal(JSON.parse(readFileSync(agyToken(home), "utf8")).token.access_token, "ya29.old");
-      await logins.submitCode("a", "4/0Ab-again", "en");
+      await logins.submitCode(id, "4/0Ab-again", "en");
       await wait("done");
       const file = JSON.parse(readFileSync(agyToken(home), "utf8"));
       assert.equal(file.token.access_token, "ya29.4/0Ab-again");
@@ -80,7 +81,7 @@ test("signed in again over a sign-in there is (a person's and a company's): `agy
     } finally {
       await logins.close();
     }
-  }
+  }));
 });
 
 test("a sign-in again given up or failed leaves the sign-in there as it was", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
@@ -162,6 +163,7 @@ test("an Antigravity CLI account signed in again: its sessions' processes start 
   }
 });
 
+describe("agy-lifecycle parallel 0a", { concurrency: 4 }, () => {
 test("a Google sign-in done in the station's browser: its code read off the page Google comes back to, its tab closed, nothing to paste; another sign-in's page left alone", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "in-station");
   const env = { ...process.env, PATH: fake, FAKE_AGY_LICENSES: "1" } as Record<string, string>;
@@ -217,12 +219,12 @@ test("a sign-in menu this station does not answer (`agy`'s unified one, or a pla
   const left = join(data, "run", "agy-login");
   const stages = (id: string) => (existsSync(left) ? readdirSync(left).filter((n) => n.startsWith(`${id}-`)) : []);
   const [prefix, suffix] = tr("en", "station.login.agyUnsupportedMenu", { screen: "\u0000" }).split("\u0000");
-  for (const [id, mode, enterprise, shown] of [
+  await Promise.all(([
     ["um", "menu", false, /Sign in to your account.*Continue with Google.*Use enterprise SSO/],
     ["ue", "menu", true, /Sign in to your account.*Use enterprise SSO/],
     ["up", "plan", false, /Select a plan:/],
     ["uf", "plan-for", false, /Select a plan for lin@example\.com:/],
-  ] as const) {
+  ] as const).map(async ([id, mode, enterprise, shown]) => {
     const env = { ...process.env, PATH: fake, FAKE_DUMP: join(data, `${id}-dump`), FAKE_AGY_UNIFIED: mode } as Record<string, string>;
     const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env, time.clock);
     try {
@@ -243,7 +245,8 @@ test("a sign-in menu this station does not answer (`agy`'s unified one, or a pla
     } finally {
       await logins.close();
     }
-  }
+  }));
+});
 });
 
 test("a Google account's tier, as people know its plan; a sign-in's file whole only with a company's licence or project; renewed and lent with what it holds", async () => {
@@ -322,6 +325,7 @@ test("a Google account's sign-in: refused at once where there is no terminal; wi
   assert.equal(loginCommand("agy", "/h"), `AGY_UNIFIED_LOGIN=0 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=/h/agy agy`);
 });
 
+describe("agy-lifecycle parallel 0b", { concurrency: 4 }, () => {
 test("an Antigravity CLI account's Gemini and Claude / GPT windows weigh only on their own models in the pool", () => {
   const cfg = hubConfig(
     {
@@ -585,6 +589,7 @@ test("an Antigravity CLI account's used-up Claude / GPT five hours does not move
   assert.deepEqual(urgency(stale, now), urgency(refilled, now));
   const shortOnly = (used: number) => ({ state: "ok", windows: [{ label: "5 小时", usedPercent: used, resetsAt: now - 1, minutes: 300 }] });
   assert.deepEqual(urgency(shortOnly(90), now), urgency(shortOnly(0), now));
+});
 });
 
 test("macOS keychain: `agy` is kept to the profile's file, and a sign-in it had moved into the machine's one keychain item is taken back only by the profile whose account it is", async () => {
@@ -980,6 +985,7 @@ test("opening Antigravity sessions keeps --gemini-dir/config/hooks.json enabled 
   }
 });
 
+describe("agy-lifecycle parallel", { concurrency: 4 }, () => {
 test("Antigravity sessions materialize shared and symlinked preset skills into .agent/skills with non-symlink SKILL.md", async () => {
   const { options, driver } = setup();
   const ws = mkdtempSync(join(data, "agy-ws-"));
@@ -1899,6 +1905,7 @@ test("Accounts maps Antigravity signedOut quota and AgyNoCatalog auth/blocked pr
     store.close();
   }
 });
+});
 
 test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and AgyDriver upstreamProxy launch scoping", async () => {
   assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.ok" } })), true);
@@ -1917,11 +1924,15 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
 
   assert.equal(agyVersionSupportsProxy("1.5.20\n"), true);
   assert.equal(agyVersionSupportsProxy("1.5.25"), true);
+  assert.equal(agyVersionSupportsProxy("1.6.0"), true);
+  assert.equal(agyVersionSupportsProxy("agy v1.6.0\n"), true);
   assert.equal(agyVersionSupportsProxy("1.5.20-rc.1"), false);
   assert.equal(agyVersionSupportsProxy("1.5.25+dirty"), false);
+  assert.equal(agyVersionSupportsProxy("1.6.0-rc.1"), false);
   assert.equal(agyVersionSupportsProxy("1.5.21"), false);
   assert.equal(agyVersionSupportsProxy("1.5.19"), false);
-  assert.equal(agyVersionSupportsProxy("1.6.0"), false);
+  assert.equal(agyVersionSupportsProxy("1.6.1"), false);
+  assert.equal(agyVersionSupportsProxy("1.7.0"), false);
 
   const makeSub = (tokenObj: Record<string, unknown>, extraEnv: Record<string, string> = {}, agyFastReset?: boolean) => {
     const id = ++n;
@@ -2140,7 +2151,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     }
 
     // 2. Unverified / prerelease agy CLI versions fail open without wrapping and keep diagnostic env untouched.
-    for (const ver of ["1.5.19", "1.5.20-rc.1", "1.5.21", "1.6.0", "fail"]) {
+    for (const ver of ["1.5.19", "1.5.20-rc.1", "1.5.21", "1.6.0-rc.1", "1.6.1", "fail"]) {
       const unver = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { FAKE_AGY_CLI_VERSION: ver, NODE_DEBUG: "http" }, true);
       const su = await proxyDriver.open(unver.options, () => {});
       const startU = JSON.parse(readFileSync(unver.dump, "utf8").trim().split("\n")[0]!);
@@ -2449,6 +2460,7 @@ exec "$@"
   }
 });
 
+describe("agy-lifecycle parallel 2", { concurrency: 4 }, () => {
 test("agyRunnerIsProxied classifies proxied and direct runners", () => {
   assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--verified", "--", "agy"] }), true);
   assert.equal(agyRunnerIsProxied({ program: "node", args: ["/app/assets/agents/agy-upstream-proxy.mjs", "--", "agy"] }), true);
@@ -2904,4 +2916,5 @@ test("agy handover preserves elapsed silence budget, fatal notice hang ends in 1
     assert.equal(lentOutcome.message, "Antigravity CLI sign-in expired");
     assert.equal("silent" in lentOutcome, false);
   }
+});
 });

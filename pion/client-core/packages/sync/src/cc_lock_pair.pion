@@ -306,7 +306,11 @@ fn ClientCore::pair_next_serial(self : ClientCore) -> Int {
 /// not hold the runtime unsettled.
 fn ClientCore::pair_after(self : ClientCore, ms : Int, who : String, f : () -> Unit) -> Unit {
   // timer: a deadline (or the trusted device's `asking` heartbeat), as `views/pair.ts` has them
-  self.rt.after_with(if ms < 0 { 0 } else { ms }, f, true, who)
+  // (its name told as it fires, so a turn's `timer` step says whose it was: `take_timer_who`)
+  self.rt.after_with(if ms < 0 { 0 } else { ms }, fn() -> Unit {
+    self.note_timer_who(who)
+    f()
+  }, true, who)
 }
 
 fn ClientCore::pair_now_secs(self : ClientCore) -> Double {

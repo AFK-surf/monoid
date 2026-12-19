@@ -4,30 +4,6 @@ import "core_bus"
 import "settings"
 import "signals"
 
-#derive(Eq)
-pub struct ArchiveItem {
-  pub station : String
-  pub id : String
-  pub session : String
-  pub thread : Option[Double]
-  pub title : String
-  pub last : String
-  pub at : Double
-  pub clock : String
-  pub how : String
-  pub deletable : Bool
-  pub has_opened : Bool
-  pub place : String
-  pub station_emoji : String
-  pub station_icon : String
-}
-
-#derive(Eq)
-pub struct ArchiveDay {
-  pub label : String
-  pub items : Array[ArchiveItem]
-}
-
 /// A lasting archive may still be shown after the host has dropped its subscription.
 pub fn archive_typed_of(v : codec::Json) -> Option[core_bus::TypedArchiveView] {
   match (chats_typed_lookup.v)(v) {
@@ -43,9 +19,9 @@ pub fn archive_typed_of(v : codec::Json) -> Option[core_bus::TypedArchiveView] {
   Option::None
 }
 
-fn archive_item_of_json(j : codec::Json) -> ArchiveItem {
+fn archive_item_of_json(j : codec::Json) -> core_bus::TypedArchiveItem {
   let v = Some(j)
-  ArchiveItem::{
+  core_bus::TypedArchiveItem::{
     station: settings::text(v, "station"), id: settings::text(v, "id"), session: settings::text(v, "session"),
     thread: opt_number(v, "thread"), title: settings::text(v, "title"), last: settings::text(v, "last"),
     at: settings::number(v, "at"), clock: settings::text(v, "clock"), how: settings::text(v, "how"),
@@ -54,38 +30,24 @@ fn archive_item_of_json(j : codec::Json) -> ArchiveItem {
   }
 }
 
-pub fn archive_days_of(v : Option[codec::Json]) -> Array[ArchiveDay] {
-  guard v is Some(head) else { return [] }
-  guard archive_typed_of(head) is Some(snap) else {
-    return collections::arr_map(settings::items(v, "days"), fn(d) {
-      ArchiveDay::{ label: settings::text(Some(d), "label"), items: collections::arr_map(settings::items(Some(d), "items"), archive_item_of_json) }
-    })
-  }
-  let days : Array[ArchiveDay] = Array::with_capacity(snap.days.length())
-  for d in snap.days {
-    let items : Array[ArchiveItem] = Array::with_capacity(d.items.length())
-    for x in d.items {
-      items.push(ArchiveItem::{
-        station: x.station, id: x.id, session: x.session, thread: x.thread, title: x.title, last: x.last,
-        at: x.at, clock: x.clock, how: x.how, deletable: x.deletable, has_opened: x.has_opened,
-        place: x.place, station_emoji: x.station_emoji, station_icon: x.station_icon,
-      })
-    }
-    days.push(ArchiveDay::{ label: d.label, items: items })
-  }
-  days
+pub fn archive_days_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedArchiveDay] {
+  guard v is Some(head) else { return [].take_imm() }
+  if archive_typed_of(head) is Some(snap) { return snap.days }
+  collections::arr_map(settings::items(v, "days"), fn(d) {
+    core_bus::TypedArchiveDay::{ label: settings::text(Some(d), "label"), items: collections::arr_map(settings::items(Some(d), "items"), archive_item_of_json).take_imm() }
+  }).take_imm()
 }
 
 /// Keep the rows with their head while a page waits for a new filter or limit.
-pub fn archive_days_held(last : signals::Ref[(Option[codec::Json], Array[ArchiveDay])], v : Option[codec::Json]) -> Array[ArchiveDay] {
+pub fn archive_days_held(last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])], v : Option[codec::Json]) -> ImmArray[core_bus::TypedArchiveDay] {
   if v is Some(h) && last.v.0 is Some(was) && physical_equal(h, was) { return last.v.1 }
   let read = archive_days_of(v)
   last.v = (v, read)
   read
 }
 
-pub fn archive_empty_item() -> ArchiveItem {
-  ArchiveItem::{
+pub fn archive_empty_item() -> core_bus::TypedArchiveItem {
+  core_bus::TypedArchiveItem::{
     station: "", id: "", session: "", thread: Option::None, title: "", last: "", at: 0.0, clock: "", how: "",
     deletable: false, has_opened: false, place: "", station_emoji: "", station_icon: "",
   }

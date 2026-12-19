@@ -173,10 +173,10 @@ fn create_peer_chat_with(
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
   let local = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let stored = local.run("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
+  let stored = local.run_opened_view_link("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
     prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
-  ])
+  ],call.session,child,true)
   local.close()
   match stored {
     Err(e) => return Err(e.message)
@@ -224,11 +224,11 @@ fn remember_peer_leader_in_dir(data : String, session : String, station : String
   let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let id = [base_codec::json_str(station),base_codec::json_str(child)]
   let result = if mode=="person" {
-    db.run("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id)
+    db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id,child,true)
   } else {
-    db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,title=COALESCE(excluded.title,title),link=COALESCE(excluded.link,link),led=1",[
+    db.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,title=COALESCE(excluded.title,title),link=COALESCE(excluded.link,link),led=1",[
       id[0],id[1],base_codec::json_str(session),prop(answer,"title"),prop(answer,"link"),base_codec::json_int64(remote_now()),
-    ])
+    ],session,child,true)
   }
   db.close()
   match result { Ok(_) => Ok(()); Err(e) => Err(e.message) }

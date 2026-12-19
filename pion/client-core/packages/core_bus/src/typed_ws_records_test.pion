@@ -19,6 +19,7 @@ fn twr_text(title : String, at : String) -> String {
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i1\",\"rank\":\"c\",\"body\":{\"folderId\":\"f2\",\"title\":\"B\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"s1\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i3\",\"rank\":\"a\",\"body\":{\"folderId\":\"f2\",\"title\":\"realm\",\"target\":{\"kind\":\"screen\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i4\",\"rank\":\"a\",\"body\":{\"folderId\":\"gone\",\"title\":\"orphan\",\"target\":{\"kind\":\"screen\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i9\",\"rank\":\"1\",\"body\":{\"folderId\":\"\",\"title\":\"pinned\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"p0\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i5\",\"rank\":\"a\",\"body\":{\"folderId\":\"f0\",\"title\":\"login\",\"target\":{\"kind\":\"login\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i6\",\"rank\":\"a\",\"body\":{\"folderId\":\"f0\",\"title\":\"no target\",\"target\":3}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i7\",\"rank\":\"0\",\"body\":{\"folderId\":\"f0\",\"title\":\"T\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"s0\"}}}," +
@@ -35,14 +36,15 @@ test "wsRecords rows read as 远程 reads them: realms and kinds kept, orphans d
   if f[1] != twr_folder("personal", "f1", "b", "Mine", "") { panic("same rank by id, last field") }
   if f[2] != twr_folder("team", "f2", "b", "Ops", "n") { panic("full folder") }
   let i = snap.items
-  if i.length() != 3 { panic("items: " + i.length().to_string()) }
+  if i.length() != 4 { panic("items: " + i.length().to_string()) }
   if i[0] != twr_item("team", "i7", "0", "f0", "T", "screen", "st", "s0", "") { panic("first item") }
-  if i[1] != twr_item("team", "i1", "c", "f2", "B", "screen", "st", "s1", "") { panic("same rank by id") }
-  if i[2] != TypedRemoteItem::{ ..twr_item("team", "i2", "c", "f2", "A", "terminal", "st", "", "~"), station_name: "S" } { panic("terminal item") }
+  if i[1] != twr_item("personal", "i9", "1", "", "pinned", "screen", "st", "p0", "") { panic("top-level pinned item") }
+  if i[2] != twr_item("team", "i1", "c", "f2", "B", "screen", "st", "s1", "") { panic("same rank by id") }
+  if i[3] != TypedRemoteItem::{ ..twr_item("team", "i2", "c", "f2", "A", "terminal", "st", "", "~"), station_name: "S" } { panic("terminal item") }
   if !bus_json_equal(snap.head, from_base(td_base("{\"viewer\":\"v1\"}"))) { panic("head") }
   if !typed_ws_records_same(snap, typed_ws_records_from_base(td_base(twr_text("A", "9")))) { panic("updatedAt is not shown") }
   if typed_ws_records_same(snap, typed_ws_records_from_base(td_base(twr_text("C", "2")))) { panic("title changed") }
-  if typed_ws_records_same(snap, TypedWsRecordsView::{ ..snap, items: ImmArray::from_array([i[1], i[0], i[2]]) }) { panic("order changed") }
+  if typed_ws_records_same(snap, TypedWsRecordsView::{ ..snap, items: ImmArray::from_array([i[1], i[0], i[2], i[3]]) }) { panic("order changed") }
   if typed_ws_records_same(snap, TypedWsRecordsView::{ ..snap, head: from_base(td_base("{\"viewer\":\"v2\"}")) }) { panic("viewer changed") }
   let none = typed_ws_records_from_base(td_base("[1]"))
   if none.folders.length() != 0 || none.items.length() != 0 { panic("not an object") }

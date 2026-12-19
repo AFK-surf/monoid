@@ -715,6 +715,16 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
 }
 
 fn named(id : String) -> base_codec::Json { base_codec::json_str("chats " + id) }
+
+// The chats an account's return resumed: those that arrived with it, then those ready since, each of these once, by key.
+fn resumed_named(arrived : Array[String], ready : Array[String]) -> Array[base_codec::Json] {
+  let keys : Array[String] = []
+  for ck in arrived { keys.push(ck) }
+  for ck in ready { if !keys.contains(ck) { keys.push(ck) } }
+  let out : Array[base_codec::Json] = []
+  for ck in keys { out.push(named(ck)) }
+  out
+}
 fn named_item(module : String, id : String) -> base_codec::Json { base_codec::json_str((if module == "" { "chats" } else { module }) + " " + id) }
 
 fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, asked : String, done : Array[base_codec::Json], failed : base_codec::Json, lent : Array[String], wait_done : Option[Channel[String]] = None, asked_module : String = "chats", stopped : Array[base_codec::Json] = [], resumed : Array[base_codec::Json] = [], failures : Array[base_codec::Json] = [], refused : Array[base_codec::Json] = []) -> Unit {
@@ -1052,8 +1062,11 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
                   let _ = host_upkeep::mapped_clear(w,data,ws,from)
                 }
                 let rel = release_stopped_for(box)
-                for ck in host_upkeep::take_arrived(data,ws,"accounts",key).unwrap_or([]) { rel(ck); resumed.push(named(ck)) }
-                for ck in host_upkeep::take_arrived_ready(data,home).unwrap_or([]) { rel(ck); let n = named(ck); if !resumed.contains(n) { resumed.push(n) } }
+                let arrived = host_upkeep::take_arrived(data,ws,"accounts",key).unwrap_or([])
+                for ck in arrived { rel(ck) }
+                let ready = host_upkeep::take_arrived_ready(data,home).unwrap_or([])
+                for ck in ready { rel(ck) }
+                for n in resumed_named(arrived,ready) { resumed.push(n) }
               }
               self.ended(w,data,ws,"back",from,by,key,done_back,base_codec::json_null(),[],wait_done=wait_done,asked_module=mod_name,resumed=resumed)
             }

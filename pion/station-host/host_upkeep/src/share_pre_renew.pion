@@ -1,3 +1,5 @@
+import "sql_db"
+
 // A shared subscription lent lately is renewed here ahead of the next lend (stale-while-revalidate): as its login comes
 // PRE_RENEW_LEAD_MS short of what a lend renews first (*_LEND_MS), its one renewal (`renew_once`, `renew_agy_once`) is
 // asked behind, so the lend after it is answered at once instead of waiting LEND_BOUND_MS, or up to LEND_MOST_MS for
@@ -108,7 +110,7 @@ fn Sharing::pre_renew_login_updated(self : Sharing, w : Option[World], id : Stri
 }
 
 // The logins lent lately looked at: each due asked to renew behind, the next look kept; one not lent for
-// PRE_RENEW_ACTIVE_MS, gone or no longer shared is no longer kept.
+// PRE_RENEW_ACTIVE_MS, gone, turned off, terminal signed-out/blocked or no longer shared is no longer kept.
 fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Unit {
   self.lending.pre_renew_due = -1L
   for id in self.lending.lent_active.keys() {
@@ -122,9 +124,19 @@ fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Un
   }
   if self.lending.lent_active.is_empty() { return }
   let seen : Array[String] = []
+  let mut db : Option[sql_db::Db] = None
+  let mut db_tried = false
   for p in config_profiles_disk(self.data) {
     let id = jstr(p,"id")
     if !self.lending.lent_active.contains(id) || !self.pre_renew_kept(p) { continue }
+    if !db_tried {
+      db_tried = true
+      db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) { Ok(d) => Some(d); Err(_) => None }
+    }
+    match db {
+      Some(d) => if profile_status_terminal_in(d,id) { continue }
+      None => ()
+    }
     seen.push(id)
     let rt = jstr(p,"runtime")
     // (a Claude or Codex login is renewed by the sessions actor, which has not said itself yet)
@@ -136,6 +148,7 @@ fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Un
     sh_log(w,"share: a shared login lent lately is renewed ahead of its next lend: " + id)
     if rt == "agy" { let _ = self.renew_agy_once(w,id,home_of(self.data,p)) } else { let _ = self.renew_once(w,id) }
   }
+  match db { Some(d) => d.close(); None => () }
   for id in self.lending.lent_active.keys() {
     if !seen.contains(id) {
       let _ = self.lending.lent_active.remove(id)

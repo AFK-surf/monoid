@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end check of the pure-Pion web bundle (`sh pion/app/scripts/build-stillfail.sh web`): the real
 // `stillfail_web.wasm` instantiated with Invar's `pion_wasm_rt_web.mjs` + `pion_host_bridge.mjs` and this app's
-// `pion_mbcore_bridge.mjs` (through `stillfail_web.mjs`), over an in-memory `globalThis.__mbhost` (host.js's message
+// `pion_mbcore_bridge.mjs` and pion-native's `pion_gpu_webgl2.mjs` (through `stillfail_web.mjs`), over an in-memory `globalThis.__mbhost` (host.js's message
 // queue as it is) and `globalThis.__mbcore` (web/src/app/core.ts's surface).
 //
 // Usage: node pion/app/scripts/test-stillfail-web.mjs [bundle_dir]   (default pion/app/out/web)
@@ -195,6 +195,7 @@ globalThis.sessionStorage = {
 // ---- 1. the module's imports: all resolved, no native core's ----
 const { createPionRuntime } = await import(pathToFileURL(join(bundle, "pion_wasm_rt_web.mjs")).href);
 const { attachHostBridge } = await import(pathToFileURL(join(bundle, "pion_host_bridge.mjs")).href);
+const { attachGpuBridge } = await import(pathToFileURL(join(bundle, "pion_gpu_webgl2.mjs")).href);
 const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceForgetStale, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY } = await import(
   pathToFileURL(join(bundle, "pion_mbcore_bridge.mjs")).href
 );
@@ -202,6 +203,7 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   const rt = createPionRuntime({});
   attachHostBridge(rt);
   attachMbcoreBridge(rt);
+  attachGpuBridge(rt);
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasmBytes));
   const unresolved = imports.filter((i) => i.kind === "function" && typeof rt.imports[i.module]?.[i.name] !== "function");
   const native = imports.filter((i) => i.name.startsWith("pion_mbc_"));
@@ -209,11 +211,13 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   console.log(`imports: ${imports.length} (${coreImports.length} core/link: ${coreImports.map((i) => i.name).join(", ")})`);
   check(unresolved.length === 0, `0 unresolved Wasm imports${unresolved.length ? ": " + unresolved.map((i) => i.name).join(", ") : ""}`);
   check(native.length === 0, "0 native pion_mbc_* imports");
-  check(coreImports.length === 14, "all 14 mb_core_web_*/mb_stillfail_web_* imports present");
+  check(coreImports.length === 13, "all 13 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
-    ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale", "mb_stillfail_web_request_asset"].every((n) => coreImports.some((i) => i.name === n)),
-    "the tab's workspace and on-demand asset imports present",
+    ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
+    "the tab's workspace imports present",
   );
+  const gpuImports = imports.filter((i) => i.name.startsWith("pion_gpu_"));
+  check(gpuImports.length > 0, `the recap's ThreeP device imports pion_gpu_* (${gpuImports.length}), each the WebGL2 bridge's`);
 }
 
 // ---- 2. control: a page without __mbcore (core_linked 0) runs the app without starting a core ----

@@ -75,6 +75,8 @@ struct FailoverState {
   cloud_notifier : CloudNotifier
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
+  // session_key -> consecutive `TurnFailKind::Overloaded` auto-retry count (15s -> 30s -> give up; FB-192).
+  overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
   tools : ToolsReachState
   // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
@@ -154,6 +156,7 @@ fn FailoverState::new() -> FailoverState {
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     refill_failures: Map::new(),
+    overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
     waits: None,
     stopped_tasks: Map::new(),
@@ -283,8 +286,13 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
 // rest read by their end, newest first, a thousand at most. A whole account's still cooling opens its circuit.
 fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int64) -> Unit {
   let mut rows : Array[Map[String, base_codec::Json]] = []
+  let cutoff = now_ms - station_drivers::SPENT_STRIKE_DECAY_MS
   self.on_spent_table(Some(db), fn(d : sql_db::Db) -> Bool {
-    let _ = d.run("DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(now_ms - station_drivers::SPENT_STRIKE_DECAY_MS)])
+    // Fast-path read: skip DELETE write lock when no decayed rows exist (avoids 5 s stall under hot-handover write lock).
+    match d.first("SELECT 1 FROM profile_spent WHERE until_at < ?1 LIMIT 1", [sql_db::int64_to_json(cutoff)]) {
+      Ok(Some(_)) => { let _ = d.run("DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(cutoff)]) }
+      _ => ()
+    }
     match d.all("SELECT account, scope, spent_at, until_at, strikes, is_api FROM profile_spent ORDER BY until_at DESC LIMIT 1000", []) {
       Ok(rs) => { rows = rs; true }
       Err(_) => false
@@ -325,7 +333,10 @@ fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String,
     }
     None => ()
   }
-  if key != "" { let _ = self.refill_failures.remove(key) }
+  if key != "" {
+    let _ = self.refill_failures.remove(key)
+    let _ = self.overloaded_retries.remove(key)
+  }
   if now_ms <= 0L { return }
   let keys : Array[String] = []
   for k in circuit_keys(profile_id, account_key) {

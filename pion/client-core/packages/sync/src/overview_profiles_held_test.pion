@@ -21,9 +21,9 @@ fn oph_must(cond : Bool, msg : String) -> Unit {
 /// patched (what proves its row as written here split).
 fn oph_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, notes : Int, told : Array[String]) -> (ClientCore, Array[base_codec::Json]) {
   let core = or_core(rt, sh, name)
-  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool) -> Unit {
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
     told.push(st)
-    core.overview_readings_changed(st, counts_moved=counts, running_moved=running)
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
   }
   let ps : Array[base_codec::Json] = []
   for i in 0..<80 {
@@ -58,8 +58,10 @@ fn oph_patch(core : ClientCore, p : Option[base_codec::Json], set : Array[(Strin
   owf_event(core, "overview-patch", base_codec::json_stringify(base_codec::json_obj(fs)))
 }
 
+/// Match only overview upserts (`sql_station_overview_upsert`); `chat-changed`
+/// writes `memory\nattachmentPending/*` via `sql_station_doc_put` without `made`.
 fn oph_station_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
-  pcs_asked(sh, from, sh.ran.length(), "INSERT INTO station (")
+  pcs_asked(sh, from, sh.ran.length(), "INSERT INTO station (address, kind, json, confirmed, made)")
 }
 
 /// The `station` row's own text, as written (split: its profiles' count alone).
@@ -217,10 +219,11 @@ test "overview profiles held: a rollback or a row written by another writes the 
   oph_must(!core.events.rd.profiles_split_proven && core.events.rd.kept_json.is_none(), "its proofs let go of")
   oph_must(oph_text(Some(or_shown(core, "machine"))) == "{\"cpu\":2,\"memory\":6}", "shown: the readings held before it")
   oph_must(oph_slot(core, 9) == base_codec::json_stringify(sab_profile(9, 9, "ok")), "the slot as before")
-  // (after it, the row written whole once, then held again)
+  // (after a rollback, the committed split row is re-proved on cold reload: only the patched slot is written)
   let at = sh.ran.length()
   oph_patch(core, Some(ps[9]), [])
-  oph_must(oph_station_writes(sh, at) == 1, "after a rollback the row is written")
+  oph_must(oph_station_writes(sh, at) == 0, "after a rollback the committed split row is re-proved")
+  oph_must(oph_slot(core, 9) == base_codec::json_stringify(ps[9]), "the slot written after rollback")
   ps[10] = sab_profile(10, 11, "ok")
   let at2 = sh.ran.length()
   oph_patch(core, Some(ps[10]), [])

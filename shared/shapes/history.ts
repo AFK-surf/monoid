@@ -146,6 +146,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["text", "String", { said: true }],
     ["level", "Level"],
     ["kind", opt("String"), { skipNone: true, doc: "Optional category for actionable notes (e.g. account or compaction)." }],
+    ["more", opt("String"), { said: true, skipNone: true, doc: "Optional detail shown under the note text (e.g. why a profile check failed)." }],
   ]),
   AgentWait: struct([
     ["since", "i64", { client: "I54" }],

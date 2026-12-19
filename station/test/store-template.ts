@@ -16,9 +16,12 @@ import { dirname, join } from "node:path";
 
 type Clock = { currentTimeMillisUnsafe(): number };
 type Open<S> = (path: string, archive?: string | null, clock?: Clock) => S;
+type OpenReady<S> = (rawDb: DatabaseSync, path: string, archive: string | null, clock?: Clock) => S;
+type SerializableDb = DatabaseSync & { serialize?(): Uint8Array; deserialize?(bytes: Uint8Array): void };
 // (a cell to put right in each copy, found by the value it has in the template: the time a fresh open wrote, or a
 // random token it made, which each copy gets one of its own of as each fresh database does)
 type Fix = { table: string; column: string; was: number | string; random: number | null };
+type Template = { db: string; mem: string | null; fixes: Fix[] };
 
 // (two times no test's clock is at, apart by an odd amount: a value computed from the time differs by another)
 const AT = [4_102_444_800_017, 4_102_444_800_017 + 1_000_003];
@@ -65,8 +68,12 @@ function clockCells(a: DatabaseSync, b: DatabaseSync): Fix[] | null {
   return fixes;
 }
 
+const cachedTemplates = new Map<string, Template | null>();
+const cachedMemBytes = new Map<string, Uint8Array>();
+
 /// The run's template (made by its first copy), or null where a copy would not be what a fresh open makes.
-function template<S extends { close(): void }>(open: Open<S>, dir: string): { db: string; fixes: Fix[] } | null {
+function template<S extends { close(): void }>(open: Open<S>, dir: string): Template | null {
+  if (cachedTemplates.has(dir)) return cachedTemplates.get(dir)!;
   const meta = join(dir, "fixes.json");
   if (!existsSync(meta)) {
     mkdirSync(dirname(dir), { recursive: true });
@@ -85,7 +92,23 @@ function template<S extends { close(): void }>(open: Open<S>, dir: string): { db
         a!.close();
         b!.close();
       }
-      renameSync(made[0]!, join(own, "store.db"));
+      const storePath = join(own, "store.db");
+      renameSync(made[0]!, storePath);
+      if (fixes !== null) {
+        // Produce a DELETE-journal copy serialized for fast `:memory:` deserialization (SQLite rejects WAL headers on `:memory:`).
+        const memCopy = join(own, "mem-copy.db");
+        copyFileSync(storePath, memCopy);
+        const mdb = new DatabaseSync(memCopy) as SerializableDb;
+        try {
+          if (typeof mdb.serialize === "function") {
+            mdb.exec("PRAGMA journal_mode = DELETE;");
+            writeFileSync(join(own, "mem.db"), mdb.serialize());
+          }
+        } finally {
+          mdb.close();
+          rmSync(memCopy, { force: true });
+        }
+      }
       for (const f of ["at1.db", "archive0", "archive1"]) rmSync(join(own, f), { recursive: true, force: true });
       writeFileSync(join(own, "fixes.json"), JSON.stringify(fixes));
       // (another test file's process may have made it first: the same, and kept)
@@ -97,32 +120,81 @@ function template<S extends { close(): void }>(open: Open<S>, dir: string): { db
     }
   }
   const fixes = JSON.parse(readFileSync(meta, "utf8")) as Fix[] | null;
-  return fixes === null ? null : { db: join(dir, "store.db"), fixes };
+  const memPath = join(dir, "mem.db");
+  const result = fixes === null ? null : { db: join(dir, "store.db"), mem: existsSync(memPath) ? memPath : null, fixes };
+  cachedTemplates.set(dir, result);
+  return result;
+}
+
+function applyFixes(db: DatabaseSync, fixes: Fix[], now: number, path: string): void {
+  if (fixes.length === 0) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const f of fixes) {
+      const set = f.random === null ? "?" : `lower(hex(randomblob(${f.random})))`;
+      const args = f.random === null ? [now, f.was] : [f.was];
+      if (db.prepare(`UPDATE ${quoted(f.table)} SET ${quoted(f.column)} = ${set} WHERE ${quoted(f.column)} = ?`).run(...args).changes !== 1) {
+        throw new Error(`store-template.ts: ${f.table}.${f.column} not put right in ${path}`);
+      }
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw e;
+  }
 }
 
 /// `Store.open` put in front of `open`, which it keeps as its `fresh` (store-template.test.ts compares the two).
-export function templated<S extends { close(): void }>(open: Open<S>): Open<S> & { fresh: Open<S> } {
+export function templated<S extends { close(): void }>(open: Open<S>, openReady?: OpenReady<S>): Open<S> & { fresh: Open<S> } {
   const base = process.env.STILLFAIL_TEST_TMP;
   if (!base || process.env.STILLFAIL_TEST_FRESH_STORES === "1") return Object.assign((...args: Parameters<Open<S>>) => open(...args), { fresh: open });
   const dir = join(base, "store-template");
   return Object.assign((path: string, archive: string | null = null, clock?: Clock) => {
-    if (path === ":memory:" || existsSync(path) || existsSync(`${path}-wal`)) return open(path, archive, clock);
+    const memory = path === ":memory:";
+    if (!memory && (existsSync(path) || existsSync(`${path}-wal`))) return open(path, archive, clock);
+    if (memory && !openReady) return open(path, archive, clock);
     const made = template(open, dir);
     if (made === null) return open(path, archive, clock);
     // (Store.open's own clock where it is given none: the wall's)
     const now = clock === undefined ? Date.now() : clock.currentTimeMillisUnsafe();
+    if (memory) {
+      if (made.mem === null) return open(path, archive, clock);
+      let bytes = cachedMemBytes.get(made.mem);
+      if (bytes === undefined) {
+        bytes = readFileSync(made.mem);
+        cachedMemBytes.set(made.mem, bytes);
+      }
+      const db = new DatabaseSync(":memory:", { timeout: 5000 }) as SerializableDb;
+      if (typeof db.deserialize !== "function") {
+        db.close();
+        return open(path, archive, clock);
+      }
+      try {
+        db.deserialize(bytes);
+        applyFixes(db, made.fixes, now, path);
+      } catch (e) {
+        db.close();
+        throw e;
+      }
+      return openReady!(db, path, archive, clock);
+    }
     mkdirSync(dirname(path), { recursive: true });
     copyFileSync(made.db, path);
+    if (openReady) {
+      const db = new DatabaseSync(path, { timeout: 5000 });
+      try {
+        db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+        applyFixes(db, made.fixes, now, path);
+      } catch (e) {
+        db.close();
+        throw e;
+      }
+      return openReady(db, path, archive, clock);
+    }
     if (made.fixes.length > 0) {
       const db = new DatabaseSync(path);
       try {
-        for (const f of made.fixes) {
-          const set = f.random === null ? "?" : `lower(hex(randomblob(${f.random})))`;
-          const args = f.random === null ? [now, f.was] : [f.was];
-          if (db.prepare(`UPDATE ${quoted(f.table)} SET ${quoted(f.column)} = ${set} WHERE ${quoted(f.column)} = ?`).run(...args).changes !== 1) {
-            throw new Error(`store-template.ts: ${f.table}.${f.column} not put right in ${path}`);
-          }
-        }
+        applyFixes(db, made.fixes, now, path);
       } finally {
         db.close();
       }

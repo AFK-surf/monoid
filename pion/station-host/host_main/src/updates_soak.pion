@@ -69,9 +69,9 @@ fn unfreeze_soak_on_memory(w : World, data : String, updates : host_upkeep::Upda
     Ok(done)
   })
   match written {
-    Err(e) => io_eprintln(w, "updates: soak window not unfrozen: " + e)
+    Err(e) => host_upkeep::station_log_warn(w, "updates", "soak window not unfrozen", [("error", base_codec::json_str(e))])
     Ok(_) => if done {
-      io_eprintln(w, "updates: soak window unfrozen by memory circuit breaker")
+      host_upkeep::station_log_warn(w, "updates", "soak window unfrozen by memory circuit breaker", [])
       updates.release_out()
     }
   }

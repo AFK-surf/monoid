@@ -72,7 +72,7 @@ fn ww_open(r : Rig, name : String) -> (sql::Sql, Int64) {
 
 /// Whether another process reads `path` (Python's SQLite, its default VFS): 0 it reads, 1 the database is locked.
 fn ww_other_reads(path : String) -> Int {
-  let cmd = "python3 -c \"import sqlite3,sys\ntry:\n sqlite3.connect(sys.argv[1]).execute('select count(*) from t').fetchall()\nexcept sqlite3.OperationalError as e:\n sys.exit(1 if 'locked' in str(e) else 2)\" '" + path + "'"
+  let cmd = "python3 -c \"import sqlite3,sys\ntry:\n sqlite3.connect(sys.argv[1], timeout=0).execute('select count(*) from t').fetchall()\nexcept sqlite3.OperationalError as e:\n sys.exit(1 if 'locked' in str(e) else 2)\" '" + path + "'"
   let rc = ww_system(cmd.as_cstr())
   let _ = cmd.length()
   rc / 256
@@ -222,5 +222,54 @@ test "an older SQLite keeps EXCLUSIVE and SQLite's own checkpoint" {
   }
   db.close()
   let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+fn ww_wal_said(r : Rig) -> base_codec::Json {
+  base_codec::json_get(ok(sql::turn_top(r.sh, 60000L)), "wal").unwrap_or(base_codec::json_null())
+}
+
+fn ww_said(w : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(w, k) { Some(base_codec::Json::Num(d, _)) => Some(d.to_int64()); _ => None }
+}
+
+let WW_COUNTS : Array[String] = ["walWorkerRuns", "walWorkerWholes", "walWorkerHookCkpts", "walWorkerFallback", "walWorkerPartials", "walWorkerHwWaits"]
+
+test "a turn's slowest commit says its WAL worker: its counts where it has one, why none where it has none" {
+  force_wal_worker(true)
+  if ww_can() {
+    let r = rig()
+    let (db, h) = ww_open(r, "acct")
+    let _ = ww_wal_said(r)
+    ww_put(db, 0, 2100)
+    must(ww_settle(h, 0) == 1, "given back whole by the worker")
+    let w = ww_wal_said(r)
+    let text = base_codec::json_stringify(w)
+    must(ww_said(w, "walWorker") == Some(1L), "a worker: " + text)
+    for k in WW_COUNTS { must(ww_said(w, k) is Some(n) && n >= 0L, k + " said: " + text) }
+    must(ww_said(w, "walWorkerRuns") == Some(ww_stat(h, 4)) && ww_stat(h, 4) > 0L, "its runs as the worker counts them: " + text)
+    must(ww_said(w, "walWorkerWholes") == Some(ww_stat(h, 5)) && ww_said(w, "walWorkerHwWaits") == Some(ww_stat(h, 10)), "its counts by slot: " + text)
+    must(ww_said(w, "walWorkerFallback") == Some(0L), "not fallen back: " + text)
+    must(ww_said(w, "walSqliteVer").is_none() && ww_said(w, "walWorkerCan").is_none(), "no why where it has one: " + text)
+    db.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+  force_wal_worker(false)
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "plain"))
+  if wal_worker_of(db.id) == 0L {
+    let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)"))
+    let _ = ww_wal_said(r)
+    ww_put(db, 1, 1)
+    let w = ww_wal_said(r)
+    let text = base_codec::json_stringify(w)
+    must(ww_said(w, "walWorker") == Some(0L), "no worker: " + text)
+    must(ww_said(w, "walSqliteVer") == Some(sqlite_ffi::libversion_number().to_int64()) && sqlite_ffi::libversion_number() > 0, "the SQLite linked: " + text)
+    must(ww_said(w, "walWorkerCan") == Some(if wal_worker_usable() { 1L } else { 0L }), "whether one could be: " + text)
+    for k in WW_COUNTS { must(ww_said(w, k).is_none(), k + " unsaid: " + text) }
+  }
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "plain"))
   r.done()
 }

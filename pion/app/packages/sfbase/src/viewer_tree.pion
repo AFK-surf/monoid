@@ -65,7 +65,7 @@ pub fn Viewer::played(self : Viewer) -> Bool {
 /// window's tree's nodes draw it and its bars; anything else it shows, and its bars, its old views hosted there
 /// (viewer_hosted).
 pub fn Viewer::markable(self : Viewer) -> Bool {
-  self.shown_kind() == Some(KImage) && (self.file.size <= big_file || self.big_previewed())
+  self.shown_kind() == Some(KImage) && (self.file.size <= big_file || self.big_previewed() || self.stand_in_kept.get())
 }
 
 ///|
@@ -85,7 +85,7 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double),
       return (0, false)
     }
     match tree_viewer() {
-      Some(vw) => (vw.serial, vw.no_preview.get())
+      Some(vw) => (vw.serial, vw.no_preview.get() && !vw.stand_in_kept.get())
       Option::None => (0, false)
     }
   }, fn(n, key) {

@@ -272,6 +272,12 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   match p {
     .Chat(r) => open_chat_beside(r)
     .NewChat => new_chat_beside()
+    // (连接远程 on the wide frame: 远程 in place, its canvas the machines' page, its tabs kept beside it)
+    .RemoteConnect =>
+    match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => sfpages::remote_connect_show(w.id, on_pick=sfdesk::show_page)
+      Option::None => ()
+    }
     // the settings: their list the sidebar's, the page of its first row beside it
     // the settings: their list the sidebar's, the page of its first row beside it
     .Settings => sfdesk::settings_beside(sfdesk::settings_landing)
@@ -1259,7 +1265,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     root.show(fn() { pre_sub_ws.get() != "" && root.window().1 > 0.0 }, fn(p) {
       let start_ws = signals::untracked(fn() { pre_sub_ws.get() })
       let own = src.owned_by(p)
-      let narrow = sf::layout(p.window_w()) is sf::Layout::Small && !sf::native_able()
       p.reacts(fn() {
         own.topic("chats", sfbase::chats_asked(start_ws, "all")).get() |> ignore
         // (the Arc list in view: the filter last shown, else all; asked once where it is the list just asked)
@@ -1270,9 +1275,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         }
         own.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
         own.topic("doing", collections::ordered_map_new()).get() |> ignore
-        if narrow {
-          own.topic("changelog", sfpages::news_params()).get() |> ignore
-        }
       }, fn(_) { () })
     }, loc="src/sfapp/app.pion@stillfail")
   }
@@ -1415,7 +1417,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       .Bar
     }
   }, dark=fn() {
-    if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
+    if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
       true
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
@@ -1874,7 +1876,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
-      if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
+      if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
         true
       } else if sfbase::preview_open() {
         false

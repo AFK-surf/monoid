@@ -141,6 +141,26 @@ pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = t
   self.md_stores.flush_all(allow_evict=allow_evict)
 }
 
+/// As `flush_all_md_stores`, a turn's share: a batch of the opened lists' targets alone, else one opened list (after the
+/// targets, whose triggers mark its edges), else the rest, giving way after the list as `yield_now` says. Whether
+/// another turn is wanted.
+pub fn ClientCore::flush_md_stores_turn(self : ClientCore, allow_evict : Bool = true, yield_now : () -> Bool = fn() -> Bool { false }) -> Bool {
+  // (the marks' counts first: each write of `chat` before them may let them go)
+  if self.workspace_marks.has_pending_marks_rows() {
+    let _ = self.workspace_marks.flush_marks_rows(self.db)
+    if yield_now() { return true }
+  }
+  if self.opened_meta.held() > 0 {
+    let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH)
+    return true
+  }
+  if self.opened_pack.pending.length() > 0 && (self.opened_pack.flush_one(self.db) || yield_now()) {
+    return true
+  }
+  self.md_stores.flush_all(allow_evict=allow_evict)
+  false
+}
+
 /// Whether `md_kept` still has cooperative eviction pages left to run in subsequent turns.
 pub fn ClientCore::md_evicting(self : ClientCore) -> Bool {
   self.md_stores.evicting()

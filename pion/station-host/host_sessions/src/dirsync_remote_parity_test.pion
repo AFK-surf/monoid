@@ -303,7 +303,7 @@ test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serializ
   h.a.remoting.tool("station_file", "s1", base_codec::json_obj([("station", base_codec::json_str("station-B")), ("key", base_codec::json_str("up-repl")), ("direction", base_codec::json_str("upload")), ("local", base_codec::json_str(repl_in)), ("path", base_codec::json_str("repl.bin"))]), fn(r : Result[base_codec::Json, String]) -> Unit { repl_res.push(r) })
   for _ in 0..<100 { h.drain(); if h.faults.held_no_bytes.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
   ds_must(h.faults.held_no_bytes.length() == 1, "AskFile held before NoBytes reply (replace)")
-  ds_write(repl_in, "REPLACED-DIFFERENT-FILE\n")
+  ds_must(station_sys::write_file_atomic(repl_in, "REPLACED-DIFFERENT-FILE\n".to_bytes()), "atomic replace repl_in")
   let nb1 = h.faults.held_no_bytes[0]; h.faults.held_no_bytes.clear(); h.faults.hold_ask_file_no_bytes = false
   nb1.tell_no_bytes("that station takes files only in chunks (it is not updated yet)")
   for _ in 0..<100 { h.drain(); if repl_res.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
@@ -513,6 +513,7 @@ test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serializ
   let _ = h.release_held()
   for _ in 0..<50 {
     h.drain()
+    if ds_read(home + "/station-back/br1/trace") == Some("first\n") { break }
     let _ = h.pump_shell_events(10L)
   }
   ds_must(ds_read(home + "/station-back/br1/trace") == Some("first\n"), "br1 brought back")

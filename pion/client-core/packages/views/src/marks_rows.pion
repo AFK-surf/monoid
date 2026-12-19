@@ -11,6 +11,9 @@ struct MarkedRow {
   change_thread : Option[Int]
   title : String
   at : Int64
+  /// When it is listed waiting on them, and failed (`marks_at.pion`): `at`, or later where that was asked after it.
+  wait_at : Int64
+  alert_at : Int64
   thread : Option[Int]
   ask_key : Option[String]
   decision_seq : Option[Int]
@@ -206,13 +209,15 @@ fn read_marked_row_parsed(station : String, id : String, last_active : Int64, ra
     }
   }
   let thread = j_opt_int(raw, "thread")
+  let at = j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active)
+  let failure_at = if failed { failure_at_of(agents) } else { 0L }
   Some(MarkedRow::{
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
-    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active), thread,
-    decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
+    at, wait_at: if tone == Some("wait") { marks_later(at, wait_at_of(agents, decision)) } else { at },
+    alert_at: marks_later(at, failure_at), thread, decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
     ask_key, login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
-    failure: if failed { Some(failure_key_of(station, raw)) } else { None }, what, said_raw, said_parsed,
+    failure: if failed { Some(failure_key_at(station, raw, failure_at)) } else { None }, what, said_raw, said_parsed,
     block: mine && state == Some("block"), muted,
   })
 }
@@ -699,6 +704,7 @@ struct MarksWorkspace {
 /// Marks for the mounted database, updated by committed chat changes.
 pub struct MarksMemo {
   marks_pending : store::MarksRowPending
+  kept_pending : MarksKeptPending
   mut topology : Option[MarksTopology]
   topology_parsed : MarksTopologyParsed
   ask_settled : Map[String, Bool]
@@ -760,6 +766,7 @@ pub struct MarksMemo {
 pub fn MarksMemo::new() -> MarksMemo {
   MarksMemo::{
     marks_pending: store::MarksRowPending::new(),
+    kept_pending: MarksKeptPending::new(),
     topology: None,
     topology_parsed: MarksTopologyParsed::new(),
     stations: Map::new(),
@@ -814,6 +821,7 @@ pub fn MarksMemo::new() -> MarksMemo {
 /// or the core stopped.
 pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.marks_pending.clear()
+  self.kept_pending.clear()
   self.clear_projection()
   self.ask_settled.clear()
   self.ask_settled_order.clear()
@@ -1465,14 +1473,6 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
   st.dirty.clear()
   self.stations.set(station, st)
   sql::SqlResult::Ok(st)
-}
-
-fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if !physical_equal(a[i], b[i]) { return false }
-  }
-  true
 }
 
 /// Look ahead at most five places so a batch of removed or moved rows does not break reuse of the tail.

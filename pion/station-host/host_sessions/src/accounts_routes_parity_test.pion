@@ -30,6 +30,7 @@ fn ar_make_door(data : String) -> (ProfileDoor, sql_db::Db) {
   let mbox = match mbox_r { Ok(m) => m; Err(e) => panic(e) }
   let pool = WaitPool::new(1, 16)
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   let _ = db.exec(
     "CREATE TABLE IF NOT EXISTS profile_status (profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER); CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, profile TEXT, runtime TEXT, archived_at INTEGER);",
   )
@@ -173,7 +174,7 @@ fn ar_update_config_local(data : String, f : (Array[(String, base_codec::Json)])
   let changed = f(fields)?
   if changed {
     let raw = base_codec::json_stringify(base_codec::json_obj(fields))
-    if !station_sys::write_file_atomic(data + "/config.json", raw.to_bytes(), mode=384) {
+    if !station_sys::write_file_mode(data + "/config.json", raw.to_bytes(), 384, false) {
       return Err("write config.json failed")
     }
   }
@@ -184,7 +185,7 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   station_sys::set_world(w)
   let root = ar_scratch("disabled")
   let cfg_json = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude 1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p2\",\"name\":\"Claude 2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"ds\",\"name\":\"DeepSeek\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"}}],\"connects\":[]}"
-  ar_must(station_sys::write_file_atomic(root + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
+  ar_must(station_sys::write_file_mode(root + "/config.json", cfg_json.to_bytes(), 384, false), "write config.json")
   let (door, db) = ar_make_door(root)
   let now = 1800000000000L
   let claude_chk = base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5"), base_codec::json_str("claude-sonnet-5")]))])
@@ -305,7 +306,7 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
     ("shared", base_codec::json_obj([("host", base_codec::json_str("station-host-1"))])),
   ])
   let bor_cfg = base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr([borrowed_prof]))]))
-  ar_must(station_sys::write_file_atomic(root + "/config.json", bor_cfg.to_bytes(), mode=384), "write borrowed config")
+  ar_must(station_sys::write_file_mode(root + "/config.json", bor_cfg.to_bytes(), 384, false), "write borrowed config")
   let prev_bor_t = door.tokens.checks.get("bor1").unwrap_or(0L)
   ar_must(do_put("bor1", "{\"enabled\":true}").is_none(), "borrowed PUT {enabled:true} succeeds")
   ar_must(door.tokens.checks.get("bor1").unwrap_or(0L) > prev_bor_t, "borrowed PUT {enabled:true} triggered host check")
@@ -447,7 +448,7 @@ test "parity(accounts-routes): model deltas keep 334 entries, reject overflow an
   station_sys::set_world(w)
   let root = ar_scratch("model-delta")
   let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"enabled\":false,\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}"
-  if !station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384) { panic("write config.json") }
+  if !station_sys::write_file_mode(root + "/config.json", cfg.to_bytes(), 384, false) { panic("write config.json") }
   let (door, db) = ar_make_door(root)
   let before = config_profile_local(root, "p1")
   let put = fn(body : base_codec::Json) -> Int {

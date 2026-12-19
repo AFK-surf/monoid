@@ -245,8 +245,8 @@ test("an agent's variables, the MCP servers and the device tools' access refused
   same(await drive(toolsRoutes({ config }), "PUT", "/tools/access", { access: "off" }), scenario("tool.managersOnly"));
 });
 
-test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S62, each body with its code right after its error", () => {
-  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 45 }, (_, i) => `S${i + 18}`)]);
+test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S65, each body with its code right after its error", () => {
+  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 48 }, (_, i) => `S${i + 18}`)]);
   for (const s of scenarios) {
     const body = JSON.parse(s.body) as Record<string, unknown>;
     assert.equal(JSON.stringify(body), s.body, `${s.name}: body is compact JSON`);

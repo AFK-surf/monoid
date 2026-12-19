@@ -51,6 +51,11 @@
 #include <wchar.h>
 #include "../native/station_uninstall.h"  // this machine's station taken away with the app (station_with_app)
 #include "../native/station_with_app.h"   // cross-brand coexistence & path boundary helpers for uninstall
+#include "../native/setup_lang.h"          // the dialogs' words in five languages
+
+// setup_lang.h writes the SDK's language ids as numbers (it has no windows.h); pin them together. Not _Static_assert: win.sh passes no /std:c11 to cl.exe.
+typedef char setup_lang_ids[(LANG_CHINESE == 0x04 && LANG_JAPANESE == 0x11 && LANG_KOREAN == 0x12 && SUBLANG_CHINESE_TRADITIONAL == 0x01 && SUBLANG_CHINESE_HONGKONG == 0x03 && SUBLANG_CHINESE_MACAU == 0x05 && LANG_CHINESE_TRADITIONAL == 0x7C04 && PRIMARYLANGID(0x7C04) == LANG_CHINESE && SUBLANGID(0x7C04) == 0x1F) ? 1 : -1];
+static enum setup_lang ui_lang(void) { return setup_lang_of(GetUserDefaultUILanguage()); }
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "cabinet.lib")
@@ -477,6 +482,8 @@ static int raw(const wchar_t *to) {
 // ---- the app's place ----
 
 static wchar_t app_name[128], app_id[128], exe_name[128], dir_name[128], version[64];
+// the buffers the dialogs' words are formatted into (setup_lang_test.c checks the longest word fits)
+typedef char setup_app_name_max[(sizeof(app_name) / sizeof(app_name[0]) == SETUP_APP_NAME_MAX + 1) ? 1 : -1];
 static wchar_t install_dir[MAX_PATH];
 
 // UTF-16 to UTF-8 helper into a fixed buffer (empty string on failure).
@@ -738,9 +745,9 @@ static DWORD WINAPI window_thread(void *arg) {
   (void)arg;
   INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_PROGRESS_CLASS};
   InitCommonControlsEx(&icc);
-  int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-  wchar_t words[256];
-  _snwprintf(words, 256, zh ? L"正在安装 %ls…" : L"Installing %ls…", app_name);
+  wchar_t words[SETUP_DIALOG_BUF];
+  _snwprintf(words, SETUP_DIALOG_BUF, setup_text(ui_lang(), SETUP_INSTALLING), app_name);
+  words[SETUP_DIALOG_BUF - 1] = 0;
   int dpi = (int)GetDpiForSystem();
   int w = MulDiv(360, dpi, 96), h = MulDiv(120, dpi, 96);
   shown = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", app_name, WS_POPUPWINDOW | WS_CAPTION | WS_VISIBLE,
@@ -1027,7 +1034,7 @@ static uint64_t read_pe_build_number(const wchar_t *exe_path) {
   return out;
 }
 
-static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out);
+static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out, char *err_buf, size_t err_cap);
 static int run_hidden(const wchar_t *command, DWORD ms);
 
 static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wait_pid) {
@@ -1213,13 +1220,19 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
   }
   DWORD st_start_err = 0;
   int st_timed_out = 0;
-  int st_rc = run_hidden_ex(stage_cmd, 60000, &st_start_err, &st_timed_out);
+  char st_stderr[512] = "";
+  int st_rc = run_hidden_ex(stage_cmd, 60000, &st_start_err, &st_timed_out, st_stderr, sizeof st_stderr);
   if (wrote_tmp_updater) DeleteFileW(stage_updater);
   if (st_rc != 0) {
     if (st_timed_out) {
       say(L"stage-slot timed out after 60000 ms for build %llu; preserving previous release", (unsigned long long)build_num);
     } else if (st_start_err) {
       say(L"stage-slot failed to start for build %llu (win32 error %lu); preserving previous release", (unsigned long long)build_num, (unsigned long)st_start_err);
+    } else if (st_stderr[0]) {
+      wchar_t werr[512] = L"";
+      MultiByteToWideChar(CP_UTF8, 0, st_stderr, -1, werr, (int)(sizeof werr / sizeof werr[0]));
+      werr[(sizeof werr / sizeof werr[0]) - 1] = 0;
+      say(L"stage-slot rejected build %llu (exit %d): %ls; preserving previous release", (unsigned long long)build_num, st_rc, werr);
     } else {
       say(L"stage-slot rejected build %llu (exit %d); preserving previous release", (unsigned long long)build_num, st_rc);
     }
@@ -1393,26 +1406,62 @@ static int uninstall(int silent, int from_copy) {
   return 0;
 }
 
+static void drain_pipe(HANDLE rd, char *buf, size_t cap, size_t *used) {
+  if (!rd || rd == INVALID_HANDLE_VALUE) return;
+  for (;;) {
+    DWORD avail = 0;
+    if (!PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) || avail == 0) break;
+    char tmp[256];
+    DWORD want = avail < sizeof tmp ? avail : (DWORD)sizeof tmp;
+    DWORD got = 0;
+    if (!ReadFile(rd, tmp, want, &got, NULL) || got == 0) break;
+    if (buf && cap > 1 && *used < cap - 1) {
+      size_t take = got < (cap - 1 - *used) ? (size_t)got : (cap - 1 - *used);
+      memcpy(buf + *used, tmp, take);
+      *used += take;
+      buf[*used] = 0;
+    }
+  }
+}
+
 // `command` run with no window, waited for (`ms` at most): its exit code, or -1 where it did not start or end in time.
 // Retries `CreateProcessW` boundedly on transient AV/EDR scanner locks (`ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED`,
 // `ERROR_LOCK_VIOLATION`) and terminates the child on timeout so it cannot leak file or lock handles.
-static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out) {
+// When `err_buf` is non-NULL, captures up to `err_cap - 1` bytes of the child's stderr (trimmed of trailing CR/LF).
+static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out, char *err_buf, size_t err_cap) {
   if (start_err) *start_err = 0;
   if (timed_out) *timed_out = 0;
+  if (err_buf && err_cap > 0) err_buf[0] = 0;
   size_t cmd_len = wcslen(command) + 1;
   wchar_t *cmd_buf = (wchar_t *)malloc(cmd_len * sizeof(wchar_t));
   if (!cmd_buf) {
     if (start_err) *start_err = ERROR_OUTOFMEMORY;
     return -1;
   }
+  HANDLE err_rd = INVALID_HANDLE_VALUE, err_wr = INVALID_HANDLE_VALUE;
+  HANDLE nul_in = INVALID_HANDLE_VALUE, nul_out = INVALID_HANDLE_VALUE;
+  BOOL inherit = FALSE;
   STARTUPINFOW si = {sizeof si};
+  if (err_buf && err_cap > 1) {
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    if (CreatePipe(&err_rd, &err_wr, &sa, 0)) {
+      SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0);
+      nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+      nul_out = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+      si.dwFlags = STARTF_USESTDHANDLES;
+      si.hStdInput = nul_in != INVALID_HANDLE_VALUE ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdOutput = nul_out != INVALID_HANDLE_VALUE ? nul_out : GetStdHandle(STD_OUTPUT_HANDLE);
+      si.hStdError = err_wr;
+      inherit = TRUE;
+    }
+  }
   PROCESS_INFORMATION pi;
   BOOL created = FALSE;
   DWORD last_err = 0;
   DWORD delay = 100;
   for (ULONGLONG t0 = GetTickCount64();;) {
     memcpy(cmd_buf, command, cmd_len * sizeof(wchar_t));
-    created = CreateProcessW(NULL, cmd_buf, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    created = CreateProcessW(NULL, cmd_buf, NULL, NULL, inherit, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     if (created) break;
     last_err = GetLastError();
     if (last_err != ERROR_SHARING_VIOLATION && last_err != ERROR_ACCESS_DENIED && last_err != ERROR_LOCK_VIOLATION) break;
@@ -1421,12 +1470,33 @@ static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int
     if (delay < 500) delay *= 2;
   }
   free(cmd_buf);
+  if (err_wr != INVALID_HANDLE_VALUE) CloseHandle(err_wr);
+  if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+  if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
   if (!created) {
+    if (err_rd != INVALID_HANDLE_VALUE) CloseHandle(err_rd);
     if (start_err) *start_err = last_err;
     return -1;
   }
   DWORD code = (DWORD)-1;
-  DWORD wr = WaitForSingleObject(pi.hProcess, ms);
+  size_t err_used = 0;
+  DWORD wr = WAIT_FAILED;
+  if (err_rd != INVALID_HANDLE_VALUE) {
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+      ULONGLONG elapsed = GetTickCount64() - t0;
+      DWORD rem = (elapsed >= ms) ? 0 : (DWORD)(ms - elapsed);
+      DWORD slice = rem < 50 ? rem : 50;
+      wr = WaitForSingleObject(pi.hProcess, slice);
+      drain_pipe(err_rd, err_buf, err_cap, &err_used);
+      if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED || rem == 0) {
+        if (wr != WAIT_OBJECT_0 && wr != WAIT_FAILED) wr = WAIT_TIMEOUT;
+        break;
+      }
+    }
+  } else {
+    wr = WaitForSingleObject(pi.hProcess, ms);
+  }
   if (wr == WAIT_OBJECT_0) {
     GetExitCodeProcess(pi.hProcess, &code);
   } else if (wr == WAIT_TIMEOUT) {
@@ -1436,13 +1506,23 @@ static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int
   } else if (start_err) {
     *start_err = GetLastError();
   }
+  if (err_rd != INVALID_HANDLE_VALUE) {
+    drain_pipe(err_rd, err_buf, err_cap, &err_used);
+    CloseHandle(err_rd);
+    while (err_used > 0 && (err_buf[err_used - 1] == '\n' || err_buf[err_used - 1] == '\r')) {
+      err_buf[--err_used] = 0;
+    }
+    for (size_t i = 0; i < err_used; i++) {
+      if (err_buf[i] == '\r' || err_buf[i] == '\n') err_buf[i] = ' ';
+    }
+  }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
   return (int)code;
 }
 
 static int run_hidden(const wchar_t *command, DWORD ms) {
-  return run_hidden_ex(command, ms, NULL, NULL);
+  return run_hidden_ex(command, ms, NULL, NULL, NULL, 0);
 }
 
 // Reads `APP_ID=<val>` from `<dir>\setup.env` into `out` (UTF-8), returning 1 if found.
@@ -1652,9 +1732,9 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
   env_get(L"SCHEMES", schemes, 256);
   if (!app_name[0]) return 1;
   if (!silent) {
-    int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    wchar_t q[256];
-    _snwprintf(q, 256, zh ? L"要从这台电脑上移除 %ls 吗？你的对话和设置会留着。" : L"Remove %ls from this PC? Your chats and settings are kept.", app_name);
+    wchar_t q[SETUP_DIALOG_BUF];
+    _snwprintf(q, SETUP_DIALOG_BUF, setup_text(ui_lang(), SETUP_REMOVE_ASK), app_name);
+    q[SETUP_DIALOG_BUF - 1] = 0;
     if (MessageBoxW(NULL, q, app_name, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
   }
   int other_stillfail = 0, other_monoid = 0;
@@ -1733,7 +1813,7 @@ int wmain(int argc, wchar_t **argv) {
   if (remove) return uninstall(silent, 0);
   size_t stub = 0;
   if (!payload_read(&stub)) {
-    MessageBoxW(NULL, L"This installer is damaged: download it again.", L"still.fail", MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, setup_text(ui_lang(), SETUP_DAMAGED), setup_text(ui_lang(), SETUP_TITLE), MB_OK | MB_ICONERROR);
     return 1;
   }
   env_get(L"APP_NAME", app_name, 128);
@@ -1748,9 +1828,7 @@ int wmain(int argc, wchar_t **argv) {
   log_file = _wfopen(logp, L"w");
   int r = install(silent, run_after, dir_given, wait_pid);
   if (r != 0 && !silent) {
-    int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    MessageBoxW(NULL, zh ? L"没能装好，详情见临时文件夹里的安装记录。" : L"It could not be installed: see the log in the temporary folder.", app_name,
-                MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, setup_text(ui_lang(), SETUP_FAILED), app_name, MB_OK | MB_ICONERROR);
   }
   if (log_file) fclose(log_file);
   return r;

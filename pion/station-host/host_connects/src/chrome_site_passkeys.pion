@@ -141,10 +141,15 @@ fn site_key_breakpoint(socket : SiteKeySocket, sid : String) -> Result[String,St
   Ok(tab_string(breakpoint,"breakpointId"))
 }
 
+// Whether a pause (`Debugger.paused`'s `args`) is at the station's own breakpoint, by its id.
+fn site_key_hit(args : base_codec::Json, breakpoint : String) -> Bool {
+  let hits = match base_codec::json_get(args,"hitBreakpoints") { Some(Arr(hits)) => hits; _ => return false }
+  breakpoint != "" && json_strs_have(hits,breakpoint)
+}
+
 fn site_key_document(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], contexts : Mutex[Map[String,Mutex[Map[String,String]]]], sid : String, args : base_codec::Json) -> Unit {
   let tab = match tabs.get(sid) { Some(tab) => tab; None => return }
-  let hits = match base_codec::json_get(args,"hitBreakpoints") { Some(Arr(hits)) => hits; _ => return }
-  if tab.breakpoint == "" || !hits.contains(base_codec::json_str(tab.breakpoint)) { return }
+  if !site_key_hit(args,tab.breakpoint) { return }
   if let Some(keys) = context_passkeys(contexts,tab.context) {
     let present = socket.ask(sid,"WebAuthn.setAutomaticPresenceSimulation",[input_word("authenticatorId",tab.auth),("enabled",base_codec::json_bool(true))])
     if present.is_err() {

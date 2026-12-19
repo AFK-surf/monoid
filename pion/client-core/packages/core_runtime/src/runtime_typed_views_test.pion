@@ -59,4 +59,5 @@ test "runtime: two router typed topics of one session share its views apart" {
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "chatLetters")
   if rtv_kinds() != "45:letters;" || n() != 1 { panic("other still typed: " + emitted_text()) }
+  core_bus::disable()
 }

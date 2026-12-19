@@ -621,12 +621,19 @@ test("the reader's builder steps it as usageCacheStep does, and reads it as read
   const NOW = 400 * 3_600_000;
   const made = (name: string) => {
     const d = db(join(dir, `${name}.db`));
-    d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
-    for (let i = 0; i < 400; i++) {
-      put(d, call({ id: `o${String(i).padStart(3, "0")}`, at: NOW - CACHE_KEEP_MS - 6 * 3_600_000 + i * 2_100_000, session: `s${i % 3}`,
-        model: i % 4 === 0 ? "global.us.aws.anthropic.claude-opus-5.5" : "claude-opus-5-5", context: 20_000 + (i % 7) * 1_000,
-        runtime: i % 9 === 0 ? "agy" : "claude", cache_read: i % 5 === 0 ? 0 : 20_000, cache_write: i % 3 === 0 ? 1_000 : 0,
-        cache_write_long: i % 11 === 0 ? 500 : 0, fast: i % 13 === 0 ? 1 : 0 }));
+    d.exec("BEGIN");
+    try {
+      d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
+      for (let i = 0; i < 400; i++) {
+        put(d, call({ id: `o${String(i).padStart(3, "0")}`, at: NOW - CACHE_KEEP_MS - 6 * 3_600_000 + i * 2_100_000, session: `s${i % 3}`,
+          model: i % 4 === 0 ? "global.us.aws.anthropic.claude-opus-5.5" : "claude-opus-5-5", context: 20_000 + (i % 7) * 1_000,
+          runtime: i % 9 === 0 ? "agy" : "claude", cache_read: i % 5 === 0 ? 0 : 20_000, cache_write: i % 3 === 0 ? 1_000 : 0,
+          cache_write_long: i % 11 === 0 ? 500 : 0, fast: i % 13 === 0 ? 1 : 0 }));
+      }
+      d.exec("COMMIT");
+    } catch (e) {
+      try { d.exec("ROLLBACK"); } catch {}
+      throw e;
     }
     installUsageCache(d, NOW);
     return d;
@@ -744,19 +751,43 @@ test("any order of writes, changes, removals and steps, before and after a letti
   };
   let seed = 11;
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  type SerializableDb = DatabaseSync & { serialize?(): Uint8Array; deserialize?(bytes: Uint8Array): void };
+  const makeSnap = (runtime: string): Uint8Array | null => {
+    const t = db() as SerializableDb;
+    try {
+      if (typeof t.serialize !== "function" || typeof t.deserialize !== "function") return null;
+      t.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
+      installUsageCache(t, 0);
+      for (const c of base(runtime)) put(t, c);
+      return t.serialize();
+    } finally {
+      t.close();
+    }
+  };
   for (const runtime of ["claude", "agy"]) {
     const all = ops(runtime);
+    const snap = makeSnap(runtime);
     for (let t = 0; t < 60; t++) {
       // (a few of the changes, in an order, then the same in another, and all of them at once before any step)
       const picked = all.filter(() => rand() < 0.45);
       const shuffled = [...picked].sort(() => rand() - 0.5);
       const run = (order: Op[], steps: boolean) => {
-        const d = db();
-        d.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
-        installUsageCache(d, 0);
-        for (const c of base(runtime)) put(d, c);
-        for (const [name, op] of order) if (steps || !name.startsWith("step") && !name.startsWith("let go")) op(d);
-        return outcome(d);
+        let d: DatabaseSync;
+        if (snap !== null) {
+          d = new DatabaseSync(":memory:");
+          (d as SerializableDb).deserialize!(snap);
+        } else {
+          d = db();
+          d.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
+          installUsageCache(d, 0);
+          for (const c of base(runtime)) put(d, c);
+        }
+        try {
+          for (const [name, op] of order) if (steps || !name.startsWith("step") && !name.startsWith("let go")) op(d);
+          return outcome(d);
+        } finally {
+          d.close();
+        }
       };
       const want = run(picked, false);
       const a = run(picked, true);

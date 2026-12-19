@@ -131,22 +131,26 @@ async function bootStation(opts: {
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
     ...(opts.extraEnv ?? {}),
   };
-  const station = await launch(a.data, a.app, env);
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const eps = [await bound(), await bound(), await bound(), await bound(), await bound()];
+  const [station, eps] = await Promise.all([
+    launch(a.data, a.app, env),
+    Promise.all([bound(), bound(), bound(), bound(), bound()]),
+  ]);
   const port = await given("mesh listening", () => station.meshPort(), station.err);
   if (!opts.cloudExtra?.origin) {
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
   }
   const at = `127.0.0.1:${port}`;
-  const owner = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "user-lin", email: "lin@example.com" }));
-  const admin = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "admin", { sub: "user-ana", email: "ana@example.com" }));
-  const member = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w1", eps[2]!.id(), "member", { sub: "user-kai", email: "kai@example.com" }));
-  const viewer = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "viewer", { sub: "user-ivy", email: "ivy@example.com" }));
-  const joined = opts.cloudExtra?.provider === "comma"
-    ? null
-    : await openAdminConn(eps[4]!, a.id, at, signMemberJwt("w2", eps[4]!.id(), "owner", { sub: "user-bob", email: "bob@example.com" }));
+  const [owner, admin, member, viewer, joined] = await Promise.all([
+    openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "user-lin", email: "lin@example.com" })),
+    openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "admin", { sub: "user-ana", email: "ana@example.com" })),
+    openAdminConn(eps[2]!, a.id, at, signMemberJwt("w1", eps[2]!.id(), "member", { sub: "user-kai", email: "kai@example.com" })),
+    openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "viewer", { sub: "user-ivy", email: "ivy@example.com" })),
+    opts.cloudExtra?.provider === "comma"
+      ? Promise.resolve(null)
+      : openAdminConn(eps[4]!, a.id, at, signMemberJwt("w2", eps[4]!.id(), "owner", { sub: "user-bob", email: "bob@example.com" })),
+  ]);
   assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok && viewer.helloReply.ok && (joined === null || joined.helloReply.ok));
 
   const ask = async (c: typeof owner, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) => {
@@ -435,32 +439,42 @@ test("blackbox HTTP: preview-route hardening (CR/LF smuggling rejected, IPv6 ::1
 });
 
 test("blackbox HTTP: built-at (BUILT_AT positive -> overview.builtAt; missing/0/invalid -> omitted)", { skip, timeout: 60000 }, async () => {
-  // 1. Positive BUILT_AT exposed on member GET /overview.
-  const s1 = await bootStation({ builtAt: "1795000000000\n" });
-  try {
-    const ov = await s1.ask(s1.owner, "GET", "/overview");
-    assert.equal(ov.status, 200, ov.text);
-    assert.equal(ov.json.builtAt, 1795000000000);
-  } finally {
-    await s1.close();
-  }
-  // 2. Missing, zero, and invalid BUILT_AT omitted.
-  for (const val of [undefined, "0\n", "not-a-number\n"]) {
-    const s2 = await bootStation({ builtAt: val });
-    try {
-      const ov = await s2.ask(s2.owner, "GET", "/overview");
-      assert.equal(ov.status, 200, ov.text);
-      assert.equal("builtAt" in ov.json, false, `builtAt should be omitted for ${JSON.stringify(val)}`);
-    } finally {
-      await s2.close();
-    }
-  }
+  await Promise.all([
+    // 1. Positive BUILT_AT exposed on member GET /overview.
+    (async () => {
+      const s1 = await bootStation({ builtAt: "1795000000000\n" });
+      try {
+        const ov = await s1.ask(s1.owner, "GET", "/overview");
+        assert.equal(ov.status, 200, ov.text);
+        assert.equal(ov.json.builtAt, 1795000000000);
+      } finally {
+        await s1.close();
+      }
+    })(),
+    // 2. Missing, zero, and invalid BUILT_AT omitted.
+    ...[undefined, "0\n", "not-a-number\n"].map(async (val) => {
+      const s2 = await bootStation({ builtAt: val });
+      try {
+        const ov = await s2.ask(s2.owner, "GET", "/overview");
+        assert.equal(ov.status, 200, ov.text);
+        assert.equal("builtAt" in ov.json, false, `builtAt should be omitted for ${JSON.stringify(val)}`);
+      } finally {
+        await s2.close();
+      }
+    }),
+  ]);
 });
 
 test("blackbox HTTP: host-info (GET /host live metrics & STILLFAIL_TEST_HOST=1 fictional sample)", { skip, timeout: 60000 }, async () => {
-  const sLive = await bootStation();
+  const [sLive, sFake] = await Promise.all([
+    bootStation(),
+    bootStation({ extraEnv: { STILLFAIL_TEST_HOST: "1" } }),
+  ]);
   try {
-    const h = await sLive.ask(sLive.owner, "GET", "/host");
+    const [h, hFake] = await Promise.all([
+      sLive.ask(sLive.owner, "GET", "/host"),
+      sFake.ask(sFake.owner, "GET", "/host"),
+    ]);
     assert.equal(h.status, 200, h.text);
     assert.equal(typeof h.json.stationRssBytes, "number");
     assert.ok(h.json.stationRssBytes > 0, h.text);
@@ -468,21 +482,15 @@ test("blackbox HTTP: host-info (GET /host live metrics & STILLFAIL_TEST_HOST=1 f
     assert.equal(typeof h.json.hostname, "string");
     assert.ok(h.json.disk.totalBytes > 0);
     assert.ok(h.json.cpuBusy === null || (h.json.cpuBusy >= 0 && h.json.cpuBusy <= 1));
-  } finally {
-    await sLive.close();
-  }
 
-  const sFake = await bootStation({ extraEnv: { STILLFAIL_TEST_HOST: "1" } });
-  try {
-    const h = await sFake.ask(sFake.owner, "GET", "/host");
-    assert.equal(h.status, 200, h.text);
-    assert.equal(h.json.hostname, "test-station");
-    assert.equal(h.json.cpuModel, "Test CPU");
-    assert.equal(h.json.disk.path, "/test-station/data");
-    assert.equal(h.json.cpuBusy, 0.25);
-    assert.deepEqual(h.json.gpus, [{ name: "Test GPU", cores: 4, busy: 0.25 }]);
+    assert.equal(hFake.status, 200, hFake.text);
+    assert.equal(hFake.json.hostname, "test-station");
+    assert.equal(hFake.json.cpuModel, "Test CPU");
+    assert.equal(hFake.json.disk.path, "/test-station/data");
+    assert.equal(hFake.json.cpuBusy, 0.25);
+    assert.deepEqual(hFake.json.gpus, [{ name: "Test GPU", cores: 4, busy: 0.25 }]);
   } finally {
-    await sFake.close();
+    await Promise.all([sLive.close(), sFake.close()]);
   }
 });
 
@@ -530,8 +538,11 @@ test("blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409
   // config.json makes `presence.pion` fail closed before `prepare_connect()` (keeps presence from dialing the public cloud).
   const blockPublicCloud = { cloudEntry: { origin: "https://app.still.fail", host: "", port: 1 } };
 
-  // 1. Legacy origin switches cleanly, persists, and is idempotent.
-  const s = await bootStation({ cloudExtra: { origin: "https://app.still.fail" }, extraConfig: blockPublicCloud });
+  // 1. Legacy origin switches cleanly, persists, and is idempotent; 2. Custom origin refused with 409.
+  const [s, sCustom] = await Promise.all([
+    bootStation({ cloudExtra: { origin: "https://app.still.fail" }, extraConfig: blockPublicCloud }),
+    bootStation({ cloudExtra: { origin: "https://custom.example.com" }, extraConfig: blockPublicCloud }),
+  ]);
   try {
     assert.equal((await s.ask(s.member, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
     assert.equal((await s.ask(s.joined!, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
@@ -546,15 +557,9 @@ test("blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409
     const again = await s.ask(s.owner, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" });
     assert.equal(again.status, 200, again.text);
     assert.deepEqual(again.json, { origin: "https://app.monoid.build" });
-  } finally {
-    await s.close();
-  }
 
-  // 2. Custom origin refused with 409.
-  const sCustom = await bootStation({ cloudExtra: { origin: "https://custom.example.com" }, extraConfig: blockPublicCloud });
-  try {
     assert.equal((await sCustom.ask(sCustom.owner, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 409);
   } finally {
-    await sCustom.close();
+    await Promise.all([s.close(), sCustom.close()]);
   }
 });

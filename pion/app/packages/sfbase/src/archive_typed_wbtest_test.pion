@@ -15,7 +15,7 @@ test "archive days agree with JSON, survive in last_said and stay with their pag
   if plain.length() != 3 || plain[0].items[0].thread != Some(0.0) || plain[0].items[4].thread != None || plain != archive_days_of(Some(head)) { panic("archive fields") }
   last_put(made_source(), "archive", collections::ordered_map_new(), "archive", head)
   chats_typed_lookup.v = fn(_) { Option::None }
-  let last : signals::Ref[(Option[codec::Json], Array[ArchiveDay])] = signals::ref_new((Option::None, []))
+  let last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])] = signals::ref_new((Option::None, []))
   if archive_days_held(last, Some(head)) != plain { panic("lasting archive") }
   last_said_set([])
   if core_bus::released() != 1 || archive_typed_of(head) is Some(_) { panic("eviction") }
@@ -31,7 +31,7 @@ test "a typed archive head let go of by the lookup, never in last_said, reads no
   let was = chats_typed_lookup.v
   last_said_set([])
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Archive(snap)) } else { Option::None } }
-  let last : signals::Ref[(Option[codec::Json], Array[ArchiveDay])] = signals::ref_new((Option::None, []))
+  let last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])] = signals::ref_new((Option::None, []))
   let held = archive_days_held(last, Some(head))
   if held.length() != 1 || held[0].items[0].id != "i" { panic("typed days") }
   chats_typed_lookup.v = fn(_) { Option::None }

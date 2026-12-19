@@ -794,3 +794,25 @@ test "station.file keep: a cached prefix stays counted when the resumed range he
     sx_must(loaded[i] >= loaded[i - 1], "loaded must stay monotonic: " + loaded[i - 1].to_string() + " -> " + loaded[i].to_string())
   }
 }
+
+test "station.file: an oversized thumbnail is kept in drive_kept and answered held without hitting the station again" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  let _ = sf_ask(core, 1, sf_params(",\"thumb\":true"))
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == 1 && st.seen[0] == "GET /sessions/chat%3Ac-1/files?name=shot.png&thumb=1", "thumb asked: " + st.seen.join(" | "))
+  let big_thumb = dl_bytes(9L, 786433L)
+  st.reply(200, [("content-type", "image/png")], big_thumb)
+  let _ = rt.run_ready()
+  let (first, fb) = sf_last(sf_said(core, 1))
+  sx_must(first == "{\"id\":1,\"ok\":{\"type\":\"image/png\"}}" && sf_has(fb, big_thumb), "first answer: " + first)
+  sx_must(core.kept_file(DL_ST, "chat:c-1", SF_NAME, "thumb").is_none(), "oversized thumb skips SQLite file_kept")
+  sx_must(kept.kept_bytes(thumb_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 786433L, "oversized thumb kept in drive_kept")
+  let _ = sf_ask(core, 2, sf_params(",\"thumb\":true,\"progress\":true"))
+  let _ = rt.run_ready()
+  let (second, sb) = sf_last(sf_said(core, 2))
+  sx_must(second == "{\"id\":2,\"ok\":{\"type\":\"image/png\",\"held\":true}}" && sf_has(sb, big_thumb), "second answer held: " + second)
+  sx_must(st.seen.length() == 1, "station not asked again for oversized thumb")
+}

@@ -64,8 +64,9 @@ const STATION_ENGINE_VAR: &str = "STILLFAIL_STATION_ENGINE";
 const STATION_PION_VAR: &str = "STILLFAIL_STATION_PION";
 /// Strict engine mode (`1` | `true`): fail loudly instead of silently falling back to Node.
 const STATION_ENGINE_STRICT_VAR: &str = "STILLFAIL_STATION_ENGINE_STRICT";
-/// Bounded timeout for `stillfail-station-pion --version` capability probe.
-const PROBE_VERSION_WITHIN: Within = Within::Wall(Duration::from_secs(3));
+/// Bounded timeout for `stillfail-station-pion --version` capability probe: a new release's first run on a loaded Mac
+/// pages in its whole image and waits on code-signing checks, which took over 3 s. As long as the front's (front.rs).
+const PROBE_VERSION_WITHIN: Within = Within::Wall(Duration::from_secs(10));
 /// Cooldown after a `--version` probe timeout for the same binary stamp (mirrors `front.rs`).
 const PROBE_TIMEOUT_COOLDOWN: Duration = Duration::from_secs(30);
 /// Cap on bytes read from `stillfail-station-pion --version`.
@@ -705,6 +706,18 @@ fn station_of_with_now(
 /// The release's Pion station (`$STILLFAIL_STATION_PION` where set).
 fn pion_program(app: &Path) -> PathBuf {
     std::env::var_os(STATION_PION_VAR).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| app.join(PION_STATION_IN_APP))
+}
+
+/// Best-effort identity of the release's installed `stillfail-station-pion` from its release `BUILD` and file metadata
+/// stamp, used when `pion_status()` is `Unavailable` (probe failed/timed out or role mismatch).
+pub fn installed_pion_identity(app: &Path) -> Option<data::PionIdentity> {
+    let pion_path = pion_program(app);
+    let version = data::release_version(&pion_path).unwrap_or_default();
+    let stamp = ProbeStamp::of(&pion_path).map(|s| s.key());
+    if version.is_empty() && stamp.is_none() {
+        return None;
+    }
+    Some(data::PionIdentity { version, stamp })
 }
 
 /// The last known good Pion (`<data>/run/pion-last-good/`, data.rs) where it is usable: kept whole (meta.json and the

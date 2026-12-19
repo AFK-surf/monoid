@@ -58,28 +58,33 @@ fn ugc_store(w : World, tag : String) -> sql_db::Db {
   readops_local::set_usage_groups_cache_off(false)
   let dir = lw_temp_dir(w, tag)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   debug_assert(counter_schema(db, 1000L).is_ok(), "counter schema")
-  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("sw"), base_codec::json_str("W")]), "sw")
-  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("sh"), base_codec::json_null()]), "sh")
-  ugc_ok(db.run(UGC_SESSION_SQL, [base_codec::json_str("so"), base_codec::json_str("O")]), "so")
-  let sessions = ["sw", "sh", "so"]
-  let models = ["claude-opus-5-5", "claude-sonnet-5-5", ""]
-  for d in 0..<32 {
-    if d % 9 == 5 { continue }
-    let count = if d.to_int64() == UGC_TODAY { 3 } else { 7 }
-    for i in 0..<count {
-      let n = d * 7 + i
-      // Every 3 hours and 17 minutes from midnight UTC, the last ones of a day past the next midnight east of it.
-      // (today's from 10:00 UTC on: the same local day east and west of it)
-      let at = if d.to_int64() == UGC_TODAY {
-        UGC_D0_MS + d.to_int64() * UGC_DAY_MS + 36000000L + i.to_int64() * 3600000L
-      } else {
-        UGC_D0_MS + d.to_int64() * UGC_DAY_MS + i.to_int64() * 11820000L + (n % 5).to_int64() * 61L
+  let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ugc_ok(t.run(UGC_SESSION_SQL, [base_codec::json_str("sw"), base_codec::json_str("W")]), "sw")
+    ugc_ok(t.run(UGC_SESSION_SQL, [base_codec::json_str("sh"), base_codec::json_null()]), "sh")
+    ugc_ok(t.run(UGC_SESSION_SQL, [base_codec::json_str("so"), base_codec::json_str("O")]), "so")
+    let sessions = ["sw", "sh", "so"]
+    let models = ["claude-opus-5-5", "claude-sonnet-5-5", ""]
+    for d in 0..<32 {
+      if d % 9 == 5 { continue }
+      let count = if d.to_int64() == UGC_TODAY { 3 } else { 7 }
+      for i in 0..<count {
+        let n = d * 7 + i
+        // Every 3 hours and 17 minutes from midnight UTC, the last ones of a day past the next midnight east of it.
+        // (today's from 10:00 UTC on: the same local day east and west of it)
+        let at = if d.to_int64() == UGC_TODAY {
+          UGC_D0_MS + d.to_int64() * UGC_DAY_MS + 36000000L + i.to_int64() * 3600000L
+        } else {
+          UGC_D0_MS + d.to_int64() * UGC_DAY_MS + i.to_int64() * 11820000L + (n % 5).to_int64() * 61L
+        }
+        ugc_call(t, "c" + n.to_string(), at, sessions[n % 3], models[(n / 3) % 3], n)
       }
-      ugc_call(db, "c" + n.to_string(), at, sessions[n % 3], models[(n / 3) % 3], n)
     }
-  }
+    Ok(())
+  })
+  debug_assert(seeded.is_ok(), "ugc_store seed")
   db
 }
 
@@ -610,5 +615,225 @@ test "usage_groups_cache: session probe hits COVERING INDEX usage_15m_session an
   let probe_plan = rpl_plan(db, seen_probe[0].0, seen_probe[0].1)
   debug_assert(probe_plan.contains("COVERING INDEX usage_15m_session"), "probe must hit COVERING INDEX usage_15m_session: " + probe_plan)
   debug_assert(!probe_plan.contains("SCAN usage_15m") && !probe_plan.contains("TEMP B-TREE"), "probe no scan/temp: " + probe_plan)
+  db.close()
+}
+
+fn ugc_scans(
+  db : sql_db::Db,
+  from : Int64,
+  to : Int64,
+  off : Int64,
+  v : Option[readops_local::Viewer],
+  what : String,
+) -> (Array[(Int64, Int64)], Int, Int, Int) {
+  let want = ugc_text(readops_local::usage_groups_uncached(db, from, to, off, v))
+  let (f0, d0, h0) = readops_local::usage_groups_cache_counts()
+  let scans : Array[(Int64, Int64)] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.starts_with("SELECT c.quarter") && p.length() >= 2 {
+      match (p[p.length() - 2], p[p.length() - 1]) {
+        (base_codec::Json::Num(lo, _), base_codec::Json::Num(hi, _)) => scans.push((lo.to_int64(), hi.to_int64()))
+        _ => ()
+      }
+    }
+  }))
+  let got = ugc_text(readops_local::usage_groups(db, from, to, off, v))
+  db.set_query_observer(None)
+  if got != want { panic(what + ": " + rop_first_diff(got, want)) }
+  let (f1, d1, h1) = readops_local::usage_groups_cache_counts()
+  (scans, f1 - f0, d1 - d0, h1 - h0)
+}
+
+fn ugc_populate_60q(db : sql_db::Db) -> Int64 {
+  let day0_ms = ugc_midnight(UGC_TODAY, 0L)
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for q in 0..<60 {
+      let at = day0_ms + q.to_int64() * 900000L + 1000L
+      ugc_call(t, "q60-a-" + q.to_string(), at, "sw", "claude-opus-5-5", q % 4)
+      ugc_call(t, "q60-b-" + q.to_string(), at + 2000L, "sh", "claude-sonnet-5-5", q % 3)
+    }
+    Ok(())
+  })
+  ugc_today_q(0L) + 59L
+}
+
+test "usage_groups_cache: today 60 quarters idle hit, hot-quarter 1-q scan, and 15m boundary advance" (w : World) {
+  let db = ugc_store(w, "ugc-today-q60")
+  let max_q = ugc_populate_60q(db)
+  let from = ugc_midnight(0L, 0L)
+  let top = readops_local::i64_top()
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    // Cold read populates 31 past days + today [day_q0..max_q) + [max_q..max_q+1).
+    let (s0, f0, _, _) = ugc_scans(db, from, top, 0L, v, what + " cold")
+    debug_assert(f0 == 1 && s0.length() == 3, what + ": cold scans=" + s0.length().to_string())
+    // Idle 2nd read: 0 usage_15m scans!
+    let (s1, f1, _, h1) = ugc_scans(db, from, top, 0L, v, what + " idle")
+    debug_assert(f1 == 0 && h1 == 1 && s1.length() == 0, what + ": idle must do 0 scans, got " + s1.length().to_string())
+  }
+  // Hot write in current max_q (same key accumulation + new key): only 1 quarter scanned.
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_scans(db, from, top, 0L, None, "hot cold")
+  let cur_at = (max_q * 900000L + 5000L).to_double()
+  ugc_record(db, ugc_write("hot-same", cur_at, 25.0, 0.0))
+  let wr_new = ugc_write("hot-new", cur_at + 1000.0, 17.0, 0.0)
+  let c0 = wr_new.calls[0]
+  ugc_record(
+    db,
+    builders_usage::Write::{
+      ..wr_new,
+      calls: [(builders_usage::Call::{ ..c0.0, model: Some("claude-haiku-5-5") }, c0.1)],
+    },
+  )
+  let (sh, fh, _, hh) = ugc_scans(db, from, top, 0L, None, "hot max_q")
+  debug_assert(fh == 0 && hh == 1 && sh.length() == 1 && sh[0].0 == max_q && sh[0].1 == max_q + 1L, "hot write must scan only [max_q, max_q+1)")
+  // Cross 15-minute boundary to max_q + 1: only [max_q, max_q+1) and [max_q+1, max_q+2) scanned.
+  let next_q = max_q + 1L
+  ugc_record(db, ugc_write("next-q", (next_q * 900000L + 1000L).to_double(), 30.0, 0.0))
+  let (sn, fn_, _, hn) = ugc_scans(db, from, top, 0L, None, "advance quarter")
+  debug_assert(fn_ == 0 && hn == 1 && sn.length() == 2 && sn[0].0 == max_q && sn[0].1 == next_q && sn[1].0 == next_q && sn[1].1 == next_q + 1L, "boundary advance scans only new quarters")
+  // Subsequent idle read after advance: 0 scans.
+  let (sn2, _, _, hn2) = ugc_scans(db, from, top, 0L, None, "idle after advance")
+  debug_assert(hn2 == 1 && sn2.length() == 0, "idle after advance must do 0 scans")
+  db.close()
+}
+
+test "usage_groups_cache: external edit to earlier today quarter detected at 0ms" (w : World) {
+  let db = ugc_store(w, "ugc-today-ext")
+  let max_q = ugc_populate_60q(db)
+  let day_q0 = ugc_today_q(0L)
+  let from = ugc_midnight(0L, 0L)
+  let top = readops_local::i64_top()
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_scans(db, from, top, 0L, None, "ext cold")
+  let before = ugc_text(readops_local::usage_groups(db, from, top, 0L, None))
+  // Another connection modifies an earlier quarter (day_q0 + 2) of today.
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec("UPDATE usage SET output = output + 77 WHERE id = 'q60-a-2'").is_ok(), "raw update")
+  let _ = raw.close()
+  let (se, fe, _, he) = ugc_scans(db, from, top, 0L, None, "after ext update")
+  debug_assert(fe == 0 && he == 1 && se.length() == 1 && se[0].0 == day_q0 && se[0].1 == max_q, "past days and the unchanged newest quarter kept, today's done quarters rebuilt on done_tokens change")
+  debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) != before, "external edit visible immediately")
+  // Delete an earlier quarter row from another connection.
+  let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open 2") }
+  debug_assert(raw2.exec("DELETE FROM usage WHERE id = 'q60-b-3'").is_ok(), "raw delete")
+  let _ = raw2.close()
+  let (sd, fd, _, _) = ugc_scans(db, from, top, 0L, None, "after ext delete")
+  debug_assert(fd == 0 && sd.length() == 1 && sd[0].0 == day_q0 && sd[0].1 == max_q, "external delete on earlier today quarter detected immediately")
+  db.close()
+}
+
+test "usage_groups_cache: today-only query hits cache on idle and scans 1 quarter on hot write" (w : World) {
+  let db = ugc_store(w, "ugc-today-only")
+  let max_q = ugc_populate_60q(db)
+  let today_from = ugc_midnight(UGC_TODAY, 0L)
+  let top = readops_local::i64_top()
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let (s0, f0, _, h0) = ugc_scans(db, today_from, top, 0L, v, what + " today-only cold")
+    debug_assert(f0 == 0 && h0 == 0 && s0.length() == 2, what + ": today-only cold scans 2 spans")
+    let (s1, f1, _, h1) = ugc_scans(db, today_from, top, 0L, v, what + " today-only idle")
+    debug_assert(f1 == 0 && h1 == 1 && s1.length() == 0, what + ": today-only idle 0 scans")
+  }
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_scans(db, today_from, top, 0L, None, "today-only warm")
+  ugc_record(db, ugc_write("to-hot", (max_q * 900000L + 4000L).to_double(), 19.0, 0.0))
+  let (sh, fh, _, hh) = ugc_scans(db, today_from, top, 0L, None, "today-only hot")
+  debug_assert(fh == 0 && hh == 1 && sh.length() == 1 && sh[0].0 == max_q && sh[0].1 == max_q + 1L, "today-only hot scans 1 quarter")
+  db.close()
+}
+
+test "usage_groups_cache: orphan today row adopted drops only today and keeps 31 past days" (w : World) {
+  let db = ugc_store(w, "ugc-orphan-today")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let today_at = ugc_midnight(UGC_TODAY, 0L) + 3600000L
+  ugc_call(db, "c-orphan-td", today_at, "s-orphan-td", "claude-opus-5-5", 1)
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  let v_home = Some(readops_local::Viewer::{ workspace: "W", home: true })
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_scans(db, from, top, 0L, v_w, "W cold")
+  let _ = ugc_scans(db, from, top, 0L, v_home, "home cold")
+  let before_w = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
+  ugc_session(db, "s-orphan-td", Some("W"))
+  // Verify probe hits COVERING INDEX usage_15m_session and drops only today (0 past-day fills).
+  let seen_probe : Array[(String, Array[base_codec::Json])] = []
+  let (f0, _, h0) = readops_local::usage_groups_cache_counts()
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("json_each(?1)") && s.contains("usage_15m") { seen_probe.push((s, p)) }
+  }))
+  let after_w = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
+  db.set_query_observer(None)
+  let (f1, _, h1) = readops_local::usage_groups_cache_counts()
+  debug_assert(f1 - f0 == 0 && h1 - h0 == 1, "orphan today row must keep all 31 past days")
+  debug_assert(after_w != before_w, "W sees newly adopted today orphan row")
+  debug_assert(after_w == ugc_text(readops_local::usage_groups_uncached(db, from, top, 0L, v_w)), "W agrees with uncached")
+  debug_assert(seen_probe.length() == 1, "one probe")
+  let plan = rpl_plan(db, seen_probe[0].0, seen_probe[0].1)
+  debug_assert(plan.contains("COVERING INDEX usage_15m_session") && !plan.contains("TEMP B-TREE"), "probe plan: " + plan)
+  // Home viewer also keeps 31 past days and drops today cache when today orphan is adopted.
+  let (sh_home, fh, _, hh) = ugc_scans(db, from, top, 0L, v_home, "home after today orphan")
+  debug_assert(fh == 0 && hh == 1 && sh_home.length() == 2, "home keeps past days and re-scans today when today orphan adopted")
+  db.close()
+}
+
+test "usage_groups_cache: today row cap and midnight crossing keep cache bounded" (w : World) {
+  let db = ugc_store(w, "ugc-today-cap")
+  let day0_ms = ugc_midnight(UGC_TODAY, 0L)
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<4105 {
+      let at = day0_ms + (if i < 4100 { 900000L } else { 1800000L }) + 1000L
+      ugc_call(t, "cap-" + i.to_string(), at, "sw", "m-" + i.to_string(), 1)
+    }
+    Ok(())
+  })
+  let from = ugc_midnight(0L, 0L)
+  let top = readops_local::i64_top()
+  readops_local::clear_usage_groups_cache()
+  let (_, f0, _, _) = ugc_scans(db, from, top, 0L, None, "cap cold")
+  debug_assert(f0 == 1, "past days filled")
+  // Over 4096 rows today: today is not retained, so 2nd read re-scans today while keeping past days.
+  let (s1, f1, _, h1) = ugc_scans(db, from, top, 0L, None, "cap 2nd")
+  debug_assert(f1 == 0 && h1 == 1 && s1.length() == 2, "over-cap today not cached, past days kept")
+  // Cross midnight: new today has 1 row (<= 4096) and caches cleanly.
+  ugc_record(db, ugc_write("cap-tmr", (ugc_midnight(UGC_TODAY + 1L, 0L) + 60000L).to_double(), 5.0, 0.0))
+  let (_, f2, d2, _) = ugc_scans(db, from, top, 0L, None, "cap midnight")
+  debug_assert(f2 == 1 && d2 == 1, "yesterday scanned once")
+  let (s3, f3, _, h3) = ugc_scans(db, from, top, 0L, None, "cap new today idle")
+  debug_assert(f3 == 0 && h3 == 1 && s3.length() == 0, "new bounded today hits 0-scan idle")
+  db.close()
+}
+
+test "usage_groups_cache: NULL and empty field sort order across today quarters matches uncached" (w : World) {
+  let db = ugc_store(w, "ugc-null-order")
+  let q0_ms = ugc_midnight(UGC_TODAY, 0L) + 900000L
+  let q5_ms = ugc_midnight(UGC_TODAY, 0L) + 5L * 900000L
+  let sql = "INSERT INTO usage (id,at,session,runtime,thread,person,profile,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) VALUES (?1,?2,'sw','claude',?3,?4,?5,?6,?7,10,2,3,1,5,1)"
+  let cases : Array[(String, Int64, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json, Int)] = [
+    ("n1", q0_ms, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), 0),
+    ("n2", q5_ms, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), 0),
+    ("n3", q0_ms, base_codec::json_int(0), base_codec::json_str(""), base_codec::json_str(""), base_codec::json_str(""), 1),
+    ("n4", q5_ms, base_codec::json_int(-5), base_codec::json_str("a"), base_codec::json_null(), base_codec::json_str("m1"), 0),
+    ("n5", q0_ms, base_codec::json_int(-5), base_codec::json_str("a"), base_codec::json_null(), base_codec::json_str("m1"), 0),
+    ("n6", q5_ms, base_codec::json_int(1), base_codec::json_null(), base_codec::json_str("cc"), base_codec::json_null(), 1),
+    ("n7", q0_ms, base_codec::json_int(2), base_codec::json_str("b"), base_codec::json_str("cc"), base_codec::json_str("m2"), 0),
+    ("n8", q5_ms, base_codec::json_int(2), base_codec::json_str("b"), base_codec::json_str("cc"), base_codec::json_str("m2"), 1),
+  ]
+  for c in cases {
+    ugc_ok(db.run(sql, [base_codec::json_str(c.0), sql_db::int64_to_json(c.1), c.2, c.3, c.4, c.5, base_codec::json_int(c.6)]), c.0)
+  }
+  let from = ugc_midnight(UGC_TODAY, 0L)
+  let top = readops_local::i64_top()
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_scans(db, from, top, 0L, None, "null order cold")
+  let (s1, _, _, h1) = ugc_scans(db, from, top, 0L, None, "null order idle")
+  debug_assert(h1 == 1 && s1.length() == 0, "null order idle 0 scans")
+  let want_sql = match readops_local::usage_15m_query(from, top, 0L, None) {
+    Some((s, a)) => rpl_rows(db, s, a)
+    None => ""
+  }
+  debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) == want_sql, "null order matches SQL")
   db.close()
 }

@@ -194,6 +194,8 @@ export async function planUpdate(o: { base: string; channel: Channel; app: strin
       STILLFAIL_ORIGIN: o.base,
       STILLFAIL_CHANNEL: o.channel,
       STILLFAIL_RELEASE_SHA256: build.sha256,
+      // (the installer downloads this build's own archive by it, never the channel's name a newer release takes meanwhile)
+      STILLFAIL_RELEASE_BUILD: String(release.build),
       STILLFAIL_NODE_SHA256: build.nodeSha256,
       STILLFAIL_INSTALL_LANG: installerLang(o.lang),
     },

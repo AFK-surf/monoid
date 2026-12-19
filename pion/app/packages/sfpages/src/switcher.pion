@@ -1,3 +1,4 @@
+import "core_bus"
 import "words"
 import "codec"
 import "collections"
@@ -64,7 +65,7 @@ enum FindLine {
   Command(Listed, Offered)
   Chat(sfbase::FoundChat)
   Message(sfbase::FoundMessage)
-  Item(sfbase::FoundItem)
+  Item(core_bus::TypedFoundItem)
   Note(String)
   Wait(String, Bool)
   Said(String)
@@ -107,6 +108,14 @@ struct SearchFilterKey {
   archived : Bool
   only_here : Bool
   station : String
+}
+
+/// Whether none of `groups` lists anything.
+fn groups_none(groups : ImmArray[core_bus::TypedFoundGroup]) -> Bool {
+  for g in groups {
+    if g.items.length() > 0 { return false }
+  }
+  true
 }
 
 fn finder_default_key() -> SearchFilterKey {
@@ -572,7 +581,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
       tail()
       let none = v.chats.length() == 0 &&
       v.messages.length() == 0 &&
-      collections::arr_iter(v.groups).all(fn(g) { g.items.length() == 0 }) &&
+      groups_none(v.groups) &&
       actions.length() == 0
       if none && !v.reading && lines.is_empty() {
         finder_broaden_lines(lines)
@@ -2000,7 +2009,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
               }
             }, fn() {
               match now() {
-                FindLine::Item(it) => it.marks
+                FindLine::Item(it) => sfbase::marks_typed(it.marks)
                 _ => []
               }
             }, fn() { f().under_words }, fn() { sf::theme().p.text }, loc="src/sfpages/switcher.pion@stillfail")

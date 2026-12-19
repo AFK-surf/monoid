@@ -181,7 +181,7 @@ test "sse omissions: an account's queue notice is told as the station's words, i
   station_sys::set_world(w)
   let (_, db, key, tid) = tc_chat(["first"])
   tc_must(open_station_said(db).is_ok(), "station_said")
-  let info = CapPausedInfo::{ profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "cap:" + key, offered: false, choice: None }
+  let info = CapPausedInfo::{ profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "cap:" + key, offered: false, choice: None, switch_wanted: None }
   tc_must(CapQueue::new().enqueue_and_notice(db, cap_words_from_cfg(base_codec::json_obj([])), key, tid, 2000L, info) is Ok(true), "queued")
   let rows = station_said_rows(take_station_said(db))
   tc_must(cct_seen(rows) == "{\"type\":\"thread\",\"id\":" + tid.to_string() + "}", "its thread once, from the station's words: " + cct_seen(rows))

@@ -333,10 +333,9 @@ fn same_windows(got : Array[store::ChatWindowRow], want : Array[store::ChatWindo
   }
 }
 
-test "window growth reads many stations' rows after the prefix by key, or merges where the list is sparse" {
+fn window_growth_setup(name : String) -> (SqliteShell, sql::Sql) {
   let s = SqliteShell::new(effect::Runtime::new())
-  let db = window_ok(store::open_account_db(s.sh, "keyset-growth")).db
-  let f = store::chat_list_filter_none()
+  let db = window_ok(store::open_account_db(s.sh, name)).db
   // Eight stations of this workspace (`place` against their names' order), four of another and a thin one; pins, times
   // tied in threes and by the dozen, hidden rows, sub-chats and both mine values.
   window_ok(db.exec(
@@ -349,6 +348,47 @@ test "window growth reads many stations' rows after the prefix by key, or merges
   ))
   // (an account's database as it stands once its window indexes are made whole: `chat_recent` covering)
   window_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  (s, db)
+}
+
+fn window_growth_seeded_range(s : SqliteShell, db : sql::Sql, from_seed : Int, to_seed : Int) -> Unit {
+  let f = store::chat_list_filter_none()
+  let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
+  let mut seeded = 0
+  for seed in from_seed..<to_seed {
+    let spread = [3, 40, 400, 3000][seed % 4]
+    window_ok(db.exec("UPDATE chat SET last_active = 1000000 - ((CAST(id AS INTEGER) * " + (seed * 7 + 3).to_string() + ") % " +
+      spread.to_string() + ") * 1000, pinned_at = CASE WHEN (CAST(id AS INTEGER) + " + seed.to_string() + ") % " +
+      (seed % 5 * 40 + 23).to_string() + " = 0 THEN 900 + CAST(id AS INTEGER) % 3 END, mine = (CAST(id AS INTEGER) + " +
+      seed.to_string() + ") % 3 = 0"))
+    let order : Array[String] = []
+    for i in 0..<dense.length() { order.push(dense[(i * 5 + seed) % dense.length()]) }
+    let q = store::ChatWindowQuery::{
+      stations: order, mine: seed % 3 == 1, hidden: 0, watching: false, limit: seed % 29 + 2,
+      apart_threads: if seed % 7 == 3 { ["ws/s2\u{01}" + (seed * 11).to_string()] } else { [] },
+      apart_sessions: [],
+    }
+    let counts : Map[String, (Int, Int)] = Map::new()
+    window_ok(store::read_chat_counts(db, q, f, counts))
+    let density = store::WindowDensity::new()
+    let mut prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts), density=Some(density)))
+    let mut n = q.limit
+    for step in 0..<4 {
+      n += (seed * 13 + step * 17) % 45 + 1
+      let next = store::ChatWindowQuery::{ ..q, limit: n }
+      let from = s.ran.length()
+      let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix), density=Some(density)))
+      seeded += keyset_reads(s, from).length()
+      same_windows(grown, window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts))), "seed " + seed.to_string() + " " + n.to_string())
+      prefix = grown
+    }
+  }
+  must(seeded >= (to_seed - from_seed), "seeded lists read on by key " + seeded.to_string())
+}
+
+test "window growth reads many stations' rows after the prefix by key, or merges where the list is sparse" {
+  let (s, db) = window_growth_setup("keyset-growth")
+  let f = store::chat_list_filter_none()
   let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
   let few = ["ws/s5","ws/s1","ws/s7"]
   let thin = ["thin/t2","thin/t0","thin/t1"]
@@ -399,37 +439,29 @@ test "window growth reads many stations' rows after the prefix by key, or merges
     }
   }
   must(keyset >= 18, "dense lists read on by key " + keyset.to_string())
-  // Times tied by the hundred to none, pins, mine and the stations' order shuffled; pages of every size.
-  let mut seeded = 0
-  for seed in 0..<48 {
-    let spread = [3, 40, 400, 3000][seed % 4]
-    window_ok(db.exec("UPDATE chat SET last_active = 1000000 - ((CAST(id AS INTEGER) * " + (seed * 7 + 3).to_string() + ") % " +
-      spread.to_string() + ") * 1000, pinned_at = CASE WHEN (CAST(id AS INTEGER) + " + seed.to_string() + ") % " +
-      (seed % 5 * 40 + 23).to_string() + " = 0 THEN 900 + CAST(id AS INTEGER) % 3 END, mine = (CAST(id AS INTEGER) + " +
-      seed.to_string() + ") % 3 = 0"))
-    let order : Array[String] = []
-    for i in 0..<dense.length() { order.push(dense[(i * 5 + seed) % dense.length()]) }
-    let q = store::ChatWindowQuery::{
-      stations: order, mine: seed % 3 == 1, hidden: 0, watching: false, limit: seed % 29 + 2,
-      apart_threads: if seed % 7 == 3 { ["ws/s2\u{01}" + (seed * 11).to_string()] } else { [] },
-      apart_sessions: [],
-    }
-    let counts : Map[String, (Int, Int)] = Map::new()
-    window_ok(store::read_chat_counts(db, q, f, counts))
-    let density = store::WindowDensity::new()
-    let mut prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts), density=Some(density)))
-    let mut n = q.limit
-    for step in 0..<4 {
-      n += (seed * 13 + step * 17) % 45 + 1
-      let next = store::ChatWindowQuery::{ ..q, limit: n }
-      let from = s.ran.length()
-      let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix), density=Some(density)))
-      seeded += keyset_reads(s, from).length()
-      same_windows(grown, window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts))), "seed " + seed.to_string() + " " + n.to_string())
-      prefix = grown
-    }
-  }
-  must(seeded >= 48, "seeded lists read on by key " + seeded.to_string())
+  db.close()
+  s.dispose()
+}
+
+test "window growth seeded 0..16: times tied, pins, mine and shuffled stations read on by key" {
+  let (s, db) = window_growth_setup("keyset-growth-s0")
+  window_growth_seeded_range(s, db, 0, 16)
+  db.close()
+  s.dispose()
+}
+
+test "window growth seeded 16..32: times tied, pins, mine and shuffled stations read on by key" {
+  let (s, db) = window_growth_setup("keyset-growth-s1")
+  window_growth_seeded_range(s, db, 16, 32)
+  db.close()
+  s.dispose()
+}
+
+test "window growth seeded 32..48: shuffled stations, sparse fallback and deferred index" {
+  let (s, db) = window_growth_setup("keyset-growth-s2")
+  let f = store::chat_list_filter_none()
+  let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
+  window_growth_seeded_range(s, db, 32, 48)
   // A list not known sparse that reads too few rows on merges, and its next pages merge at once.
   let q = store::ChatWindowQuery::{ stations: ["thin/t2","thin/t0","thin/t1","other/o1"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
   let counts : Map[String, (Int, Int)] = Map::new()

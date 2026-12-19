@@ -1,6 +1,6 @@
 // Every part speaks every language its people do (client/i18n/catalog): the words a person reads come from the
 // catalog, not from a Chinese string in the code. For each target (TARGETS: the station, the client core, shared, the
-// web, and the Pion client core, station, station host, app and UI library) this reads each source file of its directory (but tests) and finds the string
+// web, and the Pion client core, station, station host, app and UI library, and the org console) this reads each source file of its directory (but tests) and finds the string
 // literals (each CJK-bearing line of a template literal, regular expressions too, in .tsx/.jsx files the text between
 // JSX tags, and in .pion files `"…"` strings and `#|` raw lines) that contain a Chinese, Japanese or Korean character
 // (including Unicode escapes), comments left out. Each must either be marked with a real
@@ -207,6 +207,21 @@ export const TARGETS: Record<string, Target> = {
 # (scripts/i18n-words.ts --target pion-ui): what is matched on input, type-setting marks. This list only falls: \`node
 # scripts/i18n-words.ts --target pion-ui --update\` takes out what the code no longer says. A person's words go through
 # t() and client/i18n/catalog, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "org-console": {
+    dir: "pion/org-console/packages",
+    list: "scripts/org-console-words.allow",
+    exts: [".pion"],
+    excludeDirs: [],
+    // (org_console's src, not the generated words.pion nor demo.pion's made-up organization for the pictures and tests)
+    reads: (path) => path.split("/")[1] === "src" && !/^org_console\/src\/(words|demo)\.pion$/.test(path),
+    message: `the console's words go through tr(a, "…") with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/org.json (python3 pion/org-console/scripts/words.py), never as a literal. If never shown to a person, mark the line with "// non-ui: <reason>" instead of adding to scripts/org-console-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/org-console/packages that are not a person's words
+# (scripts/i18n-words.ts --target org-console). This list only falls: \`node scripts/i18n-words.ts --target org-console
+# --update\` takes out what the code no longer says. A person's words go through tr() and
+# client/i18n/catalog/<lang>/org.json, never in here. For new non-user-facing literals, mark the line with
 # \`// non-ui: <reason>\` instead of adding here.
 `,
   },

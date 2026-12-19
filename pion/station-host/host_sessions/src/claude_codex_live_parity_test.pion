@@ -182,6 +182,7 @@ test "parity(codex-model-failover): live subprocess codex app-server notificatio
     last_event_ms: 0L,
     retry_count: 0,
     last_retry_error: "",
+    overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
     live: codex_live_new(),
   }
   let turns : Map[String, ThreadTurn] = Map::new()

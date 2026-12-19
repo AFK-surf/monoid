@@ -79,7 +79,6 @@ fn partial_sort_detail(version : String) -> Result[String, String] {
 /// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
 fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
   [
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60", "USE TEMP B-TREE FOR ORDER BY"),
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #adaa63", partial_sort),
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #a055e5", partial_sort),
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #29574d", partial_sort),
@@ -155,6 +154,8 @@ struct PerfGate {
   measured : Array[Array[(String, GateCount)]]
   /// The entries of the chat the first cold open showed, at 1× and 3×.
   opened : Array[Int]
+  /// The rows returned by each multi-station organize read, at 1× and 3×.
+  organized : Array[Array[(String, Int)]]
 }
 
 fn fail(msg : String) -> Result[Unit, String] {
@@ -308,6 +309,33 @@ fn count_of(m : Array[(String, GateCount)], name : String) -> GateCount {
   GateCount::new(name)
 }
 
+fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
+  for x in m {
+    if x.0 == name {
+      return x.1
+    }
+  }
+  0
+}
+
+fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
+  ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
+  // perf_fixture assigns each row a distinct last_active so the tie query never fires; personal/unlocked stay at 1 SQL.
+  let max_stmts = if name == "organize.unsorted" { 3 } else { 1 }
+  ensure(
+    a.statements >= 1 && a.statements <= max_stmts && b.statements <= max_stmts,
+    name + " uses at most " + max_stmts.to_string() + " statement(s) (" + a.statements.to_string() + "→" + b.statements.to_string() + ")",
+  )?
+  ensure(
+    a.writes == 0 && b.writes == 0 && a.transactions == 0 && b.transactions == 0,
+    name + " must be read-only (writes " + a.writes.to_string() + "/" + b.writes.to_string() + ", transactions " + a.transactions.to_string() + "/" + b.transactions.to_string() + ")",
+  )?
+  ensure(
+    rows_a == want_rows && rows_b == want_rows,
+    name + " must return " + want_rows.to_string() + " rows (" + rows_a.to_string() + "/" + rows_b.to_string() + ")",
+  )
+}
+
 fn list_name(i : Int, l : ChatList) -> String {
   let fs : Array[(String, base_codec::Json)] = []
   if l.unread {
@@ -371,6 +399,17 @@ fn reads(g : PerfGate, k : Int) -> Result[Array[(String, GateCount)], String] {
     })?
     out.push((list_name(i, l), c))
   }
+  let org_rows : Array[(String, Int)] = []
+  let (org_personal_n, org_personal) = counted(gs, "organize.personal", fn() -> Result[Int, String] { op_organize(gs, stations, false, true, 20) })?
+  org_rows.push(("organize.personal", org_personal_n))
+  out.push(("organize.personal", org_personal))
+  let (org_unlocked_n, org_unlocked) = counted(gs, "organize.unlocked", fn() -> Result[Int, String] { op_organize(gs, stations, true, false, 20) })?
+  org_rows.push(("organize.unlocked", org_unlocked_n))
+  out.push(("organize.unlocked", org_unlocked))
+  let (org_unsorted_n, org_unsorted) = counted(gs, "organize.unsorted", fn() -> Result[Int, String] { op_organize(gs, stations, false, false, 20) })?
+  org_rows.push(("organize.unsorted", org_unsorted_n))
+  out.push(("organize.unsorted", org_unsorted))
+  g.organized.push(org_rows)
   let history = fn(what : String, n : Int) -> Result[GateCount, String] {
     let (_, c) = counted(gs, "l5real.history", fn() -> Result[Unit, String] { op_history(gs, what, st0, n, false) })?
     Ok(c)
@@ -440,6 +479,9 @@ fn t_no_read_grows(g : PerfGate, world : World) -> Result[Unit, String] {
     if name.starts_with("chats.") {
       ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
       ensure(b.statements <= 8, name + " uses at most eight statements (" + b.statements.to_string() + ")")?
+    }
+    if name.starts_with("organize.") {
+      check_organize_gate(name, a, b, organize_rows_of(g.organized[0], name), organize_rows_of(g.organized[1], name), 20)?
     }
     if b.statements > a.statements {
       gr.push("statements " + a.statements.to_string() + "→" + b.statements.to_string())
@@ -512,6 +554,23 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
+  // (made as a workspace's records are first asked of: `ws_records.pion` `ws_records_ready`)
+  for ddl in store::WS_RECORDS_TABLES { gs.exec(ddl)? }
+  // (a row's stamp by its whole key under each key asked, the live rows by the workspace's and kinds' key: never the
+  // table scanned, nor a key looked through the table)
+  let plan_of = fn(q : String, params : Array[base_codec::Json]) -> Result[String, String] {
+    let out : Array[String] = []
+    for r in gs.all("EXPLAIN QUERY PLAN " + q, params)? {
+      match cell([r], 0, 3) { base_codec::Json::Str(d) => out.push(d); _ => () }
+    }
+    Ok(out.join(" | "))
+  }
+  let stamps = plan_of(store::WS_RECORD_STAMPS, [base_codec::json_str("ws"), base_codec::json_str("[[\"k\",\"team\",\"\",\"i\"]]")])?
+  ensure(stamps.contains("SEARCH r USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=? AND scope=? AND owner=? AND id=?)") && !stamps.contains("SCAN r"), "ws_record stamps: " + stamps)?
+  let live = plan_of(store::WS_RECORD_LIVE, [base_codec::json_str("ws"), base_codec::json_str("[\"k\"]"), base_codec::json_str("v")])?
+  ensure(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "ws_record live: " + live)?
+  let any = plan_of(store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])?
+  ensure(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "ws_record any: " + any)?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   // Both profile tables exist only while the open copies the old arrays.
@@ -1276,7 +1335,7 @@ fn perf_main(world : World, root : String) -> Int {
     Some(v) => v.length() > 0
     None => false
   }
-  let g = PerfGate::{ root, dir, made, print, dbs: [], measured: [], opened: [] }
+  let g = PerfGate::{ root, dir, made, print, dbs: [], measured: [], opened: [], organized: [] }
   let mut failed = 0
   match gate_setup(g) {
     Ok(_) => {

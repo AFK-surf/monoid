@@ -362,7 +362,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
       pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("open", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
     } } else { () } }, _ => () }
     gone()
-  }, focus=false, fade_out_together=true, ruled=true, steps=true, side=if up { view::Side::Top } else { side })
+  }, focus=false, fade_out_together=true, ruled=true, steps=true, solid_panel=true, side=if up { view::Side::Top } else { side })
   contents.serial = sf::last_presented()
   triple.shown = contents.serial
 }
@@ -1615,7 +1615,12 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               }, loc="src/sfpages/model_triple.pion@stillfail")
               |> ignore
             } else if k.starts_with("apart/") {
-              r.box(fn(a) { sf::style_node(a, fn() { triple_apart() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              r.box(fn(a) {
+                sf::style_node(a, fn() { triple_apart() }, loc="src/sfpages/model_triple.pion@stillfail")
+                triple_across(a, sheet, has_params)
+                a.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              }, loc="src/sfpages/model_triple.pion@stillfail")
+              |> ignore
             } else if k.starts_with("unrunnable/") {
               let shows = fn() { settings::flag(v(), "showUnrunnable") }
               let words = fn() {
@@ -1783,8 +1788,17 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
+        x.show(at_once=true, fn() { !all() }, fn(d) {
+          sf::style_node(d, fn() { ui::css("w=Full pb=S1") }, loc="src/sfpages/model_triple.pion@stillfail")
+          triple_across(d, sheet, has_params)
+          d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, loc="src/sfpages/model_triple.pion@stillfail")
       } else {
-        sf::panel_head_node(x, fn() { sf::t("android-chat.new.model") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        x.box(fn(h) {
+          sf::style_node(h, fn() { triple_param_head_box() }, loc="src/sfpages/model_triple.pion@stillfail")
+          sf::words_node(h, fn() { sf::t("android-chat.new.model") }, fn() { triple_param_title }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+        |> ignore
       }
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
@@ -1945,31 +1959,40 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         // its name and a stop for each level on one row across the sheet, the one it is at said in the thumb (stops):
         // as many levels as a model has on one line in any language, nothing opened over the sheet to pick one
         body.show(fn() { all_efforts().length() > 0 }, fn(row) {
-          sf::style_node(row, fn() { triple_effort_block() }, loc="src/sfpages/model_triple.pion@stillfail")
-          sf::words_node(row, fn() { h_effort }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          let stops = match collections::ordered_map_get_mapkey(contents.effort_stops, at) {
-            Some(st) => st
-            Option::None => {
-              let st = sf::Stops::new()
-              contents.effort_stops.set(at, st)
-              st
-            }
-          }
-          sf::stops_node(row, fn() { collections::arr_map(all_efforts(), fn(e) { e.1 }) }, fn() {
-            let now = effort_now()
-            let efforts = all_efforts()
-            for i in 0..<efforts.length() {
-              if efforts[i].0 == now {
-                return i
+          row.box(fn(d) {
+            sf::style_node(d, fn() { ui::css("w=Full py=S0_5") }, loc="src/sfpages/model_triple.pion@stillfail")
+            triple_across(d, sheet, has_params)
+            d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+          }, loc="src/sfpages/model_triple.pion@stillfail")
+          |> ignore
+          row.box(fn(er) {
+            sf::style_node(er, fn() { triple_effort_block() }, loc="src/sfpages/model_triple.pion@stillfail")
+            sf::words_node(er, fn() { h_effort }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            let stops = match collections::ordered_map_get_mapkey(contents.effort_stops, at) {
+              Some(st) => st
+              Option::None => {
+                let st = sf::Stops::new()
+                contents.effort_stops.set(at, st)
+                st
               }
             }
-            -1
-          }, stops, said=h_effort, on_pick=fn(i) {
-            match collections::arr_get(signals::untracked(all_efforts), i) {
-              Some(e) => pick_effort(e.0)
-              Option::None => ()
-            }
-          }, unset=fn() { sf::t("web-main.model.defaultEffort") }, loc="src/sfpages/model_triple.pion@stillfail")
+            sf::stops_node(er, fn() { collections::arr_map(all_efforts(), fn(e) { e.1 }) }, fn() {
+              let now = effort_now()
+              let efforts = all_efforts()
+              for i in 0..<efforts.length() {
+                if efforts[i].0 == now {
+                  return i
+                }
+              }
+              -1
+            }, stops, said=h_effort, on_pick=fn(i) {
+              match collections::arr_get(signals::untracked(all_efforts), i) {
+                Some(e) => pick_effort(e.0)
+                Option::None => ()
+              }
+            }, unset=fn() { sf::t("web-main.model.defaultEffort") }, loc="src/sfpages/model_triple.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
       } else {
@@ -2024,17 +2047,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               }, loc="src/sfpages/model_triple.pion@stillfail")
               parent.box(fn(sec) {
                 sec.padding(.Is((triple_rule_side, 0.0, sf::panel_pad, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-                sec.pick(at_once=true, first, fn(h, is_first) {
-                  if is_first {
-                    sf::panel_head_node(h, fn() { title }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-                  } else {
-                    h.box(fn(b) {
-                      sf::style_node(b, fn() { triple_param_head_box() }, loc="src/sfpages/model_triple.pion@stillfail")
-                      sf::words_node(b, fn() { title }, fn() { triple_param_title }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-                    }, loc="src/sfpages/model_triple.pion@stillfail")
-                    |> ignore
-                  }
+                sec.box(fn(b) {
+                  sf::style_node(b, fn() { triple_param_head_box() }, loc="src/sfpages/model_triple.pion@stillfail")
+                  sf::words_node(b, fn() { title }, fn() { triple_param_title }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
                 }, loc="src/sfpages/model_triple.pion@stillfail")
+                |> ignore
                 choices(sec)
               }, loc="src/sfpages/model_triple.pion@stillfail")
               |> ignore
@@ -2201,11 +2218,14 @@ fn triple_chip_node(parent : view::View, head : String, words : () -> String, pr
   let maker = match maker { Some(v) => v, None => fn() { "" } }
   let look = match look { Some(v) => v, None => fn() { triple_who_name } }
 
-  sf::action_box_node(parent, words, press, fn(b) {
+  let chip = sf::action_box_node(parent, words, press, fn(b) {
     if option_count is Some(count) {
       sf::menu_drag_button(b, count=count) |> ignore
     }
     sf::style_node(b, fn() { triple_who(hot=sf::lit_node(b)) }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+    if sf::comma_look_now() {
+      b.shadow(.By(sf::comma_shadow_xs), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    }
     b.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     sf::words_node(b, fn() { head }, fn() { triple_who_lead }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     // (its mark where it has one; none, nor the room after it: the capsule as wide as its words make it)
@@ -2225,6 +2245,8 @@ fn triple_chip_node(parent : view::View, head : String, words : () -> String, pr
     }
     sf::icon_node(b, "chevron-down", triple_pick_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
+  chip |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail")
+  chip
 }
 
 ///|
@@ -2652,7 +2674,11 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       if sheet {
         triple_column_head_node(col, h_effort)
       } else {
-        sf::panel_head_node(col, fn() { h_effort }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        col.box(fn(b) {
+          sf::style_node(b, fn() { triple_param_head_box() }, loc="src/sfpages/model_triple.pion@stillfail")
+          sf::words_node(b, fn() { h_effort }, fn() { triple_param_title }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+        |> ignore
       }
       triple_choices_node(col, h_effort, efforts, fn() { if active_group().id == "" { "" } else { now() } }, pick_eff)
     }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2798,6 +2824,11 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
   }
   r.box(fn(line) {
     sf::style_node(line, fn() { triple_liking() }, loc="src/sfpages/model_triple.pion@stillfail")
+    let has_star = fn() { !triple_is_acp_only(o()) }
+    // Snapshot once at row build so line padding, button style, and icon radius never subscribe to topic `pick`.
+    let has_star_now = signals::untracked(has_star)
+    let btn_inset = fn() { if has_star_now { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
+    line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -2861,14 +2892,21 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
           }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
-      }, has_trail=fn() { settings::field(o(), "fromStation") is Some(codec::Json::Object(_)) }, active=active, press=go)
+      }, has_trail=fn() { settings::field(o(), "fromStation") is Some(codec::Json::Object(_)) }, active=active, no_ground=true, tight_end=true, lead_inset=btn_inset, press=go)
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore
+    line.ground(.By(fn() {
+      if picked() || active() || sf::hovered_node(line) {
+        ui::tree_theme().color(.Hover)
+      } else {
+        0L
+      }
+    }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     // (its star beside the row, not in it: a press of its own, as wide as an icon button is and as tall as the row,
     // in a slot of the row's height: icon_button's, what is pressed side by side one height)
     triple_beside_slot(line, fn(slot) {
-      slot.show(fn() { !triple_is_acp_only(o()) }, fn(sb) {
+      slot.show(has_star, fn(sb) {
         sf::icon_button_node(sb, "star", fn() { sf::t("web-main.model.likeModel", args=[("model", name())]) }, fn() {
           let on = signals::untracked(liked)
           let raw_model = settings::text(signals::untracked(o), "model")
@@ -2882,7 +2920,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
               }
             },
           )
-        }, ink=fn() { if liked() { sf::theme().p.text } else { sf::theme().p.muted } }, icon_now=fn() { if liked() { "star-fill" } else { "star" } }, loc="src/sfpages/model_triple.pion@stillfail")
+        }, ink=fn() { if liked() { sf::theme().p.muted } else { sf::theme().p.subtle } }, icon_now=fn() { if liked() { "star-fill" } else { "star" } }, radius=fn() { sf::dmax(4.0, sf::menu_item_corner() - btn_inset()) }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
     })
@@ -2898,7 +2936,6 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
 fn triple_beside_slot(line : view::View, body : (view::View) -> Unit) -> Unit {
   line.box(fn(slot) {
     slot
-    .margin(.Is((1.0, 0.0, -1.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail")
     .height(.By(fn() { Some(sf::theme().rows.pick) }), loc="src/sfpages/model_triple.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_triple.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/model_triple.pion@stillfail")
@@ -2942,6 +2979,8 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   }
   r.box(fn(line) {
     sf::style_node(line, fn() { triple_liking() }, loc="src/sfpages/model_triple.pion@stillfail")
+    let btn_inset = fn() { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) }
+    line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -2983,10 +3022,17 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
-      }, keep_check=true, press=go, able=able)
+      }, keep_check=true, no_ground=true, tight_end=true, press=go, able=able)
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore
+    line.ground(.By(fn() {
+      if on() || (able() && sf::hovered_node(line)) {
+        ui::tree_theme().color(.Hover)
+      } else {
+        0L
+      }
+    }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     // (beside it, where a model's star is: taken out of those used most)
     triple_beside_slot(line, fn(slot) {
       sf::icon_button_node(slot, "close", fn() { sf::t("web-main.model.forgetCombo", args=[("name", label())]) }, fn() {
@@ -3000,7 +3046,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
             Err(e) => sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))]))
           }
         })
-      }, ink=fn() { sf::theme().p.muted }, disabled=fn() { !able() }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, ink=fn() { sf::theme().p.subtle }, disabled=fn() { !able() }, radius=fn() { sf::dmax(4.0, sf::menu_item_corner() - btn_inset()) }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
     })
   }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3071,7 +3117,7 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
       e.basis(.Is(Option::None), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       e.pick(fn() { row.picked() }, fn(x, checked) {
         if checked {
-          sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.pion@stillfail")
+          sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/model_triple.pion@stillfail")
           .scale(.By(fn() { 0.35 + 0.65 * sf::dmax(0.0, picked_w.shown(x)) }), moves_besides=false, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         } else {
@@ -3108,10 +3154,13 @@ fn triple_column_head_node(parent : view::View, words : String) -> Unit {
 /// trailing gap) at its end, a check after it while picked (`keep_check` reserves `triple_check_room` while unpicked so
 /// toggling selection does not change row width; none at all with `checks` false); `tip()` over it while it is pointed
 /// at (in `tips`); `press` done as it is pressed. Read out a button. Its node.
-fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool, body : (view::View) -> Unit, trail? : (view::View) -> Unit, has_trail? : () -> Bool, tip? : () -> String, tips? : sf::TipLayer, checks? : Bool, keep_check? : Bool, active? : () -> Bool, press~ : () -> Unit, able? : () -> Bool) -> view::View {
+fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool, body : (view::View) -> Unit, trail? : (view::View) -> Unit, has_trail? : () -> Bool, tip? : () -> String, tips? : sf::TipLayer, checks? : Bool, keep_check? : Bool, active? : () -> Bool, no_ground? : Bool, tight_end? : Bool, lead_inset? : () -> Double, press~ : () -> Unit, able? : () -> Bool) -> view::View {
   let checks = match checks { Some(v2) => v2, None => true }
   let keep_check = match keep_check { Some(v2) => v2, None => false }
   let active = match active { Some(v2) => v2, None => fn() { false } }
+  let no_ground = match no_ground { Some(v2) => v2, None => false }
+  let tight_end = match tight_end { Some(v2) => v2, None => false }
+  let lead_inset = match lead_inset { Some(f) => f, None => fn() { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } }
   let able = match able { Some(v2) => v2, None => fn() { true } }
 
   let trail_shown = match has_trail {
@@ -3120,9 +3169,19 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
   }
   sf::action_box_node(parent, label, fn(_) { press() }, disabled=fn() { !able() }, fn(b) {
     // (across its column, as wide as its words need at least: what the column needs, the panel's columns laid out by it)
-    sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.pion@stillfail")
+    sf::style_node(b, fn() {
+      let mut s = triple_option_look()
+      if tight_end {
+        let inset = lead_inset()
+        s = s.then(ui::style(pl=sf::room_of(sf::dmax(0.0, ui::Space::px(.S2_5) - inset)), pr=if inset > 0.0 { .S1 } else { .S2_5 }))
+      }
+      if no_ground { s = s.then(ui::style(radius=.Exact(0.0))) }
+      s
+    }, loc="src/sfpages/model_triple.pion@stillfail")
     b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    sf::hover_ground_node(b, lit=Some(fn() { able() && sf::lit_node(b) }), extra=fn() { on() || active() })
+    if !no_ground {
+      sf::hover_ground_node(b, lit=Some(fn() { able() && sf::lit_node(b) }), extra=fn() { on() || active() })
+    }
     motion::press_feel(b, live=able, hovers=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     body(b)
     // what is at its end, at the end: the room left, never less than it needs
@@ -3151,7 +3210,7 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
         })
         e.pick(on, fn(x, checked) {
           if checked {
-            sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.pion@stillfail")
+            sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/model_triple.pion@stillfail")
             .scale(.By(fn() { 0.35 + 0.65 * sf::dmax(0.0, picked_w.shown(x)) }), moves_besides=false, loc="src/sfpages/model_triple.pion@stillfail")
             |> ignore
           } else if keep_check {

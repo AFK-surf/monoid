@@ -386,10 +386,12 @@ let browse_read : Derived[Option[BrowseView]] = Derived::new("driveBrowse", fn(v
 })
 
 // origin: browse.mbt:236:1:52:71
-let dv_orders_held : collections::OrderedMap[String, Array[DvEntry]] = collections::ordered_map_new()
+let dv_orders_held : collections::OrderedMap[String, ImmArray[core_bus::TypedDriveEntry]] = collections::ordered_map_new()
 
 // origin: chat_images.mbt:62:1:32:32
 let chat_images_budget : Int = 64 * 1024 * 1024
+
+let chat_images_budget_desktop : Int = 256 * 1024 * 1024
 
 // origin: chat_images.mbt:68:1:38:57
 let whole_given : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -1091,7 +1093,7 @@ let init_drawable_data : Unit = {
 }
 
 // origin: drive.mbt:84:1:49:49
-let dv_entries_read : Derived[Array[DvEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
+let dv_entries_read : Derived[ImmArray[core_bus::TypedDriveEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
 
 // origin: drive_keep.mbt:14:5:28:28
 pub let drive_part : Int = 4 * 1024 * 1024
@@ -3462,6 +3464,24 @@ let words_keys : String =
 "android-misc.signin.withOp\u{1e}" +
 "android-misc.updates.allow\u{1e}" +
 "android-misc.updates.allowWhy\u{1e}" +
+"android-misc.updates.card.alsoStations\u{1e}" +
+"android-misc.updates.card.awayNote\u{1e}" +
+"android-misc.updates.card.coming\u{1e}" +
+"android-misc.updates.card.downloadAgain\u{1e}" +
+"android-misc.updates.card.downloadNow\u{1e}" +
+"android-misc.updates.card.downloadable\u{1e}" +
+"android-misc.updates.card.downloaded\u{1e}" +
+"android-misc.updates.card.failed\u{1e}" +
+"android-misc.updates.card.installing\u{1e}" +
+"android-misc.updates.card.offered\u{1e}" +
+"android-misc.updates.card.quitNote\u{1e}" +
+"android-misc.updates.card.ready\u{1e}" +
+"android-misc.updates.card.reconnecting\u{1e}" +
+"android-misc.updates.card.restartNow\u{1e}" +
+"android-misc.updates.card.retryNeeded\u{1e}" +
+"android-misc.updates.card.review\u{1e}" +
+"android-misc.updates.card.seeDownload\u{1e}" +
+"android-misc.updates.card.wifiNote\u{1e}" +
 "android-misc.updates.checkFailed\u{1e}" +
 "android-misc.updates.checking\u{1e}" +
 "android-misc.updates.downloading\u{1e}" +
@@ -3500,10 +3520,7 @@ let words_keys : String =
 "android-misc.workspace.show\u{1e}" +
 "android-misc.workspace.visibilityNote\u{1e}" +
 "android-misc.workspaces.loading\u{1e}" +
-"android-settings.changelog.dismiss\u{1e}" +
 "android-settings.changelog.more\u{1e}" +
-"android-settings.changelog.updated\u{1e}" +
-"android-settings.changelog.updatedTo\u{1e}" +
 "android-settings.files.count\u{1e}" +
 "android-settings.fonts.damaged\u{1e}" +
 "android-settings.members.manageTitle\u{1e}" +
@@ -3721,6 +3738,7 @@ let words_keys : String =
 "desktop.window.restore\u{1e}" +
 "station.drive.exists\u{1e}" +
 "station.refused.copies.cleanupPending\u{1e}" +
+"station.refused.memory.skillGone\u{1e}" +
 "web-main.act.failed\u{1e}" +
 "web-main.activity.busy\u{1e}" +
 "web-main.activity.lastAt\u{1e}" +
@@ -4584,6 +4602,7 @@ let words_keys : String =
 "web-main.preview.run.timedOut\u{1e}" +
 "web-main.preview.size\u{1e}" +
 "web-main.preview.source\u{1e}" +
+"web-main.preview.unreadable\u{1e}" +
 "web-main.preview.unsupported\u{1e}" +
 "web-main.preview.zoomInKey\u{1e}" +
 "web-main.preview.zoomOutKey\u{1e}" +
@@ -6271,6 +6290,8 @@ let words_keys : String =
 "web-pages.plugins.bitwarden.folderAll\u{1e}" +
 "web-pages.plugins.bitwarden.folderUnlockHint\u{1e}" +
 "web-pages.plugins.bitwarden.history\u{1e}" +
+"web-pages.plugins.bitwarden.indexWhileLocked\u{1e}" +
+"web-pages.plugins.bitwarden.indexWhileLockedNote\u{1e}" +
 "web-pages.plugins.bitwarden.lead\u{1e}" +
 "web-pages.plugins.bitwarden.lock\u{1e}" +
 "web-pages.plugins.bitwarden.masterPassword\u{1e}" +
@@ -6862,21 +6883,27 @@ let words_keys : String =
 "web-pages.projects.tag_rename_title\u{1e}" +
 "web-pages.projects.tag_scope_note\u{1e}" +
 "web-pages.remote.agentDriving\u{1e}" +
-"web-pages.remote.arc.all\u{1e}" +
-"web-pages.remote.arc.clear\u{1e}" +
+"web-pages.remote.arc.clearTip\u{1e}" +
 "web-pages.remote.arc.close\u{1e}" +
 "web-pages.remote.arc.empty\u{1e}" +
+"web-pages.remote.arc.emptyPhone\u{1e}" +
 "web-pages.remote.arc.tab\u{1e}" +
 "web-pages.remote.arc.toTab\u{1e}" +
 "web-pages.remote.arc.toWindow\u{1e}" +
-"web-pages.remote.arc.today\u{1e}" +
-"web-pages.remote.arc.windows\u{1e}" +
+"web-pages.remote.connect\u{1e}" +
+"web-pages.remote.connectBrowser\u{1e}" +
+"web-pages.remote.connectDesktop\u{1e}" +
+"web-pages.remote.connectNewTerminal\u{1e}" +
 "web-pages.remote.copyLink\u{1e}" +
 "web-pages.remote.copyUrl\u{1e}" +
+"web-pages.remote.filterNamed\u{1e}" +
 "web-pages.remote.float.many\u{1e}" +
 "web-pages.remote.folders.add\u{1e}" +
 "web-pages.remote.folders.addDesktop\u{1e}" +
+"web-pages.remote.folders.addDesktopHere\u{1e}" +
+"web-pages.remote.folders.addNone\u{1e}" +
 "web-pages.remote.folders.addTerminal\u{1e}" +
+"web-pages.remote.folders.addTerminalHere\u{1e}" +
 "web-pages.remote.folders.apply\u{1e}" +
 "web-pages.remote.folders.create\u{1e}" +
 "web-pages.remote.folders.disconnect\u{1e}" +
@@ -6885,6 +6912,7 @@ let words_keys : String =
 "web-pages.remote.folders.edit\u{1e}" +
 "web-pages.remote.folders.editTitle\u{1e}" +
 "web-pages.remote.folders.emptyFolder\u{1e}" +
+"web-pages.remote.folders.emptyFolderTouch\u{1e}" +
 "web-pages.remote.folders.failed\u{1e}" +
 "web-pages.remote.folders.more\u{1e}" +
 "web-pages.remote.folders.moveOut\u{1e}" +
@@ -6898,7 +6926,6 @@ let words_keys : String =
 "web-pages.remote.folders.organize\u{1e}" +
 "web-pages.remote.folders.organizeNone\u{1e}" +
 "web-pages.remote.folders.organized\u{1e}" +
-"web-pages.remote.folders.personal\u{1e}" +
 "web-pages.remote.folders.planDrop\u{1e}" +
 "web-pages.remote.folders.planNew\u{1e}" +
 "web-pages.remote.folders.planSays\u{1e}" +
@@ -6906,7 +6933,6 @@ let words_keys : String =
 "web-pages.remote.folders.scopePersonal\u{1e}" +
 "web-pages.remote.folders.scopeTeam\u{1e}" +
 "web-pages.remote.folders.signInRefused\u{1e}" +
-"web-pages.remote.folders.team\u{1e}" +
 "web-pages.remote.folders.toPersonal\u{1e}" +
 "web-pages.remote.folders.toTeam\u{1e}" +
 "web-pages.remote.folders.undo\u{1e}" +
@@ -6928,12 +6954,14 @@ let words_keys : String =
 "web-pages.remote.newBrowserTab\u{1e}" +
 "web-pages.remote.newSession\u{1e}" +
 "web-pages.remote.newViewOn\u{1e}" +
+"web-pages.remote.noCapability\u{1e}" +
 "web-pages.remote.noStations\u{1e}" +
 "web-pages.remote.openChatTerminal\u{1e}" +
 "web-pages.remote.openHereTerminal\u{1e}" +
 "web-pages.remote.openInFiles\u{1e}" +
 "web-pages.remote.openInRemoteBrowser\u{1e}" +
 "web-pages.remote.running\u{1e}" +
+"web-pages.remote.runningBadge\u{1e}" +
 "web-pages.remote.runningCount\u{1e}" +
 "web-pages.remote.sendUrlToChat\u{1e}" +
 "web-pages.remote.showAll\u{1e}" +
@@ -8717,6 +8745,24 @@ let en_packed : String =
 "Sign in with 1Password\u{1e}" +
 "Allow installing the update\u{1e}" +
 "{app} needs your permission to install apps, then updates by itself\u{1e}" +
+"Also: {what}\u{1e}" +
+"Installs when you're away\u{1e}" +
+"Downloading update\u{1e}" +
+"Download again\u{1e}" +
+"Download now\u{1e}" +
+"Available\u{1e}" +
+"Downloaded\u{1e}" +
+"Update failed\u{1e}" +
+"Installing update\u{1e}" +
+"Update available\u{1e}" +
+"Installs on quit\u{1e}" +
+"Update ready\u{1e}" +
+"Reconnecting\u{1e}" +
+"Restart to update\u{1e}" +
+"Retry\u{1e}" +
+"Review and update\u{1e}" +
+"View download\u{1e}" +
+"Downloads on Wi‑Fi\u{1e}" +
 "Couldn't check for updates: {error}\u{1e}" +
 "Checking for updates\u{1e}" +
 "Downloading\u{1e}" +
@@ -8755,10 +8801,7 @@ let en_packed : String =
 "Show on this device\u{1e}" +
 "Hidden workspaces still notify. Current workspace stays visible.\u{1e}" +
 "Loading your workspaces\u{1e}" +
-"Got it\u{1e}" +
 "{n} more\u{1f}1 more\u{1e}" +
-"Updated\u{1e}" +
-"Updated to {build}\u{1e}" +
 "{n} files\u{1f}1 file\u{1e}" +
 "The file is damaged\u{1e}" +
 "Manage member\u{1e}" +
@@ -8976,6 +9019,7 @@ let en_packed : String =
 "Restore\u{1e}" +
 "There's already one with that name\u{1e}" +
 "This S3/R2 target still has pending cleanup ({deletes} deletes, {legacy} legacy items, {compaction} bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)\u{1e}" +
+"This skill is no longer on this station; go back to the skill list\u{1e}" +
 "Couldn't {what}: {error}\u{1e}" +
 "Working\u{1e}" +
 "last progress {time}\u{1e}" +
@@ -9839,6 +9883,7 @@ let en_packed : String =
 "Timed out\u{1e}" +
 "Size\u{1e}" +
 "Source\u{1e}" +
+"Couldn't read \"{name}\"\u{1e}" +
 "Can't preview this file type\u{1e}" +
 "Zoom in (+)\u{1e}" +
 "Zoom out (-)\u{1e}" +
@@ -11526,6 +11571,8 @@ let en_packed : String =
 "All personal items\u{1e}" +
 "Unlock Bitwarden first to choose a folder.\u{1e}" +
 "Recent uses\u{1e}" +
+"Match items while locked\u{1e}" +
+"Keeps item names and hosts on this device (never secrets) so approval cards show matches and allow in one authentication.\u{1e}" +
 "Decrypts your personal vault locally; master password and secrets never leave this device.\u{1e}" +
 "Lock now\u{1e}" +
 "Master password\u{1e}" +
@@ -12117,21 +12164,27 @@ let en_packed : String =
 "Rename tag\u{1e}" +
 "Renaming and deleting apply to the unarchived chats this device has synced\u{1e}" +
 "Agent active\u{1e}" +
-"All machines\u{1e}" +
-"Clear\u{1e}" +
+"Close unpinned local tabs (keeps remote sessions running)\u{1e}" +
 "Close tab\u{1e}" +
 "Press ⌘T or open a remote session on the right\u{1e}" +
+"Tap + below to pick a machine and open its desktop, browser or a terminal\u{1e}" +
 "Tab\u{1e}" +
 "Move to remote tabs\u{1e}" +
 "Open in new window\u{1e}" +
-"Today\u{1e}" +
-"Windows\u{1e}" +
+"Connect\u{1e}" +
+"Open Browser\u{1e}" +
+"View Desktop\u{1e}" +
+"New Terminal\u{1e}" +
 "Copy terminal link\u{1e}" +
 "Copy URL\u{1e}" +
-"Remote · {count}\u{1e}" +
+"Filter remote: {named}\u{1e}" +
+"Remote {count}\u{1e}" +
 "Add to this folder\u{1e}" +
 "{station}'s desktop\u{1e}" +
+"Desktop\u{1e}" +
+"No online machine to add from\u{1e}" +
 "Terminal on {station}\u{1e}" +
+"Terminal\u{1e}" +
 "Apply\u{1e}" +
 "Create\u{1e}" +
 "Disconnect\u{1e}" +
@@ -12140,6 +12193,7 @@ let en_packed : String =
 "Rename and describe\u{1e}" +
 "Edit folder\u{1e}" +
 "Drag a tab here, or press +\u{1e}" +
+"Long-press the folder and choose Add to this folder\u{1e}" +
 "Couldn't save; put back\u{1e}" +
 "Folder actions\u{1e}" +
 "Remove from folder\u{1e}" +
@@ -12153,7 +12207,6 @@ let en_packed : String =
 "Organize\u{1e}" +
 "Nothing to organize\u{1e}" +
 "Organized {items} tabs\u{1e}" +
-"My folders\u{1e}" +
 "Leave {title} out\u{1e}" +
 "New\u{1e}" +
 "{folders} new folders, {items} tabs\u{1e}" +
@@ -12161,15 +12214,14 @@ let en_packed : String =
 "Mine\u{1e}" +
 "Team\u{1e}" +
 "A sign-in in progress can't go in a folder\u{1e}" +
-"Team folders\u{1e}" +
 "Make it mine\u{1e}" +
 "Share with the team\u{1e}" +
 "Undo\u{1e}" +
 "Font size\u{1e}" +
 "All\u{1e}" +
 "Mine\u{1e}" +
-"Nothing matches\u{1e}" +
-"Filter machines or sessions\u{1e}" +
+"No machine matches\u{1e}" +
+"Filter machines\u{1e}" +
 "Link copied\u{1e}" +
 "Close window\u{1e}" +
 "{count} in progress\u{1e}" +
@@ -12183,19 +12235,21 @@ let en_packed : String =
 "New browser tab\u{1e}" +
 "New\u{1e}" +
 "New view on {station}\u{1e}" +
+"Remote control unavailable\u{1e}" +
 "No online stations right now\u{1e}" +
 "Open terminal in chat workspace\u{1e}" +
 "Open terminal here\u{1e}" +
 "Open folder in Files\u{1e}" +
 "Open in remote browser\u{1e}" +
 "Open\u{1e}" +
+"Running\u{1e}" +
 "Open ({count})\u{1e}" +
 "Send URL to chat\u{1e}" +
 "Show all\u{1e}" +
 "Show less\u{1e}" +
 "{count} remote open\u{1e}" +
-"Remote · {name}\u{1e}" +
-"Remote waiting to sign in · {name}\u{1e}" +
+"Remote: {name}\u{1e}" +
+"Remote waiting to sign in: {name}\u{1e}" +
 "Switch remote session\u{1e}" +
 "Remote\u{1e}" +
 "Direct\u{1e}" +
@@ -13960,6 +14014,24 @@ let ja_packed : String =
 "1Password でサインイン\u{1e}" +
 "アップデートのインストールを許可\u{1e}" +
 "{app} が自動アップデートを行うには、アプリのインストール権限を許可する必要があります\u{1e}" +
+"ほかに: {what}\u{1e}" +
+"離席中に自動インストール\u{1e}" +
+"アップデートをダウンロード中\u{1e}" +
+"もう一度ダウンロード\u{1e}" +
+"今すぐダウンロード\u{1e}" +
+"ダウンロード可能\u{1e}" +
+"ダウンロード済み\u{1e}" +
+"アップデートに失敗しました\u{1e}" +
+"アップデートをインストール中\u{1e}" +
+"新しいバージョンがあります\u{1e}" +
+"終了時に自動インストール\u{1e}" +
+"アップデートの準備ができました\u{1e}" +
+"再接続中\u{1e}" +
+"今すぐ再起動して更新\u{1e}" +
+"再試行が必要\u{1e}" +
+"確認して更新\u{1e}" +
+"ダウンロードの詳細\u{1e}" +
+"Wi‑Fi 接続後にダウンロード\u{1e}" +
 "アップデートを確認できませんでした：{error}\u{1e}" +
 "最新バージョンを確認中\u{1e}" +
 "ダウンロード中\u{1e}" +
@@ -13998,10 +14070,7 @@ let ja_packed : String =
 "この端末で表示する\u{1e}" +
 "非表示のワークスペースからも通知は届きます。現在のワークスペースは常に表示されます。\u{1e}" +
 "ワークスペースを読み込み中\u{1e}" +
-"了解\u{1e}" +
 "ほか {n} 件\u{1e}" +
-"アップデート済み\u{1e}" +
-"{build} にアップデートしました\u{1e}" +
 "{n} 個のファイル\u{1e}" +
 "ファイルが破損しています\u{1e}" +
 "メンバーを管理\u{1e}" +
@@ -14219,6 +14288,7 @@ let ja_packed : String =
 "元に戻す\u{1e}" +
 "同じ名前の項目がすでに存在します\u{1e}" +
 "この S3/R2 ターゲットには未完了のクラウドクリーンアップがあります（削除待ち {deletes} 件、旧形式 {legacy} 件、圧縮待ちパック {compaction} 件）。先に「今すぐ整理」を実行するか、バケットに到達できない場合は強制削除してください（古いオブジェクトが残る場合があります）\u{1e}" +
+"この station にはこの Skill がもうありません。Skill の一覧に戻ってください\u{1e}" +
 "{what}に失敗しました：{error}\u{1e}" +
 "処理中\u{1e}" +
 "最後の進捗 {time}\u{1e}" +
@@ -15082,6 +15152,7 @@ let ja_packed : String =
 "タイムアウト\u{1e}" +
 "サイズ\u{1e}" +
 "ソース\u{1e}" +
+"「{name}」を読み込めませんでした\u{1e}" +
 "このファイル形式はプレビューに対応していません\u{1e}" +
 "拡大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
@@ -16769,6 +16840,8 @@ let ja_packed : String =
 "すべての個人項目\u{1e}" +
 "フォルダを選ぶには先に Bitwarden のロックを解除してください。\u{1e}" +
 "最近の使用\u{1e}" +
+"ロック中も一致候補を表示\u{1e}" +
+"この端末に項目名とホストのみを保存し（パスワードや鍵は保存しません）、ロック中でも承認カードで一致項目を表示して1回の認証で許可できます。\u{1e}" +
 "個人保管庫はこの端末でのみ復号され、マスターパスワードは station に送信されません。\u{1e}" +
 "今すぐロック\u{1e}" +
 "マスターパスワード\u{1e}" +
@@ -17360,21 +17433,27 @@ let ja_packed : String =
 "タグ名を変更\u{1e}" +
 "名前の変更と削除は、この端末に同期済みのアーカイブされていないチャットに適用されます\u{1e}" +
 "Agent 操作中\u{1e}" +
-"すべてのマシン\u{1e}" +
-"クリア\u{1e}" +
+"ピン留めしていないローカルタブを閉じる（リモートセッションは維持）\u{1e}" +
 "タブを閉じる\u{1e}" +
 "⌘T を押すか、右側でリモートセッションを開きます\u{1e}" +
+"下の ＋ からマシンを選び、デスクトップ・ブラウザ・ターミナルを開きます\u{1e}" +
 "タブ\u{1e}" +
 "リモートのタブに移動\u{1e}" +
 "新しいウィンドウで開く\u{1e}" +
-"今日\u{1e}" +
-"ウィンドウ\u{1e}" +
+"リモート接続\u{1e}" +
+"ブラウザを開く\u{1e}" +
+"デスクトップを表示\u{1e}" +
+"新しいターミナル\u{1e}" +
 "ターミナルのリンクをコピー\u{1e}" +
 "URL をコピー\u{1e}" +
-"リモート · {count}\u{1e}" +
+"リモートを絞り込む：{named}\u{1e}" +
+"リモート {count}\u{1e}" +
 "このフォルダに追加\u{1e}" +
 "{station} のデスクトップ\u{1e}" +
+"デスクトップ\u{1e}" +
+"追加できるオンラインのマシンがありません\u{1e}" +
 "{station} のターミナル\u{1e}" +
+"ターミナル\u{1e}" +
 "適用\u{1e}" +
 "作成\u{1e}" +
 "切断\u{1e}" +
@@ -17383,6 +17462,7 @@ let ja_packed : String =
 "名前とメモを変更\u{1e}" +
 "フォルダを編集\u{1e}" +
 "タブをドラッグするか + を押す\u{1e}" +
+"フォルダを長押しして「このフォルダに追加」を選択\u{1e}" +
 "保存できませんでした。元に戻しました\u{1e}" +
 "フォルダの操作\u{1e}" +
 "フォルダから外す\u{1e}" +
@@ -17396,7 +17476,6 @@ let ja_packed : String =
 "まとめて整理\u{1e}" +
 "整理するタブはありません\u{1e}" +
 "{items} 件を整理しました\u{1e}" +
-"個人フォルダ\u{1e}" +
 "{title} を整理しない\u{1e}" +
 "新規\u{1e}" +
 "フォルダを {folders} 個作成、{items} 件を整理\u{1e}" +
@@ -17404,15 +17483,14 @@ let ja_packed : String =
 "個人\u{1e}" +
 "チーム\u{1e}" +
 "ログイン中のセッションはフォルダに入れられません\u{1e}" +
-"チームフォルダ\u{1e}" +
 "個人フォルダにする\u{1e}" +
 "チームフォルダにする\u{1e}" +
 "元に戻す\u{1e}" +
 "文字サイズ\u{1e}" +
 "すべて\u{1e}" +
 "自分に関係\u{1e}" +
-"一致するものはありません\u{1e}" +
-"マシンやセッションを絞り込む\u{1e}" +
+"一致するマシンはありません\u{1e}" +
+"マシンを絞り込む\u{1e}" +
 "リンクをコピーしました\u{1e}" +
 "ウインドウを閉じる\u{1e}" +
 "{count} 件進行中\u{1e}" +
@@ -17426,19 +17504,21 @@ let ja_packed : String =
 "新規ブラウザタブ\u{1e}" +
 "新規\u{1e}" +
 "{station} で新規ビューを開く\u{1e}" +
+"リモート操作は利用できません\u{1e}" +
 "現在オンラインの Station はありません\u{1e}" +
 "チャットのワークスペースでターミナルを開く\u{1e}" +
 "ここでターミナルを開く\u{1e}" +
 "ファイルでこのフォルダを開く\u{1e}" +
 "リモートブラウザで開く\u{1e}" +
 "開いている\u{1e}" +
+"実行中\u{1e}" +
 "開いている ({count})\u{1e}" +
 "URL をチャットに送る\u{1e}" +
 "すべて表示\u{1e}" +
 "折りたたむ\u{1e}" +
 "{count} 件のリモートが開いています\u{1e}" +
-"リモート · {name}\u{1e}" +
-"リモートのサインイン待ち · {name}\u{1e}" +
+"リモート：{name}\u{1e}" +
+"リモートのサインイン待ち：{name}\u{1e}" +
 "リモートセッションを切り替え\u{1e}" +
 "リモート\u{1e}" +
 "ダイレクト\u{1e}" +
@@ -19203,6 +19283,24 @@ let ko_packed : String =
 "1Password로 로그인\u{1e}" +
 "업데이트 설치 허용\u{1e}" +
 "{app}에 앱 설치 권한을 허용하면 이후 자동으로 업데이트됩니다\u{1e}" +
+"그 외: {what}\u{1e}" +
+"자리 비움 시 자동 설치\u{1e}" +
+"업데이트 다운로드 중\u{1e}" +
+"다시 다운로드\u{1e}" +
+"지금 다운로드\u{1e}" +
+"다운로드 가능\u{1e}" +
+"다운로드됨\u{1e}" +
+"업데이트 실패\u{1e}" +
+"업데이트 설치 중\u{1e}" +
+"새 버전이 있습니다\u{1e}" +
+"종료 시 자동 설치\u{1e}" +
+"업데이트 준비 완료\u{1e}" +
+"재연결 중\u{1e}" +
+"지금 재시작하여 업데이트\u{1e}" +
+"재시도 필요\u{1e}" +
+"확인 후 업데이트\u{1e}" +
+"다운로드 세부정보\u{1e}" +
+"Wi‑Fi 연결 후 다운로드\u{1e}" +
 "업데이트 확인 실패: {error}\u{1e}" +
 "업데이트 확인 중\u{1e}" +
 "다운로드 중\u{1e}" +
@@ -19241,10 +19339,7 @@ let ko_packed : String =
 "이 기기에서 표시하기\u{1e}" +
 "숨긴 워크스페이스의 알림은 계속 수신합니다. 현재 워크스페이스는 항상 표시됩니다.\u{1e}" +
 "워크스페이스 불러오는 중\u{1e}" +
-"확인\u{1e}" +
 "{n}개 더\u{1e}" +
-"업데이트됨\u{1e}" +
-"{build}(으)로 업데이트됨\u{1e}" +
 "파일 {n}개\u{1e}" +
 "파일이 손상되었습니다\u{1e}" +
 "멤버 관리\u{1e}" +
@@ -19462,6 +19557,7 @@ let ko_packed : String =
 "복원\u{1e}" +
 "같은 이름의 항목이 이미 있습니다\u{1e}" +
 "이 S3/R2 대상에 아직 완료되지 않은 클라우드 정리가 남아 있습니다(삭제 대기 {deletes}건, 구형 항목 {legacy}건, 압축 대기 묶음 {compaction}개). 먼저 '지금 정리'를 실행하거나 버킷에 연결할 수 없는 경우 강제 제거하세요(이전 객체가 버킷에 남을 수 있습니다)\u{1e}" +
+"이 station에 이 Skill이 더 이상 없습니다. Skill 목록으로 돌아가세요\u{1e}" +
 "{what} 실패: {error}\u{1e}" +
 "작업 중\u{1e}" +
 "마지막 진행 {time}\u{1e}" +
@@ -20325,6 +20421,7 @@ let ko_packed : String =
 "시간 초과\u{1e}" +
 "크기\u{1e}" +
 "소스\u{1e}" +
+"\"{name}\" 파일을 읽을 수 없습니다\u{1e}" +
 "이 파일 형식은 미리보기를 지원하지 않습니다\u{1e}" +
 "확대 (+)\u{1e}" +
 "축소 (-)\u{1e}" +
@@ -22012,6 +22109,8 @@ let ko_packed : String =
 "모든 개인 항목\u{1e}" +
 "폴더를 선택하려면 먼저 Bitwarden 잠금을 해제하세요.\u{1e}" +
 "최근 사용\u{1e}" +
+"잠긴 상태에서도 일치 항목 표시\u{1e}" +
+"이 기기에 항목 이름과 호스트만 저장하며(비밀번호나 키는 저장하지 않음) 잠긴 상태에서도 승인 카드에서 일치 항목을 보고 한 번의 인증으로 허용할 수 있습니다.\u{1e}" +
 "개인 보관함은 이 기기에서만 복호화되며 마스터 비밀번호는 station으로 전송되지 않습니다.\u{1e}" +
 "지금 잠금\u{1e}" +
 "마스터 비밀번호\u{1e}" +
@@ -22603,21 +22702,27 @@ let ko_packed : String =
 "태그 이름 변경\u{1e}" +
 "이름 변경과 삭제는 이 기기에 동기화된 보관되지 않은 대화에 적용됩니다\u{1e}" +
 "Agent 작업 중\u{1e}" +
-"모든 머신\u{1e}" +
-"정리\u{1e}" +
+"고정되지 않은 로컬 탭 닫기 (원격 세션 유지)\u{1e}" +
 "탭 닫기\u{1e}" +
 "⌘T를 누르거나 오른쪽에서 원격 세션을 여세요\u{1e}" +
+"아래 ＋에서 기기를 골라 데스크톱, 브라우저 또는 터미널을 여세요\u{1e}" +
 "탭\u{1e}" +
 "원격 탭으로 이동\u{1e}" +
 "새 창에서 열기\u{1e}" +
-"오늘\u{1e}" +
-"창\u{1e}" +
+"원격 연결\u{1e}" +
+"브라우저 열기\u{1e}" +
+"데스크톱 보기\u{1e}" +
+"새 터미널\u{1e}" +
 "터미널 링크 복사\u{1e}" +
 "URL 복사\u{1e}" +
-"원격 · {count}\u{1e}" +
+"원격 필터: {named}\u{1e}" +
+"원격 {count}\u{1e}" +
 "이 폴더에 추가\u{1e}" +
 "{station} 데스크톱\u{1e}" +
+"데스크톱\u{1e}" +
+"추가할 수 있는 온라인 머신이 없습니다\u{1e}" +
 "{station} 터미널\u{1e}" +
+"터미널\u{1e}" +
 "적용\u{1e}" +
 "만들기\u{1e}" +
 "연결 끊기\u{1e}" +
@@ -22626,6 +22731,7 @@ let ko_packed : String =
 "이름 및 메모 변경\u{1e}" +
 "폴더 편집\u{1e}" +
 "탭을 끌어오거나 + 를 누르세요\u{1e}" +
+"폴더를 길게 눌러 「이 폴더에 추가」를 선택하세요\u{1e}" +
 "저장하지 못해 되돌렸습니다\u{1e}" +
 "폴더 작업\u{1e}" +
 "폴더에서 빼기\u{1e}" +
@@ -22639,7 +22745,6 @@ let ko_packed : String =
 "한 번에 정리\u{1e}" +
 "정리할 탭이 없습니다\u{1e}" +
 "{items}개 정리됨\u{1e}" +
-"내 폴더\u{1e}" +
 "{title} 제외\u{1e}" +
 "새로\u{1e}" +
 "폴더 {folders}개 생성, {items}개 정리\u{1e}" +
@@ -22647,15 +22752,14 @@ let ko_packed : String =
 "개인\u{1e}" +
 "팀\u{1e}" +
 "로그인 중인 세션은 폴더에 넣을 수 없습니다\u{1e}" +
-"팀 폴더\u{1e}" +
 "내 폴더로 전환\u{1e}" +
 "팀 폴더로 전환\u{1e}" +
 "실행 취소\u{1e}" +
 "글자 크기\u{1e}" +
 "전체\u{1e}" +
 "나와 관련\u{1e}" +
-"일치하는 항목 없음\u{1e}" +
-"머신 또는 세션 필터\u{1e}" +
+"일치하는 머신 없음\u{1e}" +
+"머신 필터\u{1e}" +
 "링크 복사됨\u{1e}" +
 "창 닫기\u{1e}" +
 "{count}개 진행 중\u{1e}" +
@@ -22669,19 +22773,21 @@ let ko_packed : String =
 "새 브라우저 탭\u{1e}" +
 "새로 만들기\u{1e}" +
 "{station}에서 새 보기\u{1e}" +
+"원격 제어 불가\u{1e}" +
 "현재 온라인 상태인 Station이 없습니다\u{1e}" +
 "이 대화 워크스페이스에서 터미널 열기\u{1e}" +
 "여기서 터미널 열기\u{1e}" +
 "파일에서 이 폴더 열기\u{1e}" +
 "원격 브라우저에서 열기\u{1e}" +
 "열려 있음\u{1e}" +
+"실행 중\u{1e}" +
 "열려 있음 ({count})\u{1e}" +
 "대화로 URL 보내기\u{1e}" +
 "모두 보기\u{1e}" +
 "접기\u{1e}" +
 "원격 {count}개 열려 있음\u{1e}" +
-"원격 · {name}\u{1e}" +
-"원격 로그인 대기 중 · {name}\u{1e}" +
+"원격: {name}\u{1e}" +
+"원격 로그인 대기 중: {name}\u{1e}" +
 "원격 세션 전환\u{1e}" +
 "원격\u{1e}" +
 "직접 터치\u{1e}" +
@@ -24446,6 +24552,24 @@ let zh_packed : String =
 "用 1Password 登录\u{1e}" +
 "允许安装更新\u{1e}" +
 "{app} 需要你允许它安装应用，之后会自动更新\u{1e}" +
+"另有{what}\u{1e}" +
+"离开后自动安装\u{1e}" +
+"正在下载更新\u{1e}" +
+"重新下载\u{1e}" +
+"立即下载\u{1e}" +
+"可下载\u{1e}" +
+"已下载\u{1e}" +
+"更新下载失败\u{1e}" +
+"正在安装更新\u{1e}" +
+"发现新版本\u{1e}" +
+"退出时自动安装\u{1e}" +
+"新版本已就绪\u{1e}" +
+"重连中\u{1e}" +
+"立即重启并更新\u{1e}" +
+"需重试\u{1e}" +
+"查看并更新\u{1e}" +
+"查看下载详情\u{1e}" +
+"连接 Wi‑Fi 后下载\u{1e}" +
 "检查更新失败：{error}\u{1e}" +
 "正在检查最新版本\u{1e}" +
 "下载中\u{1e}" +
@@ -24484,10 +24608,7 @@ let zh_packed : String =
 "在此设备上显示\u{1e}" +
 "隐藏的 workspace 仍会发送通知。当前 workspace 始终显示。\u{1e}" +
 "正在读取你的 workspace\u{1e}" +
-"知道了\u{1e}" +
 "还有 {n} 项\u{1e}" +
-"已更新\u{1e}" +
-"已更新到 {build}\u{1e}" +
 "{n} 个文件\u{1e}" +
 "文件已损坏\u{1e}" +
 "管理成员\u{1e}" +
@@ -24705,6 +24826,7 @@ let zh_packed : String =
 "还原\u{1e}" +
 "已存在同名项\u{1e}" +
 "这个 S3/R2 目标仍有未完成的云端清理（{deletes} 条待删、{legacy} 项旧档、{compaction} 个待压实包）；请先点击「立即清理」，若桶已不可达可强制移除（桶内可能残留旧对象）\u{1e}" +
+"这台 station 上已没有这个 Skill；请返回 Skill 列表\u{1e}" +
 "无法{what}：{error}\u{1e}" +
 "处理中\u{1e}" +
 "最后进展 {time}\u{1e}" +
@@ -25568,6 +25690,7 @@ let zh_packed : String =
 "超时\u{1e}" +
 "大小\u{1e}" +
 "源码\u{1e}" +
+"无法读取「{name}」\u{1e}" +
 "此文件类型不支持预览\u{1e}" +
 "放大（+）\u{1e}" +
 "缩小（-）\u{1e}" +
@@ -27255,6 +27378,8 @@ let zh_packed : String =
 "全部个人条目\u{1e}" +
 "请先解锁 Bitwarden 以选择目录。\u{1e}" +
 "最近使用\u{1e}" +
+"锁定时展示匹配条目\u{1e}" +
+"仅在本机保留条目名称与域名（绝不保存密码或私钥），锁定时审批卡片也可直接展示匹配结果并一次验证放行。\u{1e}" +
 "仅在本机解密个人库，主密码与明文不上传到 station。\u{1e}" +
 "立即锁定\u{1e}" +
 "主密码\u{1e}" +
@@ -27846,21 +27971,27 @@ let zh_packed : String =
 "重命名标签\u{1e}" +
 "重命名与删除作用于本机已同步、未归档的对话\u{1e}" +
 "Agent 正在操作\u{1e}" +
-"所有机器\u{1e}" +
-"清理\u{1e}" +
+"关闭本地未固定标签（不结束远端进程）\u{1e}" +
 "关闭标签\u{1e}" +
 "按 ⌘T 或在右侧打开远程会话\u{1e}" +
+"点底部 ＋ 选择机器，打开桌面、浏览器或终端\u{1e}" +
 "标签\u{1e}" +
 "收入远程标签栏\u{1e}" +
 "在新窗口打开\u{1e}" +
-"今日打开\u{1e}" +
-"独立窗口\u{1e}" +
+"连接远程\u{1e}" +
+"打开浏览器\u{1e}" +
+"查看桌面\u{1e}" +
+"新建终端\u{1e}" +
 "复制终端链接\u{1e}" +
 "复制网址\u{1e}" +
-"远程 · {count}\u{1e}" +
+"筛选远程：{named}\u{1e}" +
+"远程 {count}\u{1e}" +
 "添加到此文件夹\u{1e}" +
 "{station} 的桌面\u{1e}" +
+"桌面\u{1e}" +
+"没有可添加的在线机器\u{1e}" +
 "{station} 的终端\u{1e}" +
+"终端\u{1e}" +
 "应用\u{1e}" +
 "新建\u{1e}" +
 "断开\u{1e}" +
@@ -27869,6 +28000,7 @@ let zh_packed : String =
 "重命名与说明\u{1e}" +
 "编辑文件夹\u{1e}" +
 "拖入标签，或点 + 添加\u{1e}" +
+"长按文件夹，选择「添加到此文件夹」\u{1e}" +
 "没能保存，已还原\u{1e}" +
 "文件夹操作\u{1e}" +
 "移出文件夹\u{1e}" +
@@ -27882,7 +28014,6 @@ let zh_packed : String =
 "一键整理\u{1e}" +
 "没有需要整理的标签\u{1e}" +
 "已整理 {items} 项\u{1e}" +
-"个人文件夹\u{1e}" +
 "不整理 {title}\u{1e}" +
 "新建\u{1e}" +
 "新建 {folders} 个文件夹，整理 {items} 项\u{1e}" +
@@ -27890,15 +28021,14 @@ let zh_packed : String =
 "个人\u{1e}" +
 "团队\u{1e}" +
 "登录中的会话不能加入文件夹\u{1e}" +
-"团队文件夹\u{1e}" +
 "转为个人文件夹\u{1e}" +
 "转为团队文件夹\u{1e}" +
 "撤销\u{1e}" +
 "字号\u{1e}" +
 "全部\u{1e}" +
 "与我有关\u{1e}" +
-"没有匹配的会话\u{1e}" +
-"筛选机器或会话\u{1e}" +
+"没有匹配的机器\u{1e}" +
+"筛选机器\u{1e}" +
 "链接已复制\u{1e}" +
 "关闭窗口\u{1e}" +
 "{count} 个进行中\u{1e}" +
@@ -27912,19 +28042,21 @@ let zh_packed : String =
 "新建浏览器标签页\u{1e}" +
 "新建\u{1e}" +
 "在 {station} 新建视图\u{1e}" +
+"暂不支持远程控制\u{1e}" +
 "当前没有在线的 Station\u{1e}" +
 "在此对话目录打开终端\u{1e}" +
 "在此处打开终端\u{1e}" +
 "在文件中打开此目录\u{1e}" +
 "在远程浏览器中打开\u{1e}" +
 "已打开\u{1e}" +
+"运行中\u{1e}" +
 "已打开 ({count})\u{1e}" +
 "将网址发回对话\u{1e}" +
 "查看全部\u{1e}" +
 "收起\u{1e}" +
 "已打开 {count} 个远程\u{1e}" +
-"远程 · {name}\u{1e}" +
-"远程等待登录 · {name}\u{1e}" +
+"远程：{name}\u{1e}" +
+"远程等待登录：{name}\u{1e}" +
 "切换远程会话\u{1e}" +
 "远程\u{1e}" +
 "直点\u{1e}" +
@@ -29689,6 +29821,24 @@ let zh_tw_packed : String =
 "用 1Password 登入\u{1e}" +
 "允許安裝更新\u{1e}" +
 "{app} 需要你允許它安裝應用程式，之後會自動更新\u{1e}" +
+"另有{what}\u{1e}" +
+"離開後自動安裝\u{1e}" +
+"正在下載更新\u{1e}" +
+"重新下載\u{1e}" +
+"立即下載\u{1e}" +
+"可下載\u{1e}" +
+"已下載\u{1e}" +
+"更新下載失敗\u{1e}" +
+"正在安裝更新\u{1e}" +
+"發現新版本\u{1e}" +
+"結束時自動安裝\u{1e}" +
+"新版本已就緒\u{1e}" +
+"重新連線中\u{1e}" +
+"立即重新啟動並更新\u{1e}" +
+"需重試\u{1e}" +
+"查看並更新\u{1e}" +
+"查看下載詳情\u{1e}" +
+"連線 Wi‑Fi 後下載\u{1e}" +
 "檢查更新失敗：{error}\u{1e}" +
 "正在檢查最新版本\u{1e}" +
 "下載中\u{1e}" +
@@ -29727,10 +29877,7 @@ let zh_tw_packed : String =
 "在此裝置上顯示\u{1e}" +
 "隱藏的 workspace 仍會傳送通知。目前的 workspace 會一直顯示。\u{1e}" +
 "正在讀取你的 workspace\u{1e}" +
-"知道了\u{1e}" +
 "還有 {n} 項\u{1e}" +
-"已更新\u{1e}" +
-"已更新至 {build}\u{1e}" +
 "{n} 個檔案\u{1e}" +
 "檔案已損毀\u{1e}" +
 "管理成員\u{1e}" +
@@ -29948,6 +30095,7 @@ let zh_tw_packed : String =
 "還原\u{1e}" +
 "已存在同名項目\u{1e}" +
 "這個 S3/R2 目標仍有未完成的雲端清理（{deletes} 條待刪、{legacy} 項舊檔、{compaction} 個待壓實包）；請先點擊「立即清理」，若桶已無法存取可強制移除（桶內可能殘留舊物件）\u{1e}" +
+"這台 station 上已沒有這個 Skill；請返回 Skill 清單\u{1e}" +
 "無法{what}：{error}\u{1e}" +
 "處理中\u{1e}" +
 "最後進展 {time}\u{1e}" +
@@ -30811,6 +30959,7 @@ let zh_tw_packed : String =
 "逾時\u{1e}" +
 "大小\u{1e}" +
 "原始碼\u{1e}" +
+"無法讀取「{name}」\u{1e}" +
 "此檔案類型不支援預覽\u{1e}" +
 "放大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
@@ -32498,6 +32647,8 @@ let zh_tw_packed : String =
 "全部個人項目\u{1e}" +
 "請先解鎖 Bitwarden 以選擇資料夾。\u{1e}" +
 "最近使用\u{1e}" +
+"鎖定時顯示相符項目\u{1e}" +
+"僅在本機保留項目名稱與網域（絕不儲存密碼或私鑰），鎖定時審批卡片也能直接顯示相符項目並一次驗證放行。\u{1e}" +
 "僅在本機解密個人庫，主密碼與明文不上傳至 station。\u{1e}" +
 "立即鎖定\u{1e}" +
 "主密碼\u{1e}" +
@@ -33089,21 +33240,27 @@ let zh_tw_packed : String =
 "重新命名標籤\u{1e}" +
 "重新命名與刪除作用於本機已同步、未封存的對話\u{1e}" +
 "Agent 正在操作\u{1e}" +
-"所有機器\u{1e}" +
-"清理\u{1e}" +
+"關閉本機未釘選分頁（不結束遠端程序）\u{1e}" +
 "關閉標籤\u{1e}" +
 "按 ⌘T 或在右側開啟遠端工作階段\u{1e}" +
+"點底部 ＋ 選擇機器，開啟桌面、瀏覽器或終端機\u{1e}" +
 "標籤\u{1e}" +
 "收入遠端標籤列\u{1e}" +
 "在新視窗開啟\u{1e}" +
-"今日開啟\u{1e}" +
-"獨立視窗\u{1e}" +
+"連線遠端\u{1e}" +
+"開啟瀏覽器\u{1e}" +
+"檢視桌面\u{1e}" +
+"新增終端機\u{1e}" +
 "複製終端機連結\u{1e}" +
 "複製網址\u{1e}" +
-"遠端 · {count}\u{1e}" +
+"篩選遠端：{named}\u{1e}" +
+"遠端 {count}\u{1e}" +
 "新增到此資料夾\u{1e}" +
 "{station} 的桌面\u{1e}" +
+"桌面\u{1e}" +
+"沒有可新增的線上機器\u{1e}" +
 "{station} 的終端\u{1e}" +
+"終端\u{1e}" +
 "套用\u{1e}" +
 "新增\u{1e}" +
 "中斷\u{1e}" +
@@ -33112,6 +33269,7 @@ let zh_tw_packed : String =
 "重新命名與說明\u{1e}" +
 "編輯資料夾\u{1e}" +
 "拖入標籤，或點 + 新增\u{1e}" +
+"長按資料夾，選擇「新增到此資料夾」\u{1e}" +
 "未能儲存，已還原\u{1e}" +
 "資料夾操作\u{1e}" +
 "移出資料夾\u{1e}" +
@@ -33125,7 +33283,6 @@ let zh_tw_packed : String =
 "一鍵整理\u{1e}" +
 "沒有需要整理的標籤\u{1e}" +
 "已整理 {items} 項\u{1e}" +
-"個人資料夾\u{1e}" +
 "不整理 {title}\u{1e}" +
 "新增\u{1e}" +
 "新增 {folders} 個資料夾，整理 {items} 項\u{1e}" +
@@ -33133,15 +33290,14 @@ let zh_tw_packed : String =
 "個人\u{1e}" +
 "團隊\u{1e}" +
 "登入中的工作階段不能加入資料夾\u{1e}" +
-"團隊資料夾\u{1e}" +
 "轉為個人資料夾\u{1e}" +
 "轉為團隊資料夾\u{1e}" +
 "復原\u{1e}" +
 "字級\u{1e}" +
 "全部\u{1e}" +
 "與我有關\u{1e}" +
-"沒有符合的工作階段\u{1e}" +
-"篩選機器或工作階段\u{1e}" +
+"沒有符合的機器\u{1e}" +
+"篩選機器\u{1e}" +
 "連結已複製\u{1e}" +
 "關閉視窗\u{1e}" +
 "{count} 個進行中\u{1e}" +
@@ -33155,19 +33311,21 @@ let zh_tw_packed : String =
 "新增瀏覽器分頁\u{1e}" +
 "新增\u{1e}" +
 "在 {station} 新增檢視\u{1e}" +
+"暫不支援遠端控制\u{1e}" +
 "目前沒有線上的 Station\u{1e}" +
 "在此對話目錄開啟終端機\u{1e}" +
 "在此處開啟終端機\u{1e}" +
 "在檔案中開啟此目錄\u{1e}" +
 "在遠端瀏覽器中開啟\u{1e}" +
 "已開啟\u{1e}" +
+"執行中\u{1e}" +
 "已開啟 ({count})\u{1e}" +
 "將網址傳回對話\u{1e}" +
 "查看全部\u{1e}" +
 "收起\u{1e}" +
 "已開啟 {count} 個遠端\u{1e}" +
-"遠端 · {name}\u{1e}" +
-"遠端等待登入 · {name}\u{1e}" +
+"遠端：{name}\u{1e}" +
+"遠端等待登入：{name}\u{1e}" +
 "切換遠端工作階段\u{1e}" +
 "遠端\u{1e}" +
 "直點\u{1e}" +
@@ -37107,9 +37265,12 @@ let remote_spaces : ShellSignal[Array[RemoteSpaceState]] = ShellSignal::new(sign
 // (remote_folders.pion: 远程's folders folded, by whose and id; each shell's own, init_window_shell)
 let remote_folded : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
 
+// (which tab each bookmark kept from it holds, by its id (whichever folder or whose it is in), as this shell kept it, by
+// account and workspace: remote_folders.pion remote_item_bind)
+let remote_item_binds : ShellSignal[Array[(String, String, String, String)]] = ShellSignal::new(signals::signal([]))
+
 // (remote_folders.pion: whether the workspace 远程 shows has folders, as what shows them last read; each shell's own,
 // init_window_shell)
-let remote_folders_seen : ShellSignal[Bool] = ShellSignal::new(signals::signal(false, same=fn(a, b) { a == b }))
 
 // (remote_folders.pion: the plan of 一键整理 shown before it is applied; each shell's own, init_window_shell)
 let remote_plan_shown : ShellSignal[Option[RemotePlan]] = ShellSignal::new(signals::signal(Option::None))
@@ -37430,7 +37591,7 @@ let init_window_shell : Unit = {
   shell_kept_signal(active_strip_on, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   shell_kept_signal(remote_spaces, fn() { signals::signal([]) })
   shell_kept_signal(remote_folded, fn() { signals::signal([]) })
-  shell_kept_signal(remote_folders_seen, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+  shell_kept_signal(remote_item_binds, fn() { signals::signal([]) })
   shell_kept_signal(remote_plan_shown, fn() { signals::signal(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   // (the tab over the whole window each shell's own: tab_full.pion; one shell's layer never closes another's)

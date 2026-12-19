@@ -54,6 +54,12 @@ const WORDS: Record<string, string> = {
   referral_cycle: "core-misc.cloud.referral_cycle",
   referral_ineligible: "core-misc.cloud.referral_ineligible",
   not_beta: "core-misc.cloud.not_beta",
+  invalid_limits: "core-misc.cloud.invalid_limits",
+  org_not_found: "core-misc.cloud.org_not_found",
+  invalid_status: "core-misc.cloud.invalid_status",
+  org_suspended: "core-misc.cloud.org_suspended",
+  org_seats_full: "core-misc.cloud.org_seats_full",
+  org_workspaces_full: "core-misc.cloud.org_workspaces_full",
 };
 
 /** The error for a cloud's code, in the person's language where the core has words for it. */

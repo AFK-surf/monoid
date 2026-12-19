@@ -1,27 +1,52 @@
 import "sql"
 import "base_codec"
 
+fn build_schema_told_clean(groups : Array[Array[(String, String)]]) -> Array[Array[(String, String)]] {
+  let out : Array[Array[(String, String)]] = []
+  for group in groups {
+    let g : Array[(String, String)] = []
+    for pair in group { g.push((pair.0, pair.1.replace(" IF NOT EXISTS", ""))) }
+    out.push(g)
+  }
+  out
+}
+
+fn build_schema_objects_params(clean : Array[Array[(String, String)]], spaced_defs : Array[(String, String)]) -> Array[base_codec::Json] {
+  let params : Array[base_codec::Json] = []
+  for group in clean {
+    for pair in group { params.push(base_codec::json_str(pair.1)) }
+  }
+  params.push(base_codec::json_str(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")))
+  params.push(base_codec::json_str(connect_running_prior_set_ddl()))
+  for pair in spaced_defs { params.push(base_codec::json_str(pair.1)) }
+  params
+}
+
+fn build_schema_objects_sql(groups : Array[Array[(String, String)]], spaced_defs : Array[(String, String)]) -> String {
+  let told_names : Array[String] = []
+  for group in groups {
+    for pair in group { told_names.push(pair.0) }
+  }
+  let spaced_names : Array[String] = []
+  for pair in spaced_defs { spaced_names.push(pair.0) }
+  let told = told_names.length()
+  let spaced_n = spaced_names.length()
+  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
+}
+
+let SCHEMA_TOLD_GROUPS : Array[Array[(String, String)]] = schema_told_groups()
+let SCHEMA_TOLD_CLEAN : Array[Array[(String, String)]] = build_schema_told_clean(SCHEMA_TOLD_GROUPS)
+let SCHEMA_SPACED_DEFS : Array[(String, String)] = schema_spaced_defs()
+let SCHEMA_OBJECTS_SQL : String = build_schema_objects_sql(SCHEMA_TOLD_GROUPS, SCHEMA_SPACED_DEFS)
+let SCHEMA_OBJECTS_PARAMS : Array[base_codec::Json] = build_schema_objects_params(SCHEMA_TOLD_CLEAN, SCHEMA_SPACED_DEFS)
+
 // Check names together. Data-derived tables still check the stored definitions and their backfill markers when all
 // objects are present: SQLite compares each with the statement this core makes (`IF NOT EXISTS` aside, each naming its
 // own object) and answers 'match' for one kept as made, so the cold read returns no trigger bodies but those another
 // reader takes apart (`md_kept`, `chat_find`). Of `schema_told_groups` anything else is 'drift'; of
 // `schema_spaced_defs` its statement, told apart by `spaced` as before (an older core's spacing kept as it made it).
 fn schema_objects_sql() -> String {
-  let mut told = 0
-  for group in schema_told_groups() { told += group.length() }
-  schema_objects_sql_for(told, schema_spaced_defs().length())
-}
-
-/// What `ensure_open_schema` binds, in order: `schema_told_groups`' statements, `CHAT_WS_INDEX`'s, the prior
-/// `session_connect_set` and `schema_spaced_defs`' statements.
-fn schema_objects_sql_for(told : Int, spaced_n : Int) -> String {
-  let told_names : Array[String] = []
-  for group in schema_told_groups() {
-    for pair in group { told_names.push(pair.0) }
-  }
-  let spaced_names : Array[String] = []
-  for pair in schema_spaced_defs() { spaced_names.push(pair.0) }
-  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
+  SCHEMA_OBJECTS_SQL
 }
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
@@ -57,7 +82,7 @@ fn sql_has_all(parts : Array[String]) -> String {
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let station_triggers : Map[String, String] = Map::new()
-  let groups = schema_told_groups()
+  let groups = SCHEMA_TOLD_GROUPS
   let jobs_triggers = groups[1]
   let whole = groups[2]
   let fill = groups[3]
@@ -65,16 +90,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let connect_fill = groups[7]
   let active = groups[8]
   let active_fill = groups[9]
-  let spaced_defs = schema_spaced_defs()
-  let params : Array[base_codec::Json] = []
-  for group in groups {
-    for pair in group { params.push(base_codec::json_str(pair.1.replace(" IF NOT EXISTS", ""))) }
-  }
-  let told = params.length()
-  params.push(base_codec::json_str(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")))
-  params.push(base_codec::json_str(connect_running_prior_set_ddl()))
-  for pair in spaced_defs { params.push(base_codec::json_str(pair.1)) }
-  match db.all(schema_objects_sql_for(told, spaced_defs.length()), params~) {
+  let spaced_defs = SCHEMA_SPACED_DEFS
+  match db.all(SCHEMA_OBJECTS_SQL, params=SCHEMA_OBJECTS_PARAMS) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
@@ -89,10 +106,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     db.set_read_only(true)
     return sql::SqlResult::Ok(())
   }
-  for group in groups {
+  for group in SCHEMA_TOLD_CLEAN {
     for pair in group {
       if station_triggers.get(pair.0) == Some("match") {
-        station_triggers.set(pair.0, pair.1.replace(" IF NOT EXISTS", ""))
+        station_triggers.set(pair.0, pair.1)
       }
     }
   }

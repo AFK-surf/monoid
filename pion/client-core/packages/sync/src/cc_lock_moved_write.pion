@@ -429,7 +429,7 @@ fn ClientCore::say_moved_with_key_k(
       says.push(meant[i])
     }
     let named = if root_out { statement_root_of(root, chains) } else { None }
-    match statement_plan(ws, root, chains, bodies, own_of, says, now, Some(moved_now), root_out, self.verified_person_crypto()) {
+    match statement_plan(ws, root, chains, bodies, own_of, says, now, Some(moved_now), root_out, self.verified_person_crypto(), lc=self.verified_lock_crypto()) {
       Ok(x) => Ok((x, named, bodies))
       Err(e) => Err(e)
     }

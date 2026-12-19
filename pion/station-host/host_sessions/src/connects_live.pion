@@ -72,7 +72,7 @@ fn find_workspace_thread_in_tx(
   let scoped_surf = base_surface + "@" + ws_scope
   let legacy_surf = if target_ws_str != "" { base_surface + "@" + target_ws_str } else { scoped_surf }
   let owned = t.first(
-    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)=?5) OR (?5='' AND (?7='' OR m.connect=?7)))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5) OR (?5='' AND ?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?9)) OR (?5='' AND (?7='' OR m.connect=?7)))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND ?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
     [
       base_codec::json_str(channel),
       base_codec::json_str(thread_ts),
@@ -82,6 +82,8 @@ fn find_workspace_thread_in_tx(
       base_codec::json_str(home_ws_str),
       base_codec::json_str(connect_id),
       base_codec::json_str(legacy_surf),
+      // (a session this workspace handed to another station is still this workspace's: its thread is not another's)
+      base_codec::json_str(if target_ws_str != "" { "handed:" + target_ws_str } else { "" }),
     ],
   )?
   match owned {
@@ -118,9 +120,11 @@ fn restore_session_conversation_in_tx(
   }
   if verified_ws == "" {
     // Cannot determine workspace ownership: restore only the target session itself, never siblings by conv.
-    let _ = t.run(
+    let _ = t.run_opened_view_session(
       "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE key=?2",
       [at, kj],
+      key,
+      true,
     )?
     let _ = t.run(
       "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home=?2",
@@ -129,9 +133,10 @@ fn restore_session_conversation_in_tx(
     return Ok(())
   }
   let vws = base_codec::json_str(verified_ws)
-  let _ = t.run(
-    "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2)))",
+  let _ = t.all_opened_view_sessions(
+    "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2))) RETURNING key",
     [at, kj, vws, hws],
+    true,
   )?
   let _ = t.run(
     "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home IN (SELECT key FROM sessions WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2))))",
@@ -284,7 +289,7 @@ fn handle_connect_inbound_in_db(
         // so inbound messages never cross connects or workspaces, and prefer an active
         // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
         let joined = t.first(
-          "SELECT m.session, m.left_at, s.archived_by, s.archived_at, s.running FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
+          "SELECT m.session, m.left_at, s.archived_by, s.archived_at, s.running FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
           [
             sql_db::int64_to_json(tid),
             base_codec::json_str(ev.connect_id),

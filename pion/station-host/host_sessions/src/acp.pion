@@ -562,7 +562,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         if !(spec.runtime is Acp) || !o.loading { o.session = optional(field(res,"sessionId")).unwrap_or(o.session) }
         if !run.session_valid(o.session) { finish_chunk(idx,acked); return Err("invalid ACP session id") }
         // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
-        let opened_asks = match run.opened(o.session,res) {
+        let opened_asks = match run.opened(o.session,res,caps=p.generic_caps) {
           Ok(asks) => asks
           Err(e) => {
             if spec.runtime is Agy && e == AGY_NO_CATALOG_ERR {

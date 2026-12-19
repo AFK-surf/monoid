@@ -17,6 +17,19 @@ let LEFT_TMP_AFTER_MS : Int64 = 7200000L
 let LEFT_UNPACK_CHECKED_PER_CALL : Int = 4
 let NOT_CARRIED_MOST : Int = 4096
 
+// Process-wide generation bumped whenever a path may backfill an older `archived_at`
+// or restore files into an already-archived workspace, invalidating `ArchiveSweep`'s
+// cleared-prefix watermark.
+let ARCHIVE_WATERMARK_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn archive_watermark_gen() -> Int {
+  ARCHIVE_WATERMARK_GEN.load()
+}
+
+pub fn invalidate_archive_watermark() -> Unit {
+  let _ = ARCHIVE_WATERMARK_GEN.fetch_add(1)
+}
+
 fn al_basename(path : String) -> String {
   let s = slashed(path)
   let slash = last_at(s, 47)

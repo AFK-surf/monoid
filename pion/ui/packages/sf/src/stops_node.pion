@@ -104,10 +104,10 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
         host.box(fn(track) {
           track.grow(.Is(1.0), loc="src/controls/stops_node.pion@ui").shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui") |> ignore
           comma_ui::slider_control_node(track, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) },
-            fn() { said }, least=0.0, most=dmax(0.0, (n - 1).to_double()), step=1.0, stops=n, track_color=fn() { comma_ui::colors().bg_quaternary }, fill_color=fn() { theme().p.accent }, handle_bg=fn() {
-              if theme().dark { theme().p.accent } else { comma_ui::colors().slider_handle_bg }
+            fn() { said }, least=0.0, most=dmax(0.0, (n - 1).to_double()), step=1.0, stops=n, track_color=fn() { alpha(theme().p.text, if theme().dark { 0.14 } else { 0.10 }) }, fill_color=fn() { alpha(theme().p.text, if theme().dark { 0.72 } else { 0.80 }) }, handle_bg=fn() {
+              if theme().dark { theme().p.text } else { comma_ui::colors().slider_handle_bg }
             }, handle_border=fn() {
-              if theme().dark { comma_ui::colors().slider_handle_border } else { theme().p.accent }
+              if theme().dark { comma_ui::colors().bg_popup_primary } else { theme().p.line_strong }
             }, value_text=fn(v) {
               if shown.get() < 0 { unset() } else { collections::arr_get(labels(), dmath::round_half_up(v).to_int()).unwrap_or("") }
             }, on_commit=fn(v) {
@@ -158,7 +158,7 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
       told(k.0)
       fit(k.2)
     })
-    let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.accent, 0.45) }, stops=count, thumb_label=fn(v) {
+    let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.text, if theme().dark { 0.24 } else { 0.16 }) }, stops=count, thumb_label=fn(v) {
       let a = shown.get()
       if a < 0 && !dd.pressing() {
         ""

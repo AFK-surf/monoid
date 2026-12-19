@@ -61,7 +61,7 @@ fn member_session_title(db : sql_db::Db, events : MemberEvents, key : String, i 
   let name = hand_title(i)
   let anchor = match sql_db::conversation_of(db,key) { Ok(a) => a; Err(e) => return said(500,e.message) }
   let named = db.tx_err(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
-    let _ = t.run("UPDATE sessions SET title=?1 WHERE key=?2",[name,base_codec::json_str(anchor)])?
+    let _ = t.run_opened_view_session("UPDATE sessions SET title=?1 WHERE key=?2",[name,base_codec::json_str(anchor)],anchor,false)?
     // (once the session has a chat of its own, the list names it by that chat: the chat takes the name too)
     match t.first("SELECT id FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1",[base_codec::json_str(anchor)])? {
       Some(row) => match sql_db::row_val(row,"id") {

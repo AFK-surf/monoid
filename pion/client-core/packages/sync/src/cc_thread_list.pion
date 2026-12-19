@@ -945,7 +945,8 @@ fn insert_thread_digests(b : sql::Burst, params : Array[base_codec::Json]) -> sq
   if params.length() == 0 { return sql::SqlResult::Ok(()) }
   let groups : Array[String] = []
   for _ in 0..<(params.length() / 3) { groups.push("(?, ?, ?)") }
-  let statement = "INSERT OR REPLACE INTO thread_digest(station, id, digest) VALUES " + groups.join(", ")
+  let values = groups.join(", ")
+  let statement = "INSERT INTO thread_digest(station, id, digest) VALUES " + values + " ON CONFLICT(station, id) DO UPDATE SET digest = excluded.digest WHERE thread_digest.digest IS NOT excluded.digest"
   match b.run(statement, params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())

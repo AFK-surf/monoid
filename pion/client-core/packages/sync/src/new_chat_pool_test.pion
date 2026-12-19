@@ -61,13 +61,24 @@ test "model lists follow the minute, language, joined flag and exact projection"
   let list = core.choose_models_of(addr, ov, OPS_WS, Some(false))
   let copy = dk_parse(base_codec::json_stringify(ov))
   ch_must(physical_equal(list, core.choose_models_of(addr, copy, OPS_WS, Some(false))), "equal projection")
-  let _ = core.choose_models_of(addr, ov, OPS_WS, Some(true))
+  // All profiles in `ov` serve both joined=false and joined=true, so `None` shares the same entry;
+  // on an overview with an unserved profile, `None` and `Some(true)` must not share a cache slot.
+  ch_must(physical_equal(list, core.choose_models_of(addr, ov, OPS_WS, None)), "all-serving shares None key")
+  let unserved_ov = present::cj_with(ov, "profiles", base_codec::json_arr([
+    present::cj_without(present::cj_arr(ov, "profiles")[0], "serves"),
+  ]))
+  let unserved_none = core.choose_models_of(addr, unserved_ov, OPS_WS, None)
+  let runs_after_none = core.choose.models_runs
+  let unserved_joined = core.choose_models_of(addr, unserved_ov, OPS_WS, Some(true))
+  ch_must(core.choose.models_runs == runs_after_none + 1, "joined=Some(true) does not reuse None cache slot")
+  ch_must(!physical_equal(unserved_none, unserved_joined), "unserved None and joined=Some(true) are distinct")
+  ch_must(unserved_none.length() > 0 && unserved_joined.length() == 0, "None includes unserved profile while Some(true) filters it out")
   core.lang = if core.lang == "zh" { "en" } else { "zh" }
   let _ = core.choose_models_of(addr, ov, OPS_WS, Some(false))
   core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 120000L })
   let _ = core.choose_models_of(addr, ov, OPS_WS, Some(false))
   let empty = present::cj_with(ov, "profiles", base_codec::json_arr([]))
-  ch_must(core.choose_models_of(addr, empty, OPS_WS, Some(false)).length() == 0 && core.choose.models_runs == start + 5, "every change rebuilds")
+  ch_must(core.choose_models_of(addr, empty, OPS_WS, Some(false)).length() == 0 && core.choose.models_runs == start + 6, "every change rebuilds")
   dbs.dispose()
 }
 

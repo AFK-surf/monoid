@@ -11,7 +11,7 @@ import { readProjectsInfo, updateProjectInfo } from "../src/projects/info.ts";
 import { ORGANIZE_INSTRUCTIONS, organizeInputOf, organizeModelInput, sanitizePlan, type OrganizeInput } from "../src/projects/organize.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { archiveBy, newSession } from "../src/sessions/lifecycle.ts";
-import { OrganizeError, organizeMembers, planOrganize } from "../src/sessions/organize.ts";
+import { OrganizeError, orderOrganizeCandidates, organizeMembers, planOrganize } from "../src/sessions/organize.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 
 const ws = "ws-1";
@@ -126,9 +126,21 @@ test("planOrganize: the decision model's chat completions asked first, its plan 
       moves: [{ station: "s2", thread: 1, project: "Billing" }, { station: "s2", thread: 2, project: "Billing" }, { station: "s1", thread: 1, project: "Ops" }],
     });
     assert.equal(asked.model, "qwen-flash");
-    assert.equal(asked.max_tokens, 2048);
+    assert.equal(asked.max_tokens, 8192);
+    assert.equal(asked.thinking, undefined);
     assert.equal(asked.messages[0].content, ORGANIZE_INSTRUCTIONS);
     assert.equal(asked.messages[1].content, organizeModelInput(INPUT));
+    // DeepSeek reasoning models disable thinking so JSON answers are not starved inside max_tokens.
+    const deepseekHub: any = {
+      ...hub,
+      firstDecisionModel: () => "deepseek-flash",
+      decisionTransport: () => ({ provider: "chat_logprobs", endpoint: `http://127.0.0.1:${port}/v1/chat/completions`, apiKey: "k", model: "deepseek-flash", sessionHeader: false, threshold: 0.85 }),
+    };
+    const dsPlan = await planOrganize(deepseekHub, ws, { workspace: ws, home: true }, INPUT);
+    assert.equal(dsPlan.moves.length, 3);
+    assert.equal(asked.model, "deepseek-flash");
+    assert.equal(asked.max_tokens, 8192);
+    assert.deepEqual(asked.thinking, { type: "disabled" });
     // (a decision model of Jev's speaks no chat completions, and no helper: none to ask)
     const none: any = { ...hub, decisionTransport: () => ({ provider: "jev", endpoint: "https://example.com/v1/systemone", apiKey: "k", model: "jev", sessionHeader: false, threshold: 0.85 }) };
     await assert.rejects(planOrganize(none, ws, { workspace: ws, home: true }, INPUT), (e: unknown) => e instanceof OrganizeError && e.status === 503);
@@ -369,4 +381,22 @@ test("personal organize input keeps tags but excludes folder context", () => {
   const chat = { station: "s", thread: 3, title: "Guide", snippet: "Draft" };
   const input = organizeInputOf({ folders: [{ name: "Docs", note: "private", prompt: "private", refs: ["private"] }], chats: [{ ...chat, tags: ["ui"] }] }, true);
   assert.deepEqual(input, { folders: [{ name: "Docs" }], chats: [{ ...chat, tags: ["ui"] }] });
+});
+
+test("orderOrganizeCandidates: api completions stay first and CLI runtimes interleave across profiles", () => {
+  const mk = (id: string, runtime: "claude" | "codex" | "agy" | "api") => ({ profile: { id }, runtime }) as any;
+  const ordered = orderOrganizeCandidates([
+    mk("c1", "claude"),
+    mk("x1", "codex"),
+    mk("x2", "codex"),
+    mk("a1", "agy"),
+    mk("api1", "api"),
+  ]);
+  assert.deepEqual(ordered.map((c) => `${c.profile.id}:${c.runtime}`), [
+    "api1:api",
+    "c1:claude",
+    "x1:codex",
+    "a1:agy",
+    "x2:codex",
+  ]);
 });

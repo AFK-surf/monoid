@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resumePausedBefore } from "../src/jobs/memory.ts";
 import { platform } from "../src/platform/index.ts";
-import { type Bound, pageSizeReader, procScanner, sharedBounded } from "../src/platform/unix.ts";
+import { type Bound, macMemoryOf, pageSizeReader, procScanner, sharedBounded } from "../src/platform/unix.ts";
 import {
   fieldOrNull,
   parseAuxvPageSize,
@@ -360,6 +360,36 @@ test("what the machines say reads", () => {
   assert.equal(pressureOfAvailable(fieldOrNull("MemTotal: 100 kB\n", "MemAvailable"), 100), null);
   assert.equal(pressureOfAvailable(0, null), null);
   assert.equal(pressureOfAvailable(101, 100), null);
+  // Large-memory machines (e.g. 256 GiB) cap available-memory thresholds at 4 GiB (high) and 2 GiB (critical).
+  assert.equal(pressureOfAvailable(20 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(8 * GiB, 256 * GiB), "normal");
+  // Apple Silicon Metal/MLX wired shared buffers are counted in both Anonymous pages and Pages wired down:
+  // macMemoryOf sums disjoint reclaimable pools (Pages free + File-backed pages + Pages purgeable) so 204 GiB wired
+  // on a 256 GiB machine reports ~51 GiB available instead of 0.
+  const page = 16384;
+  const pagesPerGiB = GiB / page;
+  const vmStatMetal = [
+    `Mach Virtual Memory Statistics: (page size of ${page} bytes)`,
+    `Pages free:                                  ${40 * pagesPerGiB}.`,
+    `Pages active:                                ${10 * pagesPerGiB}.`,
+    `Pages inactive:                              ${1 * pagesPerGiB}.`,
+    `Pages speculative:                           ${pagesPerGiB / 2}.`,
+    `Pages wired down:                            ${204 * pagesPerGiB}.`,
+    `Pages purgeable:                             ${1 * pagesPerGiB}.`,
+    `File-backed pages:                           ${10 * pagesPerGiB}.`,
+    `Anonymous pages:                             ${204 * pagesPerGiB}.`,
+    `Pages occupied by compressor:                0.`,
+  ].join("\n");
+  const metalMem = macMemoryOf(String(256 * GiB), vmStatMetal, () => "total = 0.00M  used = 0.00M  free = 0.00M");
+  assert.equal(metalMem.totalBytes, 256 * GiB);
+  assert.equal(metalMem.totalBytes - metalMem.usedBytes, 51 * GiB);
+  assert.equal(pressureOfLevel("1", metalMem.totalBytes - metalMem.usedBytes, metalMem.totalBytes), "normal");
+  assert.equal(pressureOfAvailable(3 * GiB, 256 * GiB), "high");
+  assert.equal(pressureOfAvailable(1 * GiB, 256 * GiB), "critical");
+  assert.equal(pressureOfLevel("1", 8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfLevel("2", 8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(1.5 * GiB, 16 * GiB), "high");
+  assert.equal(pressureOfAvailable(0.5 * GiB, 16 * GiB), "critical");
   assert.deepEqual(parsePs("  1     0     1  1024 /sbin/launchd\n99705 99451 99705 27 node a b\n"), [
     { pid: 1, ppid: 0, pgid: 1, bytes: 1024 * 1024, command: "/sbin/launchd" },
     { pid: 99705, ppid: 99451, pgid: 99705, bytes: 27 * 1024, command: "node a b" },

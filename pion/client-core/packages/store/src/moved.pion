@@ -33,7 +33,7 @@ pub fn sql_moved_from_stations() -> String {
 }
 
 pub fn sql_moved_put() -> String {
-  "INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, session) DO UPDATE SET there_station = excluded.there_station, thread = excluded.thread, there = excluded.there, at = excluded.at, came = excluded.came WHERE moved.there_station IS NOT excluded.there_station OR moved.thread IS NOT excluded.thread OR moved.there IS NOT excluded.there OR moved.at IS NOT excluded.at OR moved.came IS NOT excluded.came"
 }
 
 pub fn sql_moved_delete() -> String {

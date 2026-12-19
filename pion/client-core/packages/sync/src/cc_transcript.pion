@@ -66,6 +66,12 @@ pub struct SlackSaidCacheEntry {
 pub struct TranscriptState {
   listed_sessions_cache : Map[String, ListedOwners]
   histories : Map[String, present::HistoryMemo]
+  // each history's last use (`histories` let go of least recently used), the span of its entries whose Markdown was
+  // preloaded, and the session and threads of its detail (`read_history`)
+  history_used : Map[String, Int64]
+  mut history_clock : Int64
+  history_md_span : Map[String, (Int, Int)]
+  history_detail_cache : store::DbKeyedCache[Option[base_codec::Json]]
   timelines : Map[String, LiveTimeline]
   mut timeline_clock : Int64
   pub mut timeline_reads : Int
@@ -137,6 +143,10 @@ pub fn TranscriptState::new() -> TranscriptState {
   TranscriptState::{
     listed_sessions_cache: Map::new(),
     histories: Map::new(),
+    history_used: Map::new(),
+    history_clock: 0L,
+    history_md_span: Map::new(),
+    history_detail_cache: store::DbKeyedCache::new(["session", "session_detail", "thread", "thread_member"], max_entries=64),
     timelines: Map::new(),
     timeline_clock: 0L,
     timeline_reads: 0,
@@ -203,6 +213,9 @@ fn tk_station_of(k : String) -> String {
 pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.listed_sessions_cache.clear()
   self.histories.clear()
+  self.history_used.clear()
+  self.history_md_span.clear()
+  self.history_detail_cache.clear()
   self.timelines.clear()
   self.spans.clear()
   self.ends.clear()
@@ -244,6 +257,8 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for st in stations { self.listed_sessions_cache.remove(st) }
   let of = fn(k : String) -> Bool { stations.contains(tk_station_of(k)) }
   for k in self.histories.keys() { if of(k) { self.histories.remove(k) } }
+  for k in self.history_used.keys() { if of(k) { self.history_used.remove(k); self.history_md_span.remove(k) } }
+  for st in stations { self.history_detail_cache.forget_prefix(tk(st, "")) }
   for k in self.timelines.keys() { if of(k) { self.timelines.remove(k) } }
   for k in self.spans.keys() { if of(k) { self.spans.remove(k) } }
   for k in self.ends.keys() { if of(k) { self.ends.remove(k) } }

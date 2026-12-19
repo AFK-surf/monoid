@@ -12,6 +12,7 @@ test "远程's records read typed agree with their JSON: realms, kinds, orphans 
   "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i3\",\"rank\":\"a\",\"body\":{\"folderId\":\"f2\",\"title\":\"realm\",\"target\":{\"kind\":\"screen\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i8\",\"rank\":\"Z\",\"body\":{\"folderId\":\"f1\",\"title\":\"mine\",\"target\":{\"kind\":\"screen\",\"station\":\"s\",\"screen\":\"x\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i4\",\"rank\":\"a\",\"body\":{\"folderId\":\"gone\",\"title\":\"orphan\",\"target\":{\"kind\":\"screen\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i9\",\"rank\":\"1\",\"body\":{\"folderId\":\"\",\"title\":\"pinned\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"p0\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i5\",\"rank\":\"a\",\"body\":{\"folderId\":\"f0\",\"title\":\"login\",\"target\":{\"kind\":\"login\"}}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i6\",\"rank\":\"a\",\"body\":{\"folderId\":\"f0\",\"title\":\"no target\",\"target\":3}}," +
   "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i7\",\"rank\":\"0\",\"body\":{\"folderId\":\"f0\",\"title\":\"T\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"s0\"}}}," +
@@ -25,9 +26,9 @@ test "远程's records read typed agree with their JSON: realms, kinds, orphans 
   let plain = remote_records_of(Some(tt_codec(text)))
   let found = ws_records_typed_of(head) is Some(s) && physical_equal(s, snap)
   chats_typed_lookup.v = was
-  if !found || ws_records_typed_of(head) is Some(_) { panic("typed lookup") }
-  if typed.0.length() != 3 || typed.1.length() != 4 || typed.0 != plain.0 || typed.1 != plain.1 { panic("different records") }
-  if typed.1[0].id != "i7" || typed.1[1].id != "i8" || typed.1[3].station_name != "S" || typed.0[1].name != "Mine" { panic("fields and order") }
+  if !found || ws_records_typed_of(head) is Some(_) || !physical_equal(typed.0, snap.folders) || !physical_equal(typed.1, snap.items) { panic("typed lookup") }
+  if typed.0.length() != 3 || typed.1.length() != 5 || typed.0 != plain.0 || typed.1 != plain.1 { panic("different records") }
+  if typed.1[0].id != "i7" || typed.1[1].id != "i9" || typed.1[1].folder != "" || typed.1[2].id != "i8" || typed.1[4].station_name != "S" || typed.0[1].name != "Mine" { panic("fields and order") }
   if settings::text(Some(head), "viewer") != "v1" { panic("head") }
   let none = remote_records_of(Some(head))
   if none.0.length() != 0 || none.1.length() != 0 || remote_records_of(Option::None).0.length() != 0 { panic("no rows") }

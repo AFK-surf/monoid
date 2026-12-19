@@ -18,17 +18,22 @@ let HANDOFF_CHAT_STATUS : String = "session.handoff.chat.status"
 let HANDOFF_CHAT_PAGE_LIMIT : Int = 500
 let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 2 * 1024 * 1024
 let HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES : Int = 4 * 1024 * 1024
-/// What a target says (`connect.describe`) once it puts in `opened_chats`, `session_creators` and `shown_chats` rows of a
-/// native chat handed to it; a target from before refuses those tables, so they are not sent to it.
+/// Said both ways once a station hands over the `opened_chats`, `session_creators` and `shown_chats` rows of a native chat:
+/// a target says it in `connect.describe` (it puts them in; one from before refuses those tables, so they are not sent to
+/// it), and an origin in `session.handoff.chat.prepare` (it sends them; a target refuses an origin from before, which
+/// would drop a led chat's leader). A target from before ignores the field.
 let HANDOFF_CHAT_OPENED_FLAG : String = "sessionChatHandoffOpened"
 let HANDOFF_CHAT_OPENED_TABLES : Array[String] = ["opened_chats", "session_creators", "shown_chats"]
+/// Advertised in `connect.describe` once a target station accepts `letter_deliveries` pages in `session.handoff.chat.rows`.
+let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
 /// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
 /// activate requests. Every other table of the store stays where it is, each for a reason
 /// station/test/handoff-chat-tables.test.ts gives, which fails on a table none of the three names.
 let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
   "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats",
-  "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "opened_chats", "session_creators",
+  "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "letter_deliveries", "opened_chats",
+  "session_creators",
 ]
 let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over"]
 
@@ -81,6 +86,7 @@ pub struct NativeChatHandoffOutcome {
   pub target_link : String
   pub handoff_id : String
   pub exported_max_n : Int64
+  pub exported_max_letter_n : Int64
   pub error : String
   pub turn : String
   pub error_msg : String
@@ -102,6 +108,8 @@ pub struct NativeChatActivateJob {
   pub out_file : String
   pub delta_entries_json : String
   pub delta_deliveries_json : String
+  pub delta_letters_json : String
+  pub delta_letter_deliveries_json : String
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
@@ -287,6 +295,15 @@ fn handoff_chat_export_pages_ro(
   key : String,
   thread_id : Int64,
 ) -> Result[(Array[base_codec::Json], Int64), String] {
+  let (pages, max_n, _) = handoff_chat_export_pages_ro_full(data, key, thread_id)?
+  Ok((pages, max_n))
+}
+
+fn handoff_chat_export_pages_ro_full(
+  data : String,
+  key : String,
+  thread_id : Int64,
+) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err("failed to open store for handoff export: " + e.message)
@@ -297,6 +314,7 @@ fn handoff_chat_export_pages_ro(
   }
   let pages : Array[base_codec::Json] = []
   let mut exported_max_n = 0L
+  let mut exported_max_letter_n = 0L
   let tid_j = sql_db::int64_to_json(thread_id)
   let key_j = base_codec::json_str(key)
   let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
@@ -340,6 +358,7 @@ fn handoff_chat_export_pages_ro(
         push_table_rows(table, rows)?
         let last_n = int_column(rows[rows.length() - 1], "n")
         if table == "entries" && last_n > exported_max_n { exported_max_n = last_n }
+        if table == "letters" && last_n > exported_max_letter_n { exported_max_letter_n = last_n }
         after_n = last_n
         if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
       }
@@ -437,12 +456,27 @@ fn handoff_chat_export_pages_ro(
       del_n = int_column(rows[rows.length() - 1], "n")
       if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
     }
+    // Paginate undelivered `letter_deliveries` for this session.
+    let mut ldel_n = -1L
+    while true {
+      let rows = match db.all(
+        "SELECT thread, n, session, delivered_at FROM letter_deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4",
+        [key_j, tid_j, sql_db::int64_to_json(ldel_n), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => if e.message.contains("no such table") { break } else { return Err(e.message) }
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("letter_deliveries", rows)?
+      ldel_n = int_column(rows[rows.length() - 1], "n")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
     Ok(())
   }
   let res = export_all()
   db.close()
   res?
-  Ok((pages, exported_max_n))
+  Ok((pages, exported_max_n, exported_max_letter_n))
 }
 
 /// Off-actor pool execution for native chat handoff (`HandoffPoolJob::StartChat`).
@@ -503,7 +537,7 @@ fn execute_native_chat_handoff_with(
     NativeChatHandoffOutcome::{
       token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
       ok: false, retain_in_flight: retain, to: "", to_name: "", thread_a: job.home_thread_id,
-      thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, error: err,
+      thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: err,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
       subscription_only: job.subscription_only,
     }
@@ -592,7 +626,7 @@ fn execute_native_chat_handoff_with(
   } else if probed.length() == 0 {
     return fail("no eligible peer station available for native chat handoff", false)
   }
-  let (pages, exported_max_n) = match handoff_chat_export_pages_ro(job.data, job.key, job.home_thread_id) {
+  let (pages, exported_max_n, exported_max_letter_n) = match handoff_chat_export_pages_ro_full(job.data, job.key, job.home_thread_id) {
     Ok(p) => p
     Err(e) => return fail(e, false)
   }
@@ -655,6 +689,7 @@ fn execute_native_chat_handoff_with(
         ("threadA", sql_db::int64_to_json(job.home_thread_id)),
         ("threadB", sql_db::int64_to_json(tb)),
         ("exportedMaxN", sql_db::int64_to_json(exported_max_n)),
+        ("exportedMaxLetterN", sql_db::int64_to_json(exported_max_letter_n)),
         ("targetLink", if t_link != "" { base_codec::json_str(t_link) } else { base_codec::json_null() }),
         ("state", base_codec::json_str(state)),
         ("startedAt", sql_db::int64_to_json(job.now_ms)),
@@ -673,6 +708,7 @@ fn execute_native_chat_handoff_with(
         ("session", base_codec::json_str(job.key)),
         ("link", base_codec::json_str(job.origin_link)),
         ("workspace", base_codec::json_str(job.ws)),
+        ("workspacePath", base_codec::json_str(job.workspace_path)),
       ])),
       ("workspaceAnchor", anchor),
       ("chain", base_codec::json_arr(trimmed_chain)),
@@ -680,6 +716,7 @@ fn execute_native_chat_handoff_with(
       ("session", sess_j),
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
+      (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {
@@ -713,10 +750,12 @@ fn execute_native_chat_handoff_with(
     write_out("staging", thread_b, target_link)
     let mut target_has_mentions = false
     let mut target_has_opened = false
+    let mut target_has_letters = false
     for pair in probed {
       if pair.0 == to_id {
         target_has_mentions = prop(pair.1, "threadMentions") is Bool(true)
         target_has_opened = prop(pair.1, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)
+        target_has_letters = prop(pair.1, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)
         break
       }
     }
@@ -727,6 +766,9 @@ fn execute_native_chat_handoff_with(
         continue
       }
       if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(page_table) {
+        continue
+      }
+      if !target_has_letters && page_table == "letter_deliveries" {
         continue
       }
       let page_req = base_codec::json_obj([
@@ -759,7 +801,7 @@ fn execute_native_chat_handoff_with(
     return NativeChatHandoffOutcome::{
       token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
       ok: true, retain_in_flight: false, to: to_id, to_name, thread_a: job.home_thread_id,
-      thread_b, target_link, handoff_id, exported_max_n, error: "",
+      thread_b, target_link, handoff_id, exported_max_n, exported_max_letter_n, error: "",
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
       subscription_only: job.subscription_only,
     }

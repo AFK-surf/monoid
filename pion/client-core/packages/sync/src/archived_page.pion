@@ -5,6 +5,20 @@ import "sql"
 import "store"
 import "views"
 
+let ARCHIVE_PAGE_ROOM : Double = 1048576.0
+
+fn archive_page_start_before(hi : Double, count : Int) -> Double {
+  let n = count.to_double()
+  let room = if n > ARCHIVE_PAGE_ROOM { n } else { ARCHIVE_PAGE_ROOM }
+  let base = hi.floor() - room
+  if base + (count - 1).to_double() < hi { base } else { hi - room }
+}
+
+fn archive_page_bounded_step(lo : Double, hi : Double, count : Int) -> Double {
+  let half_step = (hi - lo) / (2 * (count + 1)).to_double()
+  if half_step >= 1.0 { 1.0 } else { half_step }
+}
+
 struct ArchivedPage {
   rows : Array[views::NormalizedChatRow]
   seen : Map[String, Bool]
@@ -80,12 +94,42 @@ fn archive_places(existing : Array[Option[Double]], before : Option[Double], aft
     }
     let lower = if i == 0 { before } else { Some(out[i - 1]) }
     let upper = if j == out.length() { after } else { Some(out[j]) }
-    for k in i..<j {
-      out[k] = match (lower, upper) {
-        (Some(lo), Some(hi)) => lo + (hi - lo) * (k - i + 1).to_double() / (j - i + 1).to_double()
-        (Some(lo), None) => lo + (k - i + 1).to_double()
-        (None, Some(hi)) => hi - (j - k).to_double()
-        (None, None) => k.to_double()
+    let count = j - i
+    let at_tail = j == out.length()
+    match (lower, upper) {
+      (Some(lo), Some(hi)) => {
+        if at_tail {
+          let step = archive_page_bounded_step(lo, hi, count)
+          for k in i..<j {
+            out[k] = lo + step * (k - i + 1).to_double()
+          }
+        } else {
+          for k in i..<j {
+            out[k] = lo + (hi - lo) * (k - i + 1).to_double() / (count + 1).to_double()
+          }
+        }
+      }
+      (Some(lo), None) => {
+        for k in i..<j {
+          out[k] = lo + (k - i + 1).to_double()
+        }
+      }
+      (None, Some(hi)) => {
+        if at_tail {
+          let start = archive_page_start_before(hi, count)
+          for k in i..<j {
+            out[k] = start + (k - i).to_double()
+          }
+        } else {
+          for k in i..<j {
+            out[k] = hi - (j - k).to_double()
+          }
+        }
+      }
+      (None, None) => {
+        for k in i..<j {
+          out[k] = k.to_double()
+        }
       }
     }
     i = j
@@ -219,14 +263,19 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(next) => tail = next
       }
-      if !archive_places_fit(places, page.prev_ord, tail) {
+      let need_head_room = match (anchor, tail) {
+        (None, Some(hi)) => hi - places[end] < ARCHIVE_PAGE_ROOM
+        _ => false
+      }
+      if need_head_room || !archive_places_fit(places, page.prev_ord, tail) {
         places = archive_places(ords, page.prev_ord, tail)
       }
     }
     if !archive_places_fit(places, page.prev_ord, tail) {
       // The anchors are too crowded to keep. Every row of the page is written anew, so place them all between
       // `prev_ord` and the first row after it the page does not touch (none untouched lies between): below it on a first
-      // page, evenly within the gap on a later one. Only a gap too narrow for a double moves the untouched rows.
+      // page with room for following pages, with a bounded step in the gap on a later one. Only a gap too narrow for a
+      // double moves the untouched rows.
       let first = match archive_first_ord(b, station, page.prev_ord, ids, items.length()) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(next) => next
@@ -234,15 +283,19 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       let size = items.length()
       let cand : Array[Double] = []
       match (page.prev_ord, first) {
-        (None, _) => {
-          let start = match first { Some(hi) => hi.floor() - size.to_double(); None => 0.0 }
+        (None, None) => {
+          for i in 0..<size { cand.push(i.to_double()) }
+        }
+        (None, Some(hi)) => {
+          let start = archive_page_start_before(hi, size)
           for i in 0..<size { cand.push(start + i.to_double()) }
         }
         (Some(lo), None) => {
           for i in 0..<size { cand.push(lo.floor() + 1.0 + i.to_double()) }
         }
         (Some(lo), Some(hi)) => {
-          for i in 0..<size { cand.push(lo + (hi - lo) * (i + 1).to_double() / (size + 1).to_double()) }
+          let step = archive_page_bounded_step(lo, hi, size)
+          for i in 0..<size { cand.push(lo + step * (i + 1).to_double()) }
         }
       }
       if archive_places_fit(cand, page.prev_ord, first) {
@@ -254,7 +307,7 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
         for i in 0..<size { places.push(start + i.to_double()) }
         match first {
           Some(next) if next <= places[end] => {
-            let shift = places[end] - next + 1.0
+            let shift = places[end] - next + ARCHIVE_PAGE_ROOM
             match b.run_typed(
               "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
               params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
@@ -347,7 +400,7 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   }
   let marks = list_marks_before(b.db)
   match b.run_typed(
-    "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = excluded.confirmed",
+    "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = excluded.confirmed WHERE list.confirmed IS NOT excluded.confirmed",
     params=[st, sql::SqlParam::Int64(confirmed)],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

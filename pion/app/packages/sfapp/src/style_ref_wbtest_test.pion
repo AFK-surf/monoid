@@ -187,14 +187,16 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // and colors stay the same. All six wide draw lists match byte for byte.
   // Home's list the Arc sidebar's alone: the sidebar drawn beside the wide pages and Home under the narrow ones show its
   // folders and their headings in place of the list by time.
+  // Invar 8be56038 only repacks A8 atlas u/v origins (slots 12 and 13) for 33 kind 11 icons in narrow settings per theme
+  // (-2 bytes each, 0 visible geometry/color change); the other 10 draw lists match byte for byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 39893:f8f3e336
+    #|settings narrow 39891:2173f6d1
     #|station narrow 76753:f6063d32
     #|me-reading narrow 32599:90552ab4
     #|settings wide 57510:7ff3ece2
     #|station wide 85534:a52f7786
     #|me-reading wide 51283:1858f89a
-    #|settings-dark narrow 39883:b8989f69
+    #|settings-dark narrow 39881:c6ba7250
     #|station-dark narrow 76458:73b23146
     #|me-reading-dark narrow 32635:d59e2792
     #|settings-dark wide 57110:ade0cdbb

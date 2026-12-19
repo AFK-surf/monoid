@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -132,14 +133,12 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   // ⌃1 … ⌃9 on a Mac (Alt elsewhere): the workspace at that place at the rail's foot, as the web's keys (keymap.ts
   // workspaceIndexOf), where the rail shows them
   for k in 0..<9 {
-    act("workspace.\{k + 1}", fn(w) {
+    act("workspace.\{k + 1}", fn(_) {
       guard framed() && !sf::native_on() else { return false }
       let all = sfbase::workspace_in_view(src).1
       guard k < all.length() else { return false }
       let to = all[k].id
-      if to != w.id {
-        sfpages::switch_workspace(src, to)
-      }
+      sfpages::switch_workspace(src, to)
       true
     })
   }
@@ -203,8 +202,8 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     _ => return
   }
   if side_place() == "archive" {
-    let rows : Array[sfbase::ArchiveItem] = []
-    for day in archive_side.last_days.1 { rows.extend(day.items) }
+    let rows : Array[core_bus::TypedArchiveItem] = []
+    for day in archive_side.last_days.1 { rows.extend(day.items.to_array()) }
     let mut at : Option[Int] = Option::None
     for i, item in rows {
       if item.station == open.station && (item.session == open.session || item.id == open.session) {

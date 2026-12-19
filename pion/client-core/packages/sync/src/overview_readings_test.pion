@@ -9,6 +9,7 @@ import "effect"
 import "sql"
 import "sqlite_shell"
 import "store"
+import "views"
 import "wire"
 
 let OR_ST : String = "ws/a"
@@ -114,9 +115,9 @@ fn or_shown(core : ClientCore, key : String) -> base_codec::Json {
 fn or_setup(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, size : Int, told : Array[String], copies : Bool = true) -> ClientCore {
   let core = or_core(rt, s, name)
   // (as the core hooks them, `wire_station_hooks`: told here too)
-  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool) -> Unit {
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
     told.push(st)
-    core.overview_readings_changed(st, counts_moved=counts, running_moved=running)
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
   }
   or_overview(core, size, copies=copies)
   core
@@ -336,4 +337,269 @@ test "overview readings: readings over a kept overview parse nothing again until
   or_must(base_codec::json_stringify(or_shown(core, "name")) == "\"Station A, renamed\"", "re-read after refresh")
   or_must(core.overview_cache.overviews_read == 0, "re-read parses nothing (got " + core.overview_cache.overviews_read.to_string() + ")")
   s.dispose()
+}
+
+fn or_upd_item(id : String, state : String, percent : Int, progress : String, checked : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("installed", base_codec::json_bool(true)),
+    ("updatable", base_codec::json_bool(true)),
+    ("state", base_codec::json_str(state)),
+    ("version", base_codec::json_str("0.1.0")),
+    ("latest", base_codec::json_str("0.2.0")),
+    ("newer", base_codec::json_bool(true)),
+    ("percent", base_codec::json_int(percent)),
+    ("progress", base_codec::json_str(progress)),
+    ("checkedAt", base_codec::json_int64(checked)),
+  ])
+}
+
+fn or_upd_pair(st_state : String, st_pct : Int, st_prog : String, st_chk : Int64, cl_state : String, cl_pct : Int, cl_prog : String, cl_chk : Int64) -> base_codec::Json {
+  base_codec::json_arr([
+    or_upd_item("station", st_state, st_pct, st_prog, st_chk),
+    or_upd_item("claude", cl_state, cl_pct, cl_prog, cl_chk),
+  ])
+}
+
+fn or_upd_patch_on(core : ClientCore, updates : base_codec::Json) -> Unit {
+  let data = base_codec::json_obj([("set", base_codec::json_obj([("updates", updates)]))])
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(data) }]) {
+    sql::SqlResult::Err(e) => panic("overview readings updates: patch: " + e.to_string())
+    _ => ()
+  }
+}
+
+test "overview readings updates T1: progress/checkedAt patches skip station & station_part writes while all 5 readers stay live" {
+  let o = och_open("or-upd-t1")
+  let st = och_st()
+  let mut updates_hits = 0
+  o.core.events.rd.on_changed = fn(s : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    if updates { updates_hits += 1 }
+    o.core.overview_readings_changed(s, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  let init_fields = och_fields(o.ps, och_counts(3, 1, 0))
+  init_fields.push(("updates", or_upd_pair("updating", 10, "downloading 10%", 1734566400000L, "idle", 0, "", 1734566400000L)))
+  owf_whole(o.core, init_fields)
+  let ws_q = "\"scope\":\"" + CH_WS + "\""
+  let st_q = "\"station\":\"" + st + "\""
+  o.subscribe(11, "{\"topic\":\"overview\"," + st_q + "}")
+  o.subscribe(12, "{\"topic\":\"stationPart\"," + ws_q + "," + st_q + ",\"part\":\"updates\"}")
+  o.subscribe(13, "{\"topic\":\"stationUpdates\"," + ws_q + "}")
+  o.turns()
+  o.sent.clear()
+  let st_gen = o.core.db.table_generation("station")
+  let sp_gen = o.core.db.table_generation("station_part")
+  let sql_at = o.sh.ran.length()
+  for step in 1..=20 {
+    let pct = 10 + step
+    let prog = "downloading " + pct.to_string() + "%"
+    let chk = 1734566400000L + step.to_int64() * 1000L
+    or_upd_patch_on(o.core, or_upd_pair("updating", pct, prog, 1734566400000L, "idle", 0, "", chk))
+  }
+  o.turns()
+  or_must(o.core.db.table_generation("station") == st_gen, "T1: station table generation unchanged")
+  or_must(o.core.db.table_generation("station_part") == sp_gen, "T1: station_part table generation unchanged")
+  or_must(pcs_asked(o.sh, sql_at, o.sh.ran.length(), "INSERT INTO station ") == 0, "T1: 0 station writes")
+  or_must(pcs_asked(o.sh, sql_at, o.sh.ran.length(), "UPDATE station_part") == 0, "T1: 0 station_part writes")
+  or_must(updates_hits == 20, "T1: updates_moved fired 20 times, got " + updates_hits.to_string())
+  // Reader 1: overview
+  let ov_u = base_codec::json_stringify(o.shown("updates"))
+  or_must(ov_u.contains("\"percent\":30") && ov_u.contains("downloading 30%"), "T1 reader 1 overview: " + ov_u)
+  // Reader 2: stationPart(part=updates) & Reader 3: stationUpdates pushed on wire
+  let part_v = base_codec::json_stringify(o.value(och_topic("stationPart", [("station", st), ("part", "updates")])))
+  or_must(part_v.contains("\"percent\":30"), "T1 reader 2 stationPart(updates) value: " + part_v)
+  let mut saw_part = false
+  let mut saw_su = false
+  let mut part_msgs = ""
+  for msg in o.sent {
+    if msg.contains("\"id\":12") { part_msgs = part_msgs + " | " + msg; if msg.contains("\"percent\":30") || msg.contains("30") { saw_part = true } }
+    if msg.contains("\"id\":13") && msg.contains("downloading 30%") { saw_su = true }
+  }
+  or_must(saw_part, "T1 reader 2 stationPart(updates) pushed latest percent; msgs=" + part_msgs)
+  or_must(saw_su, "T1 reader 3 stationUpdates pushed latest progress")
+  // Reader 4: chat_overview + views::station_update
+  let chat_ov = o.core.chat_overview(st)
+  let chat_ov_s = base_codec::json_stringify(chat_ov)
+  or_must(chat_ov_s.contains("\"percent\":30") && chat_ov_s.contains("downloading 30%"), "T1 reader 4 chat_overview: " + chat_ov_s)
+  let su_view = views::station_update(chat_ov, base_codec::json_obj([]), None, true, true, "Maple", "en")
+  let su_s = base_codec::json_stringify(su_view.unwrap_or(base_codec::Json::Null))
+  or_must(su_s.contains("\"percent\":30") && su_s.contains("downloading 30%"), "T1 reader 4 views::station_update: " + su_s)
+  // Reader 5: upgrade_station_software
+  let upg_s = base_codec::json_stringify(o.core.upgrade_station_software(st).unwrap_or(base_codec::Json::Null))
+  or_must(upg_s.contains("\"percent\":30") && upg_s.contains("downloading 30%"), "T1 reader 5 upgrade_station_software: " + upg_s)
+  // Optimistic put_over still overrides overview_readings
+  let fields : Map[String, Array[PutField]] = Map::new()
+  fields.set("progress", [PutField::{ value: base_codec::json_str("optimistic-override"), how: PUT_EQ, seq: 1, state: 0, known_by: 0 }])
+  let at = PutAt::Item("updates", "station")
+  o.core.puts.shown.set(puts_key(st, at), PutShown::{ at, ws: CH_WS, gen: o.core.auth.workspace_auth_gen(CH_WS), fields })
+  let opt_sw = base_codec::json_stringify(o.core.put_over(st, at, o.core.overview_readings.software_over(o.core.db.id, st, or_upd_item("station", "updating", 10, "downloading 10%", 1734566400000L))))
+  or_must(opt_sw.contains("optimistic-override"), "T1 optimistic put_over overrides readings: " + opt_sw)
+  let opt_chat = base_codec::json_stringify(o.core.chat_overview(st))
+  or_must(opt_chat.contains("optimistic-override"), "T1 optimistic puts_overview_shown overrides readings: " + opt_chat)
+  o.core.puts.shown.clear()
+  o.sh.dispose()
+}
+
+test "overview readings updates T1b: software_over preserves builtAt so stale auto-updating station stays visible in stationUpdates" {
+  let o = och_open("or-upd-t1b")
+  let st = och_st()
+  // Advance test clock past 7 days from builtAt=1000 so stale=true
+  o.rt.advance(1000000000)
+  let st_auto = fn(pct : Int, prog : String) -> base_codec::Json {
+    base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("station")),
+        ("name", base_codec::json_str("station")),
+        ("installed", base_codec::json_bool(true)),
+        ("updatable", base_codec::json_bool(true)),
+        ("auto", base_codec::json_bool(true)),
+        ("state", base_codec::json_str("updating")),
+        ("version", base_codec::json_str("0.1.0")),
+        ("latest", base_codec::json_str("0.2.0")),
+        ("newer", base_codec::json_bool(true)),
+        ("percent", base_codec::json_int(pct)),
+        ("progress", base_codec::json_str(prog)),
+        ("checkedAt", base_codec::json_int64(1734566400000L)),
+      ]),
+    ])
+  }
+  let init_fields = och_fields(o.ps, och_counts(3, 1, 0))
+  init_fields.push(("builtAt", base_codec::json_int64(1000L)))
+  init_fields.push(("updates", st_auto(10, "downloading 10%")))
+  owf_whole(o.core, init_fields)
+  let st_gen = o.core.db.table_generation("station")
+  or_upd_patch_on(o.core, st_auto(75, "downloading 75%"))
+  or_must(o.core.db.table_generation("station") == st_gen, "T1b: 0 station writes")
+  let su = base_codec::json_stringify(o.value(och_topic("stationUpdates", [("scope", CH_WS)])))
+  or_must(su.contains("\"stale\":true") && su.contains("\"percent\":75") && su.contains("downloading 75%"), "T1b: stale auto-updating station must stay visible with live progress: " + su)
+  o.sh.dispose()
+}
+
+test "overview readings updates T2: non-station progress and idle checkedAt skip station write and do not push stationUpdates" {
+  let o = och_open("or-upd-t2")
+  let st = och_st()
+  let mut updates_hits = 0
+  o.core.events.rd.on_changed = fn(s : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    if updates { updates_hits += 1 }
+    o.core.overview_readings_changed(s, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  let init_fields = och_fields(o.ps, och_counts(3, 1, 0))
+  init_fields.push(("updates", or_upd_pair("idle", 0, "", 1734566400000L, "updating", 5, "dl 5%", 1734566400000L)))
+  owf_whole(o.core, init_fields)
+  o.subscribe(21, "{\"topic\":\"stationUpdates\",\"scope\":\"" + CH_WS + "\"}")
+  o.turns()
+  o.sent.clear()
+  let st_gen = o.core.db.table_generation("station")
+  // Only claude advances percent/progress
+  or_upd_patch_on(o.core, or_upd_pair("idle", 0, "", 1734566400000L, "updating", 55, "dl 55%", 1734566405000L))
+  // Idle station only changes checkedAt
+  or_upd_patch_on(o.core, or_upd_pair("idle", 0, "", 1734566460000L, "updating", 55, "dl 55%", 1734566405000L))
+  o.turns()
+  or_must(o.core.db.table_generation("station") == st_gen, "T2: 0 station writes")
+  or_must(updates_hits == 0, "T2: updates_moved must stay false, got " + updates_hits.to_string())
+  let mut pushed_su = false
+  for msg in o.sent { if msg.contains("\"id\":21") { pushed_su = true } }
+  or_must(!pushed_su, "T2: stationUpdates must not be pushed")
+  let ov_s = base_codec::json_stringify(o.shown("updates"))
+  or_must(ov_s.contains("dl 55%") && ov_s.contains("1734566460000"), "T2: overview sees new claude progress and station checkedAt: " + ov_s)
+  o.sh.dispose()
+}
+
+test "overview readings updates T3: fail-closed negative cases all flush to SQLite and clear held readings" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let core = or_setup(rt, sh, "or-upd-t3", 10, told)
+  let base_st = fn(extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str("station")),
+      ("state", base_codec::json_str("updating")),
+      ("version", base_codec::json_str("0.1.0")),
+      ("latest", base_codec::json_str("0.2.0")),
+      ("newer", base_codec::json_bool(true)),
+      ("done", base_codec::json_bool(false)),
+      ("message", base_codec::json_str("ok")),
+      ("percent", base_codec::json_int(10)),
+      ("progress", base_codec::json_str("dl 10%")),
+      ("checkedAt", base_codec::json_str("2026-12-19T00:00:00Z")),
+    ]
+    for e in extra {
+      let mut replaced = false
+      for i in 0..<fs.length() {
+        if fs[i].0 == e.0 { fs[i] = e; replaced = true; break }
+      }
+      if !replaced { fs.push(e) }
+    }
+    base_codec::json_arr([base_codec::json_obj(fs)])
+  }
+  let cases : Array[(String, base_codec::Json)] = [
+    ("state->idle", base_st([("state", base_codec::json_str("idle"))])),
+    ("state->failed", base_st([("state", base_codec::json_str("failed"))])),
+    ("version", base_st([("version", base_codec::json_str("0.2.0"))])),
+    ("latest", base_st([("latest", base_codec::json_str("0.3.0"))])),
+    ("newer", base_st([("newer", base_codec::json_bool(false))])),
+    ("done", base_st([("done", base_codec::json_bool(true))])),
+    ("message", base_st([("message", base_codec::json_str("err"))])),
+    ("unknown-field", base_st([("extraField", base_codec::json_int(1))])),
+    ("len-change", base_codec::json_arr([or_upd_item("station", "updating", 10, "dl 10%", 1734566400000L), or_upd_item("claude", "idle", 0, "", 1734566400000L)])),
+    ("bad-percent-type", base_st([("percent", base_codec::json_str("50%"))])),
+    ("bad-progress-type", base_st([("progress", base_codec::json_int(42))])),
+    ("bad-checkedAt-type", base_st([("checkedAt", base_codec::json_bool(true))])),
+  ]
+  for c in cases {
+    let (label, bad_updates) = c
+    // Reset to baseline and hold a valid progress delta
+    or_upd_patch_on(core, base_st([]))
+    or_upd_patch_on(core, base_st([("percent", base_codec::json_int(20))]))
+    or_must(core.overview_readings.updates_of(core.db.id, OR_ST).is_some(), "T3 pre-held for " + label)
+    let gen = core.db.table_generation("station")
+    or_upd_patch_on(core, bad_updates)
+    or_must(core.db.table_generation("station") != gen, "T3 must flush to SQLite for " + label)
+    or_must(core.overview_readings.of(core.db.id, OR_ST).length() == 0, "T3 held readings cleared for " + label)
+  }
+  sh.dispose()
+}
+
+test "overview readings updates T4: profilesPatch + updates progress takes profiles_patch_held with 0 station writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let (core, ps) = oph_station(rt, sh, "or-upd-t4", 40, told)
+  or_upd_patch_on(core, or_upd_pair("updating", 10, "dl 10%", 1734566400000L, "idle", 0, "", 1734566400000L))
+  // Re-establish profiles_split_proven after the initial updates write
+  ps[1] = sab_profile(1, 200, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[1]))
+  let sql_at = sh.ran.length()
+  let st_gen = core.db.table_generation("station")
+  ps[2] = sab_profile(2, 300, "ok")
+  oph_patch(core, Some(ps[2]), [("updates", or_upd_pair("updating", 65, "dl 65%", 1734566400000L, "idle", 0, "", 1734566410000L))])
+  or_must(oph_station_writes(sh, sql_at) == 0, "T4: 0 station row writes")
+  or_must(core.db.table_generation("station") == st_gen, "T4: station table generation unchanged")
+  or_must(oph_slot(core, 2) == base_codec::json_stringify(ps[2]), "T4: profile slot 2 written")
+  or_must(base_codec::json_stringify(or_shown(core, "updates")).contains("\"percent\":65"), "T4: readers see new percent 65")
+  sh.dispose()
+}
+
+test "overview readings updates T5: transaction rollback restores pre-batch updates snapshot without dirty percent" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let core = or_setup(rt, sh, "or-upd-t5", 10, told)
+  or_upd_patch_on(core, or_upd_pair("updating", 10, "dl 10%", 1734566400000L, "idle", 0, "", 1734566400000L))
+  or_upd_patch_on(core, or_upd_pair("updating", 25, "dl 25%", 1734566400000L, "idle", 0, "", 1734566405000L))
+  match core.db.exec("CREATE TEMP TRIGGER or_upd_boom BEFORE UPDATE OF json ON station WHEN new.json LIKE '%\"name\":\"boom\"%' BEGIN SELECT RAISE(ABORT, 'boom'); END") {
+    sql::SqlResult::Err(e) => panic("overview readings updates T5: trigger: " + e.message)
+    _ => ()
+  }
+  let dirty_upd = base_codec::json_obj([("set", base_codec::json_obj([("updates", or_upd_pair("updating", 99, "dl 99%", 1734566400000L, "idle", 0, "", 1734566499000L))]))])
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let r = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(dirty_upd) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ])
+  or_must(r is sql::SqlResult::Err(_), "T5: batch rolled back")
+  let shown_u = base_codec::json_stringify(or_shown(core, "updates"))
+  or_must(shown_u.contains("\"percent\":25") && !shown_u.contains("\"percent\":99"), "T5: restored percent 25 without dirty 99: " + shown_u)
+  sh.dispose()
 }

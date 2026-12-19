@@ -139,8 +139,9 @@ test("blackbox HTTP: conversation-list-marks (pin normalization, legacy non-anch
     const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     db.exec("PRAGMA busy_timeout = 5000;");
     const slackId = Number(db.prepare("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES ('slack:T1', 'C1', '200.1', 'T', 'U1', 1000)").run().lastInsertRowid);
-    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('b1:C1:200.1', 'b1', 'thread', NULL, 'claude', 'p', '/w/1', 't1', 1000, 1000, 'w1')").run();
-    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws, conv) VALUES ('b2:C1:200.1', 'b2', 'thread', NULL, 'claude', 'p', '/w/2', 't2', 2000, 2000, 'w1', 'b1:C1:200.1')").run();
+    const now = Date.now();
+    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('b1:C1:200.1', 'b1', 'thread', NULL, 'claude', 'p', '/w/1', 't1', ?, ?, 'w1')").run(now - 1000, now - 1000);
+    db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws, conv) VALUES ('b2:C1:200.1', 'b2', 'thread', NULL, 'claude', 'p', '/w/2', 't2', ?, ?, 'w1', 'b1:C1:200.1')").run(now, now);
     db.prepare("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (?, 'b1:C1:200.1', 'b1', 1000), (?, 'b2:C1:200.1', 'b2', 2000)").run(slackId, slackId);
     const homeTid = Number(db.prepare("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', '200.9', 'T', 'lin@example.com', 2000, 'b1:C1:200.1')").run().lastInsertRowid);
     db.prepare("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (?, 'b1:C1:200.1', 'chat', 2000)").run(homeTid);

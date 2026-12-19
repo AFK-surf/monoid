@@ -700,11 +700,11 @@ pub fn session_instructions(
   "- waiting with for and seconds: only for your own work that runs on and brings you back (a background command or agent, a job, a loop watching CI).\n" +
   "- Otherwise do not end the turn: a post that says what you do next means you go on doing it now.\n\n" +
   "Formatting: GitHub Markdown everywhere. Differences:\n" +
-  "| | still.fail chat (thread CHAT/… or EMBER/…) | Slack | Feishu | group |\n" +
-  "|---|---|---|---|---|\n" +
-  "| mention | [@name](mailto:email) (notifies) | <@USER_ID> | <at id=OPEN_ID></at> | @name |\n" +
-  "| files (chat_post files=[paths]) | ![](shot.png) places an image, [name](file) a file | uploaded below the text | ![](shot.png) places an image; images merged, files below | sent with the text |\n" +
-  "| math | \\(…\\) and \\[…\\] | Unicode plain text | Unicode plain text | Unicode plain text |\n" +
+  "| | still.fail chat (thread CHAT/… or EMBER/…) | Slack | Feishu | group | Telegram |\n" +
+  "|---|---|---|---|---|---|\n" +
+  "| mention | [@name](mailto:email) (notifies) | <@USER_ID> | <at id=OPEN_ID></at> | @name | @username, or [name](tg://user?id=ID) |\n" +
+  "| files (chat_post files=[paths]) | ![](shot.png) places an image, [name](file) a file | uploaded below the text | ![](shot.png) places an image; images merged, files below | sent with the text | images in an album, short text as its caption; ![](shot.png) and [name](file) show as the file name; other files below |\n" +
+  "| math | \\(…\\) and \\[…\\] | Unicode plain text | Unicode plain text | Unicode plain text | Unicode plain text |\n" +
   "Write file names as `code`.\n\n" +
   "Where you work:\n" +
   project_line +

@@ -201,6 +201,8 @@ fn hub_rig_default_config(data : String) -> String {
     ("language", base_codec::json_str("en")),
     ("askToName", base_codec::json_bool(false)),
     ("autoArchiveKeep", base_codec::json_int(0)),
+    ("autoArchiveDays", base_codec::json_int(0)),
+    ("slackArchiveDays", base_codec::json_int(0)),
     ("telemetry", base_codec::json_obj([("traces", base_codec::json_bool(false))])),
     ("profiles", base_codec::json_arr([
       base_codec::json_obj([

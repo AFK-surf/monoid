@@ -570,6 +570,63 @@ test "projects_live_write_gen moves for membership writes and for the columns th
   expect(projects_live_write_gen() == gen + 1, "pending published")
 }
 
+test "thread_project_write_gen tracks threads.project alone with committing barrier" {
+  let db = Db::mock_for_test(41L)
+  let g0 = thread_project_write_gen()
+  let og0 = outflow_chats_write_gen()
+  db.note_table_write("UPDATE threads SET project = ?1 WHERE id = ?2", false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g0 + 1, "threads.project advances thread_project_write_gen")
+  expect(outflow_chats_write_gen() == og0, "threads.project does not advance outflow_chats_write_gen")
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "UPDATE threads SET tags = '[]' WHERE id = 1",
+    "UPDATE threads SET title = 'x' WHERE id = 1",
+    "INSERT INTO handed_over (session) VALUES ('a')",
+  ] {
+    let before = thread_project_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(thread_project_write_gen() == before, "stays: " + sql)
+  }
+  let bc = thread_project_write_gen()
+  db.begin_thread_project_commit()
+  expect(thread_project_committing() && capture_thread_project_gen() == None && thread_project_write_gen() == bc + 1, "held while committing")
+  db.end_thread_project_commit()
+  expect(!thread_project_committing() && thread_project_write_gen() == bc + 2, "released after commit")
+}
+
+test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing barrier" {
+  let db = Db::mock_for_test(42L)
+  for sql in [
+    "INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('w', 'r', '{}', NULL)",
+    "UPDATE rig_adds SET body = '{}' WHERE ws = 'w' AND rig = 'r'",
+    "DELETE FROM rig_adds WHERE ws = 'w' AND rig = 'r'",
+    "CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))",
+    "DROP TABLE IF EXISTS rig_adds",
+  ] {
+    let before = rig_adds_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(rig_adds_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "INSERT INTO mesh_announcements (ws, station, body) VALUES ('w', 's', '{}')",
+  ] {
+    let before = rig_adds_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(rig_adds_write_gen() == before, "stays: " + sql)
+  }
+  let bc = rig_adds_write_gen()
+  db.begin_rig_adds_commit()
+  expect(rig_adds_committing() && rig_adds_cache_gen() == None && rig_adds_write_gen() == bc + 1, "held while committing")
+  db.end_rig_adds_commit()
+  expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
+}
+
 // A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
 // busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
 test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
@@ -1127,4 +1184,611 @@ test "usage_15m_sessions: a commit of sessions made is held as committing until 
   writer.end_usage_15m_sess_commit()
   expect(!usage_15m_committing() && usage_15m_hist_gen() == h, "let go once")
   expect(capture_usage_15m_gens() == Some((h, s + 1)), "captured again")
+}
+
+/// What `writer` writing each `sql` (of thread `t` or session `s` where its writer names one, as `run_thread_entry`,
+/// `run_outflow_thread` and `run_outflow_session` name them) and publishing it told after `since`.
+fn outflow_told(writer : Db, writes : Array[(String, OutflowTouch)]) -> Option[(Int, Array[Int64], Array[String])] {
+  let since = og().1
+  for w in writes {
+    let (sql, touch) = w
+    match touch {
+      OutflowTouch::Thread(t) => {
+        if is_thread_entry_sql(sql) || is_outflow_thread_sql(sql) { writer.outflow_thread = Some(t) }
+      }
+      OutflowTouch::Session(k) => if is_outflow_session_sql(sql) { writer.outflow_session = Some(k) }
+      OutflowTouch::All => ()
+    }
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    writer.outflow_thread = None
+    writer.outflow_session = None
+  }
+  writer.publish_shared_writes()
+  outflow_chats_touched_since(since)
+}
+
+test "outflow touches: a thread's or session's own write tells it alone, any other write that may change an answer every chat" {
+  let writer = Db::mock_for_test(31L)
+  let own_threads = [
+    "INSERT INTO entries (thread, n, kind) VALUES (?1, ?2, 'message')", "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+    "UPDATE entries SET text = ?1 WHERE thread = ?2 AND n = ?3", "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
+    "UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", "DELETE FROM outflow_chat_order WHERE thread = ?1",
+    "UPDATE outflow_chat_order SET at = (SELECT 1 FROM threads t WHERE t.id = ?1), dirty = 0 WHERE thread = ?1",
+    "INSERT INTO outflow_chat_order (thread, scope, at) SELECT DISTINCT m.thread, 'H', 0 FROM thread_sessions m WHERE m.thread = ?1",
+  ]
+  for sql in own_threads {
+    let (g, _) = og()
+    match outflow_told(writer, [(sql, OutflowTouch::Thread(3L))]) {
+      Some((_, ts, ss)) => expect(ts == [3L] && ss.length() == 0, "thread 3 alone: " + sql)
+      None => panic("named: " + sql)
+    }
+    expect(outflow_chats_write_gen() == g + 1, "moves once: " + sql)
+  }
+  let own_sessions = [
+    "INSERT INTO turns (id, session_key, kind, started_at) VALUES (?1, ?2, ?3, ?4)",
+    "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key",
+    "UPDATE turns SET ended_at = ?2, outcome = 'aborted' WHERE session_key = ?1 AND ended_at IS NULL",
+  ]
+  for sql in own_sessions {
+    match outflow_told(writer, [(sql, OutflowTouch::Session("chat:a"))]) {
+      Some((_, ts, ss)) => expect(ts.length() == 0 && ss == ["chat:a"], "session alone: " + sql)
+      None => panic("named: " + sql)
+    }
+  }
+  // (several in one commit, each once)
+  match outflow_told(writer, [(own_threads[0], OutflowTouch::Thread(3L)), (own_threads[3], OutflowTouch::Thread(3L)), (own_sessions[0], OutflowTouch::Session("chat:a")), (own_sessions[1], OutflowTouch::Session("chat:b")), (own_threads[4], OutflowTouch::Thread(9L))]) {
+    Some((_, ts, ss)) => expect(ts == [3L, 9L] && ss == ["chat:a", "chat:b"], "each once")
+    None => panic("named")
+  }
+  // (a statement its writer may not name as one chat's: every chat, whatever was named)
+  let every = [
+    ("UPDATE reads SET thread = ?1 WHERE thread = ?2", OutflowTouch::Thread(3L)), ("UPDATE outflow_chat_order SET rowid = 9", OutflowTouch::Thread(3L)),
+    ("UPDATE OR REPLACE reads SET n = 1", OutflowTouch::Thread(3L)), ("INSERT INTO reads (viewer) VALUES (1); DELETE FROM reads", OutflowTouch::Thread(3L)),
+    ("WITH x AS (SELECT 1) INSERT INTO reads (viewer) SELECT 1 FROM x", OutflowTouch::Thread(3L)), ("INSERT INTO outflow_chat_progress (id) VALUES (1)", OutflowTouch::Thread(3L)),
+    ("INSERT INTO thread_people (thread, author) VALUES (1, 'a')", OutflowTouch::Thread(3L)), ("UPDATE turns SET session_key = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")), ("DELETE FROM turns WHERE session_key = ?1", OutflowTouch::Session("chat:a")),
+    ("INSERT OR REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")), ("REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET declared = 1; DELETE FROM turns", OutflowTouch::Session("chat:a")), ("INSERT INTO reads (viewer, thread) VALUES (1, 2)", OutflowTouch::Session("chat:a")),
+    ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)), ("UPDATE threads SET title = 'x' WHERE id = 1", OutflowTouch::Thread(3L)),
+    ("UPDATE threads SET home = ?1 WHERE home = ?2", OutflowTouch::All),
+    ("INSERT INTO thread_sessions (thread, session) VALUES (1, 's')", OutflowTouch::All), ("UPDATE sessions SET ws = 'w'", OutflowTouch::All),
+    ("INSERT INTO pending_system_cards (thread, n) VALUES (1, 2)", OutflowTouch::All), ("INSERT INTO comma_router_connects (thread) VALUES (1)", OutflowTouch::All),
+    ("ROLLBACK", OutflowTouch::Thread(3L)), ("CREATE INDEX x ON reads(n)", OutflowTouch::Thread(3L)),
+  ]
+  for w in every {
+    let (g, _) = og()
+    expect(outflow_told(writer, [w]) == None, "every chat: " + w.0)
+    expect(outflow_chats_write_gen() == g + 1, "moves: " + w.0)
+  }
+  expect(outflow_told(writer, [(own_threads[0], OutflowTouch::Thread(3L)), ("DELETE FROM reads", OutflowTouch::All)]) == None, "unnamed in one commit")
+  // (what no answer reads moves nothing, as before)
+  for sql in ["UPDATE usage SET calls = 1", "UPDATE turns SET progress_seq = 1 WHERE id = 1", "INSERT INTO jobs (id) VALUES (1)", "SELECT * FROM reads"] {
+    let before = capture_outflow_gen()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(capture_outflow_gen() == before, "stays: " + sql)
+  }
+}
+
+test "outflow touches: more than one commit names, or than are kept, tell every chat" {
+  let writer = Db::mock_for_test(32L)
+  let many : Array[(String, OutflowTouch)] = []
+  for i in 0..<(OUTFLOW_TOUCH_MAX_PER_COMMIT / 2) {
+    many.push(("INSERT INTO reads (viewer, thread, n) VALUES (?1, ?2, ?3)", OutflowTouch::Thread(i.to_int64())))
+    many.push(("INSERT INTO turns (id, session_key) VALUES (?1, ?2)", OutflowTouch::Session("s" + i.to_string())))
+  }
+  match outflow_told(writer, many) {
+    Some((_, ts, ss)) => expect(ts.length() + ss.length() == OUTFLOW_TOUCH_MAX_PER_COMMIT, "as many as one commit names")
+    None => panic("named")
+  }
+  many.push(("INSERT INTO turns (id, session_key) VALUES (?1, ?2)", OutflowTouch::Session("one more")))
+  expect(outflow_told(writer, many) == None, "one more: every chat")
+  let since = og().1
+  for i in 0..<(OUTFLOW_TOUCH_RING_MOST + 4) {
+    let _ = outflow_told(writer, [("INSERT INTO reads (viewer, thread, n) VALUES (?1, ?2, ?3)", OutflowTouch::Thread(i.to_int64()))])
+  }
+  expect(outflow_chats_touched_since(since) == None, "let go of: every chat")
+  let (_, now) = og()
+  match outflow_chats_touched_since(now - 2) {
+    Some((seq, ts, _)) => expect(seq == now && ts == [(OUTFLOW_TOUCH_RING_MOST + 2).to_int64(), (OUTFLOW_TOUCH_RING_MOST + 3).to_int64()], "the newest still told")
+    None => panic("kept")
+  }
+}
+
+test "outflow touches: a commit held as committing gives no generation, told with the generation as one" {
+  let writer = Db::mock_for_test(33L)
+  let (g, s) = og()
+  writer.outflow_thread = Some(7L)
+  writer.note_table_write("INSERT INTO reads (viewer, thread, n) VALUES (?1, ?2, ?3)", false)
+  writer.outflow_thread = None
+  writer.begin_outflow_commit()
+  writer.begin_outflow_commit()
+  expect(outflow_chats_committing() && capture_outflow_gen() == None && outflow_chats_write_gen() == g, "held as it commits, moved by none")
+  writer.publish_shared_writes()
+  expect(outflow_chats_write_gen() == g + 1 && outflow_chats_touched_since(s) == Some((s + 1, [7L], [])), "told with its generation")
+  expect(capture_outflow_gen() == None, "still held")
+  writer.end_outflow_commit()
+  writer.end_outflow_commit()
+  expect(!outflow_chats_committing() && capture_outflow_gen() == Some((g + 1, s + 1)), "let go once")
+}
+
+/// The outflowChats generation and last commit told, none held.
+fn og() -> (Int, Int) {
+  match capture_outflow_gen() {
+    Some(x) => x
+    None => panic("outflow commit held")
+  }
+}
+
+fn ov_told(writer : Db, writes : Array[(String, Option[OpenedViewTouch])]) -> Option[Array[OpenedViewTouch]] {
+  let since = opened_view_told_seq()
+  for w in writes {
+    writer.opened_view_touch = w.1
+    writer.note_table_write(w.0, false)
+    writer.opened_view_touch = None
+  }
+  writer.publish_shared_writes()
+  opened_view_touched_since(since)
+}
+
+fn ov_touch_eq(a : OpenedViewTouch, b : OpenedViewTouch) -> Bool {
+  match (a, b) {
+    (OpenedViewTouch::All, OpenedViewTouch::All) => true
+    (OpenedViewTouch::Child(c1, w1), OpenedViewTouch::Child(c2, w2)) => c1 == c2 && w1 == w2
+    (OpenedViewTouch::Link(p1, c1, w1), OpenedViewTouch::Link(p2, c2, w2)) => p1 == p2 && c1 == c2 && w1 == w2
+    (OpenedViewTouch::Session(k1, w1), OpenedViewTouch::Session(k2, w2)) => k1 == k2 && w1 == w2
+    (OpenedViewTouch::SessionInserted(k1), OpenedViewTouch::SessionInserted(k2)) => k1 == k2
+    (OpenedViewTouch::Parent(p1, w1), OpenedViewTouch::Parent(p2, w2)) => p1 == p2 && w1 == w2
+    _ => false
+  }
+}
+
+test "opened_view touches: whitelisted writers record exact touches and reject invalid SQL or columns" {
+  let writer = Db::mock_for_test(34L)
+  let seq0 = opened_view_told_seq()
+  match opened_view_touched_since(seq0) {
+    Some(arr) => expect(arr.length() == 0, "empty since current seq")
+    None => panic("expected empty Some")
+  }
+
+  // Child, Link, Session, SessionInserted
+  let t1 = ov_told(writer, [
+    ("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2", Some(OpenedViewTouch::Child("c1", true))),
+    ("INSERT INTO opened_chats(child_station,child,parent_station,parent) VALUES('',?1,'',?2)", Some(OpenedViewTouch::Link("p1", "c2", true))),
+    ("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s1", false))),
+    ("INSERT INTO sessions(key) VALUES(?1)", Some(OpenedViewTouch::SessionInserted("s2"))),
+  ])
+  match t1 {
+    Some(arr) => {
+      expect(arr.length() == 4, "4 touches recorded")
+      expect(ov_touch_eq(arr[0], OpenedViewTouch::Child("c1", true)), "child touch")
+      expect(ov_touch_eq(arr[1], OpenedViewTouch::Link("p1", "c2", true)), "link touch")
+      expect(ov_touch_eq(arr[2], OpenedViewTouch::Session("s1", false)), "session touch")
+      expect(ov_touch_eq(arr[3], OpenedViewTouch::SessionInserted("s2")), "session inserted touch")
+    }
+    None => panic("expected Some touches")
+  }
+
+  // Non-whitelisted write in same tx degrades to All (None)
+  expect(
+    ov_told(writer, [
+      ("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s1", false))),
+      ("DELETE FROM opened_chats WHERE child=?1", None),
+    ]).is_none(),
+    "mixed with non-whitelisted degrades to All",
+  )
+
+  // SQL validators
+  expect(is_plain_insert_sessions_sql("INSERT INTO sessions(key, title) VALUES(?1, ?2)"), "plain insert sessions")
+  expect(!is_plain_insert_sessions_sql("INSERT OR REPLACE INTO sessions(key) VALUES(?1)"), "reject INSERT OR REPLACE")
+  expect(!is_plain_insert_sessions_sql("INSERT OR IGNORE INTO sessions(key) VALUES(?1)"), "reject INSERT OR IGNORE")
+  expect(!is_plain_insert_sessions_sql("INSERT INTO sessions(key) VALUES(?1) ON CONFLICT(key) DO UPDATE SET title='x'"), "reject ON CONFLICT")
+  expect(!is_plain_insert_sessions_sql("INSERT INTO opened_chats(child) VALUES(?1)"), "reject non-sessions table")
+  expect(!is_plain_insert_sessions_sql("INSERT INTO sessions(key) VALUES(?1); DELETE FROM sessions"), "reject multi-statement")
+
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET state=?1 WHERE child=?2", true), "child state with affects_waiting=true")
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET led=0 WHERE child=?1", true), "child led with affects_waiting=true")
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET title=?1 WHERE child=?2", false), "child title with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET state=?1 WHERE child=?2", false), "reject child state with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET led=0 WHERE child=?1", false), "reject child led with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE OR REPLACE opened_chats SET title=?1 WHERE child=?2", false), "reject UPDATE OR REPLACE")
+
+  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1)"), "link plain insert")
+  expect(is_opened_view_link_sql("INSERT OR IGNORE INTO opened_chats(child) VALUES(?1)"), "link insert or ignore")
+  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1) ON CONFLICT(child_station,child) DO UPDATE SET led=1"), "link upsert")
+  expect(!is_opened_view_link_sql("DELETE FROM opened_chats WHERE child=?1"), "link reject delete")
+
+  expect(is_opened_view_session_sql("UPDATE sessions SET title=?1 WHERE key=?2", false), "session title with affects_waiting=false")
+  expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", true), "session archived_at with affects_waiting=true")
+  expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1, archived_by=?2 WHERE key IN (?3) RETURNING key, conv", true), "session archived_at RETURNING with affects_waiting=true")
+  expect(!is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", false), "reject session archived_at with affects_waiting=false")
+  expect(!is_opened_view_session_sql("UPDATE sessions SET key=?1 WHERE key=?2", true), "reject session key update")
+}
+
+test "opened_view touches: Parent touch and all_opened_view_sessions returning rows" {
+  let writer = Db::mock_for_test(40L)
+
+  // Parent touch (tag 5) round-trips through ring
+  match ov_told(writer, [
+    ("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0", Some(OpenedViewTouch::Parent("p-unbind", true))),
+    ("UPDATE opened_chats SET title = ?1 WHERE parent_station = '' AND parent = ?2", Some(OpenedViewTouch::Parent("p-retitle", false))),
+  ]) {
+    Some(arr) => {
+      expect(arr.length() == 2, "2 parent touches recorded")
+      expect(ov_touch_eq(arr[0], OpenedViewTouch::Parent("p-unbind", true)), "parent unbind touch")
+      expect(ov_touch_eq(arr[1], OpenedViewTouch::Parent("p-retitle", false)), "parent retitle touch")
+    }
+    None => panic("expected Some parent touches")
+  }
+
+  // Restricted columns rejected for run_opened_view_parent
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0", true), "parent led update allowed with affects_waiting=true")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1", false), "parent led update rejected with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET parent = ?1 WHERE parent = ?2", true), "parent identity column rejected")
+
+  // all_opened_view_sessions: 0 returned rows => 0 touches, ring seq does not advance
+  let seq0 = opened_view_told_seq()
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", false)
+  writer.note_opened_view_returning_rows([], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_told_seq() == seq0, "0 returned rows must not advance ring seq")
+
+  // all_opened_view_sessions: multi-row with valid keys records exact Session touches
+  let seq1 = opened_view_told_seq()
+  let r1 : Map[String, base_codec::Json] = Map::new()
+  r1.set("key", base_codec::json_str("s-arch-1"))
+  let r2 : Map[String, base_codec::Json] = Map::new()
+  r2.set("key", base_codec::json_str("s-arch-2"))
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key IN (?2, ?3) RETURNING key", false)
+  writer.note_opened_view_returning_rows([r1, r2], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  match opened_view_touched_since(seq1) {
+    Some(arr) => {
+      expect(arr.length() == 2, "2 session touches recorded")
+      expect(ov_touch_eq(arr[0], OpenedViewTouch::Session("s-arch-1", true)), "first returning key")
+      expect(ov_touch_eq(arr[1], OpenedViewTouch::Session("s-arch-2", true)), "second returning key")
+    }
+    None => panic("expected exact returning session touches")
+  }
+
+  // Missing key column degrades conservatively to All
+  let seq2 = opened_view_told_seq()
+  let bad_missing : Map[String, base_codec::Json] = Map::new()
+  bad_missing.set("conv", base_codec::json_str("c-1"))
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING conv", false)
+  writer.note_opened_view_returning_rows([r1, bad_missing], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq2).is_none(), "missing key column must degrade to All")
+
+  // Empty string key degrades conservatively to All
+  let seq3 = opened_view_told_seq()
+  let bad_empty : Map[String, base_codec::Json] = Map::new()
+  bad_empty.set("key", base_codec::json_str(""))
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", false)
+  writer.note_opened_view_returning_rows([bad_empty], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq3).is_none(), "empty key must degrade to All")
+
+  // >64 returned rows degrades conservatively to All
+  let seq4 = opened_view_told_seq()
+  let many : Array[Map[String, base_codec::Json]] = []
+  for i in 0..<(OPENED_VIEW_TOUCHES_MOST + 1) {
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("key", base_codec::json_str("s-over-" + i.to_string()))
+    many.push(row)
+  }
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 RETURNING key", false)
+  writer.note_opened_view_returning_rows(many, true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq4).is_none(), ">64 returned rows must degrade to All")
+
+  // Step failure degrades conservatively to All
+  let seq5 = opened_view_told_seq()
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 RETURNING key", false)
+  writer.note_opened_view_returning_failed()
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq5).is_none(), "returning step failure must degrade to All")
+}
+
+test "opened_view touches: >64 touches in one tx degrade to All and >256 ring overflow returns None" {
+  let writer = Db::mock_for_test(35L)
+  let ok_batch : Array[(String, Option[OpenedViewTouch])] = []
+  for i in 0..<OPENED_VIEW_TOUCHES_MOST {
+    ok_batch.push(("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s" + i.to_string(), false))))
+  }
+  match ov_told(writer, ok_batch) {
+    Some(arr) => expect(arr.length() == OPENED_VIEW_TOUCHES_MOST, "exact 64 touches kept")
+    None => panic("expected 64 touches kept")
+  }
+  ok_batch.push(("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s65", false))))
+  expect(ov_told(writer, ok_batch).is_none(), "65 touches degrade to All")
+
+  let since = opened_view_told_seq()
+  for i in 0..<(OPENED_VIEW_RING_MOST + 5) {
+    let _ = ov_told(writer, [("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("r" + i.to_string(), false)))])
+  }
+  expect(opened_view_touched_since(since).is_none(), "overflowed since returns None")
+  let now = opened_view_told_seq()
+  match opened_view_touched_since(now - 2) {
+    Some(arr) => expect(arr.length() == 2, "newest 2 entries still available")
+    None => panic("expected newest entries")
+  }
+}
+
+test "opened_view touches: committing barrier returns None from capture_opened_view_gens" {
+  let writer = Db::mock_for_test(36L)
+  let (g0, s0) = match capture_opened_view_gens() {
+    Some(p) => p
+    None => panic("expected gens before commit")
+  }
+  writer.opened_view_touch = Some(OpenedViewTouch::Child("c-bar", true))
+  writer.note_table_write("UPDATE opened_chats SET state='all_done' WHERE child='c-bar'", false)
+  writer.opened_view_touch = None
+  writer.begin_opened_view_commit()
+  expect(opened_view_committing(), "committing flag set")
+  expect(capture_opened_view_gens() == None, "capture_opened_view_gens None while committing")
+  writer.publish_shared_writes()
+  expect(capture_opened_view_gens() == None, "still None until end_opened_view_commit")
+  writer.end_opened_view_commit()
+  expect(!opened_view_committing(), "committing cleared")
+  expect(capture_opened_view_gens() == Some((g0 + 2, s0 + 1)), "gens advanced atomically")
+  match opened_view_touched_since(s0) {
+    Some(arr) => expect(arr.length() == 1 && ov_touch_eq(arr[0], OpenedViewTouch::Child("c-bar", true)), "touch recorded")
+    None => panic("expected touch recorded")
+  }
+}
+
+fn ja_touch_eq(a : JobAddedTouch, b : JobAddedTouch) -> Bool {
+  match (a, b) {
+    (JobAddedTouch::All, JobAddedTouch::All) => true
+    (JobAddedTouch::Id(x), JobAddedTouch::Id(y)) => x == y
+    _ => false
+  }
+}
+
+fn ja_told(writer : Db, writes : Array[(String, Option[String])]) -> Option[(Int, ImmArray[JobAddedTouch])] {
+  let since = jobs_added_gen()
+  for w in writes {
+    writer.jobs_added_touch = w.1
+    writer.note_table_write(w.0, false)
+    writer.jobs_added_touch = None
+  }
+  writer.publish_shared_writes()
+  jobs_added_since(since)
+}
+
+test "jobs_added touches: whitelisted run_job_insert records exact id; UPDATE state/ended_at and DELETE do not advance" {
+  let writer = Db::mock_for_test(37L)
+  let g0 = jobs_added_gen()
+  match jobs_added_since(g0) {
+    Some((cur, arr)) => expect(cur == g0 && arr.length() == 0, "empty since current gen")
+    None => panic("expected empty Some")
+  }
+
+  // UPDATE jobs SET state/ended_at and DELETE FROM jobs do not advance gen
+  writer.note_table_write("UPDATE jobs SET state = 'exited', ended_at = 100 WHERE id = ?1", false)
+  writer.note_table_write("DELETE FROM jobs WHERE id = ?1", false)
+  writer.note_table_write("DELETE FROM job_ends WHERE id = ?1", false)
+  writer.note_table_write("UPDATE job_ends SET state = 'failed' WHERE id = ?1", false)
+  writer.publish_shared_writes()
+  expect(jobs_added_gen() == g0, "UPDATE state/ended_at and DELETE must not advance jobs_added_gen")
+
+  // Whitelisted insert records exact ID
+  match ja_told(writer, [("INSERT INTO jobs(id, state) VALUES(?1, 'running')", Some("j-1"))]) {
+    Some((cur, arr)) => {
+      expect(cur == g0 + 1, "gen advanced by 1")
+      expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::Id("j-1")), "exact id recorded")
+    }
+    None => panic("expected Some touch")
+  }
+
+  // note_jobs_added_id advances ring and gen
+  let g1 = jobs_added_gen()
+  note_jobs_added_id("j-dev-1")
+  match jobs_added_since(g1) {
+    Some((cur, arr)) => {
+      expect(cur == g1 + 1, "note_jobs_added_id advances gen")
+      expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::Id("j-dev-1")), "device id recorded")
+    }
+    None => panic("expected device touch")
+  }
+
+  // Raw INSERT / REPLACE / UPDATE id / DDL degrade to All
+  for raw_sql in [
+    "INSERT INTO jobs(id, state) VALUES('j-raw', 'running')",
+    "REPLACE INTO jobs(id, state) VALUES('j-rep', 'running')",
+    "UPDATE jobs SET id = 'j-new' WHERE id = 'j-old'",
+    "CREATE TABLE extra_tbl(x INTEGER)",
+  ] {
+    match ja_told(writer, [(raw_sql, None)]) {
+      Some((_, arr)) => expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::All), "degraded to All: " + raw_sql)
+      None => panic("expected Some([All]) for " + raw_sql)
+    }
+  }
+
+  // SQL validator checks
+  expect(is_job_insert_sql("INSERT INTO jobs (id, state) VALUES (?1, ?2)"), "plain insert values")
+  expect(is_job_insert_sql("INSERT OR IGNORE INTO jobs (id) VALUES (?1)"), "insert or ignore values")
+  expect(!is_job_insert_sql("INSERT INTO jobs (id) SELECT id FROM other"), "reject insert select")
+  expect(!is_job_insert_sql("REPLACE INTO jobs (id) VALUES (?1)"), "reject replace")
+  expect(!is_job_insert_sql("UPDATE jobs SET id = ?1 WHERE id = ?2"), "reject update")
+  expect(!is_job_insert_sql("DELETE FROM jobs WHERE id = ?1"), "reject delete")
+  expect(!is_job_insert_sql("INSERT INTO job_ends (id) VALUES (?1)"), "reject non-jobs table")
+  expect(!is_job_insert_sql("INSERT INTO jobs (id) VALUES (?1); DELETE FROM jobs"), "reject multi-statement")
+  expect(!is_job_insert_sql("INSERT INTO jobs (id) VALUES (?1) -- comment"), "reject comment")
+}
+
+test "jobs_added touches: >64 in one tx degrades to All and >512 ring overflow returns None" {
+  let writer = Db::mock_for_test(38L)
+  let ok_batch : Array[(String, Option[String])] = []
+  for i in 0..<JOBS_ADDED_MAX_PER_COMMIT {
+    ok_batch.push(("INSERT INTO jobs(id) VALUES(?1)", Some("jb-" + i.to_string())))
+  }
+  match ja_told(writer, ok_batch) {
+    Some((_, arr)) => expect(arr.length() == JOBS_ADDED_MAX_PER_COMMIT, "exact 64 ids kept")
+    None => panic("expected 64 ids kept")
+  }
+  ok_batch.push(("INSERT INTO jobs(id) VALUES(?1)", Some("jb-65")))
+  match ja_told(writer, ok_batch) {
+    Some((_, arr)) => expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::All), "65 ids degrade to All")
+    None => panic("expected Some([All])")
+  }
+
+  let since = jobs_added_gen()
+  for i in 0..<(JOBS_ADDED_RING_MOST + 5) {
+    let _ = ja_told(writer, [("INSERT INTO jobs(id) VALUES(?1)", Some("jr-" + i.to_string()))])
+  }
+  expect(jobs_added_since(since).is_none(), "overflowed since returns None")
+  let now = jobs_added_gen()
+  match jobs_added_since(now - 2) {
+    Some((cur, arr)) => expect(cur == now && arr.length() == 2, "newest 2 entries still available")
+    None => panic("expected newest entries")
+  }
+}
+
+test "jobs_added touches: committing barrier returns None from capture_jobs_added_gen" {
+  let writer = Db::mock_for_test(39L)
+  let g0 = match capture_jobs_added_gen() {
+    Some(g) => g
+    None => panic("expected gen before commit")
+  }
+  writer.jobs_added_touch = Some("j-bar")
+  writer.note_table_write("INSERT INTO jobs(id) VALUES('j-bar')", false)
+  writer.jobs_added_touch = None
+  writer.begin_jobs_added_commit()
+  writer.begin_jobs_added_commit()
+  expect(jobs_added_committing(), "committing flag set")
+  expect(capture_jobs_added_gen() == None, "capture_jobs_added_gen None while committing")
+  writer.publish_shared_writes()
+  expect(capture_jobs_added_gen() == None, "still None until end_jobs_added_commit")
+  writer.end_jobs_added_commit()
+  writer.end_jobs_added_commit()
+  expect(!jobs_added_committing(), "committing cleared")
+  expect(capture_jobs_added_gen() == Some(g0 + 1), "gen advanced atomically")
+  match jobs_added_since(g0) {
+    Some((cur, arr)) => expect(cur == g0 + 1 && arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::Id("j-bar")), "touch recorded")
+    None => panic("expected touch recorded")
+  }
+}
+
+test "pending_cards_write_gen tracks card tables, threads.surface, exec/DDL alone with committing barrier" {
+  let db = Db::mock_for_test(43L)
+  for sql in [
+    "INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(1, 1, '1.1', 'message', 'agent', 's1', 'hi', 1)",
+    "UPDATE entries SET text='x' WHERE thread=1 AND n=1",
+    "DELETE FROM entries WHERE thread=1 AND n=1",
+    "INSERT INTO deliveries(thread, n, session, delivered_at) VALUES(1, 1, 's1', 2)",
+    "DELETE FROM deliveries WHERE thread=1",
+    "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(1, 1, 'alice', 3)",
+    "DELETE FROM closed_cards WHERE thread=1",
+    "INSERT OR REPLACE INTO pending_cards(thread, n) VALUES(1, 1)",
+    "DELETE FROM pending_cards WHERE thread=1",
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.0', 1)",
+    "DELETE FROM threads WHERE id=1",
+    "REPLACE INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.0', 1)",
+    "UPDATE threads SET surface='telegram:t1' WHERE id=1",
+    "UPDATE threads SET id=2 WHERE id=1",
+    "UPDATE threads SET rowid=2 WHERE id=1",
+    "CREATE TABLE IF NOT EXISTS pending_cards(thread INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
+    "DROP TABLE IF EXISTS pending_cards",
+    "INSERT INTO main.entries(thread, n) VALUES(1, 1)",
+    "INSERT INTO entries(thread, n) VALUES(1, 1); UPDATE sessions SET title='x'",
+  ] {
+    let before = pending_cards_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(pending_cards_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET last_active_at=2 WHERE key='s1'",
+    "INSERT INTO turns(id, session_key, started_at) VALUES(1, 's1', 1)",
+    "UPDATE jobs SET state='done' WHERE id='j1'",
+    "INSERT OR REPLACE INTO reads(thread, viewer, n) VALUES(1, 'alice', 5)",
+    "INSERT INTO usage(id, session_key, at) VALUES('u1', 's1', 1)",
+    "INSERT INTO usage_15m(bucket, session_key) VALUES(1, 's1')",
+    "INSERT INTO active_runs(session_key) VALUES('s1')",
+    "INSERT INTO once_sends(key) VALUES('k1')",
+    "UPDATE profile_status SET quota_json='{}' WHERE profile='p1'",
+    "INSERT INTO stats_index(k, v) VALUES('a', 'b')",
+    "INSERT INTO rig_adds(ws, rig, body, pin) VALUES('w', 'r', '{}', NULL)",
+    "INSERT INTO mesh_announcements(ws, station, body) VALUES('w', 's', '{}')",
+    "INSERT INTO card_posts(thread, n) VALUES(1, 1)",
+    "UPDATE threads SET title='new title' WHERE id=1",
+    "UPDATE threads SET tags='[\"a\"]' WHERE id=1",
+    "UPDATE threads SET hidden_at=10 WHERE id=1",
+    "UPDATE threads SET project='p1' WHERE id=1",
+  ] {
+    let before = pending_cards_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(pending_cards_write_gen() == before, "stays: " + sql)
+  }
+  // Uncommitted write does not advance before publish; committing barrier is idempotent and releases cleanly.
+  let b_uncommitted = pending_cards_write_gen()
+  db.note_table_write("INSERT INTO entries(thread, n) VALUES(1, 2)", false)
+  expect(pending_cards_write_gen() == b_uncommitted, "uncommitted write does not advance before publish")
+  db.begin_pending_cards_commit()
+  db.begin_pending_cards_commit()
+  expect(pending_cards_committing() && pending_cards_write_gen() == b_uncommitted + 1, "held while committing")
+  db.publish_shared_writes()
+  expect(pending_cards_committing() && pending_cards_write_gen() == b_uncommitted + 1, "publish does not double-bump while committing")
+  db.end_pending_cards_commit()
+  db.end_pending_cards_commit()
+  expect(!pending_cards_committing() && pending_cards_write_gen() == b_uncommitted + 2, "released after commit")
+  // bump_all_shared_writes advances pending_cards_write_gen too.
+  let b_all = pending_cards_write_gen()
+  bump_all_shared_writes()
+  expect(pending_cards_write_gen() == b_all + 1, "bump_all_shared_writes advances pending_cards_write_gen")
+}
+
+test "file_stamp helpers: stamp_stepped_by_one and untracked SQL detection" {
+  // Mode 1 (Rollback): +1 accepted, +0 and +2 rejected, wrap-around 0xFFFFFFFF -> 0 accepted.
+  let r0 = FileStamp::{ w0: (1L << 32L) | 10L, w1: 0L, w2: 0L, w3: 0L }
+  let r1 = FileStamp::{ w0: (1L << 32L) | 11L, w1: 0L, w2: 0L, w3: 0L }
+  let r2 = FileStamp::{ w0: (1L << 32L) | 12L, w1: 0L, w2: 0L, w3: 0L }
+  expect(stamp_stepped_by_one(r0, r1), "rollback +1")
+  expect(!stamp_stepped_by_one(r0, r0), "rollback +0 rejected")
+  expect(!stamp_stepped_by_one(r0, r2), "rollback +2 rejected")
+  let mask32 = (1L << 32L) - 1L
+  let rw0 = FileStamp::{ w0: (1L << 32L) | mask32, w1: 0L, w2: 0L, w3: 0L }
+  let rw1 = FileStamp::{ w0: (1L << 32L) | 0L, w1: 0L, w2: 0L, w3: 0L }
+  expect(stamp_stepped_by_one(rw0, rw1), "rollback 32-bit wrap +1")
+
+  // Mode 2 (WAL): +1 with mxFrame > 0 accepted; mxFrame == 0 rejected; mode switch rejected.
+  let w0 = FileStamp::{ w0: (2L << 32L) | 5L, w1: (1L << 32L) | 10L, w2: 1L, w3: 2L }
+  let w1 = FileStamp::{ w0: (2L << 32L) | 6L, w1: (2L << 32L) | 10L, w2: 3L, w3: 2L }
+  let w1_zero = FileStamp::{ w0: (2L << 32L) | 6L, w1: 10L, w2: 3L, w3: 2L }
+  let w2 = FileStamp::{ w0: (2L << 32L) | 7L, w1: (3L << 32L) | 10L, w2: 4L, w3: 2L }
+  expect(stamp_stepped_by_one(w0, w1), "wal +1 with mxFrame>0")
+  expect(!stamp_stepped_by_one(w0, w1_zero), "wal +1 with mxFrame==0 rejected")
+  expect(!stamp_stepped_by_one(w0, w2), "wal +2 rejected")
+  expect(!stamp_stepped_by_one(r0, w1), "mode switch rejected")
+
+  // Untracked SQL detection
+  expect(sql_creates_temp_or_attach("CREATE TEMP TABLE t(x INT)"), "create temp")
+  expect(sql_creates_temp_or_attach("CREATE TEMPORARY TABLE t(x INT)"), "create temporary")
+  expect(sql_creates_temp_or_attach("ATTACH DATABASE ':memory:' AS aux"), "attach")
+  expect(!sql_creates_temp_or_attach("INSERT INTO entries(id) VALUES(1)"), "normal insert")
+  expect(is_begin_or_savepoint_word("BEGIN IMMEDIATE"), "begin immediate")
+  expect(is_begin_or_savepoint_word("  begin"), "begin lowercase")
+  expect(is_begin_or_savepoint_word("SAVEPOINT sp1"), "savepoint")
+  expect(is_begin_or_savepoint_word("  savepoint s"), "savepoint lowercase")
+  expect(!is_begin_or_savepoint_word("COMMIT"), "commit not begin/savepoint")
+  expect(!is_begin_or_savepoint_word("RELEASE sp1"), "release not begin/savepoint")
+  expect(file_stamp_eligible_path("/tmp/a.db"), "regular path eligible")
+  expect(!file_stamp_eligible_path(":memory:"), "memory not eligible")
+  expect(!file_stamp_eligible_path("file:memdb1?mode=memory"), "uri not eligible")
+  expect(!file_stamp_eligible_path(""), "empty not eligible")
 }

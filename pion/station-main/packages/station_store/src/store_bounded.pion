@@ -121,6 +121,7 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   db.has_schema("index", "job_runs_by_job")? &&
   db.has_schema("index", "job_runs_by_turn")? &&
   job_runs::unbound_ready(db)? &&
+  job_runs::schedule_by_session_ready(db)? &&
   db.has_schema("index", "jobs_schedule_due")? &&
   db.has_schema("index", "jobs_schedule_paused")? &&
   db.has_schema("table", "move_job_stops")? &&

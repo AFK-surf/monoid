@@ -7,12 +7,12 @@ import "station_common"
 import "station_drivers"
 import "station_sys"
 
-fn generic_catalog(result : base_codec::Json) -> (Array[String],base_codec::Json) {
+fn generic_catalog(result : base_codec::Json, caps : base_codec::Json = base_codec::Json::Null) -> (Array[String],base_codec::Json) {
   let options = prop(result,"configOptions")
   let models = prop(result,"models")
   let picker = station_drivers::kiro_option(options,"model")
   let current = match picker { Some(p) => field(p,"currentValue"); None => field(models,"currentModelId") }
-  let ids = if current.trim() == "" { [] } else { [current] }
+  let ids : Array[String] = []
   match picker {
     Some(p) => { for id in station_drivers::kiro_choices(p) { if id.trim() != "" && !ids.contains(id) { ids.push(id) } } }
     None => {
@@ -23,12 +23,16 @@ fn generic_catalog(result : base_codec::Json) -> (Array[String],base_codec::Json
       for id in string_items(prop(models,"availableModelIds")) { if id.trim() != "" && !ids.contains(id) { ids.push(id) } }
     }
   }
+  // Qoder can report "auto" before the first model selection without accepting it for a prompt.
+  let unlisted_auto = !(prop(prop(caps,"_meta"),"qoder") is Null) && current == "auto" && ids.length() > 0 && !ids.contains(current)
+  let ordered : Array[String] = if unlisted_auto || current.trim() == "" { [] } else { [current] }
+  for id in ids { if id != current { ordered.push(id) } }
   let levels : Array[(String,base_codec::Json)] = []
   match generic_thought(options) {
     Some(o) if current != "" => levels.push((current,station_common::json_str_arr(station_drivers::kiro_choices(o))))
     _ => ()
   }
-  (ids,base_codec::json_obj([("acp",base_codec::json_obj(levels))]))
+  (ordered,base_codec::json_obj([("acp",base_codec::json_obj(levels))]))
 }
 
 fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(String,base_codec::Json),String] {
@@ -64,6 +68,7 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
     ])
     write_line(w,child,fx_walk_ask("init","initialize",init))?
     let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+    let mut caps = base_codec::Json::Null
     let mut opened = false
     let mut name = ""
     while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
@@ -86,6 +91,7 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
             let res = prop(frame,"result")
             if id == "init" && !opened {
               if !(prop(frame,"error") is Null) || !generic_protocol_v1(res) { return Err(failed) }
+              caps = prop(res,"agentCapabilities")
               let agent = prop(res,"agentInfo")
               name = field(agent,"title")
               if name.trim() == "" { name = field(agent,"name") }
@@ -94,7 +100,7 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
               opened = true
             } else if id == "open" && opened {
               if !(prop(frame,"error") is Null) || field(res,"sessionId") == "" { return Err(failed) }
-              let (models,efforts) = generic_catalog(res)
+              let (models,efforts) = generic_catalog(res,caps=caps)
               let fields = match check_result(w,"ok",words.tr("station.profile.works",[("n",models.length().to_string())]),Some(models),None) { Obj(fs) => fs; _ => [] }
               fields.push(("modelEfforts",efforts))
               answer = Some((name,base_codec::json_obj(fields)))

@@ -65,7 +65,7 @@ fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
     _ => return false
   }
   if !ask_to_name(disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))) { return false }
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
     Ok(Some(r)) => r
     _ => return false
   }

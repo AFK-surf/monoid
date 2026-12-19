@@ -127,7 +127,7 @@ fn resume_deferred_failover(
     Some(p) => !(prop(p, "enabled") is Bool(false))
     None => false
   }
-  let open = db.first("SELECT 1 FROM sessions s JOIN turns t ON s.key=t.session_key WHERE s.key=?1 AND s.profile=?2 AND s.archived_at IS NULL AND t.id=?3 AND t.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",
+  let open = db.first("SELECT 1 FROM sessions s JOIN turns t ON s.key=t.session_key WHERE s.key=?1 AND s.profile=?2 AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND t.id=?3 AND t.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",
     [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_str(launch.turn)]) is Ok(Some(_))
   if !open || !valid {
     settle_waiting_turn(db, owner, key, launch.turn, "aborted", "other: account or session changed", now)

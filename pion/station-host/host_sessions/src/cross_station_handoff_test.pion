@@ -20,6 +20,7 @@ fn csh_test_db(dir : String) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
   db
 }
@@ -65,7 +66,7 @@ fn csh_write_config(dir : String, with_account : Bool) -> Unit {
     ]),
   ])
   let cfg = base_codec::json_obj([("profiles", profiles), ("connects", connects)])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes()), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes(), 420, false), "write config")
 }
 
 fn csh_seed_session(db : sql_db::Db, key : String, connect : String, surface : String, channel : String, thread_ts : String, pinned : Int, msg_count : Int) -> Unit {
@@ -88,12 +89,15 @@ fn csh_seed_session(db : sql_db::Db, key : String, connect : String, surface : S
     "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,1000,NULL)",
     [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect)],
   )
-  for i in 1..<(msg_count + 1) {
-    let _ = db.run(
-      "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
-      [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("msg " + i.to_string()), base_codec::json_int(1000 + i)],
-    )
-  }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..<(msg_count + 1) {
+      let _ = t.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+        [sql_db::int64_to_json(tid), base_codec::json_int(i), base_codec::json_str("m-" + i.to_string()), base_codec::json_str("msg " + i.to_string()), base_codec::json_int(1000 + i)],
+      )?
+    }
+    Ok(())
+  })
 }
 
 fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(String, String)], now_ms : Int64) -> CrossStationHandoffJob {
@@ -126,7 +130,7 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     workspace_path: "/data/ws-a",
     origin_link: "https://still.fail/o/ws-1/station-a/" + key,
     origin_message_count: 25L,
-    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", connect: "feishu-1", captured_max_n: 0L }]),
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_1", ts: "m-25", author: "lin@example.com", text: "go on", attachments: "" }]),
     candidates: ImmArray::from_array(cands),
     now_ms: now_ms,
@@ -720,7 +724,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
   let merged = handoff_collect_window_triggers(
     db,
     "s-mem",
-    ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", connect: "feishu-1", captured_max_n: 2L }]),
+    ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 2L }]),
     ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_mem", ts: "m-2", author: "lin@example.com", text: "msg 2", attachments: "" }]),
     now + 50L,
   )
@@ -748,7 +752,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
         token: 77L, key: "s-mem", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "sb-1", target_link: "https://app.example.test/o/ws-1/station-b/sb-1",
         handoff_id: "ho-rl-1", error: "",
-        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", connect: "feishu-1", captured_max_n: 3L }]),
+        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 3L }]),
         triggers: merged,
         turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
       },

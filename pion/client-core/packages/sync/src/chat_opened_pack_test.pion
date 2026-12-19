@@ -375,3 +375,147 @@ test "opened pack retries the first fill after a child write invalidates it" {
   om_must(entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 1, "retry on patch")
   s.dispose()
 }
+
+let PACK_GONE : String = "DELETE FROM chat_opened_edge WHERE parent_station=?1"
+let PACK_ADD : String = "INSERT INTO chat_opened_edge ("
+
+// A core whose edge writes say how many edges they were handed.
+fn pack_edge_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, sizes : Array[Int]) -> ClientCore {
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if j_str(args, "sql").starts_with(PACK_ADD) {
+        match base_codec::json_get(args, "params") {
+          Some(base_codec::Json::Arr(xs)) => match base_codec::json_parse(j_text(xs[2])) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(es)) => sizes.push(es.length())
+            _ => sizes.push(-1)
+          }
+          _ => sizes.push(-1)
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let core = ClientCore::new(CO_WS, CO_ST, rt, dns_ok(store::open_account_db(sh, name)).db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  core
+}
+
+fn j_text(v : base_codec::Json) -> String {
+  match v { base_codec::Json::Str(t) => t; _ => "" }
+}
+
+// Both tables as kept, but when each list was written.
+fn pack_dump(db : sql::Sql) -> String {
+  let rows = dns_ok(db.all("SELECT group_concat(r, char(10)) FROM (SELECT json_array(parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json) AS r FROM chat_opened_pack ORDER BY 1) UNION ALL SELECT group_concat(r, char(10)) FROM (SELECT json_array(sub_station, sub_req_id, parent_station, parent_id, dirty) AS r FROM chat_opened_edge ORDER BY 1)"))
+  sql::col_text(rows[0], 0) + "\n--\n" + sql::col_text(rows[1], 0)
+}
+
+test "opened pack writes a first list's edges without a difference, and a kept one's repaired and appended edges alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-delta"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let raw = pack_children(64)
+  let start = s.ran.length()
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 1 && co_ran(s, start, PACK_GONE) == 0 && co_ran(s, start, PACK_ADD) == 1, "first: no difference sorted")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=0") == 64, "64 clean edges")
+  // (the same list written whole on another account: what each step must leave)
+  let base = co_open(rt, s, name + "-whole", 0, fresh_schema=true)
+  for step in 0..<2 {
+    if step == 0 {
+      pack_update(c, 0, 3, 1)
+      pack_update(base, 0, 3, 1)
+      let _ = dns_ok(c.db.flush_soon())
+      let _ = dns_ok(base.db.flush_soon())
+    } else {
+      for i in 64..<69 { raw.push(pack_child(i)) }
+    }
+    let sizes : Array[Int] = []
+    let cold = pack_edge_traced(rt, s, name, sizes)
+    let at = s.ran.length()
+    let shown = pack_show(cold, raw)
+    cold.flush_all_md_stores()
+    om_must(co_ran(s, at, PACK_INSERT) == 1 && co_ran(s, at, PACK_GONE) == 0, "kept list written again, no edge let go of " + step.to_string())
+    om_must(sizes == [if step == 0 { 3 } else { 5 }], "edges handed: " + sizes.length().to_string() + "/" + (if sizes.length() > 0 { sizes[0] } else { 0 }).to_string())
+    om_must(shown == pack_full(rt, s, name, raw) && pack_show(om_core_again(rt, s, name), raw) == shown, "cold bytes " + step.to_string())
+    let whole = om_core_again(rt, s, name + "-whole")
+    let _ = dns_ok(whole.db.run("DELETE FROM chat_opened_pack"))
+    let _ = dns_ok(whole.db.run("DELETE FROM chat_opened_edge"))
+    let _ = pack_show(whole, raw)
+    whole.flush_all_md_stores()
+    om_must(pack_dump(c.db) == pack_dump(base.db), "as written whole " + step.to_string() + ":\n" + pack_dump(c.db) + "\nvs\n" + pack_dump(base.db))
+  }
+  // (a kept list let go of meanwhile is written whole again)
+  raw.push(pack_child(69))
+  let sizes : Array[Int] = []
+  let cold = pack_edge_traced(rt, s, name, sizes)
+  let _ = pack_show(cold, raw)
+  om_run(c.db, "DELETE FROM chat_opened_pack")
+  om_run(c.db, "DELETE FROM chat_opened_edge")
+  cold.flush_all_md_stores()
+  om_must(sizes == [70] && om_int(c.db, "SELECT count(*) FROM chat_opened_edge") == 70, "whole again: " + sizes.length().to_string())
+  om_must(pack_show(om_core_again(rt, s, name), raw) == pack_full(rt, s, name, raw), "whole again reads back")
+  s.dispose()
+}
+
+test "opened pack flush_one writes one list a turn, those that no longer stand let go of uncounted" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-one", 0, fresh_schema=true)
+  let raws : Array[Array[base_codec::Json]] = []
+  for i in 0..<3 {
+    let r = pack_children(32 + i)
+    raws.push(r)
+    let _ = pack_show(c, r, id="one-" + i.to_string())
+  }
+  c.flush_all_md_stores()
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_pack") == 3, "three kept")
+  om_run(c.db, "DELETE FROM chat_opened_pack")
+  for i in 0..<3 { let _ = pack_show(c, raws[i], id="one-" + i.to_string(), lang="fr") }
+  om_must(c.opened_pack.pending.length() == 3, "three queued")
+  match c.opened_pack.pending.get(c.opened_pack.pending.keys()[0]) {
+    Some(p) => p.chat_gen = -2L
+    None => panic("queued")
+  }
+  let start = s.ran.length()
+  om_must(c.opened_pack.flush_one(c.db) && co_ran(s, start, PACK_INSERT) == 1 && c.opened_pack.pending.length() == 1, "one written, the stale one let go of")
+  om_must(!c.opened_pack.flush_one(c.db) && co_ran(s, start, PACK_INSERT) == 2 && c.opened_pack.pending.length() == 0, "the last")
+  om_must(!c.opened_pack.flush_one(c.db), "none left")
+  s.dispose()
+}
+
+test "opened pack writes a list whole again where another wrote its row since, never its edges alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-owner"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let raw = pack_children(64)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  // (the same parent in another language, its children others: its whole write lets go of edges the first named)
+  let other : Array[base_codec::Json] = []
+  for i in 40..<100 { other.push(pack_child(i)) }
+  let _ = pack_show(c, other, lang="zh")
+  c.flush_all_md_stores()
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE sub_req_id = 'sub-0'") == 0, "the other's write let go of sub-0")
+  // (the first list, held, asked 16 more: written whole, as the row is no longer its own)
+  for i in 64..<80 { raw.push(pack_child(i)) }
+  let at = s.ran.length()
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, at, PACK_INSERT) == 1 && co_ran(s, at, PACK_GONE) == 1, "whole again")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge") == 80, "every edge, none of the other's: " + om_int(c.db, "SELECT count(*) FROM chat_opened_edge").to_string())
+  let base = co_open(rt, s, name + "-whole", 0, fresh_schema=true)
+  let _ = pack_show(base, raw)
+  base.flush_all_md_stores()
+  om_must(pack_dump(c.db) == pack_dump(base.db), "as written whole:\n" + pack_dump(c.db) + "\nvs\n" + pack_dump(base.db))
+  om_must(pack_show(om_core_again(rt, s, name), raw) == pack_full(rt, s, name, raw), "cold bytes")
+  s.dispose()
+}

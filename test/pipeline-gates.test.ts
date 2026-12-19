@@ -989,7 +989,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
   }
-  for (const flag of ["--core-only --without-comma-ws", "--linux-desktop-media", "--comma-ws", "--tail-only", "--read-lane-only"]) {
+  for (const flag of ["--core-part-a", "--core-part-b", "--linux-desktop-media", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-only"]) {
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
@@ -1278,8 +1278,18 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
 
 // Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
 // runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
-type Step = { if?: string; uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
-const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+type Step = {
+  id?: string;
+  if?: string;
+  uses?: string;
+  shell?: string;
+  with?: Record<string, string | boolean | number>;
+  run?: string;
+  "working-directory"?: string;
+  "timeout-minutes"?: number;
+  "continue-on-error"?: boolean;
+};
+const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
@@ -1453,9 +1463,10 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
         if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
         for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
           if (/^\s*#/.test(line)) continue;
-          if (line.includes("sparse-checkout disable")) { dirs = []; break; }
+          // Directly or through scripts/git-sparse-expand.sh (which retries the lazy blob fetch).
+          if (/\b(?:sparse-checkout|git-sparse-expand\.sh) disable\b/.test(line)) { dirs = []; break; }
           // A sparse checkout widened in place (`git sparse-checkout add /a/ /b`): the steps after it read those too.
-          const added = line.match(/\bsparse-checkout add\s+(.+)$/)?.[1];
+          const added = line.match(/\b(?:sparse-checkout|git-sparse-expand\.sh) add\s+(.+)$/)?.[1];
           if (added) {
             dirs = [...dirs, ...added.trim().split(/\s+/).filter(p => !p.startsWith("-")).map(p => p.replace(/^\/|\/$/g, ""))];
             continue;
@@ -1624,4 +1635,355 @@ test("only main's static web deployment saves the shared Brotli cache", () => {
       assert.equal(stepRuns(restore?.if, { web_beta: "true" }, { "parts.outputs.parts": "web-beta" }), true);
     }
   }
+});
+
+test("a sparse checkout widened over the network retries its lazy blob fetch", () => {
+  // `git sparse-checkout set|add|disable|reapply` in a blobless clone fetches the newly included blobs with no retries
+  // of its own (one `curl 56` reset failed main's pion-station); scripts/git-sparse-expand.sh retries it. Only a local
+  // one (GIT_NO_LAZY_FETCH=1, which never fetches) may call git directly.
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const bare = /\bgit\b(?:\s+-c\s+\S+)*\s+sparse-checkout\s+(?:set|add|disable|reapply)\b/;
+  let wrapped = 0;
+  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+    const lines = readFileSync(new URL(name, dir), "utf8").split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
+    for (const [i, line] of lines.entries()) {
+      if (/scripts\/git-sparse-expand\.sh (?:set|add|disable)\b/.test(line)) wrapped++;
+      if (!bare.test(line) || /\bGIT_NO_LAZY_FETCH=1\s+git\b/.test(line)) continue;
+      assert.fail(`${name}:${i + 1}: use bash scripts/git-sparse-expand.sh instead: ${line.trim()}`);
+    }
+  }
+  assert.ok(wrapped >= 4, `expected the four widened sparse checkouts to use git-sparse-expand.sh, saw ${wrapped}`);
+});
+
+test("core workflows bound Git HTTP low-speed stalls at workflow level", () => {
+  for (const name of ["pipeline.yml", "pion-ui.yml", "pion-station.yml", "pion-station-main.yml", "beta-station.yml"]) {
+    const env = docs[`.github/workflows/${name}`]?.env;
+    assert.ok(env, `${name}: missing top-level env block`);
+    assert.ok(Number(env.GIT_HTTP_LOW_SPEED_LIMIT) > 0, `${name}: missing positive top-level env.GIT_HTTP_LOW_SPEED_LIMIT`);
+    assert.ok(Number(env.GIT_HTTP_LOW_SPEED_TIME) > 0, `${name}: missing positive top-level env.GIT_HTTP_LOW_SPEED_TIME`);
+  }
+});
+
+test("networked pionc fetch calls in workflows go through scripts/pion-fetch-retry.sh", () => {
+  // Bare `pionc fetch` has no per-attempt timeout or retry, so one stalled git-remote-https connection hangs past a
+  // 3m Pion job limit. Route networked fetches through scripts/pion-fetch-retry.sh; only explicit --offline calls stay direct.
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const bare = /(?:^|[\s"'/;(&|])(?:\$PIONC|\$\{PIONC\}|[\w./$-]*pionc(?:\.exe)?)["']?\s+fetch\b/;
+  let wrapped = 0;
+  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+    const lines = readFileSync(new URL(name, dir), "utf8").split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
+    for (const [i, line] of lines.entries()) {
+      if (/\bbash\s+(?:"?\$RUNNER_TEMP\/|scripts\/)pion-fetch-retry\.sh\b/.test(line)) wrapped++;
+      if (!bare.test(line) || /\s--offline\b/.test(line)) continue;
+      assert.fail(`${name}:${i + 1}: use bash scripts/pion-fetch-retry.sh instead: ${line.trim()}`);
+    }
+  }
+  assert.ok(wrapped >= 15, `expected at least 15 workflow pionc fetches to use pion-fetch-retry.sh, saw ${wrapped}`);
+});
+
+test("stable.yml: station-natives-* restore R2-staged pipeline natives before toolchain setup", () => {
+  const stableDoc = docs[".github/workflows/stable.yml"]!;
+  const planJob = stableDoc.jobs!["plan"] as { outputs?: Record<string, string> };
+  assert.equal(planJob.outputs?.pipeline_run, "${{ steps.plan.outputs.pipeline_run }}");
+
+  const handoffSrc = readFileSync(new URL("../scripts/native-handoff.mjs", import.meta.url), "utf8");
+  const handoffMatch = handoffSrc.match(/\/\^(natives[^\n]+)\\\.r2\\\.json\$\//);
+  assert.ok(handoffMatch, "native-handoff.mjs manifest regex present");
+
+  const jobs = [
+    "station-natives-linux",
+    "station-natives-linux-arm64",
+    "station-natives-win",
+    "station-natives-win-arm64",
+    "station-natives-mac",
+  ];
+  for (const name of jobs) {
+    const job = stableDoc.jobs![name] as {
+      permissions?: Record<string, string>;
+      steps?: Array<{ id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> }>;
+    };
+    assert.equal(job.permissions?.contents, "write", `${name}: contents: write`);
+    assert.equal(job.permissions?.actions, "read", `${name}: actions: read`);
+
+    const steps = job.steps ?? [];
+    const missingIdx = steps.findIndex((s) => s.id === "missing");
+    const stagedIdx = steps.findIndex((s) => s.id === "staged");
+    const ensureIdx = steps.findIndex((s) => s.name === "Build and publish what neither has");
+    assert.ok(missingIdx >= 0, `${name}: missing step present`);
+    assert.equal(stagedIdx, missingIdx + 1, `${name}: staged step runs right after missing`);
+    assert.ok(ensureIdx > stagedIdx + 1, `${name}: toolchain steps sit between staged and ensure`);
+
+    const staged = steps[stagedIdx]!;
+    assert.equal(staged.if, "steps.missing.outputs.list != ''", `${name}: staged runs when missing list is non-empty`);
+    assert.equal(staged.env?.PIPELINE_RUN, "${{ needs.plan.outputs.pipeline_run }}", `${name}: staged receives PIPELINE_RUN`);
+    assert.equal(staged.env?.RELEASE_SHA, "${{ needs.plan.outputs.sha }}", `${name}: staged receives RELEASE_SHA`);
+    assert.equal(staged.env?.MISSING, "${{ steps.missing.outputs.list }}", `${name}: staged receives MISSING`);
+
+    const workflowRegexMatch = (staged.run ?? "").match(/manifest_re="\^(natives[^\n"]+)-\$\{RELEASE_SHA\}\$"/);
+    assert.ok(workflowRegexMatch, `${name}: manifest_re present in staged step`);
+    assert.equal(workflowRegexMatch![1], handoffMatch![1], `${name}: manifest_re stays in sync with scripts/native-handoff.mjs`);
+
+    const toolchainSteps = steps.slice(stagedIdx + 1, ensureIdx);
+    assert.ok(toolchainSteps.length > 0, `${name}: has toolchain setup steps`);
+    for (const step of toolchainSteps) {
+      assert.match(step.if ?? "", /steps\.staged\.outputs\.need_build != ''/, `${name}: toolchain step gated on staged need_build`);
+      assert.doesNotMatch(step.if ?? "", /steps\.missing\.outputs\.list/, `${name}: toolchain step must not bypass staged need_build`);
+      if (step.uses?.includes("setup-native-linux")) {
+        assert.equal(step.with?.parts, "${{ steps.staged.outputs.need_build }}", `${name}: setup-native-linux receives need_build`);
+      }
+    }
+    assert.equal(steps[ensureIdx]!.if, "steps.missing.outputs.list != ''", `${name}: ensure step still publishes restored inbox archives`);
+  }
+});
+
+test("stable.yml: station-natives-* staged step sets STILLFAIL_NATIVE_INBOX and need_build fail-open", { skip: process.platform === "win32" }, () => {
+  const stableDoc = docs[".github/workflows/stable.yml"]!;
+  const linuxSteps = stableDoc.jobs!["station-natives-linux"]!.steps as Array<{ id?: string; run?: string }>;
+  const stagedScript = linuxSteps.find((s) => s.id === "staged")?.run;
+  assert.ok(stagedScript, "staged step script present");
+
+  const sha = "a".repeat(40);
+  const keyA = "1".repeat(24);
+  const keyB = "2".repeat(24);
+  const runCase = (opts: {
+    pipelineRun: string;
+    ghApiExit?: number;
+    handoffExit?: number;
+    restoredFiles?: string[];
+  }) => {
+    const dir = mkdtempSync(join(tmpdir(), "stable-staged-"));
+    try {
+      const binDir = join(dir, "bin");
+      const runnerTemp = join(dir, "temp");
+      const ghEnv = join(dir, "github_env");
+      const ghOut = join(dir, "github_output");
+      const targetLog = join(dir, "targets.txt");
+      const downloadLog = join(dir, "downloads.txt");
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      mkdirSync(join(dir, "scripts"), { recursive: true });
+      writeFileSync(ghEnv, "");
+      writeFileSync(ghOut, "");
+
+      writeFileSync(join(dir, "scripts", "native.ts"), `
+const [, , cmd, part, target] = process.argv;
+if (cmd !== "key") process.exit(2);
+if (part === "pion-reader" && target === "linux-x64") console.log(${JSON.stringify(keyA)});
+else if (part === "launcher" && target === "win32-x64") console.log(${JSON.stringify(keyB)});
+else process.exit(1);
+`);
+
+      const handoffStub = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [op, inbox, , flag, targets] = process.argv.slice(2);
+if (op !== "get" || flag !== "--targets") process.exit(2);
+writeFileSync(${JSON.stringify(targetLog)}, targets ?? "");
+for (const name of ${JSON.stringify(opts.restoredFiles ?? [])}) writeFileSync(join(inbox, name), "tar");
+process.exit(${opts.handoffExit ?? 0});
+`;
+
+      writeFileSync(join(binDir, "git"), `#!/usr/bin/env bash
+if [ "$1" = "cat-file" ]; then exit 0; fi
+if [ "$1" = "show" ]; then cat <<'EOF'
+${handoffStub}
+EOF
+exit 0; fi
+exit 0
+`, { mode: 0o755 });
+
+      writeFileSync(join(binDir, "gh"), `#!/usr/bin/env bash
+if [ "$1" = "api" ]; then
+  if [ "${opts.ghApiExit ?? 0}" != "0" ]; then echo "HTTP 403" >&2; exit ${opts.ghApiExit ?? 0}; fi
+  printf '%s\\n' "natives-linux-x64-readers-${sha}" "natives-win32-x64-other-${sha}" "cloud-web-pion-${sha}"
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  art=""
+  out=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -n) art="$2"; shift 2 ;;
+      -D) out="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  printf '%s\\n' "$art" >> ${JSON.stringify(downloadLog)}
+  printf '[]' > "$out/\${art%-${sha}}.r2.json"
+  exit 0
+fi
+exit 1
+`, { mode: 0o755 });
+
+      const res = spawnSync("bash", ["-eo", "pipefail", "-c", stagedScript], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH ?? ""}`,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_ENV: ghEnv,
+          GITHUB_OUTPUT: ghOut,
+          GITHUB_SHA: sha,
+          GITHUB_REPOSITORY: "AFK-surf/monoid",
+          RELEASE_SHA: sha,
+          PIPELINE_RUN: opts.pipelineRun,
+          MISSING: " pion-reader:linux-x64 launcher:win32-x64",
+        },
+      });
+      return {
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        githubEnv: readFileSync(ghEnv, "utf8").trim(),
+        githubOut: readFileSync(ghOut, "utf8").trim(),
+        targets: existsSync(targetLog) ? readFileSync(targetLog, "utf8").trim() : "",
+        downloads: existsSync(downloadLog) ? readFileSync(downloadLog, "utf8").trim().split("\n").filter(Boolean) : [],
+        inbox: join(runnerTemp, "native-inbox"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // All missing parts restored: inbox exported, need_build empty, targets deduplicated, unrelated artifact ignored.
+  const full = runCase({
+    pipelineRun: "999",
+    restoredFiles: [`pion-reader-linux-x64-${keyA}.tar.gz`, `launcher-win32-x64-${keyB}.tar.gz`],
+  });
+  assert.equal(full.status, 0, full.stderr);
+  assert.equal(full.githubEnv, `STILLFAIL_NATIVE_INBOX=${full.inbox}`);
+  assert.equal(full.githubOut, "need_build=");
+  assert.equal(full.targets, "linux-x64,win32-x64");
+  assert.deepEqual(full.downloads, [`natives-linux-x64-readers-${sha}`, `natives-win32-x64-other-${sha}`]);
+
+  // Partial restore: inbox exported, only un-restored part remains in need_build.
+  const partial = runCase({
+    pipelineRun: "999",
+    restoredFiles: [`pion-reader-linux-x64-${keyA}.tar.gz`],
+  });
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.equal(partial.githubEnv, `STILLFAIL_NATIVE_INBOX=${partial.inbox}`);
+  assert.equal(partial.githubOut, "need_build=launcher:win32-x64");
+
+  // Empty PIPELINE_RUN: skips API/download and falls back to building full missing list.
+  const noRun = runCase({ pipelineRun: "" });
+  assert.equal(noRun.status, 0, noRun.stderr);
+  assert.equal(noRun.githubEnv, "");
+  assert.equal(noRun.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
+  assert.deepEqual(noRun.downloads, []);
+
+  // Fail-open when gh api or native-handoff.mjs fails: warns and falls back to cold build.
+  const apiFail = runCase({ pipelineRun: "999", ghApiExit: 1 });
+  assert.equal(apiFail.status, 0, apiFail.stderr);
+  assert.match(apiFail.stdout, /::warning::staged natives: failed to list artifacts/);
+  assert.equal(apiFail.githubEnv, "");
+  assert.equal(apiFail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
+
+  const r2Fail = runCase({ pipelineRun: "999", handoffExit: 1 });
+  assert.equal(r2Fail.status, 0, r2Fail.stderr);
+  assert.match(r2Fail.stdout, /::warning::staged natives: native-handoff\.mjs get failed/);
+  assert.equal(r2Fail.githubEnv, "");
+  assert.equal(r2Fail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
+});
+
+test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, feeds all 6 ui_suites jobs, and keeps sfreplay_flows 100% covered", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  assert.match(planJob, /cold_ui_pin:\s*\$\{\{\s*steps\.cold-pin\.outputs\.cold_ui_pin\s*\}\}/);
+  assert.match(planJob, /lookup-only:\s*true/);
+  assert.match(planJob, /steps\.cas-probe\.outputs\.cache-matched-key/);
+
+  const coldCas = jobBlock(pionUi, "pion-ui-cold-cas");
+  assert.match(coldCas, /timeout-minutes:\s*3\b/);
+  assert.match(coldCas, /needs\.plan\.outputs\.ui_suites == 'true' && needs\.plan\.outputs\.cold_ui_pin == 'true' && github\.event_name != 'schedule'/);
+  assert.match(coldCas, /retention-days:\s*1\b/);
+  assert.doesNotMatch(coldCas, /uses:\s*actions\/cache\/save@/);
+  assert.match(coldCas, /name:\s*pion-ui-cold-cas\b/);
+
+  const uiSuiteJobs = [
+    "pion-app-sfpages",
+    "pion-app-pages-test",
+    "pion-app-ui-motion",
+    "pion-app-pages-motion",
+    "pion-app-realsize",
+    "pion-app-replay-flows",
+  ];
+  for (const jobName of uiSuiteJobs) {
+    const block = jobBlock(pionUi, jobName);
+    assert.match(block, /needs:\s*\[plan,\s*pion-ui-cold-cas\]/, `${jobName} must depend on pion-ui-cold-cas`);
+    assert.match(
+      block,
+      /\(needs\.pion-ui-cold-cas\.result == 'success' \|\| needs\.pion-ui-cold-cas\.result == 'skipped'\)/,
+      `${jobName} must allow pion-ui-cold-cas success or skipped`,
+    );
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, `${jobName} must skip CAS cache restore when prewarmed`);
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas/, `${jobName} must download pion-ui-cold-cas artifact`);
+    assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
+  }
+
+  const gate = jobBlock(pionUi, "pion-ui-gate");
+  assert.match(gate, /- pion-ui-cold-cas\b/);
+  assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
+  assert.match(gate, /"pion-ui-cold-cas:\$RES_COLD_CAS"/);
+
+  // sfreplay_flows full coverage: 1,2,3/4 + 1/2 on replay-flows, 4/4 on pages-motion, 2/2 on realsize, none on pages-test.
+  assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3\/4 1\/2/);
+  assert.match(jobBlock(pionUi, "pion-app-pages-motion"), /pion\/app\/packages\/sfreplay_flows[\s\S]*--shard "4\/4"/);
+  assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
+});
+
+test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {
+  const fullWorkflows = new Set([
+    ".github/workflows/pion-station-main.yml",
+    ".github/workflows/pion-ui.yml",
+    ".github/workflows/preview.yml",
+    ".github/workflows/beta-station.yml",
+  ]);
+  const checkedWorkflows = [...fullWorkflows, ".github/workflows/pipeline.yml"];
+  let hardenedCount = 0;
+
+  for (const wf of checkedWorkflows) {
+    const doc = docs[wf];
+    assert.ok(doc?.jobs, `${wf}: missing parsed jobs`);
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      const steps = job.steps ?? [];
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]!;
+        if (step.id === "checkout") {
+          hardenedCount++;
+          assert.equal(step.uses, "actions/checkout@v7", `${wf} / ${jobName}: id=checkout must use actions/checkout@v7`);
+          assert.equal(step["timeout-minutes"], 1, `${wf} / ${jobName}: primary checkout must set timeout-minutes: 1`);
+          assert.equal(step["continue-on-error"], true, `${wf} / ${jobName}: primary checkout must set continue-on-error: true`);
+
+          const expectedIf = step.if
+            ? (step.if.includes("||") ? `(${step.if}) && steps.checkout.outcome != 'success'` : `${step.if} && steps.checkout.outcome != 'success'`)
+            : "steps.checkout.outcome != 'success'";
+          const expectedRm = step.with?.path ? `rm -rf ${step.with.path}/.git` : "rm -rf .git";
+
+          const cleanup = steps[i + 1];
+          assert.ok(cleanup, `${wf} / ${jobName}: missing cleanup step after id=checkout`);
+          assert.equal(cleanup.if, expectedIf, `${wf} / ${jobName}: cleanup if mismatch`);
+          assert.equal(cleanup.shell, "bash", `${wf} / ${jobName}: cleanup must set shell: bash`);
+          assert.equal(cleanup.run?.trim(), expectedRm, `${wf} / ${jobName}: cleanup must run ${expectedRm}`);
+
+          const retry = steps[i + 2];
+          assert.ok(retry, `${wf} / ${jobName}: missing retry checkout step after cleanup`);
+          assert.equal(retry.uses, "actions/checkout@v7", `${wf} / ${jobName}: retry must use actions/checkout@v7`);
+          assert.equal(retry.if, expectedIf, `${wf} / ${jobName}: retry if mismatch`);
+          assert.equal(retry["timeout-minutes"], 1, `${wf} / ${jobName}: retry checkout must set timeout-minutes: 1`);
+          assert.notEqual(retry["continue-on-error"], true, `${wf} / ${jobName}: retry checkout must fail closed`);
+          assert.deepEqual(retry.with, step.with, `${wf} / ${jobName}: retry checkout with: must match primary`);
+          i += 2;
+          continue;
+        }
+        if (step.uses?.startsWith("actions/checkout@")) {
+          if (fullWorkflows.has(wf) || step.with?.["sparse-checkout"] !== undefined) {
+            assert.fail(`${wf} / ${jobName}: step ${i + 1} (${step.uses}) must use id: checkout timeout+retry guard`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(hardenedCount >= 90, `expected >= 90 hardened checkout steps across the 5 workflows, got ${hardenedCount}`);
 });

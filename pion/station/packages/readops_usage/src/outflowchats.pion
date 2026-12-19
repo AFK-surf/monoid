@@ -1889,6 +1889,31 @@ fn outflow_collect_task_parts(
   }
 }
 
+/// What an `outflowChats` ask reads before any chat of it is: its arguments and the chats it gives, in order.
+struct OutflowPlan {
+  since_num : Double
+  of : (base_codec::Json, Bool)
+  page : Option[(Int, Option[String])]
+  pages : Option[(String, String, String)]
+  untitled_word : String
+  dm_word : String
+  keyed : Bool
+  requested : Array[base_codec::Json]
+  more : Bool
+  threads : Array[(base_codec::Json, Double)]
+}
+
+/// One chat of an answer as `outflow_chats_render` wrote it: its thread, `lastActiveAt`, its object, the sessions it
+/// shows, and whether what it read is of its own thread and sessions alone (`outflow_chats_cache.pion` keeps those).
+struct OutflowChatOut {
+  id : base_codec::Json
+  id_k : String
+  at : Double
+  json : String
+  members : Array[String]
+  own_only : Bool
+}
+
 /// Batched + streaming pre-serialized `outflowChats`: eliminates all per-thread N+1 SQL queries
 /// (`thread_people`, `comma_router_connects`, `comma_task_participants`, `thread_state`/`entries`/`reads`,
 /// and `need_human` card resolution), avoids per-row `Map[String, Json]` allocations via `db.each_row`,
@@ -1900,6 +1925,14 @@ pub fn outflow_chats_json(
   sep : String,
   ask : base_codec::Json,
 ) -> Result[String, readops_core::ReadError] {
+  let plan = outflow_chats_plan(db, ask)?
+  let chats = outflow_chats_render(db, client, data, sep, plan, plan.threads)?
+  Ok(outflow_chats_answer(plan, chats))
+}
+
+/// The arguments of an `outflowChats` ask and the chats it gives in order (the scope's order read, or the chats asked
+/// by key): `OUTFLOW_CHATS_PENDING` while that order is not ready.
+pub fn outflow_chats_plan(db : sql_db::Db, ask : base_codec::Json) -> Result[OutflowPlan, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   let since_num = whole(readops_core::json_val(args, "since"))
   let since = base_codec::json_num(since_num)
@@ -2117,20 +2150,39 @@ pub fn outflow_chats_json(
     }
     None => ordered
   }
+  Ok(
+    OutflowPlan::{
+      since_num,
+      of,
+      page,
+      pages,
+      untitled_word,
+      dm_word,
+      keyed: keyed is Some(_),
+      requested,
+      more,
+      threads,
+    },
+  )
+}
+
+/// The chats of `threads` (of `plan.threads`, in its order) an answer shows, each written as the answer writes it;
+/// one with no session the asker sees is left out.
+fn outflow_chats_render(
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  data : String,
+  sep : String,
+  plan : OutflowPlan,
+  threads : Array[(base_codec::Json, Double)],
+) -> Result[Array[OutflowChatOut], readops_core::ReadError] {
+  let of = plan.of
+  let pages = plan.pages
+  let untitled_word = plan.untitled_word
+  let dm_word = plan.dm_word
+  let out : Array[OutflowChatOut] = []
   if threads.length() == 0 {
-    let sb = StringBuilder::new()
-    sb.write_string("{\"since\":")
-    sql_db::write_json_num(sb, since_num)
-    sb.write_string(",\"chats\":[]")
-    if keyed is Some(_) {
-      outflow_write_gone(sb, requested, Map::new())
-      return Ok(sb.to_string())
-    }
-    match page {
-      Some(_) => sb.write_string(if more { ",\"more\":true,\"next\":null}" } else { ",\"more\":false,\"next\":null}" })
-      None => sb.write_byte(125 as Byte)
-    }
-    return Ok(sb.to_string())
+    return Ok(out)
   }
   let tid_arr : Array[base_codec::Json] = []
   for i in 0..<threads.length() {
@@ -2269,19 +2321,7 @@ pub fn outflow_chats_json(
     }
   }
   if listed.length() == 0 {
-    let sb = StringBuilder::new()
-    sb.write_string("{\"since\":")
-    sql_db::write_json_num(sb, since_num)
-    sb.write_string(",\"chats\":[]")
-    if keyed is Some(_) {
-      outflow_write_gone(sb, requested, Map::new())
-      return Ok(sb.to_string())
-    }
-    match page {
-      Some(_) => sb.write_string(if more { ",\"more\":true,\"next\":null}" } else { ",\"more\":false,\"next\":null}" })
-      None => sb.write_byte(125 as Byte)
-    }
-    return Ok(sb.to_string())
+    return Ok(out)
   }
   // Batch latest turn for all visible session members via `db.each_row`.
   let member_jkeys : Array[base_codec::Json] = []
@@ -2725,15 +2765,8 @@ pub fn outflow_chats_json(
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
-  // Stream the full response JSON directly into `StringBuilder`.
-  let sb = StringBuilder::new()
-  sb.write_string("{\"since\":")
-  sql_db::write_json_num(sb, since_num)
-  sb.write_string(",\"chats\":[")
   for i in 0..<listed.length() {
-    if i > 0 {
-      sb.write_byte(44 as Byte)
-    }
+    let sb = StringBuilder::new()
     let (thread, members, last_active_at, connect) = listed[i]
     let lead = lead_keys[i]
     let email = emails[i]
@@ -2956,36 +2989,72 @@ pub fn outflow_chats_json(
       write_str_arr(sb, participants)
     }
     sb.write_byte(125 as Byte)
+    let own_only = match latest_turns[i] {
+      Some(lt) if lt.has_about => {
+        match (json_int_key(lt.about_thread), json_int_key(lt.about_n)) {
+          (Some(tk), Some(_)) => tk == thread.id_k
+          _ => false
+        }
+      }
+      _ => true
+    }
+    out.push(OutflowChatOut::{ id: thread.id, id_k: thread.id_k, at: last_active_at, json: sb.to_string(), members, own_only })
+  }
+  Ok(out)
+}
+
+/// The answer of `plan` showing `chats` (each as `outflow_chats_render` wrote it), in their order.
+fn outflow_chats_answer(plan : OutflowPlan, chats : Array[OutflowChatOut]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"since\":")
+  sql_db::write_json_num(sb, plan.since_num)
+  if chats.length() == 0 {
+    sb.write_string(",\"chats\":[]")
+    if plan.keyed {
+      outflow_write_gone(sb, plan.requested, Map::new())
+      return sb.to_string()
+    }
+    match plan.page {
+      Some(_) => sb.write_string(if plan.more { ",\"more\":true,\"next\":null}" } else { ",\"more\":false,\"next\":null}" })
+      None => sb.write_byte(125 as Byte)
+    }
+    return sb.to_string()
+  }
+  sb.write_string(",\"chats\":[")
+  for i in 0..<chats.length() {
+    if i > 0 {
+      sb.write_byte(44 as Byte)
+    }
+    sb.write_string(chats[i].json)
   }
   sb.write_byte(93 as Byte)
-  if keyed is Some(_) {
+  if plan.keyed {
     let shown : Map[String, Bool] = Map::new()
-    for i in 0..<listed.length() {
-      let (thread, _, _, _) = listed[i]
-      shown.set(thread.id_k, true)
+    for c in chats {
+      shown.set(c.id_k, true)
     }
-    outflow_write_gone(sb, requested, shown)
-    return Ok(sb.to_string())
+    outflow_write_gone(sb, plan.requested, shown)
+    return sb.to_string()
   }
-  match page {
+  match plan.page {
     None => {
       sb.write_byte(125 as Byte)
-      return Ok(sb.to_string())
+      return sb.to_string()
     }
     Some(_) => ()
   }
-  sb.write_string(if more { ",\"more\":true,\"next\":" } else { ",\"more\":false,\"next\":" })
-  if more && listed.length() > 0 {
-    let (last_t, _, last_at, _) = listed[listed.length() - 1]
+  sb.write_string(if plan.more { ",\"more\":true,\"next\":" } else { ",\"more\":false,\"next\":" })
+  if plan.more {
+    let last = chats[chats.length() - 1]
     sql_db::write_json_str(
       sb,
-      readops_core::js_text(base_codec::json_num(last_at)) + "." + readops_core::js_text(last_t.id),
+      readops_core::js_text(base_codec::json_num(last.at)) + "." + readops_core::js_text(last.id),
     )
   } else {
     sb.write_string("null")
   }
   sb.write_byte(125 as Byte)
-  Ok(sb.to_string())
+  sb.to_string()
 }
 
 // A keyed `outflowChats` (`threads`, `sessions`) asks at most this many of each.

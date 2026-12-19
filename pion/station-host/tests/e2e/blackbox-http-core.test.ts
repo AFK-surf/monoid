@@ -244,7 +244,7 @@ test("blackbox HTTP: a team skill's life (POST/DELETE /memory, PUT resolveConfli
     const again = await s.ask(s.owner, "POST", "/memory", { name: "Deploy-Checklist", text });
     assert.equal(again.status, 409, again.text);
     assert.deepEqual(again.json, { error: "a skill of that name is there already", errorCode: { key: "station.refused.memory.exists" } });
-    assert.deepEqual((await s.ask(s.owner, "POST", "/memory", { name: "stillfail-chats", text })).json, { error: "not a name of a skill a person makes" });
+    assert.deepEqual((await s.ask(s.owner, "POST", "/memory", { name: "stillfail-chats", text })).json, { error: "not a name of a skill a person makes", errorCode: { key: "station.refused.memory.badName" } });
     const listed = await s.ask(s.owner, "GET", "/memory");
     assert.equal("conflicts" in listed.json.skills.find((k: any) => k.name === "deploy-checklist"), false);
 
@@ -279,7 +279,7 @@ test("blackbox HTTP: a team skill's life (POST/DELETE /memory, PUT resolveConfli
     assert.equal(gone.status, 200, gone.text);
     assert.deepEqual(gone.json, { ok: true });
     assert.throws(() => statSync(join(skills, "deploy-checklist")));
-    assert.deepEqual((await s.ask(s.owner, "DELETE", "/memory?path=skills%2Fdeploy-checklist")).json, { error: "no such skill" });
+    assert.deepEqual((await s.ask(s.owner, "DELETE", "/memory?path=skills%2Fdeploy-checklist")).json, { error: "no such skill", errorCode: { key: "station.refused.memory.skillGone" } });
   } finally {
     await s.close();
   }

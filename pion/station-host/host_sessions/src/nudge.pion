@@ -80,7 +80,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   if matches_null(n.since) { n.since = sql_db::row_val(row,"started_at") }
   let session = if (n.lost || n.count < max_nudges(w,owner.data)) && !owner.rooms.held(key) {
-    match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)",[k]) {
+    match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)",[k]) {
       Ok(Some(r)) => Some(r)
       _ => None
     }

@@ -777,6 +777,15 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
+    // (an org's workspace, a paragraph of its own: whoever is added here is a guest from outside it; its own people are
+    // let in by the org's console, by department or workspace access. A workspace of no org says `org: null`.)
+    if field(st.view, "org") is Some(codec::Json::Object(_)) {
+      b.box(fn(n) {
+        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::words_node(n, fn() { fill("android-settings.add.orgNote", [("org", text(field(st.view, "org"), "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+    }
     b.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { tr("android-settings.add.emails") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore

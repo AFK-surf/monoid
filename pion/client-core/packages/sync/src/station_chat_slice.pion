@@ -10,8 +10,8 @@ pub let OPENED_TEXT_MIN : Int = 4096
 /// An `opened` of at least this many items is held (`OpenedTexts`); fewer cost too little to hold.
 pub let OPENED_ITEMS_MIN : Int = 16
 
-/// At most this many chats' `opened` held a station (the first held let go of first).
-pub let OPENED_TEXTS_MAX : Int = 4
+/// At most this many chats' `opened` held a station (LRU: the least recently read or written let go of first).
+pub let OPENED_TEXTS_MAX : Int = 8
 
 let SLICE_TAG : base_codec::Json = base_codec::json_obj([("slice", base_codec::json_bool(true))])
 
@@ -36,8 +36,33 @@ fn OpenedTexts::clear(self : OpenedTexts) -> Unit {
   self.order.clear()
 }
 
+/// What was written at `before` (of `chat` where `chat`, else of `chat_opened`) carried to `after`: no row but `skip`'s gone.
+fn OpenedTexts::carry(self : OpenedTexts, db_id : Int, chat : Bool, skip : String, before : Int64, after : Int64, losses : Int64) -> Unit {
+  if before >= after { return }
+  for k in self.order {
+    match self.by_id.get(k) {
+      Some(h) if k != skip => match h.written {
+        Some((wid, arch, og, cg, rb)) if wid == db_id && rb == losses && (if chat { cg } else { og }) == before =>
+        h.written = Some((wid, arch, if chat { og } else { after }, if chat { after } else { cg }, rb))
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+}
+
+fn OpenedTexts::touch(self : OpenedTexts, id : String) -> Unit {
+  let n = self.order.length()
+  if n == 0 || self.order[n - 1] == id { return }
+  let mut at = -1
+  for i in 0..<n { if self.order[i] == id { at = i; break } }
+  if at < 0 { return }
+  for i in at..<(n - 1) { self.order[i] = self.order[i + 1] }
+  self.order[n - 1] = id
+}
+
 fn OpenedTexts::put(self : OpenedTexts, id : String, t : OpenedText) -> Unit {
-  if !self.by_id.contains(id) {
+  if self.by_id.contains(id) { self.touch(id) } else {
     if self.order.length() >= OPENED_TEXTS_MAX {
       let _ = self.by_id.remove(self.order[0])
       let left : Array[String] = []
@@ -178,7 +203,7 @@ fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json]
   // Without a station digest the protocol hashes the full object.
   if id == "" || !(base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_))) { return None }
   let value = match texts.by_id.get(id) {
-    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => h.slice
+    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => { texts.touch(id); h.slice }
     _ => {
       let wire = t.slice(from, to)
       match base_codec::json_parse(wire) {
@@ -203,8 +228,17 @@ fn opened_summary(xs : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(a), base_codec::json_int(q)])
 }
 
+fn opened_table_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat_opened")
+}
+
+// (`chat_drop_opened` deletes `chat_opened` rows as their `chat` rows go, moving `chat`'s generation alone)
+fn opened_chat_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat")
+}
+
 fn opened_version(db : sql::Sql, arch : Int) -> (Int, Int, Int64, Int64, Int64) {
-  (db.id, arch, db.table_generation("chat_opened"), db.table_generation("chat"), db.soon_rollback_count())
+  (db.id, arch, opened_table_gen(db), opened_chat_gen(db), db.soon_rollback_count())
 }
 
 // A complete station row replaces the array even when omitted. Local edits already carry the stored summary.
@@ -238,13 +272,22 @@ fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Op
   b.run_typed("INSERT INTO chat_opened (station,id,archived,json) VALUES (?,?,?,?) ON CONFLICT(station,id,archived) DO UPDATE SET json=excluded.json WHERE chat_opened.json IS NOT excluded.json", params=keys)
 }
 
-fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload : base_codec::Json, texts : Option[OpenedTexts], array : Option[String], existing : Option[ChatExistingRow], put : ChatPut) -> sql::SqlResult[ChatPut] {
+// `chat_before`: `chat`'s generation as the put began; `finish_chat_change` deletes no `chat` row (`OpenedTexts::carry`).
+fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload : base_codec::Json, texts : Option[OpenedTexts], array : Option[String], existing : Option[ChatExistingRow], put : ChatPut, chat_before : Int64) -> sql::SqlResult[ChatPut] {
+  let losses = b.db.soon_rollback_count()
+  match texts {
+    Some(t) if put.chat_writes > 0 && opened_chat_gen(b.db) == chat_before + put.chat_writes.to_int64() => t.carry(b.db.id, true, "", chat_before, opened_chat_gen(b.db), losses)
+    _ => ()
+  }
   // A moved session refuses the parent write. Never create an orphan or change the old array in that case.
   if put.chat_writes > 0 && !put.changed { return sql::SqlResult::Ok(put) }
+  let og_before = opened_table_gen(b.db)
   let n = match write_opened(b, st, id, arch, array) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(count) => count
   }
+  let og_after = opened_table_gen(b.db)
+  match texts { Some(t) if og_after == og_before + 1L => t.carry(b.db.id, false, id, og_before, og_before + 1L, losses); _ => () }
   match (texts, base_codec::json_get(payload, "opened")) {
     (Some(t), Some(v)) => match t.by_id.get(id) {
       Some(h) if !b.db.is_read_only() && physical_equal(h.slice, v) => h.written = Some(opened_version(b.db, arch))
@@ -252,9 +295,10 @@ fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload :
     }
     _ => ()
   }
-  if n == 0 || put.changed { return sql::SqlResult::Ok(put) }
+  let opened_table_writes = if og_after > og_before { og_after - og_before } else { 0L }
+  if n == 0 || put.changed { return sql::SqlResult::Ok(ChatPut::{ ..put, opened_table_writes }) }
   let before = match existing { Some(r) => r.held(); None => None }
-  sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before })
+  sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before, opened_table_writes })
 }
 
 // Local edits change a field of the stored row. Preserve the compact marker, splitting old rows on first edit.

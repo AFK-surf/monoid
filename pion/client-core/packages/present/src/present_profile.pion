@@ -670,6 +670,7 @@ fn pp_kind_text(o : base_codec::Json, kind : Option[String], lang : String) -> b
     return base_codec::json_str(i18n::tr(lang, "core-views.present.profile.machine"))
   }
   if cj_string(o, "runtime") == Some("acp") {
+    if qoder_profile_edition(o) is Some(edition) { return base_codec::json_str(runtime_label(edition)) }
     return base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))
   }
   match cj_get(o, "providerName") {

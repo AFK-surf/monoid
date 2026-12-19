@@ -122,6 +122,46 @@ fn run_rig_duplex_dispatcher(
   })
 }
 
+fn rig_station_software_line(w : World, data : String, updates : host_upkeep::UpdatesDoor) -> Option[base_codec::Json] {
+  match updates.view(w, data, "") {
+    base_codec::Json::Arr(items) => {
+      for item in items {
+        if base_codec::json_get(item, "id") is Some(base_codec::Json::Str("station")) {
+          return Some(item)
+        }
+      }
+      if items.length() > 0 { Some(items[0]) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn run_rig_software_watcher(
+  w : World,
+  data : String,
+  updates : host_upkeep::UpdatesDoor,
+  plane : host_mesh::PlaneInbox,
+  devices : host_devices::DevicesService,
+) -> Unit {
+  match rig_station_software_line(w, data, updates) {
+    Some(line) => { let _ = plane.set_host_software(line) }
+    None => ()
+  }
+  while updates.next_change() {
+    match rig_station_software_line(w, data, updates) {
+      Some(line) => {
+        if plane.set_host_software(line) {
+          match rig_peer_targets(w, data) {
+            Some((_, targets)) => { for ws in targets.keys() { devices.notify_rig_changed(ws) } }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
 fn spawn_rig_host_bridge(
   w : World,
   s : Scope,
@@ -256,11 +296,12 @@ fn serve_rig(
             Ok(box) => box
             Err(e) => { host_upkeep::station_log_error(w, "rig", "job notices mailbox failed", [("error", base_codec::json_str(e))]); failed.store(1); devices.stop(); return }
           }
+          let updates = host_upkeep::UpdatesDoor::new()
           let rig_bridge_ch = spawn_rig_host_bridge(w, owners, data, ver, plane, devices)
           let rig_rpc_devices = devices.clone()
           let mcp_port = shown_port(tcp_local_port(w, mcp), control.shown_mcp)
           spawn(owners, fn() -> Unit {
-            match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop, job_notices) {
+            match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop, job_notices, updates=Some(updates)) {
               Err(e) => { host_upkeep::station_log_error(w, "rig", "rig remoting failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
               Ok(_) => ()
             }
@@ -321,8 +362,9 @@ fn serve_rig(
             let rig_sync_devices = devices.clone()
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
-            let updates = host_upkeep::UpdatesDoor::new()
             let rig_release_said = start_updates(w, owners, data, app, updates, plane, token, host_upkeep::MachineLogins::new(), station_only=true)
+            let sw_watch_devices = devices.clone()
+            spawn(owners, fn() -> Unit { run_rig_software_watcher(w, data, updates, plane, move sw_watch_devices) })
             control.updates = Some(updates)
             // (the machine sampled as a station's is, rig/main.ts `remote.setLoad`: what `describe`, `rig.describe`,
             // `rig.hello` and `rig.changed` say of how busy it is; none before this, `first sample pending`)
@@ -386,6 +428,7 @@ fn serve_rig(
             updates.stop()
             rig_release_said.close()
           } else {
+            updates.stop()
             failed.store(1)
           }
           host_runtime::cancel(shell_stop)

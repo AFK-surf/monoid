@@ -92,15 +92,17 @@ pub fn opened_records_param(columns_only : Bool, archived_records : Bool) -> sql
   sql::SqlParam::Int(if archived_records && !columns_only { 1 } else { 0 })
 }
 
-/// A target found, kept after the view only where its chat still stands as it was read (its triggers drop it with any
-/// later write). One put without its record (`?9` none: a link's columns) keeps the record a row of the same chat holds.
+/// Targets found (`?1`: `[station, req_id, archived, id, title, thread, archived_mark, mine, json]` each), kept after the
+/// view only where its chat still stands as it was read (its triggers drop it with any later write). One put without its
+/// record (`json` none: a link's columns) keeps the record a row of the same chat holds.
 pub fn sql_chat_opened_named_put() -> String {
-  "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT ?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = ?3 AND id = ?4) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END"
+  "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), 1, json_extract(j.value,'$[2]'), json_extract(j.value,'$[3]'), json_extract(j.value,'$[4]'), json_extract(j.value,'$[5]'), json_extract(j.value,'$[6]'), json_extract(j.value,'$[7]'), json_extract(j.value,'$[8]') FROM json_each(?1) AS j WHERE EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived = json_extract(j.value,'$[2]') AND id = json_extract(j.value,'$[3]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END WHERE chat_opened_named.found IS NOT 1 OR chat_opened_named.archived IS NOT excluded.archived OR chat_opened_named.id IS NOT excluded.id OR chat_opened_named.title IS NOT excluded.title OR chat_opened_named.thread IS NOT excluded.thread OR chat_opened_named.archived_mark IS NOT excluded.archived_mark OR chat_opened_named.mine IS NOT excluded.mine OR chat_opened_named.json IS NOT (CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END)"
 }
 
-/// A target that names no chat, kept after the view only where still none has its id or session.
+/// Targets that name no chat (`?1` a JSON array of `[station, req_id]`), each kept after the view only where still none
+/// has its id or session.
 pub fn sql_chat_opened_named_put_none() -> String {
-  "INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT ?1, ?2, 0, 0, '', NULL, NULL, 0, 0, NULL WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived IN (0, 1) AND id = ?2) AND NOT EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND session = ?2)"
+  "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), 0, 0, '', NULL, NULL, 0, 0, NULL FROM json_each(?1) AS j WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived IN (0, 1) AND id = json_extract(j.value,'$[1]')) AND NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND session = json_extract(j.value,'$[1]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 0, archived = 0, id = '', title = NULL, thread = NULL, archived_mark = 0, mine = 0, json = NULL WHERE chat_opened_named.found IS NOT 0 OR chat_opened_named.archived IS NOT 0 OR chat_opened_named.id IS NOT '' OR chat_opened_named.title IS NOT NULL OR chat_opened_named.thread IS NOT NULL OR chat_opened_named.archived_mark IS NOT 0 OR chat_opened_named.mine IS NOT 0 OR chat_opened_named.json IS NOT NULL"
 }
 
 /// What of a chat's record its leader's opened list reads (`present`'s `opened_item`, `opened_state`, `opened_since`;
@@ -359,8 +361,10 @@ fn OpenedMetaPending::cache_advance(
       let _ = self.cache.remove(k)
     }
   }
-  if tracked && !drop_station_all {
-    for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
+  if tracked {
+    if !drop_station_all {
+      for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
+    }
     self.cache_named_gen = named_gen_after
   }
   self.cache_chat_gen = gen_after
@@ -370,6 +374,20 @@ fn OpenedMetaPending::cache_advance(
 /// before a write of `chat` or its `ROLLBACK`, or of another database, let go of: never anything over a record written
 /// since it was read. A write that fails writes none of them; they are read again on the next open.
 pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql::SqlResult[Int] {
+  self.flush_limit(db, 0)
+}
+
+/// The most targets one turn's `flush_turn` writes, so a wake's flush stays within its slice.
+pub let OPENED_META_FLUSH_BATCH : Int = 64
+
+/// As `flush`, the first `limit` of those that stand alone, the rest held (and carried over writes of `chat`) for the
+/// next turn: whether any are still held.
+pub fn OpenedMetaPending::flush_turn(self : OpenedMetaPending, db : sql::Sql, limit : Int = OPENED_META_FLUSH_BATCH) -> Bool {
+  let _ = self.flush_limit(db, limit)
+  self.fills.length() > 0
+}
+
+fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit : Int) -> sql::SqlResult[Int] {
   if self.fills.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
@@ -382,8 +400,27 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
   }
   let gen = db.table_generation("chat")
   let now : Array[OpenedMetaFill] = []
+  let found : Array[base_codec::Json] = []
+  let none : Array[base_codec::Json] = []
   for f in fills {
-    if physical_equal(f.db, db) && f.gen == gen { now.push(f) } else { self.dropped += 1 }
+    if !physical_equal(f.db, db) || f.gen != gen {
+      self.dropped += 1
+    } else if limit > 0 && now.length() >= limit {
+      self.seen.set(f.station + "\u{1}" + f.req_id, self.fills.length())
+      self.fills.push(f)
+    } else {
+      now.push(f)
+      let k = [base_codec::json_str(f.station), base_codec::json_str(f.req_id)]
+      match f.named {
+        Some(n) => {
+          for v in [base_codec::json_int(if n.archived { 1 } else { 0 }), base_codec::json_str(n.id), opened_text(n.title),
+            match n.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() },
+            base_codec::json_int(if n.marked { 1 } else { 0 }), base_codec::json_int(if n.mine { 1 } else { 0 }), opened_text(n.json)] { k.push(v) }
+          found.push(base_codec::json_arr(k))
+        }
+        None => none.push(base_codec::json_arr(k))
+      }
+    }
   }
   if now.length() == 0 {
     return sql::SqlResult::Ok(0)
@@ -391,20 +428,12 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
   // (what is held in memory carried over this write of its own, where it stood as it began)
   let stood = self.cache_stands(db)
   let losses = db.soon_rollback_count()
+  let stmts_ran = (if found.length() > 0 { 1 } else { 0 }) + (if none.length() > 0 { 1 } else { 0 })
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
-    for f in now {
-      let put = match f.named {
-        Some(n) => b.run_typed(sql_chat_opened_named_put(), [
-          sql::SqlParam::Text(f.station), sql::SqlParam::Text(f.req_id), sql::SqlParam::Int(if n.archived { 1 } else { 0 }), sql::SqlParam::Text(n.id),
-          match n.title { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null },
-          match n.thread { Some(t) => sql::SqlParam::Int(t); None => sql::SqlParam::Null },
-          sql::SqlParam::Int(if n.marked { 1 } else { 0 }), sql::SqlParam::Int(if n.mine { 1 } else { 0 }),
-          match n.json { Some(j) => sql::SqlParam::Text(j); None => sql::SqlParam::Null },
-        ])
-        None => b.run_typed(sql_chat_opened_named_put_none(), [sql::SqlParam::Text(f.station), sql::SqlParam::Text(f.req_id)])
-      }
-      match put {
+    for put in [(sql_chat_opened_named_put(), found), (sql_chat_opened_named_put_none(), none)] {
+      if put.1.length() == 0 { continue }
+      match b.run(put.0, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(put.1)))]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(c) => n += c
       }
@@ -414,13 +443,21 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
   match res {
     sql::SqlResult::Ok(n) => {
       self.written += n
-      // (held only where every one was written: one its chat no longer stands for is refused by its put, not kept)
-      if stood && n == now.length() && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
-        for f in now {
-          let k = f.station + "\u{1}" + f.req_id
-          self.cache_fill(k, f.named)
+      let named_after = db.table_generation(CHAT_OPENED_NAMED)
+      let exact_named = named_after == self.cache_named_gen + stmts_ran.to_int64()
+      // (only this batch's keys are evicted when a guarded upsert leaves a row untouched or refused; other stations stay warm)
+      if stood && exact_named && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
+        if n == now.length() {
+          for f in now {
+            let k = f.station + "\u{1}" + f.req_id
+            self.cache_fill(k, f.named)
+          }
+        } else {
+          for f in now {
+            let _ = self.cache.remove(f.station + "\u{1}" + f.req_id)
+          }
         }
-        self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
+        self.cache_named_gen = named_after
       } else {
         self.cache_clear()
       }
@@ -428,6 +465,10 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
     sql::SqlResult::Err(_) => self.dropped += now.length()
   }
   res
+}
+
+fn opened_text(s : Option[String]) -> base_codec::Json {
+  match s { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
 }
 
 struct NamedCandidate {

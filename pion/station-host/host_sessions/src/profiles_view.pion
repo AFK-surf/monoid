@@ -265,11 +265,15 @@ fn profile_view_with(
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
   let ultra_h = station_drivers::ultra_plan_of(runtime, kind, field(access, "plan"))
-  // (a subscription's address: a copy's as its host told it, else its login's: accounts/index.ts `email`)
+  let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
+  // (a subscription's address: a copy's as its host told it, else its login's, each file in Node's order, the next
+  // read where one says none: accounts/index.ts `homeSaysSoon`, `accountFiles`)
+  let said = fn(path : String) -> base_codec::Json { read_profile_email(emails, path, false, read_json_fn) }
+  let first = fn(a : base_codec::Json, b : () -> base_codec::Json) -> base_codec::Json { match a { Str(e) if e != "" => a; _ => b() } }
   let email = if subscription && is_borrowed(p) {
     str_or_null(field(prop(p,"share"),"email"))
   } else if subscription && runtime == "claude" {
-    read_profile_email(emails, dir + "/.claude.json", true, read_json_fn)
+    first(read_profile_email(emails, dir + "/.claude.json", true, read_json_fn), fn() -> base_codec::Json { read_profile_email(emails, dir + "/claude.json", true, read_json_fn) })
   } else if subscription && runtime == "codex" {
     read_profile_said(emails, dir + "/auth.json", dir + "/auth.json", read_json_fn, fn(doc : base_codec::Json) -> String {
       station_drivers::codex_auth_email_of(doc).unwrap_or("")
@@ -279,10 +283,25 @@ fn profile_view_with(
     read_profile_said(emails, oidc_path, oidc_path, read_json_fn, fn(doc : base_codec::Json) -> String {
       station_drivers::vibe_oidc_email_of(doc).unwrap_or("")
     })
-  } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
-    read_profile_email(emails, dir + "/opencode-console.json", false, read_json_fn)
+  } else if subscription && runtime == "agy" {
+    let token = dir + "/agy/.gemini/antigravity-cli/antigravity-oauth-token"
+    first(read_profile_said(emails, token, token, read_json_fn, fn(doc : base_codec::Json) -> String { field(doc, "id_token_email") }), fn() -> base_codec::Json { said(dir + "/agy/account.json") })
+  } else if subscription && runtime == "grok" {
+    let auth = dir + "/grok/auth.json"
+    read_profile_said(emails, auth, auth, read_json_fn, fn(doc : base_codec::Json) -> String {
+      match doc { Obj(entries) => { for kv in entries { let e = field(kv.1, "email"); if e != "" { return e } } }; _ => () }
+      ""
+    })
+  } else if subscription && runtime == "cursor" {
+    said(dir + "/cursor/auth.json")
+  } else if subscription && (runtime == "devin" || runtime == "kiro") {
+    said(dir + "/" + runtime + "/account.json")
   } else if ultra_h is Some(h) {
-    read_profile_email(emails, station_drivers::ultra_account_file(h, dir), false, read_json_fn)
+    said(station_drivers::ultra_account_file(h, dir))
+  } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
+    said(dir + "/opencode-console.json")
+  } else if kind == "service" && svc == "colab" {
+    said(dir + "/" + COLAB_AUTH_FILE)
   } else {
     base_codec::json_null()
   }
@@ -299,7 +318,6 @@ fn profile_view_with(
     }
     _ => raw_name
   }
-  let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
   let serves = profile_serves_ws(p,joined,home)
   let out : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(shown_name)),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),

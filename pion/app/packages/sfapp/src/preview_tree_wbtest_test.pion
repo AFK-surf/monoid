@@ -1038,15 +1038,17 @@ fn keyed(code : Int, how : Int) -> (Bool, Double, Double) {
 
 ///|
 test "viewer on the tree: Esc closes it and + zooms it at the key's own moment, told then, late or after a frame: the same; a menu over it, Esc closes the menu, it stays, the next Esc closes it" {
-  for code in [ui::key_escape, ui::key_of_char('+')] {
-    let on_time = keyed(code, 0)
-    if !(keyed(code, 1) == on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{code} late") }
-    if !(keyed(code, 2) == on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{code} after a frame") }
-  }
-  if !(keyed(ui::key_escape, 0).0) { panic("assertion failed at preview_tree_wbtest.mbt:1062: expected true") }
+  let esc_on_time = keyed(ui::key_escape, 0)
+  if !(keyed(ui::key_escape, 1) == esc_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{ui::key_escape} late") }
+  if !(keyed(ui::key_escape, 2) == esc_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{ui::key_escape} after a frame") }
+  let plus_on_time = keyed(ui::key_of_char('+'), 0)
+  if !(keyed(ui::key_of_char('+'), 1) == plus_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{ui::key_of_char('+')} late") }
+  if !(keyed(ui::key_of_char('+'), 2) == plus_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{ui::key_of_char('+')} after a frame") }
+  if !(esc_on_time.0) { panic("assertion failed at preview_tree_wbtest.mbt:1062: expected true") }
   // (+ zoomed in from how it showed then; a key it takes not, nothing)
-  if !(keyed(ui::key_of_char('+'), 0).2 > keyed(ui::key_of_char('q'), 0).2) { panic("assertion failed at preview_tree_wbtest.mbt:1064: expected true") }
-  if !(!keyed(ui::key_of_char('q'), 0).0) { panic("assertion failed at preview_tree_wbtest.mbt:1065: expected true") }
+  let q_on_time = keyed(ui::key_of_char('q'), 0)
+  if !(plus_on_time.2 > q_on_time.2) { panic("assertion failed at preview_tree_wbtest.mbt:1064: expected true") }
+  if !(!q_on_time.0) { panic("assertion failed at preview_tree_wbtest.mbt:1065: expected true") }
   // its picture's menu open over it: Esc the menu's, then the next its
   let t = preview_tester("image", platform=0)
   let v = collections::opt_unwrap(sfbase::viewer.get())
@@ -2000,12 +2002,10 @@ test "viewer on the tree, an Android tablet 840 wide, a picture whose name is fa
 }
 
 ///|
-/// A picture `what` (the fixture's chat-preview-…) opened in a wide window `w` wide on `platform` (0 a Mac, 3 Windows),
-/// the window's buttons in the app's top row (inset), the system's words `fs`; held coming while `hold` (how much has
-/// come said once: 1 KB of 4 KB); else whole. Where the bar across the top has its way back, each of its tools, its
-/// progress bar and the words beside it (each x, w; none: (-1, 0)), and whether it is as `hold` says and the bar its
-/// nodes ("nodes" 1, else 0).
-fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : Bool) -> collections::OrderedMap[String, (Double, Double)] {
+/// Measure the viewer's top bar across every `(fs, w)` pair on one open viewer for `(what, platform, hold)`.
+/// Reusing the open viewer across font scales and window widths preserves every layout assertion while avoiding
+/// repeating full app + viewer open animations 48 times.
+fn wide_bar_rooms(what : String, platform : Int, hold : Bool, fss : Array[Double], ws : Array[Double]) -> Array[Array[collections::OrderedMap[String, (Double, Double)]]] {
   new_run()
   let base = sffixture::fixture("chat-preview-" + what)
   let said : collections::OrderedMap[String, (codec::Json) -> Unit] = collections::ordered_map_new()
@@ -2017,61 +2017,71 @@ fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : 
     }
   } }
   preview_src.v = Some(src)
-  // (opened 1280 wide, then the window made `w` wide: the chat under it opening the picture at 840 on a Mac, its
+  // (opened 1280 wide, then resized to each `w`: the chat under it opening the picture at 840 on a Mac, its
   // buttons in it, draws a message over the field's hint for a frame (words_over), as on main: no part of the bar's)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=844.0, platform=platform, window_corner=if platform == 0 { 16.0 } else { 8.0 }, loc="src/sfapp/preview_tree_wbtest.mbt:2062:11-2062:154@stillfail")
   t.set_window_inset(true)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
   t.run_for(ui::move_most_ms)
-  t.resize(w, 844.0)
-  t.draw()
-  // (the system's words said once it is open: the bar measured again by them, nothing under it moving meanwhile)
-  t.set_font_scale(fs)
-  t.draw()
   let v = collections::opt_unwrap(sfbase::viewer.get())
   if hold {
     (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
     t.draw()
   }
   t.run_for(motion::progress_known_ms)
-  let out : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
-  // (coming and the bar its nodes: 1; else 0)
-  out.set("nodes", (if v.coming() == hold && sfbase::bar_as_nodes(v, w) { 1.0 } else { 0.0 }, 0.0))
-  let at = fn(k : String, l : String) {
-    out.set(k, match t.all(.Button, label=l) {
-      xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
-      arr if arr.length() == 0 => (-1.0, 0.0)
-      _ => panic("unreachable")
-    })
-  }
-  at("back", v.desk_back(src))
-  at("mark", sf::t("web-main.annotate.image"))
-  at("copy", sf::t("common.copy"))
-  at("download", sf::t("web-main.preview.download"))
-  out.set("bar", match t.all(.ProgressBar) {
-    xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
-    arr if arr.length() == 0 => (-1.0, 0.0)
-    _ => panic("unreachable")
-  })
-  out.set("words", (-1.0, 0.0))
-  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
-    if d.words.starts_with("正在读取") && d.alpha > 0.0 {
-      out.set("words", (d.x, d.w))
+  let results : Array[Array[collections::OrderedMap[String, (Double, Double)]]] = []
+  for fs in fss {
+    t.set_font_scale(fs)
+    let row : Array[collections::OrderedMap[String, (Double, Double)]] = []
+    for w in ws {
+      t.resize(w, 844.0)
+      t.draw()
+      let out : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
+      // (coming and the bar its nodes: 1; else 0)
+      out.set("nodes", (if v.coming() == hold && sfbase::bar_as_nodes(v, w) { 1.0 } else { 0.0 }, 0.0))
+      let at = fn(k : String, l : String) {
+        out.set(k, match t.all(.Button, label=l) {
+          xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
+          arr if arr.length() == 0 => (-1.0, 0.0)
+          _ => panic("unreachable")
+        })
+      }
+      at("back", v.desk_back(src))
+      at("mark", sf::t("web-main.annotate.image"))
+      at("copy", sf::t("common.copy"))
+      at("download", sf::t("web-main.preview.download"))
+      out.set("bar", match t.all(.ProgressBar) {
+        xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => (b.rect.0, b.rect.2), _ => panic("unreachable") }
+        arr if arr.length() == 0 => (-1.0, 0.0)
+        _ => panic("unreachable")
+      })
+      out.set("words", (-1.0, 0.0))
+      for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+        if d.words.starts_with("正在读取") && d.alpha > 0.0 {
+          out.set("words", (d.x, d.w))
+        }
+      }
+      row.push(out)
     }
+    results.push(row)
   }
-  out
+  results
 }
 
 ///|
 test "viewer on the tree, the bar across the top, a name far longer than its middle, on a Mac and on Windows with the window's buttons in it, the system's words 1 and 1.3, 700, 840 and 1280 wide: whole, its tools whole inside the full-capsule pill clear of window buttons and rounded corners, the way back clear of them and where it is with a short name; coming, how much has come in words and its bar as whole as with a short name, clear of the window's buttons" {
   let seen = []
+  let fss = [1.0, 1.3]
+  let ws = [700.0, 840.0, 1280.0]
   for platform in [0, 3] {
-    for fs in [1.0, 1.3] {
-      for w in [700.0, 840.0, 1280.0] {
-        for hold in [false, true] {
-          let short = wide_bar_room("image", w, platform, fs, hold)
-          let long = wide_bar_room("long", w, platform, fs, hold)
+    for hold in [false, true] {
+      let shorts = wide_bar_rooms("image", platform, hold, fss, ws)
+      let longs = wide_bar_rooms("long", platform, hold, fss, ws)
+      for fi, fs in fss {
+        for wi, w in ws {
+          let short = shorts[fi][wi]
+          let long = longs[fi][wi]
           // (tools live inside a 2pt-padded full-capsule liquid glass pill: 12pt left of the window controls pill on
           // Windows, otherwise clear of rounded window corners via window_corner_past)
           let end_in = if platform == 3 {

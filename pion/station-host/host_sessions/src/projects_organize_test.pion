@@ -255,3 +255,37 @@ test "personal organize input keeps tags but excludes folder context" {
   guard organize_input_of(body,personal=true) is Ok(input) else { panic("input") }
   if input.folders[0].note != "" || input.chats[0].tags != ["ui"] || input.chats[0].snippet != "Draft" { panic("personal input") }
 }
+
+test "a folder plan's helper candidates: api first, CLI runtimes interleaved, DeepSeek thinking disabled" (w : World) {
+  station_sys::set_world(w)
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("organize-order")
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"p-claude\",\"name\":\"Claude\",\"home\":\"homes/p-claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-5-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-codex-1\",\"name\":\"Codex1\",\"home\":\"homes/p-codex-1\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-luna\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-codex-2\",\"name\":\"Codex2\",\"home\":\"homes/p-codex-2\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-luna\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-agy\",\"name\":\"AGY\",\"home\":\"homes/p-agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-hydrogen\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-api\",\"name\":\"Local\",\"home\":\"homes/p-api\",\"runtimes\":[\"dsh\"],\"model\":\"qwen-flash\",\"models\":[\"qwen-flash\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"ollama\",\"endpoint\":\"http://127.0.0.1:11434/v1\"}}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let picked = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "claude", "p-claude", "")], Some("w1"), 1800000000000L, allow_all)
+  let ordered = organize_order_candidates(picked)
+  let ids : Array[String] = []
+  for c in ordered { ids.push(c.ip.p.id + ":" + c.runtime) }
+  // api first, then first of each CLI runtime (claude, codex, agy) before the second codex profile
+  debug_assert(ids.length() >= 5, "all 5 candidates present: " + ids.join(","))
+  debug_assert(ids[0] == "p-api:api", "api completion first: " + ids.join(","))
+  debug_assert(ids[1] == "p-claude:claude", "claude first CLI: " + ids.join(","))
+  debug_assert(ids[2] == "p-codex-1:codex", "first codex second CLI: " + ids.join(","))
+  debug_assert(ids[3] == "p-agy:agy", "agy before second codex: " + ids.join(","))
+  debug_assert(ids[4] == "p-codex-2:codex", "second codex after round 1: " + ids.join(","))
+  debug_assert(ORGANIZE_MAX_TOKENS == 8192 && ORGANIZE_ATTEMPTS == 5, "organize bounds")
+  let ds_body = complete_text_body("deepseek-flash", "sys", "usr", ORGANIZE_MAX_TOKENS)
+  debug_assert(ds_body.contains("\"thinking\":{\"type\":\"disabled\"}") && ds_body.contains("\"max_tokens\":8192"), ds_body)
+  let qwen_body = complete_text_body("qwen-flash", "sys", "usr", ORGANIZE_MAX_TOKENS)
+  debug_assert(!qwen_body.contains("\"thinking\"") && qwen_body.contains("\"max_tokens\":8192"), qwen_body)
+  db.close()
+  lrm_rm_dir(data)
+}

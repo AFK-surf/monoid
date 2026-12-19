@@ -764,7 +764,7 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
         }
       }
       if replace {
-        match b.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=jobs_params(st, key, json)) {
+        match b.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET detail = excluded.detail WHERE session_detail.detail IS NOT excluded.detail", params=jobs_params(st, key, json)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
@@ -1187,7 +1187,7 @@ fn detail_jobs_patched(
     return sql::SqlResult::Ok(false)
   }
   if has_sd {
-    match b.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+    match b.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET detail = excluded.detail WHERE session_detail.detail IS NOT excluded.detail", params=[
       sql::SqlParam::Text(st),
       sql::SqlParam::Text(key),
       sql::SqlParam::Text(json),

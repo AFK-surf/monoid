@@ -101,7 +101,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
             e.box(fn(l){l.margin((-8.0,0.0,0.0,0.0));command(l,a,tr(a,"retry"),fn(){choose(a,a.org,a.page)},quiet=true)})
           })
         }
-        if rows(a.info,"roles").length()>0 { page_body(p,a,layer) }
+        if console_shown(a) { page_body(p,a,layer) }
       })
     },scroll=a.scroll).min_width(0.0)
     if !a.tight {

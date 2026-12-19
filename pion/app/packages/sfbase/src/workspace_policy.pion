@@ -219,7 +219,7 @@ pub fn route_feature(r : settings::Route) -> String {
 pub fn page_feature(p : Page) -> String {
   match p {
     .Place(place) => if place.starts_with("plugin:") { "plugins" } else if client_feature_keys.contains(place) { place } else { "" }
-    .Screen(_) | .Terminal(_) => "remote"
+    .Screen(_) | .Terminal(_) | .RemoteConnect => "remote"
     .Archived => "archive"
     .Files | .Drive(_) | .DriveRead(_) | .DrivePlay(_) => "files"
     .Setting(r) => route_feature(r)

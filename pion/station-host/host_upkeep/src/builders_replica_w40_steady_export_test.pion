@@ -164,7 +164,7 @@ test "w40 builders-replica: compact heads written are known by what they name: n
           Ok(b) => b
           Err(_) => panic("read " + name)
         }
-        debug_assert(station_sys::write_file_atomic(root + "/kept/" + name, bytes), "keep " + name)
+        debug_assert(station_sys::write_file_mode(root + "/kept/" + name, bytes), "keep " + name)
       }
     }
     last_root = rh
@@ -197,9 +197,9 @@ test "w40 builders-replica: compact heads written are known by what they name: n
       Ok(b) => b
       Err(_) => panic("read " + name)
     }
-    debug_assert(station_sys::write_file_atomic(rep + "/manifests/" + name, bytes), "put back " + name)
+    debug_assert(station_sys::write_file_mode(rep + "/manifests/" + name, bytes), "put back " + name)
   }
-  debug_assert(station_sys::write_file_atomic(head_path, first_head), "the older head naming round 1's manifest")
+  debug_assert(station_sys::write_file_mode(head_path, first_head), "the older head naming round 1's manifest")
   now = now + 61000.0
   let _ = rw3_drain(exp, rw3_nothing_told())
   debug_assert(exp.manifest_heads_read() == 2, "a head changed by another read once: " + exp.manifest_heads_read().to_string())
@@ -269,13 +269,9 @@ fn rw40_cli(data : String) -> String {
 
 // An AGY run `cid` of `key` at rest: its database, annotation, `files` brain notes (and a `.db-wal` where asked), all
 // written long ago.
-fn rw40_agy_run(db : sql_db::Db, data : String, key : String, cid : String, files : Int, wal : Bool) -> Unit {
+fn rw40_agy_run_files(data : String, cid : String, files : Int, wal : Bool) -> Unit {
   let cli = rw40_cli(data)
   debug_assert(station_sys::mkdir_p(cli + "/conversations") && station_sys::mkdir_p(cli + "/annotations") && station_sys::mkdir_p(cli + "/brain/" + cid), "mkdir agy " + cid)
-  debug_assert(
-    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str(cid)]).is_ok(),
-    "runtime session " + cid,
-  )
   rw20_write(cli + "/conversations/" + cid + ".db", "db of " + cid, 1699990000.0)
   if wal {
     rw20_write(cli + "/conversations/" + cid + ".db-wal", "wal of " + cid + " " + rw3_str_repeat("w", 100), 1699990000.0)
@@ -284,6 +280,14 @@ fn rw40_agy_run(db : sql_db::Db, data : String, key : String, cid : String, file
   for f in 0..<files {
     rw20_write(cli + "/brain/" + cid + "/note" + f.to_string() + ".md", "note " + f.to_string() + " of " + cid, 1699990000.0)
   }
+}
+
+fn rw40_agy_run(db : sql_db::Db, data : String, key : String, cid : String, files : Int, wal : Bool) -> Unit {
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str(cid)]).is_ok(),
+    "runtime session " + cid,
+  )
+  rw40_agy_run_files(data, cid, files, wal)
 }
 
 // `path` written again where it lies (its directory unchanged), `body` its new bytes, its mtime long ago.
@@ -318,11 +322,21 @@ test "w40 builders-replica: a session's runs at rest are taken as found before b
   let _ = rw3_insert_chat(db, data, key, None, 0)
   let olds = 20
   let files = 30
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for r in 0..<olds {
+        let _ = t.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str("old-" + r.to_string())])?
+      }
+      let _ = t.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'cur','p1',1,'agy')", [base_codec::json_str(key)])?
+      let _ = t.run("UPDATE sessions SET runtime_session_id = 'cur' WHERE key = ?1", [base_codec::json_str(key)])?
+      Ok(())
+    }).is_ok(),
+    "seed w40 runs",
+  )
   for r in 0..<olds {
-    rw40_agy_run(db, data, key, "old-" + r.to_string(), files, r == 0)
+    rw40_agy_run_files(data, "old-" + r.to_string(), files, r == 0)
   }
-  rw40_agy_run(db, data, key, "cur", files, true)
-  rw40_set_current(db, key, "cur")
+  rw40_agy_run_files(data, "cur", files, true)
   let client = builders_core::ShellClient::new()
   let rep = data + "/replica"
   let exp = rw20_exporter(client, db_path, rep, data)
@@ -558,7 +572,7 @@ test "w40 builders-replica: only AGY runs are taken as at rest: an old Claude or
 
 fn rw40_set_transcript(data : String, tname : String, body : String) -> Unit {
   let path = data + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-" + tname + "/" + tname
-  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
 }
 
 fn rw40_copy_manifests(from : String, to : String) -> Unit {
@@ -567,7 +581,7 @@ fn rw40_copy_manifests(from : String, to : String) -> Unit {
       Ok(b) => b
       Err(_) => panic("read " + name)
     }
-    debug_assert(station_sys::write_file_atomic(to + "/manifests/" + name, bytes), "put " + name)
+    debug_assert(station_sys::write_file_mode(to + "/manifests/" + name, bytes), "put " + name)
   }
 }
 

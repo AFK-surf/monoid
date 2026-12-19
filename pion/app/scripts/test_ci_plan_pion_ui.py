@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -849,7 +850,7 @@ class PlanPionUiTest(unittest.TestCase):
             re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
         )
         routed = {
-            "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
+            "plan", "pion-ui-cold-cas", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
             "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
             "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
             "pion-client-core-contract",
@@ -910,7 +911,7 @@ def _code_of(block: str) -> str:
     out = []
     in_sparse = False
     for line in block.split("\n"):
-        if re.match(r"^\s*sparse-checkout:\s*\|", line):
+        if re.match(r"^\s*sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|", line):
             in_sparse, indent = True, len(line) - len(line.lstrip())
             continue
         if in_sparse:
@@ -1008,7 +1009,7 @@ def _plan_gates(expr: str) -> set[str]:
         "",
         expr,
     )
-    return set(re.findall(r"needs\.plan\.outputs\.(\w+)", stripped))
+    return set(re.findall(r"needs\.plan\.outputs\.(\w+)", stripped)) & set(ALL_KEYS)
 
 
 def job_inputs(text: str) -> dict[str, list[tuple[set[str], set[str]]]]:
@@ -1530,22 +1531,23 @@ class WorkflowTableTest(unittest.TestCase):
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
         self.assertNotIn("ci_run_replay_motion.sh", pages)
-        self.assertIn('if [ "$left" -ge 10 ]; then', pages)
+        replay_step = pages[pages.index("Run sfreplay_flows suite (4/4)"):]
+        self.assertIn("if: github.event_name != 'schedule'", replay_step)
+        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
+        self.assertIn('--shard "4/4"', replay_step)
+        self.assertEqual(self.text.count('--shard "4/4"'), 1)
+        self.assertNotIn('--shard "3,4/4"', self.text)
+        self.assertLess(pages.index("uses: actions/cache/save@"), pages.index(replay_step))
+        self.assertIn("min_left=45", pages)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
         fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
-        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
-        self.assertIn("if: github.event_name != 'schedule'", replay_step)
-        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
-        self.assertIn('--shard "4/4"', replay_step)
-        self.assertEqual(self.text.count('--shard "4/4"'), 1)
-        self.assertNotIn('--shard "3,4/4"', self.text)
-        self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
-        self.assertIn("min_left=45", pages_test)
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
+        self.assertNotIn("sfreplay_flows", pages_test)
+        self.assertIn("min_left=15", pages_test)
         realsize = self.blocks["pion-app-realsize"]
         second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
@@ -1579,7 +1581,7 @@ class WorkflowTableTest(unittest.TestCase):
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}
         for name, block in self.blocks.items():
-            if name == "pion-ui-gate":
+            if name in ("pion-ui-gate", "pion-ui-cold-cas"):
                 continue
             gates = _plan_gates(re.search(r"^    if: (.+)$", block, re.M).group(1))
             if name == "plan":
@@ -1610,8 +1612,9 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertEqual(set(got), set(self.blocks) - {"pion-ui-gate"})
         for name, entries in got.items():
             block = self.blocks[name]
-            self.assertEqual(block.count("sparse-checkout: |"), 1, name)
-            listed = block.split("sparse-checkout: |", 1)[1].split("\n")
+            sparse_pat = r"sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|"
+            self.assertEqual(len(re.findall(sparse_pat, block)), 1, name)
+            listed = re.split(sparse_pat, block, maxsplit=1)[1].split("\n")
             body = []
             for line in listed[1:]:
                 if line.strip() and not line.startswith("            "):
@@ -1703,10 +1706,9 @@ class MainPlanTest(unittest.TestCase):
         # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
         self.assertEqual(out, {k: True for k in ALL_KEYS})
-        # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
-        # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
+        # (every pion-ui.yml job checks out scripts/ or a file inside it in cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts", "station/src/main.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
@@ -1784,7 +1786,7 @@ class MainPlanTest(unittest.TestCase):
         out, _ = plan_main(["scripts/brand-new-helper.sh"], self.sparse, ok)
         self.assertEqual(
             {k for k, v in out.items() if v},
-            {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"},
+            set(ALL_KEYS),
         )
 
     def test_plan_main_github_actions_ignored_and_fail_open_anti_drift(self) -> None:
@@ -2055,6 +2057,10 @@ class WorkflowConditionsTest(unittest.TestCase):
             cond = re.search(r"^    if: (.+)$", block, re.M).group(1)
             self.assertTrue(cond.startswith("${{ !cancelled() && "), name)
             self.assertIn(guard, cond, name)
+            if name == "pion-ui-cold-cas":
+                # (conditional cold-pin prewarm skips on warm runs, schedule, or plan failure/skip so ui_suites fall back directly)
+                self.assertIn("needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true' && needs.plan.outputs.cold_ui_pin == 'true' && github.event_name != 'schedule'", cond)
+                continue
             self.assertIn(fallback, cond, name)
             for line in re.findall(r"^        if: (.*needs\.plan\.outputs.*)$", block, re.M):
                 self.assertTrue(line.startswith("needs.plan.result != 'success' || "), f"{name}: {line}")
@@ -2102,27 +2108,68 @@ def _history_jobs(*skipped: str) -> list[dict]:
 class MainPushTest(unittest.TestCase):
     """`--main` over a real git history and a made-up API."""
 
+    _base_tmp: str = ""
+    _base_shas: list[str] = []
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._base_tmp = tempfile.mkdtemp(prefix="pion-ui-main-base-")
+        try:
+            subprocess.check_output(["git", "init", "-q"], cwd=cls._base_tmp)
+            subprocess.check_output(["git", "config", "user.email", "test@example.com"], cwd=cls._base_tmp)
+            subprocess.check_output(["git", "config", "user.name", "Test"], cwd=cls._base_tmp)
+            os.makedirs(os.path.join(cls._base_tmp, ".github", "workflows"))
+            shutil.copyfile(WORKFLOW_PATH, os.path.join(cls._base_tmp, ".github/workflows/pion-ui.yml"))
+            subprocess.check_output(["git", "add", "--", ".github/workflows/pion-ui.yml"], cwd=cls._base_tmp)
+            cls._base_shas = [
+                cls._commit_in(cls._base_tmp, p)
+                for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")
+            ]
+        except Exception:
+            shutil.rmtree(cls._base_tmp, ignore_errors=True)
+            cls._base_tmp = ""
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._base_tmp:
+            shutil.rmtree(cls._base_tmp, ignore_errors=True)
+            cls._base_tmp = ""
+
+    @staticmethod
+    def _head_sha(repo: str) -> str:
+        with open(os.path.join(repo, ".git", "HEAD"), encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if head.startswith("ref: "):
+            ref_path = os.path.join(repo, ".git", head[5:])
+            if os.path.isfile(ref_path):
+                with open(ref_path, encoding="utf-8") as rfh:
+                    return rfh.read().strip()
+        elif len(head) == 40:
+            return head
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo).decode().strip()
+
+    @classmethod
+    def _commit_in(cls, repo: str, p: str) -> str:
+        os.makedirs(os.path.join(repo, os.path.dirname(p) or "."), exist_ok=True)
+        with open(os.path.join(repo, p), "a", encoding="utf-8") as f:
+            f.write(f"# {p}\n")
+        subprocess.check_output(["git", "add", "--", p], cwd=repo)
+        subprocess.check_output(["git", "commit", "-q", "-m", p], cwd=repo)
+        return cls._head_sha(repo)
+
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="pion-ui-main-")
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
-        self.git("init", "-q")
-        self.git("config", "user.email", "test@example.com")
-        self.git("config", "user.name", "Test")
-        os.makedirs(os.path.join(self.tmp, ".github", "workflows"))
-        with open(WORKFLOW_PATH, encoding="utf-8") as f, open(os.path.join(self.tmp, ".github/workflows/pion-ui.yml"), "w", encoding="utf-8") as g:
-            g.write(f.read())
-        self.shas = [self.commit(p) for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")]
+        os.rmdir(self.tmp)
+        shutil.copytree(self._base_tmp, self.tmp)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.shas = list(self._base_shas)
 
     def git(self, *a) -> str:
         return subprocess.check_output(["git", *a], cwd=self.tmp).decode().strip()
 
     def commit(self, p: str) -> str:
-        os.makedirs(os.path.join(self.tmp, os.path.dirname(p) or "."), exist_ok=True)
-        with open(os.path.join(self.tmp, p), "a", encoding="utf-8") as f:
-            f.write(f"# {p}\n")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", p)
-        return self.git("rev-parse", "HEAD")
+        return self._commit_in(self.tmp, p)
 
     def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None, now_epoch=None):
         import ci_plan_pion_ui as m

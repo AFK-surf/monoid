@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "jscase"
+import "sql_db"
 import "station_common"
 
 // An account pool across workspaces, this station its pool (station/src/share/pool.ts, share/index.ts
@@ -687,9 +688,17 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   // revision not confirmed (500), so a station started again never lends what was taken back here.
   let kept = self.write_pool(w, next)
   self.pool = if kept { next } else { self.pool_meet_resign(self.pool, next, home) }
-  if kept && pending_ops.length() > 0 && self.lending.events.is_none() {
-    let settled = self.apply_pool_profile_ops_disk(w, pending_ops)
-    if settled.length() > 0 { self.record_applied_profile_ops(w, settled) }
+  if kept && pending_ops.length() > 0 {
+    for op in pending_ops {
+      if jget(op, "enabled") is Bool(true) {
+        let pid = jstr(op, "profile_id")
+        if pid != "" { let _ = self.lending.keep_refused.remove(pid) }
+      }
+    }
+    if self.lending.events.is_none() {
+      let settled = self.apply_pool_profile_ops_disk(w, pending_ops)
+      if settled.length() > 0 { self.record_applied_profile_ops(w, settled) }
+    }
   }
   self.pool_reach()
   let entered_console_only = !before_console_only && self.pool_console_only()
@@ -1130,33 +1139,82 @@ fn Sharing::pool_keep_delay(self : Sharing, now : Int64) -> Int64 {
   if self.lending.keep_at > now { self.lending.keep_at - now } else { 0L }
 }
 
-// Every subscription of this pool station's own (lent or not, paused or not) kept signed in (index.ts
+// Whether a profile's cached `profile_status` (check, quota) is in a terminal signed-out or blocked state
+// (accounts/index.ts `quotaPollingPaused`, host_sessions `profiles_member.pion` `quota_polling_paused`).
+fn profile_status_is_terminal(check : base_codec::Json, quota : base_codec::Json) -> Bool {
+  jstr(check, "state") == "login" || jtrue(check, "codexRevoked") || jstr(quota, "state") == "blocked"
+}
+
+// Reads `profile_status` for profile `id` on an already-open `stillfail.db` connection and reports whether it is
+// terminal (`login`, `codexRevoked`, or `blocked`). Fails open (false) if the row is absent or unreadable.
+fn profile_status_terminal_in(db : sql_db::Db, id : String) -> Bool {
+  let row = db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
+  let parsed = fn(r : Map[String, base_codec::Json], k : String) -> base_codec::Json {
+    match r.get(k) {
+      Some(Str(t)) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      _ => base_codec::json_null()
+    }
+  }
+  match row {
+    Ok(Some(r)) => profile_status_is_terminal(parsed(r, "check_json"), parsed(r, "quota_json"))
+    _ => false
+  }
+}
+
+// Whether profile `id` is still on the same credential expiry that was permanently refused; if `expires` changed
+// (e.g. an external `/login` replaced the file on disk), clears the refusal and fails open.
+fn Sharing::pool_keep_refused_same(self : Sharing, id : String, expires : Int64) -> Bool {
+  match self.lending.keep_refused.get(id) {
+    Some(refused_exp) => {
+      if refused_exp == expires { return true }
+      let _ = self.lending.keep_refused.remove(id)
+      false
+    }
+    None => false
+  }
+}
+
+// Every enabled, unblocked signed-in subscription of this pool station's own (lent or not) kept signed in (index.ts
 // `keepPoolSignedIn`): renewed as a lend would renew it, only near its end (Claude CLAUDE_LEND_MS, Codex
 // CODEX_LEND_MS, the Antigravity CLI AGY_LEND_MS), through the one renewal of each login there is (`renew_once`,
-// `renew_agy_once`), never racing a lend or a session's own. One with no expiry said (a setup token, none signed in)
-// is left as it is; one found over is said so by its renewal (`renewed`).
+// `renew_agy_once`), never racing a lend or a session's own. Disabled profiles, terminal signed-out or blocked
+// profiles, and ones with no expiry said (a setup token, none signed in) are skipped; one found over is said so by
+// its renewal (`renewed`).
 fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
   if self.pool_role() != "pool" { self.lending.keep_at = -1L; return }
   if self.lending.keep_at > now { return }
   if self.sessions.is_none() { self.lending.keep_at = now + POOL_KEEP_SOON_MS; return }
   self.lending.keep_at = now + POOL_KEEP_MS
+  let mut db : Option[sql_db::Db] = None
+  let mut db_tried = false
   for p in config_profiles_disk(self.data) {
     if borrowed_profile(p) || !subscription(p) { continue }
+    if jtrue(p, "disabled") || jget(p, "enabled") is Bool(false) { continue }
     let id = jstr(p, "id")
     if id == "" { continue }
-    match jstr(p, "runtime") {
+    let rt = jstr(p, "runtime")
+    if rt != "claude" && rt != "codex" && rt != "agy" { continue }
+    if !db_tried {
+      db_tried = true
+      db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) { Ok(d) => Some(d); Err(_) => None }
+    }
+    match db {
+      Some(d) => if profile_status_terminal_in(d, id) { continue }
+      None => ()
+    }
+    match rt {
       "claude" => {
         let (token, expires) = claude_auth(w, home_of(self.data, p))
-        if token != "" && expires != 0L && expires - now < CLAUDE_LEND_MS { let _ = self.renew_once(w, id) }
+        if token != "" && expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < CLAUDE_LEND_MS { let _ = self.renew_once(w, id) }
       }
       "codex" => {
         let (_, expires) = codex_auth(w, codex_file(w, self.data, p))
-        if expires != 0L && expires - now < CODEX_LEND_MS { let _ = self.renew_once(w, id) }
+        if expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < CODEX_LEND_MS { let _ = self.renew_once(w, id) }
       }
       "agy" => {
         let home = home_of(self.data, p)
         let (_, expires) = agy_auth(w, home)
-        if expires != 0L && expires - now < AGY_LEND_MS { let _ = self.renew_agy_once(w, id, home) }
+        if expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < AGY_LEND_MS { let _ = self.renew_agy_once(w, id, home) }
       }
       "vibe" => {
         let (tokens, expires) = vibe_auth(w, home_of(self.data, p))
@@ -1165,6 +1223,7 @@ fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Uni
       _ => ()
     }
   }
+  match db { Some(d) => d.close(); None => () }
 }
 
 // Whether a target's refusal of a `gone` says it keeps nothing of the pool's (pool.ts `POOL_GONE_SETTLED`): any other
@@ -1200,6 +1259,10 @@ pub fn register_pool_routes(routes : host_http::Routes, share : ShareHandle) -> 
 }
 
 fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String], done : host_http::Pending) -> Unit {
+  if self.rosters_unreadable {
+    let _ = done.send(reply_json(503, base_codec::json_obj([("error", base_codec::json_str("the station is starting; ask again"))])))
+    return
+  }
   match config {
     None => { let _ = done.send(reply_json(200, self.pool_state(w))) }
     Some(text) => match base_codec::json_parse(text) {

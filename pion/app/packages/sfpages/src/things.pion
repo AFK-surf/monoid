@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "gallery"
 import "paint"
@@ -83,7 +84,7 @@ pub fn things_params(station : String, thread : Double, q? : String) -> collecti
 ///|
 /// How many things a chat has of every kind but its pull requests (what the info's row to the page counts), and its
 /// pull requests, the latest first, as the core has them now (none until it has read them).
-pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, Array[sfbase::ChatThing]) {
+pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, ImmArray[core_bus::TypedChatThing]) {
   let v = src.topic("chatThings", things_params(station, thread)).get().value
   let counts = settings::field(v, "counts")
   let n = sfbase::count(counts, "media") + sfbase::count(counts, "files") + sfbase::count(counts, "links")
@@ -92,7 +93,7 @@ pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (I
 
 ///|
 /// What a pull request is called: its title once its card is read, else its repository and number.
-pub fn pull_title(pull : Option[sfbase::ChatThing]) -> String {
+pub fn pull_title(pull : Option[core_bus::TypedChatThing]) -> String {
   let pull = pull.unwrap_or(sfbase::chat_thing_empty())
   match pull.title {
     "" => pull.repository + " #" + pull.number.to_string()
@@ -103,7 +104,7 @@ pub fn pull_title(pull : Option[sfbase::ChatThing]) -> String {
 ///|
 /// What a pull request's line under its title says: how it stands (once it is not open), its repository and number, when it last changed
 /// (else when it was last said).
-fn pull_meta(pull : Option[sfbase::ChatThing]) -> String {
+fn pull_meta(pull : Option[core_bus::TypedChatThing]) -> String {
   let pull = pull.unwrap_or(sfbase::chat_thing_empty())
   // (how it stands where it is no longer open: open is what one is, said by nothing)
   let parts = []
@@ -201,7 +202,7 @@ fn things_kind_of(chosen : String, has : Array[String]) -> String {
 
 ///|
 /// A file's, a link's or a pull request's row's name and the line under it (thing_row_node's).
-fn thing_words(kind : String, t : sfbase::ChatThing) -> (String, String) {
+fn thing_words(kind : String, t : core_bus::TypedChatThing) -> (String, String) {
   let ago = t.created_ago
   let with_ago = fn(parts : Array[String]) {
     parts.push(ago)
@@ -209,7 +210,7 @@ fn thing_words(kind : String, t : sfbase::ChatThing) -> (String, String) {
   }
   match kind {
     "files" => {
-      let f = t.file
+      let f = sfbase::chat_thing_file(t)
       (f.name, with_ago([sf::file_size(f.size), t.by]))
     }
     "pulls" => (pull_title(Some(t)), pull_meta(Some(t)))
@@ -227,9 +228,9 @@ fn thing_words(kind : String, t : sfbase::ChatThing) -> (String, String) {
 ///|
 /// What pressing a file's, a link's or a pull request's row does (thing_row_node's): a file in the preview, a link and a pull
 /// request in the browser.
-fn thing_open(r : sfbase::ChatRef, kind : String, t : sfbase::ChatThing) -> Unit {
+fn thing_open(r : sfbase::ChatRef, kind : String, t : core_bus::TypedChatThing) -> Unit {
   if kind == "files" {
-    let a = t.file
+    let a = sfbase::chat_thing_file(t)
     sfbase::open_preview(r.station, if a.owner != "" { a.owner } else { r.session }, a)
   } else {
     sfbase::open_link(t.url)
@@ -239,9 +240,9 @@ fn thing_open(r : sfbase::ChatRef, kind : String, t : sfbase::ChatThing) -> Unit
 ///|
 /// A thing's 在侧边打开 (thing_menu_at's `beside`): a file's, or a picture's of the chat (`kind` "files", "media"), where
 /// it is offered (beside_offered), opened in a tab beside the chat; None for anything else.
-fn thing_beside(r : sfbase::ChatRef, kind : String, t : sfbase::ChatThing) -> Option[() -> Unit] {
+fn thing_beside(r : sfbase::ChatRef, kind : String, t : core_bus::TypedChatThing) -> Option[() -> Unit] {
   guard kind == "files" || kind == "media" else { return Option::None }
-  let a = t.file
+  let a = sfbase::chat_thing_file(t)
   guard sfbase::beside_offered(a.path, a.name) else { return Option::None }
   let owner = if a.owner != "" { a.owner } else { r.session }
   Some(fn() { sfbase::open_preview(r.station, owner, a, beside=true) })
@@ -251,8 +252,8 @@ fn thing_beside(r : sfbase::ChatRef, kind : String, t : sfbase::ChatThing) -> Op
 /// A picture's or a video's width over its height as its tile shows it: its file's, else its ThumbHash's (own_size's,
 /// as the chat's; a square where neither says), kept between things_tallest and things_widest (more and its tile shows
 /// a part: a phone's long screenshot its top).
-fn media_aspect(t : sfbase::ChatThing) -> Double {
-  let f = t.file
+fn media_aspect(t : core_bus::TypedChatThing) -> Double {
+  let f = sfbase::chat_thing_file(t)
   let (w, h) = (f.width, f.height)
   let a = if w > 0.0 && h > 0.0 {
     w / h
@@ -426,9 +427,9 @@ enum ThingsRow {
   RowHead
   RowNoneFound
   RowDay(String)
-  RowSaid(sfbase::ThingGroup)
-  RowTiles(Array[sfbase::ChatThing], Double)
-  RowThing(String, sfbase::ChatThing)
+  RowSaid(core_bus::TypedThingGroup)
+  RowTiles(Array[core_bus::TypedChatThing], Double)
+  RowThing(String, core_bus::TypedChatThing)
   RowMore
   RowFoot
 }
@@ -532,8 +533,8 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
       }
       put("head", .RowHead)
       // (the kind shown alone read out: a width or kind changing copies none of the others)
-      let shown = if k == "media" { [] } else { sfbase::chat_things_list_of(v, k) }
-      let (has_media, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (false, []) }
+      let shown = if k == "media" { [].take_imm() } else { sfbase::chat_things_list_of(v, k) }
+      let (has_media, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (false, [].take_imm()) }
       if !has_media && shown.length() == 0 {
         put("none", .RowNoneFound)
       } else if k == "media" {
@@ -545,9 +546,13 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
           for gi, g in d.groups {
             put("said/\{di}/\{gi}", ThingsRow::RowSaid(g))
             let tiles = g.items
-            for line in media_lines(collections::arr_map(tiles, media_aspect), across, things_line_high, things_gap) {
+            let aspects : Array[Double] = Array::with_capacity(tiles.length())
+            for t in tiles {
+              aspects.push(media_aspect(t))
+            }
+            for line in media_lines(aspects, across, things_line_high, things_gap) {
               let (from, to, high) = line
-              let these = collections::array_slice_clamp(tiles, from, to)
+              let these = sfbase::chat_things_slice(tiles, from, to)
               put("tiles/\{di}/\{gi}/\{from}/\{to}/\{dmath::format_double_shortest(high)}", .RowTiles(these, high))
             }
           }
@@ -705,7 +710,7 @@ fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec:
 ///|
 /// What a message sent its pictures and videos with says in `row`: when and who, then its
 /// first words, cut to the line.
-fn media_said_node(row : view::View, group : sfbase::ThingGroup) -> Unit {
+fn media_said_node(row : view::View, group : core_bus::TypedThingGroup) -> Unit {
   let when = collections::arr_filter([group.clock, group.by], fn(s) { s != "" })
   row.box(fn(b) {
     sf::style_node(b, fn() { things_said() }, loc="src/sfpages/things.pion@stillfail")
@@ -724,8 +729,8 @@ fn media_said_node(row : view::View, group : sfbase::ThingGroup) -> Unit {
 /// (its top where it is longer than its tile), its likeness till it is here, round as a message's file is; a video's
 /// still (the station's, else its first frame drawn here: video_still_node) and its length in its foot corner.
 /// Pressed, the preview, a picture stepping through the chat's; held or right clicked, its menu.
-fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t : sfbase::ChatThing, w : Double, h : Double, away : (Double) -> Unit) -> Unit {
-  let a = t.file
+fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t : core_bus::TypedChatThing, w : Double, h : Double, away : (Double) -> Unit) -> Unit {
+  let a = sfbase::chat_thing_file(t)
   let owner = if a.owner != "" { a.owner } else { r.session }
   let video = file_kind(a.name) == "video"
   let thumb = r.station + "/" + owner + "/" + a.path
@@ -814,7 +819,7 @@ fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 /// A file, a link or a pull request of the chat's in `row`: its mark, what it is called and the
 /// line under it, 在对话中查看 at its end; the pointer's ground on it. Pressed, a file opens in the preview, a link and
 /// a pull request in the browser; held or right clicked, its menu.
-fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, kind : String, t : () -> sfbase::ChatThing, away : (Double) -> Unit) -> Unit {
+fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, kind : String, t : () -> core_bus::TypedChatThing, away : (Double) -> Unit) -> Unit {
   let words = fn() { thing_words(kind, t()) }
   let pressed = fn() { thing_open(r, kind, signals::untracked(t)) }
   sf::action_box_node(row, fn() { words().0 }, fn(_) { pressed() }, fn(b) {

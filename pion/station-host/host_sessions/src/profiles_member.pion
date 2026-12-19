@@ -60,9 +60,13 @@ struct TokenQuotas {
   suppress_bg_io : Bool
   borrowed : BorrowedRecovery
   mut on_login_generation : Option[(String) -> Unit]
+  // When each own profile's models were last asked this run, and when the round next asks the due ones
+  // (models_refresh.pion).
+  models_asked_at : Map[String,Int64]
+  mut next_models_round : Int64
 }
 
-fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{agy:AgyQuotaLane::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),quota_backoff:Map::new(),seen:Map::new(),tickets:0L,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None} }
+fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{agy:AgyQuotaLane::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),quota_backoff:Map::new(),seen:Map::new(),tickets:0L,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None,models_asked_at:Map::new(),next_models_round:0L} }
 
 // Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), matching
 // `accounts/index.ts` `QUOTA_BACKOFF_STEPS_MS` without adding timers.
@@ -422,6 +426,22 @@ fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::StatusUpdated(id)) }; None => () }
 }
 
+// Whether a check's models, thinking levels or default levels changed from a prior check (`accounts/index.ts` `keepCheck`).
+// A brand-new profile (`prev_check` is None) tells nobody; an old Pion `models: null` check reading models for the first
+// time, or a check whose `modelEfforts` / `modelEffortDefaults` changed, does.
+fn check_models_or_efforts_moved(prev_check : Option[base_codec::Json], check : base_codec::Json) -> Bool {
+  match prev_check {
+    Some(prev) => {
+      let prev_models = string_items(prop(prev, "models"))
+      let found_models = string_items(prop(check, "models"))
+      let efforts_moved = base_codec::json_stringify(prop(prev, "modelEfforts")) != base_codec::json_stringify(prop(check, "modelEfforts"))
+      let defaults_moved = base_codec::json_stringify(prop(prev, "modelEffortDefaults")) != base_codec::json_stringify(prop(check, "modelEffortDefaults"))
+      prev_models != found_models || efforts_moved || defaults_moved
+    }
+    None => false
+  }
+}
+
 // Drop any parked overview request immediately when its member disconnects (`MemberNote::Gone`).
 fn ProfileDoor::gone(self : ProfileDoor, member_token : Int64) -> Unit {
   self.pending_overviews.gone(member_token)
@@ -703,7 +723,9 @@ fn ProfileDoor::apply_interactive_login_finished_with(
 
 // How long until the allowances are asked again (or a host lent-health 5s gate fires).
 fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64, followed~ : Bool = true) -> Int64 {
-  let at = if followed { self.tokens.agy.earliest(self.next_round) } else { self.next_round }
+  let at0 = if followed { self.tokens.agy.earliest(self.next_round) } else { self.next_round }
+  let models_at = if self.tokens.next_models_round == 0L { now + QUOTA_EVERY_MS } else { self.tokens.next_models_round }
+  let at = if models_at < at0 { models_at } else { at0 }
   let r = if at <= now { 0L } else { at - now }
   let g = self.lent_health_delay(now)
   if g >= 0L && g < r { g } else { r }
@@ -731,12 +753,20 @@ fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : S
 // When nobody follows, recheck `borrow_failed` profiles so Slack/Feishu-only stations recover automatically (FB-98).
 fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool, random~ : () -> Double = fn() -> Double { agy_proxy_crypto_rand_unit() }) -> Bool {
   cloud_notify_tick(w, self.stop, self.pool, self.box, self.data, self.share, db, owner, now)
-  if !followed { return self.round_unfollowed(db, now) }
-  let _ = self.tick_lent_health(db, now)
+  // (a station nobody follows serves its own and its borrowers' sessions all the same: their models are read too)
+  if self.tokens.next_models_round == 0L { self.tokens.next_models_round = now + QUOTA_EVERY_MS }
+  let models_round = now >= self.tokens.next_models_round
   let regular = now >= self.next_round
-  if !regular && self.tokens.agy.earliest(self.next_round) > now { return false }
+  let quota_round = followed && (regular || self.tokens.agy.earliest(self.next_round) <= now)
+  // (config.json read once a round, for both)
+  let ps = if models_round || quota_round {
+    match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
+  } else { [] }
+  let models_asked = if models_round { self.refresh_due_models(db, ps, now) } else { false }
+  if !followed { return self.round_unfollowed(db, now) || models_asked }
+  let _ = self.tick_lent_health(db, now)
+  if !quota_round { return models_asked }
   if regular { self.next_round = now + QUOTA_EVERY_MS }
-  let ps = match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
   let due = self.tokens.agy.due
   self.tokens.plan_agy_round(ps,now,regular,random,skip=fn(id : String) -> Bool { self.quota_polling_paused(db,id) })
   let mut any = false
@@ -761,13 +791,13 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       }
       any = true
       let _ = self.submit_quota(id,p,None)
-    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn")) {
+    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn" || field(prop(p,"access"),"provider") == "command-code")) {
       if !is_borrowed(p) && (self.quota_polling_paused(db,id) || self.tokens.quota_backed_off(id,now)) { continue }
       any = true
       let _ = self.submit_quota(id,p,None)
     }
   }
-  any
+  any || models_asked
 }
 
 // A token login's allowance where none was told of it (accounts/index.ts `#notTold`): not told, kept so once; a
@@ -1117,6 +1147,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let check = machine_login_plan(w, machine_logins, prof_opt, stamp_check_models_plan(check0, prev_check, prev_quota, prof_opt=prof_opt, fresh_models=fresh_models))
       let next_state = field(check,"state")
       if !skip_keep { keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w)) }
+      self.tokens.models_asked_at.set(id, clock_now_ms(w))
       self.release_agy(db,token,owner.wall_ms(w),None,read=quota_text != "")
       let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
       match self.tokens.signed_in_at.get(id) {
@@ -1137,6 +1168,9 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         if found_models.length() > 0 && (prev_check.is_none() || prev_models != found_models) {
           self.uncheck_outdated_for(w, id, found_models)
         }
+        // (its copies on other stations ask again for the models or efforts found here: a station nobody follows asks
+        // its host only as it is told; a brand-new profile's first check tells nobody, none had it)
+        if !borrowed && !skip_keep && check_models_or_efforts_moved(prev_check, check) { self.status_moved(id) }
       }
       answer_json(ask,check)
       for f in followers { answer_json(Some(f),check) }

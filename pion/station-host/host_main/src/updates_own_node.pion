@@ -1,3 +1,4 @@
+import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_runtime"
@@ -319,7 +320,7 @@ fn install_own_node(
     },
   )
   match res {
-    Ok(_) => io_eprintln(w, "updates: Node installed for npm: " + node.at)
+    Ok(_) => host_upkeep::station_log_info(w, "updates", "Node installed for npm", [("at", base_codec::json_str(node.at))])
     Err(_) => ()
   }
   res
@@ -435,7 +436,7 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
       None => Plan::Unable("station.updates.vibeNoUv", [])
     }
     "devin" => devin_install_for_os(os)
-    "dsh" | "grok" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
+    "dsh" | "grok" | "qoder" | "qodercn" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
     "pi" => npm_install_for_os(path, node, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind), os)
     _ => {
       let args = ["install", "-g", "@openai/codex@latest"]

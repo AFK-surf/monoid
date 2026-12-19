@@ -14,6 +14,7 @@ fn release_archived_passwords(passwords : Option[host_passwords::PasswordsServic
 fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
     cancel_waiting(owner,key)
+    let _ = owner.failover.overloaded_retries.remove(key)
     owner.cmft.drop(key)
     let _ = owner.tags_told.remove(key)
     end_archived_site_signins(w,db,owner,key)

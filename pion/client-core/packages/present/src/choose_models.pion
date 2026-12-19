@@ -416,7 +416,7 @@ fn gather_profiles_of[T](g : ModelGather[T], r : String) -> Array[T] {
   []
 }
 
-/// A profile-level default option for an enabled custom ACP profile whose model catalog is empty.
+/// A choice bound to one ACP profile. The agent selects its default model.
 fn acp_default_option(p : base_codec::Json, now : Int64, lang : String, include_accounts : Bool, current : Option[String] = None) -> base_codec::Json {
   let id = match cj_string(p, "id") {
     Some(x) => x
@@ -449,17 +449,32 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
   let keys_of : Map[String, String] = Map::new()
   let words : Map[String, Array[String]] = Map::new()
   let profiles : Array[ModelAccount] = []
+  let fallback_efforts : Map[String, base_codec::Json] = Map::new()
   for p in enabled_profiles_of(overview) {
     let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
     if rts.length() == 0 {
       continue
     }
     let ms = ch_strings(cj_arr(p, "models"))
-    if ms.length() == 0 {
-      if ch_has(rts, "acp") { acp_defaults.push(acp_default_option(p, now, lang, include_accounts)) }
-      continue
+    if ch_has(rts, "acp") && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
+      acp_defaults.push(acp_default_option(p, now, lang, include_accounts))
     }
-    profiles.push(model_account(p, rts, ms, now, lang, include_accounts, keys_of))
+    if ms.is_empty() { continue }
+    let def_eff = if include_accounts && rts.length() == 1 {
+      let rt0 = rts[0]
+      let ej = match fallback_efforts.get(rt0) {
+        Some(x) => x
+        None => {
+          let x = ch_str_arr(reasoning_fallback(rt0))
+          fallback_efforts.set(rt0, x)
+          x
+        }
+      }
+      Some(ej)
+    } else {
+      None
+    }
+    profiles.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff))
   }
   // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
   for account in ps_stable_sort(profiles, model_account_order) {
@@ -574,13 +589,30 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       let reported : Array[Array[String]] = []
       for account in gather_profiles_of(g, r) {
         offered.push(account.profile)
-        let levels = match reasoning_reported(r, Some(m), account.catalog, index=Some(account.efforts)) {
-          Some(xs) => { reported.push(xs); xs }
-          None => reasoning_fallback(r)
+        let rep = reasoning_reported(r, Some(m), account.catalog, index=Some(account.efforts))
+        match rep {
+          Some(xs) => reported.push(xs)
+          None => ()
         }
         if include_accounts {
           let line = account.allowance(m, keys_of, words, now, lang, true).1
-          lines.push(cj_with(line, "efforts", ch_str_arr(levels)))
+          match rep {
+            Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
+            None =>
+            if account.default_efforts.is_some() {
+              lines.push(line)
+            } else {
+              let ej = match fallback_efforts.get(r) {
+                Some(x) => x
+                None => {
+                  let x = ch_str_arr(reasoning_fallback(r))
+                  fallback_efforts.set(r, x)
+                  x
+                }
+              }
+              lines.push(cj_with(line, "efforts", ej))
+            }
+          }
         }
       }
       by_runtime.push((r, offered))
@@ -659,11 +691,10 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
     if !profile_runs(p, runtime) {
       continue
     }
-    let seen : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
     let ms = ch_strings(cj_arr(p, "models"))
-    if ms.length() == 0 && runtime == "acp" {
+    if runtime == "acp" && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
       acp_defaults.push(acp_default_option(p, now, lang, true, current=current))
-      continue
     }
     for j in 0..<ms.length() {
       let k = if runtime == "acp" { ms[j] } else { model_key(ms[j]) }
@@ -680,8 +711,8 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       if !ch_has(ids, ms[j]) {
         ids.push(ms[j])
       }
-      if !ch_has(seen, k) {
-        seen.push(k)
+      if !seen.contains(k) {
+        seen.set(k, true)
         match profiles_of.get(k) {
           Some(ps) => ps.push(p)
           None => ()

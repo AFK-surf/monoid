@@ -53,6 +53,11 @@ fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtim
   AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id, digest: digest, draining: AtomicInt::new(0), slot: slot }
 }
 
+let CODEX_OVERLOAD_NOTIFY_RETRIES : Int = 2
+let CODEX_OVERLOAD_NOTIFY_MS : Int64 = 45000L
+let CODEX_OVERLOAD_ABORT_RETRIES : Int = 5
+let CODEX_OVERLOAD_ABORT_MS : Int64 = 120000L
+
 struct ThreadTurn {
   request : CodexTurn
   mut turn_id : String
@@ -66,7 +71,35 @@ struct ThreadTurn {
   mut last_event_ms : Int64
   mut retry_count : Int
   mut last_retry_error : String
+  mut overload_retries : Int
+  mut overload_first_ms : Int64
+  mut overload_notified : Bool
+  mut overload_aborted : Bool
+  mut overload_error : String
   live : parse_codex::Live
+}
+
+fn codex_is_overloaded_error(err : base_codec::Json) -> Bool {
+  let msg = field(err, "message")
+  let info_raw = base_codec::json_stringify(prop(err, "codexErrorInfo"))
+  let info = match js_json::parse(info_raw) { Ok(j) => Some(j); _ => None }
+  let reason = parse_codex::classify_error(info, msg)
+  reason == "overloaded" || ((reason == "model" || reason == "network" || reason == "other") && upstream_failed(TurnFailKind::Other, msg + " " + info_raw))
+}
+
+fn codex_check_overload(turn : ThreadTurn, now : Int64) -> Bool {
+  if turn.overload_retries <= 0 || turn.overload_first_ms < 0L { return false }
+  let elapsed = if now >= turn.overload_first_ms { now - turn.overload_first_ms } else { 0L }
+  if !turn.overload_notified && (turn.overload_retries >= CODEX_OVERLOAD_NOTIFY_RETRIES || elapsed >= CODEX_OVERLOAD_NOTIFY_MS) {
+    turn.overload_notified = true
+    let input = turn.request.input
+    let _ = input.report(Request::OverloadNotice(input.key, input.turn))
+  }
+  if !turn.overload_aborted && (turn.overload_retries >= CODEX_OVERLOAD_ABORT_RETRIES || elapsed >= CODEX_OVERLOAD_ABORT_MS) {
+    turn.overload_aborted = true
+    return true
+  }
+  false
 }
 
 fn codex_live_new() -> parse_codex::Live {
@@ -174,6 +207,11 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   turn.last_event_ms = now
   turn.retry_count = 0
   turn.last_retry_error = ""
+  turn.overload_retries = 0
+  turn.overload_first_ms = -1L
+  turn.overload_notified = false
+  turn.overload_aborted = false
+  turn.overload_error = ""
   if input.compact {
     let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))])
     codex_send(write,state,"thread/compact/start",params,Answer::Started(turn))?
@@ -231,6 +269,12 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
         on_log(codex_diag_format_ended(state.profile, turn, "aborted", now))
       }
       codex_finish(state,turn,Some("agent stopped"))
+    } else if turn.overload_aborted {
+      if codex_diag_should_log_end(turn, "failed", now) {
+        on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
+      }
+      let err = if turn.overload_error != "" { turn.overload_error } else { "Codex server overloaded" }
+      codex_finish(state,turn,Some(err),fail_kind=TurnFailKind::Overloaded)
     } else {
       if codex_diag_should_log_end(turn, "failed", now) {
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
@@ -327,6 +371,12 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
           turn.retry_count = turn.retry_count + 1
           turn.last_retry_error = summary
           on_log(codex_diag_format_retrying_error(state.profile, tid, turn.turn_id, summary))
+          if codex_is_overloaded_error(prop(params, "error")) {
+            turn.overload_retries = turn.overload_retries + 1
+            if turn.overload_first_ms < 0L { turn.overload_first_ms = now }
+            turn.overload_error = summary
+            let _ = codex_check_overload(turn, now)
+          }
         } else {
           on_log(codex_diag_format_turn_error(state.profile, tid, turn.turn_id, summary))
         }
@@ -371,7 +421,11 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
       let t = state.turns[key]
       if t.thread_id == notif_tid {
         t.last_event_ms = now
-        if is_out && t.first_output_ms < 0L { t.first_output_ms = now }
+        if is_out {
+          if t.first_output_ms < 0L { t.first_output_ms = now }
+          t.overload_retries = 0
+          t.overload_first_ms = -1L
+        }
         // Older handovers can lack the turn id. Learn it from the next live item
         // on a followed thread only. A new turn waits for its own turn/start.
         if is_item_lifecycle && notif_turn_id != "" && t.turn_id == "" && t.request.options == "" {
@@ -557,7 +611,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     state.ready = true
     for pair in run.followed { codex_follow(state, run, pair.0, pair.1, now_ms~) }
   } else {
-    let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))]))])
+    let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))])),("capabilities",base_codec::json_obj([("experimentalApi",base_codec::json_bool(true))]))])
     (io.write)(CodexRequest::{id:Some(1),method:"initialize",params:init}.to_json()+"\n")?
   }
   let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
@@ -581,7 +635,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
           let input = t.input
           let key = input.key
           let strikes = state.refused.get(key).unwrap_or(0)
-          let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",live:codex_live_new()}
+          let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()}
           state.turns.set(key,turn)
           run.from.set(key,codex_from_now(run))
           if host_runtime::cancelled(t.stop) { codex_finish(state,turn,Some("agent stopped")) }
@@ -604,7 +658,10 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       if turn.turn_id != "" && !turn.interrupt_sent && run.interrupts.get(turn.request.input.turn) is Some(WaitingForId) {
         host_runtime::cancel(turn.request.stop)
       }
-      if !host_runtime::cancelled(turn.request.stop) {
+      let now_turn = now_ms()
+      let _ = codex_check_overload(turn, now_turn)
+      let stopping = host_runtime::cancelled(turn.request.stop)
+      if !stopping && !turn.overload_aborted {
         if turn.thread_id != "" && turn.turn_id != "" {
           match turn.request.input.inbox.receive() {
             Some(line) => {
@@ -621,14 +678,19 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         }
         continue
       }
-      let now = clock_monotonic_us()
-      if turn.cancel_at<0L { turn.cancel_at=now }
+      if turn.cancel_at < 0L { turn.cancel_at = now_turn }
       codex_interrupt(io.write, state, turn, on_log~, now_ms~)?
-      if now-turn.cancel_at>=5000000L {
-        let _=state.loaded.remove(key)
-        on_log(codex_diag_format_ended(state.profile, turn, "aborted", now_ms()))
-        codex_finish(state,turn,Some("agent stopped"))
-        if state.turns.length()==0 { return Err("Codex did not acknowledge cancellation") }
+      if now_turn - turn.cancel_at >= 5000L {
+        let _ = state.loaded.remove(key)
+        if turn.overload_aborted && !stopping {
+          let err = if turn.overload_error != "" { turn.overload_error } else { "Codex server overloaded" }
+          on_log(codex_diag_format_ended(state.profile, turn, "failed", now_turn))
+          codex_finish(state, turn, Some(err), fail_kind=TurnFailKind::Overloaded)
+        } else {
+          on_log(codex_diag_format_ended(state.profile, turn, "aborted", now_turn))
+          codex_finish(state, turn, Some("agent stopped"))
+        }
+        if state.turns.length() == 0 { return Err("Codex did not acknowledge cancellation") }
       }
     }
     match (io.read)() {

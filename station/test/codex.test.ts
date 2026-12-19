@@ -31,8 +31,8 @@ process.env.PATH = `${fake}${delimiter}${process.env.PATH}`;
 // Inherited, and not to reach the agent.
 process.env.OPENAI_API_KEY = "leaked";
 process.env.CODEX_HOME = "/nowhere";
-// Short: the runners' sockets live under it (104 bytes at most on macOS).
-const data = tempDir(process.platform === "win32" ? join(tmpdir(), "cx-") : "/tmp/cx-");
+// Short: the runners' sockets live under it (104 bytes at most on macOS; Linux uses tmpdir()/dev/shm tmpfs).
+const data = tempDir(process.platform === "darwin" ? "/tmp/cx-" : join(tmpdir(), "cx-"));
 const skills = join(data, "skills");
 mkdirSync(join(skills, "mine"), { recursive: true });
 writeFileSync(join(skills, "mine", "SKILL.md"), "");
@@ -42,10 +42,14 @@ writeFileSync(bundle, "");
 const fixtureTime = new Fibers("test::codex", testClock().clock);
 const skillWalk = { now: () => fixtureTime.now() };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/// Looks every 20 ms until `done` holds: what real processes do has no event here. No deadline (it comes, however
+/// Looks up to every 20 ms until `done` holds: what real processes do has no event here. No deadline (it comes, however
 /// slow the machine, or the test hangs).
 async function eventually(done: () => boolean) {
-  while (!done()) await sleep(20);
+  let delay = 2;
+  while (!done()) {
+    await sleep(delay);
+    if (delay < 20) delay = Math.min(20, delay * 2);
+  }
 }
 /// The fifos a `gate:<n>:<k>:<name>` turn waits at (test/fake/codex.mjs): `open(part)` lets it go on.
 function gates(dump: string, name: string) {

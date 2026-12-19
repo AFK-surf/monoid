@@ -40,8 +40,15 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
       Option::None => Option::None
     }
   }
+  let active : signals::Ref[String] = signals::ref_new("")
   // (the station it is added on: "" while the stations are read, "~" none online, "~console" explicit or all online are console_only)
   let station = fn() {
+    if active.v != "" && settings::new_profile_signing_in(active.v) {
+      return active.v
+    }
+    if address != "" && settings::new_profile_signing_in(address) {
+      return address
+    }
     match all_online() {
       Option::None => ""
       Some(all) => {
@@ -89,7 +96,10 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
           |> ignore
         }, loc="src/sfpages/new_profile.pion@stillfail")
       })
-      st => new_profile_flow_node(p, core, src, here, st, online, on_back, frame, said, width, tips)
+      st => {
+        active.v = st
+        new_profile_flow_node(p, core, src, here, st, online, on_back, frame, said, width, tips)
+      }
     }
   }, loc="src/sfpages/new_profile.pion@stillfail")
 }
@@ -139,10 +149,13 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       if n.asked {
         settings::drop_login(core, station, n)
       }
+    } else if n.asked && n.active_key.untracked() == key {
+      ()
     } else {
       if n.asked {
         settings::drop_login(core, station, n)
       }
+      n.active_key.set(key)
       let sv = signals::untracked(sign)
       settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
     }
@@ -152,6 +165,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   v.reacts(fn() { settings::opt_text(pending(), "created") }, fn(made) {
     match made {
       Some(id) => {
+        n.active_key.set("")
         n.login.set("")
         (core.say)(sf::t("web-pages.profiles.signedInAdded"))
         profile_made(core, station, id)
@@ -206,7 +220,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
         }
         ways
       }
-      _ => if plan() { ["plan"] } else { ["form"] }
+      _ => if plan() || install() is Some(codec::Json::Object(_)) { ["plan"] } else { ["form"] }
     }
   }, fn(b, key) {
     match key {
@@ -478,6 +492,8 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
               // let go, then asked again at once
               settings::drop_login(core, station, n)
               let sv = settings::field(signals::untracked(d), "signIn")
+              let key = settings::text(sv, "runtime") + "|" + settings::text(sv, "access") + "|" + settings::text(sv, "service") + "|" + settings::text(sv, "plan")
+              n.active_key.set(key)
               settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
             }, busy=fn() { settings::is_doing(core, ["login.new"], [("station", station)]) }, loc="src/sfpages/new_profile.pion@stillfail")
             |> ignore
@@ -515,6 +531,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
           params.push(("login", settings::str(n.login.untracked())))
         }
         login_token_sent(core, "profile.newClaudeToken", settings::obj(params), fn(v) {
+          n.active_key.set("")
           n.login.set("")
           sent()
           (core.say)(sf::t("web-pages.profiles.signedInAdded"))

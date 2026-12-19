@@ -103,6 +103,50 @@ fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
   self.own_ran = 0
 }
 
+/// Whether a queued `FrameRefresh` is an unfiltered whole-topic refresh of `name`.
+fn is_unfiltered_whole_refresh(r : FrameRefresh, name : String) -> Bool {
+  r.name == name && r.lists.is_none() && r.only.is_none() && r.changed_keys.is_none() && !r.header_only &&
+  r.touched_threads.is_none() && r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() &&
+  !r.deferred_only && !r.dirty_pages && r.only_sub_ids.is_none() && !r.skip_core_deltas && !r.place_only
+}
+
+/// Drop queued unfiltered whole-topic refreshes for `name` after a synchronous full `emit_topic_refresh(sess, name)`
+/// has already run on the same account epoch (avoids a duplicate refresh on the next wake).
+fn drop_queued_whole_refresh(sess : RuntimeSession, name : String) -> Unit {
+  let q = sess.refreshes
+  if q.epoch != sess.core.account_epoch || q.head >= q.waiting.length() {
+    return
+  }
+  let mut any = false
+  for i in q.head..<q.waiting.length() {
+    if is_unfiltered_whole_refresh(q.waiting[i], name) {
+      any = true
+      break
+    }
+  }
+  if !any { return }
+  let kept : Array[FrameRefresh] = []
+  let mut new_own_from = q.own_from
+  for i in q.head..<q.waiting.length() {
+    if is_unfiltered_whole_refresh(q.waiting[i], name) {
+      if new_own_from >= 0 && i < new_own_from {
+        new_own_from -= 1
+      }
+    } else {
+      kept.push(q.waiting[i])
+    }
+  }
+  if new_own_from >= 0 {
+    new_own_from -= q.head
+    if new_own_from < 0 { new_own_from = 0 }
+    if new_own_from > kept.length() { new_own_from = kept.length() }
+  }
+  q.waiting.clear()
+  for r in kept { q.waiting.push(r) }
+  q.head = 0
+  q.own_from = new_own_from
+}
+
 /// How many wait.
 fn FrameRefreshes::left(self : FrameRefreshes) -> Int {
   self.waiting.length() - self.head
@@ -551,12 +595,15 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
 /// noted: false where it gave way with ready tasks or due timers still left.
 fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Bool {
   let rt = dev.sh.rt
+  // (a timer named before this turn, or by a task's turn, is never told as this turn's last timers)
+  let _ = timer_who_of(dev)
   let from : Array[Int64] = [pion_core_mono_us()]
   let ticked = rt.tick_while(fn() -> Bool {
     let now = pion_core_mono_us()
     // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
     // is kept, so a task under a millisecond costs a clock read and a field's look alone)
     let route = answering_of(dev)
+    let _ = timer_who_of(dev)
     if now - from[0] >= 1000L {
       if route.length() > 0 {
         steps.note_part("answer", route, from[0], now)
@@ -574,7 +621,7 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Boo
   // never followed by one; noted as the timers' step, not left to the turn's `rest`)
   let tail_end = pion_core_mono_us()
   if tail_end - from[0] >= 1000L {
-    steps.note_part("timer", "", from[0], tail_end)
+    steps.note_part("timer", timer_who_of(dev), from[0], tail_end)
   } else {
     steps.turn_note("timer", "<1ms", from[0], tail_end)
   }
@@ -629,6 +676,18 @@ fn answering_of(dev : RuntimeSession) -> String {
     }
   }
   ""
+}
+
+/// The names of the core's timers fired since last asked (`take_timer_who`), of every account's slot, each once,
+/// joined by `+`, let go of as they are read ("" none).
+fn timer_who_of(dev : RuntimeSession) -> String {
+  let mut out = dev.core.take_timer_who()
+  for s in dev.slots.others {
+    for who in s.core.take_timer_who().split("+") {
+      out = sync::timer_who_join(out, who)
+    }
+  }
+  out
 }
 
 /// The earlier of two times something is due (none: nothing).

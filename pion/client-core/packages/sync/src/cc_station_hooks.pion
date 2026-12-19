@@ -402,7 +402,8 @@ fn ClientCore::wire_station_hooks(
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
   events.rd.on_written_alone = fn(st : String, table : String, before : Int64, after : Int64) -> Unit { self.carry_other_stations(st, table, before, after) }
-  events.rd.on_changed = fn(st : String, counts : Bool, running : Bool) -> Unit { self.overview_readings_changed(st, counts_moved=counts, running_moved=running) }
+  events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit { self.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates) }
+  events.on_opened_table_written = fn(st : String, keys : Array[String], before : Int64, after : Int64) -> Unit { self.advance_opened_table(st, keys, before, after) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
     self.rows_memo.count_commit(Some(span), rows_complete=!archived.touched)
@@ -438,14 +439,12 @@ fn ClientCore::wire_station_hooks(
           }
         }
         let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
-        let agent = self.db.table_generation("chat_agent")
+        let agent = chat_agent_gen(self.db)
         self.job_chats_memo.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, agent, agent, rows=named.unwrap_or([]), drop_station_all=named.is_none())
-        self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
+        self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none(), named_gen_before=events.untracked_opened.0, named_gen_after=events.untracked_opened.1, rewritten=if named.is_some() { events.untracked_opened.2 } else { [] })
         self.opened_pack.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
-        match observed {
-          Some(gens) => self.advance_opened_lists(st, keys, named.is_none(), db_span, gens, db_span.1 - db_span.0)
-          None => ()
-        }
+        self.workspace_marks.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=true)
+        match observed { Some(gens) => self.advance_opened_lists(st, keys, named.is_none(), db_span, gens, db_span.1 - db_span.0); None => () }
       }
       None => ()
     }
@@ -664,7 +663,7 @@ fn ClientCore::carry_other_stations(self : ClientCore, st : String, table : Stri
   }
   for ev in all {
     if ev.station == st { continue }
-    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) }
+    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) } else if table == "session" || table == "list" { ev.rd.hot_sessions.advance_other_station(self.db, table, before, after) }
   }
 }
 
@@ -1494,4 +1493,8 @@ fn ClientCore::marks_priority(self : ClientCore, station : String) -> Int {
   } else {
     effect::priority_background()
   }
+}
+
+fn chat_agent_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat_agent")
 }

@@ -362,18 +362,23 @@ export function officeShape(n: number, o: { git?: boolean } = {}) {
   const profiles = ["cc", "p0", "p1", "p2", "p3", "p4", "p5", "cx", "mine"];
   const live = Math.round((n * 149) / 2384);
   const keys: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const ts = `${1700000000 + i}.000100`;
-    const connect = ["cl", "cl", "cl", "sl0", "sl1", "sl2", "gpt"][i % 7]!;
-    const key = `${connect}:C1:${ts}`;
-    const profile = profiles[i % profiles.length]!;
-    store.insertSession({ key, connect, runtime: "claude", profile, workspace: join(a.rig.dir, "sessions", `s${i}`, "workspace"), token: `office${i}`, createdAt: 1, lastActiveAt: 1, ws: i % 2 === 0 ? null : WS });
-    const t = store.openThread("slack:T1", "C1", ts, null, "p@x");
-    store.joinThread(t.id, key, connect);
-    for (let m = 0; m < 3; m++) store.insertMessage({ thread: t.id, ts: `${1700000000 + i}.00010${m}`, authorKind: "person", author: "U1", text: "hi" });
-    store.ranIn(key, `run-${i}`, profile);
-    if (i >= live) store.setArchived(key, true, MANUAL);
-    keys.push(key);
+  store.db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;");
+  try {
+    for (let i = 0; i < n; i++) {
+      const ts = `${1700000000 + i}.000100`;
+      const connect = ["cl", "cl", "cl", "sl0", "sl1", "sl2", "gpt"][i % 7]!;
+      const key = `${connect}:C1:${ts}`;
+      const profile = profiles[i % profiles.length]!;
+      store.insertSession({ key, connect, runtime: "claude", profile, workspace: join(a.rig.dir, "sessions", `s${i}`, "workspace"), token: `office${i}`, createdAt: 1, lastActiveAt: 1, ws: i % 2 === 0 ? null : WS });
+      const t = store.openThread("slack:T1", "C1", ts, null, "p@x");
+      store.joinThread(t.id, key, connect);
+      for (let m = 0; m < 3; m++) store.insertMessage({ thread: t.id, ts: `${1700000000 + i}.00010${m}`, authorKind: "person", author: "U1", text: "hi" });
+      store.ranIn(key, `run-${i}`, profile);
+      if (i >= live) store.setArchived(key, true, MANUAL);
+      keys.push(key);
+    }
+  } finally {
+    store.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
   }
   for (let k = 0; k < 6; k++) a.jobs.push({ id: `A-job-${k}`, session: keys[k]!, name: `dev${k}`, cwd: join(a.rig.dir, "sessions", `s${k}`, "workspace"), command: "npm run dev" } as Json);
   const run = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: gitEnv(a.rig.dir), stdio: ["ignore", "pipe", "pipe"] });

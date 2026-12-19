@@ -13,22 +13,22 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 
 const LONG = [
-  "test/gen-carried.test.ts", // 41
-  "test/native-missing-plan.test.ts", // 41
-  "test/release-deltas.test.ts", // 32
-  "test/g3-gate-plan.test.ts", // 27
-  "test/pion-station-main-suites.test.ts", // 18
-  "test/station-pion-bundle.test.ts", // 10
-  "test/admin-runtime.test.ts", // 8
-  "test/delta.test.ts", // 6
-  "test/stillfail-admin-wrapper.test.ts", // 6
-  "test/plan-paths.test.ts", // 5
-  "test/release-mac-handoff.test.ts", // 5
+  "test/native-missing-plan.test.ts", // 22
+  "test/release-deltas.test.ts", // 32 (with javac on CI)
+  "test/gen-carried.test.ts", // 13
+  "test/g3-gate-plan.test.ts", // 11
+  "test/pion-station-main-suites.test.ts", // 8
+  "test/release-mac-handoff.test.ts", // 6
   "test/delta-fast.test.ts", // 5
-  "test/check-parts.test.ts", // 5
-  "test/gen-pion-i18n.test.ts", // 4
-  "test/native-publish-store.test.ts", // 4
-  "test/native-release-fallback.test.ts", // 3
+  "test/delta.test.ts", // 4
+  "test/stillfail-admin-wrapper.test.ts", // 3
+  "test/plan-paths.test.ts", // 3
+  "test/gen-pion-i18n.test.ts", // 2
+  "test/native-release-fallback.test.ts", // 2
+  "test/native-publish-store.test.ts", // 2
+  "test/admin-bundle.test.ts", // 2
+  "test/native-handoff-direct.test.ts", // 2
+  "test/check-parts.test.ts", // 2
 ];
 
 const pattern = process.argv[2] ?? "test/**/*.test.ts";

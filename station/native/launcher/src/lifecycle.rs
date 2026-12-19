@@ -335,6 +335,11 @@ pub trait Os {
     fn pion_status(&self) -> data::PionStatus {
         data::PionStatus::ConfiguredNonPion
     }
+    /// Best-effort identity of the release's installed `stillfail-station-pion` (from `<app>/BUILD` and file stamp)
+    /// when `pion_status()` is `Unavailable`.
+    fn installed_pion_identity(&self) -> Option<data::PionIdentity> {
+        None
+    }
     /// Called when the G6 Pion circuit breaker trips (or loads tripped on startup) so `spawn()` falls back to what
     /// `record.fallback_engine` says: the last known good Pion (`pion-prev`) or Node.
     fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {}
@@ -451,6 +456,7 @@ struct PionCrashSample {
 /// G6 crash-loop circuit breaker for `"pion"` (`K = 3 / 5 min` with hysteresis until binary upgrade or reset).
 struct PionBreaker {
     crashes: Vec<PionCrashSample>,
+    crashes_from_prev: bool,
     tripped: Option<data::EngineCircuitBreakerRecord>,
     /// True when `<run>/engine-circuit-breaker.json` was written or loaded from disk (detects manual deletion).
     persisted: bool,
@@ -459,7 +465,7 @@ struct PionBreaker {
 impl PionBreaker {
     fn new(run: &std::path::Path, status: &data::PionStatus) -> (Self, bool) {
         let Some(record) = data::read_engine_circuit_breaker(run) else {
-            return (PionBreaker { crashes: vec![], tripped: None, persisted: false }, false);
+            return (PionBreaker { crashes: vec![], crashes_from_prev: false, tripped: None, persisted: false }, false);
         };
         match status {
             data::PionStatus::Pion(id) => {
@@ -468,14 +474,14 @@ impl PionBreaker {
                         "G6 pion circuit breaker is open for stillfail-station-pion {} (trippedAtMs={}: {}); keeping Node fallback",
                         record.pion_version, record.tripped_at_ms, record.reason
                     ));
-                    (PionBreaker { crashes: vec![], tripped: Some(record), persisted: true }, true)
+                    (PionBreaker { crashes: vec![], crashes_from_prev: false, tripped: Some(record), persisted: true }, true)
                 } else {
                     log::info(&format!(
                         "stillfail-station-pion upgraded ({} -> {}); auto-resetting persisted engine circuit breaker",
                         record.pion_version, id.version
                     ));
                     data::clear_engine_circuit_breaker(run);
-                    (PionBreaker { crashes: vec![], tripped: None, persisted: false }, false)
+                    (PionBreaker { crashes: vec![], crashes_from_prev: false, tripped: None, persisted: false }, false)
                 }
             }
             data::PionStatus::Unavailable => {
@@ -483,10 +489,10 @@ impl PionBreaker {
                     "G6 pion circuit breaker is open for stillfail-station-pion {} (pion status unavailable); preserving persisted Node fallback",
                     record.pion_version
                 ));
-                (PionBreaker { crashes: vec![], tripped: Some(record), persisted: true }, true)
+                (PionBreaker { crashes: vec![], crashes_from_prev: false, tripped: Some(record), persisted: true }, true)
             }
             data::PionStatus::ConfiguredNonPion => {
-                (PionBreaker { crashes: vec![], tripped: None, persisted: false }, false)
+                (PionBreaker { crashes: vec![], crashes_from_prev: false, tripped: None, persisted: false }, false)
             }
         }
     }
@@ -501,6 +507,7 @@ impl PionBreaker {
                 data::clear_engine_circuit_breaker(run);
                 self.tripped = None;
                 self.crashes.clear();
+                self.crashes_from_prev = false;
                 self.persisted = false;
                 true
             }
@@ -513,6 +520,7 @@ impl PionBreaker {
                 data::clear_engine_circuit_breaker(run);
                 self.tripped = None;
                 self.crashes.clear();
+                self.crashes_from_prev = false;
                 self.persisted = false;
                 true
             }
@@ -520,6 +528,7 @@ impl PionBreaker {
                 log::info("engine-circuit-breaker.json removed; resetting engine circuit breaker");
                 self.tripped = None;
                 self.crashes.clear();
+                self.crashes_from_prev = false;
                 self.persisted = false;
                 true
             }
@@ -528,15 +537,20 @@ impl PionBreaker {
     }
 
     /// One abnormal crash into the window; true when it is the K-th within it. Only crashes of what runs while the
-    /// breaker is at that level count: the release's Pion before it trips, the last known good one (`from_prev`) after
-    /// it tripped to `pion-prev` (its window starts empty then); none once it is on Node.
+    /// breaker is at that level count: the release's Pion or a direct `pion-prev` before it trips (resetting the
+    /// window if the source switches), the last known good one (`from_prev`) after it tripped to `pion-prev` (its
+    /// window starts empty then); none once it is on Node.
     fn note_crash(&mut self, now: Instant, at_ms: u64, pid: u32, how: &str, from_prev: bool) -> bool {
         let counts = match &self.tripped {
-            None => !from_prev,
+            None => true,
             Some(record) => from_prev && record.falls_back_to_pion_prev(),
         };
         if !counts {
             return false;
+        }
+        if self.crashes_from_prev != from_prev {
+            self.crashes.clear();
+            self.crashes_from_prev = from_prev;
         }
         self.crashes.retain(|c| now.saturating_duration_since(c.at) < PION_BREAKER_WINDOW);
         self.crashes.push(PionCrashSample { at: now, at_ms, how: how.to_string(), pid });
@@ -730,14 +744,13 @@ impl<O: Os> Lifecycle<O> {
     /// A process just spawned as `engine`, the release's Pion being `status` as it was spawned.
     fn spawned(&self, process: O::Node, linked_front: bool, engine: &str, ready_by: bool, status: &data::PionStatus) -> Node<O::Node> {
         let is_pion = engine == "Pion";
-        // Spawned while the breaker is at `pion-prev`, a Pion is the one kept (Node where it would not run).
-        let is_fallback_prev = is_pion && self.pion_breaker.tripped.as_ref().is_some_and(|r| r.falls_back_to_pion_prev());
-        // The last known good Pion started in the release's stead (its probe or role failed, the breaker closed) is not
-        // what `status` names: what it serves is never the release's to keep. Its crashes count as the release's
-        // Pion's do, as `pion/launcher` counts a `pion-prev`'s.
+        // Spawned while the breaker is at `pion-prev`, or directly from `<run>/pion-last-good/` when the release's
+        // Pion failed its probe or role check: never kept as the release's known-good, and its crashes count straight
+        // towards Node (never looping back to `pion-prev`).
         let ran_prev = is_pion && self.os.last_spawn_was_prev();
+        let is_fallback_prev = is_pion && (ran_prev || self.pion_breaker.tripped.as_ref().is_some_and(|r| r.falls_back_to_pion_prev()));
         let pion_id = match status {
-            data::PionStatus::Pion(id) if is_pion && !is_fallback_prev && !ran_prev => Some(id.clone()),
+            data::PionStatus::Pion(id) if is_pion && !is_fallback_prev => Some(id.clone()),
             _ => None,
         };
         let ready_by = (ready_by && is_pion).then(|| self.os.now() + self.times.ready);
@@ -818,18 +831,46 @@ impl<O: Os> Lifecycle<O> {
             None => {
                 let failing = match self.os.pion_status() {
                     data::PionStatus::Pion(id) if !id.version.is_empty() => id,
-                    _ => data::PionIdentity { version: if node_version.is_empty() { "unknown".to_string() } else { node_version.to_string() }, stamp: None },
+                    _ => {
+                        let installed = self.os.installed_pion_identity();
+                        let version = installed
+                            .as_ref()
+                            .map(|id| id.version.as_str())
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| (!node_version.is_empty()).then_some(node_version))
+                            .unwrap_or("unknown")
+                            .to_string();
+                        let stamp = installed.and_then(|id| id.stamp);
+                        data::PionIdentity { version, stamp }
+                    }
                 };
-                let prev = self.os.pion_last_good(&failing).filter(|prev| !prev.same_as(&failing));
-                data::EngineCircuitBreakerRecord {
-                    tripped_at_ms: at_ms,
-                    reason: format!("stillfail-station-pion crashed {} times within {window}s (last: {how})", self.pion_breaker.crashes.len()),
-                    crashes: self.pion_breaker.window(),
-                    fallback_engine: if prev.is_some() { data::FALLBACK_PION_PREV } else { data::FALLBACK_NODE }.to_string(),
-                    pion_version: failing.version,
-                    pion_stamp: failing.stamp,
-                    fallback_pion_version: prev.as_ref().map(|p| p.version.clone()),
-                    fallback_pion_stamp: prev.and_then(|p| p.stamp),
+                if from_prev {
+                    let prev_ver = if node_version.is_empty() { "unknown" } else { node_version };
+                    data::EngineCircuitBreakerRecord {
+                        tripped_at_ms: at_ms,
+                        reason: format!(
+                            "the last known good stillfail-station-pion {prev_ver} crashed {} times within {window}s (last: {how})",
+                            self.pion_breaker.crashes.len()
+                        ),
+                        crashes: self.pion_breaker.window(),
+                        fallback_engine: data::FALLBACK_NODE.to_string(),
+                        pion_version: failing.version,
+                        pion_stamp: failing.stamp,
+                        fallback_pion_version: (!node_version.is_empty()).then(|| node_version.to_string()),
+                        fallback_pion_stamp: None,
+                    }
+                } else {
+                    let prev = self.os.pion_last_good(&failing).filter(|prev| !prev.same_as(&failing));
+                    data::EngineCircuitBreakerRecord {
+                        tripped_at_ms: at_ms,
+                        reason: format!("stillfail-station-pion crashed {} times within {window}s (last: {how})", self.pion_breaker.crashes.len()),
+                        crashes: self.pion_breaker.window(),
+                        fallback_engine: if prev.is_some() { data::FALLBACK_PION_PREV } else { data::FALLBACK_NODE }.to_string(),
+                        pion_version: failing.version,
+                        pion_stamp: failing.stamp,
+                        fallback_pion_version: prev.as_ref().map(|p| p.version.clone()),
+                        fallback_pion_stamp: prev.and_then(|p| p.stamp),
+                    }
                 }
             }
         };
@@ -988,7 +1029,7 @@ impl<O: Os> Lifecycle<O> {
         let now = self.os.now();
         let linked_front = self.os.has_front();
         let is_pion = self.os.engine_label() == "Pion";
-        let is_fallback_prev = is_pion && self.pion_breaker.tripped.as_ref().is_some_and(|r| r.falls_back_to_pion_prev());
+        let is_fallback_prev = is_pion && (self.os.last_spawn_was_prev() || self.pion_breaker.tripped.as_ref().is_some_and(|r| r.falls_back_to_pion_prev()));
         self.current = Some(Node {
             process,
             ready: Some(now),
@@ -2245,6 +2286,8 @@ mod tests {
         known_good: Vec<data::PionIdentity>,
         /// Whether `spawn` starts the last known good Pion in the release's stead (`Os::last_spawn_was_prev`).
         spawns_prev: bool,
+        /// Best-effort identity of the installed Pion binary (`Os::installed_pion_identity`).
+        installed_pion: Option<data::PionIdentity>,
     }
 
     impl Os for Fake {
@@ -2278,12 +2321,16 @@ mod tests {
             if self.engine_label() == "Pion" { "stillfail-station-pion".into() } else { "node".into() }
         }
         fn engine_label(&self) -> &'static str {
-            // As run.rs: the release's Pion, or while at `pion-prev` the one kept where it runs; else Node.
+            // As run.rs: the release's Pion, direct `pion-prev` when the release's Pion is unavailable, or while at
+            // `pion-prev` the one kept where it runs; else Node.
             let pion = matches!(self.pion_status, data::PionStatus::Pion(_));
-            if (pion && !self.breaker_tripped) || (self.breaker_tripped && self.fallback_prev && self.last_good_usable) { "Pion" } else { "Node" }
+            if ((pion || self.spawns_prev) && !self.breaker_tripped) || (self.breaker_tripped && self.fallback_prev && self.last_good_usable) { "Pion" } else { "Node" }
         }
         fn pion_status(&self) -> data::PionStatus {
             self.pion_status.clone()
+        }
+        fn installed_pion_identity(&self) -> Option<data::PionIdentity> {
+            self.installed_pion.clone()
         }
         fn last_spawn_was_prev(&self) -> bool {
             self.spawns_prev
@@ -2384,7 +2431,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let run = data.join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![], pion_status: data::PionStatus::ConfiguredNonPion, breaker_tripped: false, spawned_engines: vec![], keep_dir_on_drop: false, fallback_prev: false, last_good: None, last_good_usable: true, known_good: vec![], spawns_prev: false };
+        let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![], pion_status: data::PionStatus::ConfiguredNonPion, breaker_tripped: false, spawned_engines: vec![], keep_dir_on_drop: false, fallback_prev: false, last_good: None, last_good_usable: true, known_good: vec![], spawns_prev: false, installed_pion: None };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10), mesh_unready: s(90) };
         let mut station = Lifecycle::new(fake, times, run, with_parent);
         station.start();
@@ -2433,6 +2480,7 @@ mod tests {
             last_good_usable: true,
             known_good: vec![],
             spawns_prev: false,
+            installed_pion: None,
         };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10), mesh_unready: s(90) };
         let mut station = Lifecycle::new(fake, times, run, false);
@@ -4497,6 +4545,7 @@ mod tests {
             last_good_usable: true,
             known_good: vec![],
             spawns_prev: false,
+            installed_pion: None,
         };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10), mesh_unready: s(90) };
         let mut st2 = Lifecycle::new(fake, times, run, false);
@@ -4947,6 +4996,61 @@ mod tests {
         assert_eq!(st.engines().last(), Some(&"Pion"));
         assert!(st.next.as_ref().unwrap().0.is_fallback_prev);
         assert!(!st.engines().contains(&"Node"));
+    }
+
+    #[test]
+    fn g6_direct_pion_prev_crash_loop_without_open_breaker_trips_directly_to_node() {
+        let mut st = pion_station("g6-direct-prev-node", "0.1.16351", true);
+        st.up(Slot::Current, "0.1.16351", 5000);
+        st.pass(s(60));
+        assert_eq!(st.os.last_good, Some(pion_id("0.1.16351", "stamp-1")));
+
+        // Release updates to a broken Pion (`Unavailable`), so launcher directly spawns `pion-prev` with breaker closed.
+        st.os.pion_status = data::PionStatus::Unavailable;
+        st.os.installed_pion = Some(pion_id("0.1.16399", "stamp-16399"));
+        st.os.spawns_prev = true;
+        let old = st.serving();
+        st.ended(old, EXITED_1);
+        st.pass(s(1));
+        assert!(!st.os.breaker_tripped, "breaker stays closed on first direct pion-prev spawn");
+        let cur = st.current.as_ref().unwrap();
+        assert!(cur.is_pion && cur.is_fallback_prev && cur.pion_id.is_none(), "direct pion-prev must mark is_fallback_prev");
+
+        // 3 abnormal crashes of direct `pion-prev` within 300s must trip directly to Node, never back to `pion-prev`.
+        st.ended(st.last(), EXITED_70);
+        st.pass(s(2));
+        assert!(!st.os.breaker_tripped);
+        st.ended(st.last(), EXITED_1);
+        st.pass(s(4));
+        assert!(!st.os.breaker_tripped);
+        st.ended(st.last(), KILLED);
+
+        assert!(st.os.breaker_tripped && !st.os.fallback_prev, "must trip directly to Node, not pion-prev");
+        assert_eq!(st.engines().last(), Some(&"Node"));
+        assert!(st.current.as_ref().is_some_and(|n| !n.is_pion));
+        let rec = data::read_engine_circuit_breaker(&st.run).unwrap();
+        assert_eq!(rec.fallback_engine, data::FALLBACK_NODE);
+        assert_eq!(rec.pion_version, "0.1.16399");
+        assert_eq!(rec.pion_stamp.as_deref(), Some("stamp-16399"));
+        assert!(rec.reason.contains("last known good stillfail-station-pion"), "{}", rec.reason);
+        assert_eq!(rec.crashes.len(), 3);
+
+        // Upgrading to a healthy 0.1.16400 clears the breaker and runs Pion again.
+        st.up(Slot::Current, "0.1.16351", 5000);
+        st.os.spawns_prev = false;
+        st.upgrade_to("0.1.16400", "stamp-16400");
+        assert!(!st.os.breaker_tripped);
+        assert!(data::read_engine_circuit_breaker(&st.run).is_none());
+        assert_eq!(st.engines().last(), Some(&"Pion"));
+
+        // Renew adopt path also respects `last_spawn_was_prev()` when the breaker is closed.
+        let mut adopted = pion_station("g6-adopt-direct-prev", "0.1.16351", false);
+        adopted.os.pion_status = data::PionStatus::Unavailable;
+        adopted.os.spawns_prev = true;
+        let pid = adopted.last();
+        adopted.current = None;
+        adopted.adopt(FakeNode { pid, told: Rc::new(RefCell::new(vec![])) }, "0.1.16351".into(), vec![("admin".into(), 5002), ("mcp".into(), 5001)], false);
+        assert!(adopted.current.as_ref().unwrap().is_fallback_prev);
     }
 
     #[test]

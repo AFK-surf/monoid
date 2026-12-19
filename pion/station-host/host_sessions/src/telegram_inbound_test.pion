@@ -294,3 +294,41 @@ test "the scheduled-routing settlement acks a handed-back Telegram refusal only 
   sched_must(tgi_pending(ack5) && pool.held.load() == told, "not acked, not told: the turn is held")
   db.close()
 }
+
+fn tgi_reply(connect : String, ts : String, quoted : String, text : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{ ..tgi_event(connect, "claude", "tg_555", Channel::new(1)), message_ts: ts, text: text, quoted: quoted, ack: None }
+}
+
+test "a Telegram reply brings the message it quotes: once, when the conversation has not got it, and the side table is taken once" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = tgi_station("quoted", tgi_connect("tg-q", "claude"), "{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}")
+  let data = owner.data
+  // the worker keeps what the first reply quotes; the actor takes it as the reply comes in
+  host_connects::telegram_record_replied("tg-q", "tg_555", "30", "line one\nline two", "[{\"id\":\"upa\",\"name\":\"photo-9.jpg\",\"size\":7,\"url\":\"tg-file:pa\"}]")
+  let first = tgi_reply("tg-q", "30", "9", "and this")
+  let snap = telegram_quoted_snap(first)
+  sched_must(snap.parent == "9" && snap.text == "line one\nline two" && snap.files_json != "", "the quoted message as the worker read it")
+  sched_must(telegram_quoted_snap(first).text == "", "taken once: a reply read again is kept again by the worker")
+  sched_must(telegram_quoted_snap(tgi_reply("tg-q", "31", "", "plain")).parent == "", "a message that quotes nothing")
+  sched_must(handle_connect_inbound_in_db(db, data, None, 1000L, first, quoted=snap.parent, quoted_text=snap.text, quoted_files_json=snap.files_json) is Ok(true), "the reply is kept")
+  let text_of = fn(ts : String) -> String {
+    match db.first("SELECT text FROM entries WHERE ts=?1", [base_codec::json_str(ts)]) {
+      Ok(Some(r)) => text_column(r, "text")
+      _ => panic("missing entry " + ts)
+    }
+  }
+  sched_must(text_of("30") == "> line one\n> line two\n\nand this", "the quote before the words: " + text_of("30"))
+  sched_must(sch_count(db, "SELECT COUNT(*) AS n FROM deferred_files WHERE file_id='upa'", []) == 1, "its file, to be fetched")
+  // a second reply to it, and one to a message the conversation has, bring nothing
+  host_connects::telegram_record_replied("tg-q", "tg_555", "32", "line one\nline two", "")
+  let second = tgi_reply("tg-q", "32", "9", "again")
+  let snap2 = telegram_quoted_snap(second)
+  sched_must(handle_connect_inbound_in_db(db, data, None, 2000L, second, quoted=snap2.parent, quoted_text=snap2.text, quoted_files_json=snap2.files_json) is Ok(true), "the second reply is kept")
+  sched_must(text_of("32") == "again", "once a conversation: " + text_of("32"))
+  host_connects::telegram_record_replied("tg-q", "tg_555", "33", "and this", "")
+  let third = tgi_reply("tg-q", "33", "30", "yes")
+  let snap3 = telegram_quoted_snap(third)
+  sched_must(handle_connect_inbound_in_db(db, data, None, 3000L, third, quoted=snap3.parent, quoted_text=snap3.text, quoted_files_json=snap3.files_json) is Ok(true), "the third reply is kept")
+  sched_must(text_of("33") == "yes", "a message the conversation has is not brought again: " + text_of("33"))
+  db.close()
+}

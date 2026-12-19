@@ -16,6 +16,10 @@ struct OpenedKeptEntry {
   mut pack_persisted : Bool
   pack_dirty : Map[String, Bool]
   mut pack_tail : Int
+  // (how many of `asked` the kept list's edges name)
+  mut pack_edges_len : Int
+  // (`updated_at` of the list it wrote or read)
+  mut pack_updated_at : Int64
   mut id : Int64
   station : String
   parent_key : String
@@ -348,9 +352,23 @@ fn opened_touched_keys(rows : Array[RowTold]) -> Map[String, Bool] {
   touched_keys
 }
 
+fn ClientCore::carry_opened_texts(self : ClientCore, skip_station : String, chat : Bool, before : Int64, after : Int64) -> Unit {
+  if before < 0L || after <= before || self.db.is_read_only() { return }
+  if (if chat { opened_chat_gen(self.db) } else { opened_table_gen(self.db) }) != after { return }
+  let losses = self.db.soon_rollback_count()
+  if self.events.station != skip_station && self.events.rd.hot_chats.burst.is_none() { self.events.rd.hot_chats.texts.carry(self.db.id, chat, "", before, after, losses) }
+  for k in self.extra_events.keys() {
+    match self.extra_events.get(k) {
+      Some(ev) if ev.station != skip_station && ev.rd.hot_chats.burst.is_none() => ev.rd.hot_chats.texts.carry(self.db.id, chat, "", before, after, losses)
+      _ => ()
+    }
+  }
+}
+
 /// A read changes only unread and tone. A legacy row can also lose its JSON unread field.
 fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared, before : Int64, thread : Option[Int] = None) -> Unit {
   if c.gen_after - c.gen_before != c.writes { return }
+  self.carry_opened_texts("", true, c.gen_before, c.gen_after)
   self.inbox_memo.advance_kept_over_unread(self.db, st, thread, c)
   let station = if c.legacy > 0 { st } else { "" }
   let keys : Map[String, Bool] = Map::new()
@@ -358,6 +376,8 @@ fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::Cha
   self.job_chats_memo.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, agent, agent, drop_station_all=c.legacy > 0)
   self.opened_meta.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
   self.opened_pack.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
+  // (a read moves `unread` and `tone`, which the marks count: all of `st`'s kept marks go, the other stations' stand)
+  if st.length() > 0 { self.workspace_marks.advance_over_chat_writes(self.db, st, keys, c.gen_before, c.gen_after, drop_station_all=true) }
   self.advance_opened_lists(station, keys, c.legacy > 0, (c.gen_before, c.gen_after), (before, self.chat_gen_now()), c.writes, drop_raw_station=c.legacy > 0)
 }
 
@@ -393,6 +413,7 @@ fn ClientCore::opened_chats_committed(
     self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, named_gen_before=before, named_gen_after=after, rewritten~)
   }
   self.opened_pack.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
+  self.workspace_marks.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
   let deleted : Map[String, Bool] = Map::new()
   // tell_row folds a delete and reinsert into one row. Restoring a split list writes chat_opened, so raw_current fails.
   for row in rows {
@@ -480,6 +501,24 @@ fn ClientCore::advance_opened_lists(
     page.draw.opened_chat_gen = gen_after
   }
   self.stash_pending_drawn_pages(station, touched_pages)
+}
+
+/// Carry the split lists and entries held across `chat_opened` written by `station`'s puts alone (`touched`: their
+/// lists' keys): those lists go; an entry made of no split list (a pack's, an inline list) stands only off `station`.
+fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched : Array[String], og_before : Int64, og_after : Int64) -> Unit {
+  if og_before < 0L || og_after <= og_before || opened_table_gen(self.db) != og_after { return }
+  self.carry_opened_texts(station, false, og_before, og_after)
+  let k = self.opened_kept
+  let raw = store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == og_before && k.raw_rollback == self.db.soon_rollback_count()
+  let hit : Map[String, Bool] = Map::new()
+  for rk in touched { hit.set(rk, true) }
+  if raw { for rk in touched { k.raw_rows.remove(rk) } }
+  if raw { k.raw_opened_gen = og_after }
+  for okey in k.entries.keys() {
+    let entry = match k.entries.get(okey) { Some(e) => e; None => continue }
+    if entry.dirty || entry.opened_gen != og_before || hit.contains(entry.split_raw) || (entry.split_raw == "" && entry.station == station) { continue }
+    entry.opened_gen = og_after
+  }
 }
 
 /// Whether an entry stands as made: its parent's list, the rows and moves it read, the reads it was made under; a
@@ -1123,7 +1162,7 @@ fn ClientCore::chat_opened_cached(
     let entry = OpenedKeptEntry::{
       id,
       from_pack: false,
-      pack_persisted: false, pack_dirty: Map::new(), pack_tail: 0,
+      pack_persisted: false, pack_dirty: Map::new(), pack_tail: 0, pack_edges_len: 0, pack_updated_at: -1L,
       station,
       parent_key,
       split_raw,

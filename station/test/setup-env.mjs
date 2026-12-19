@@ -77,7 +77,30 @@ Module.registerHooks({
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
     if (url !== storeUrl || loaded.source == null) return loaded;
-    const tail = `\nimport { templated as __storeTemplated } from ${JSON.stringify(templateUrl)};\nStore.open = __storeTemplated(Store.open);\n`;
+    const tail = `
+import { templated as __storeTemplated } from ${JSON.stringify(templateUrl)};
+const __openTemplatedStore = (rawDb, path, archive, clock = liveClock) => {
+  const memory = path === ":memory:";
+  const priority = new Int32Array(new SharedArrayBuffer(8));
+  const db = timed(rawDb, undefined, undefined, priority);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    db.exec(\`PRAGMA cache_size = -\${CACHE_KIB}; PRAGMA wal_autocheckpoint = \${WAL_PAGES};\`);
+    db.exec(\`PRAGMA journal_size_limit = \${WAL_KEEP_BYTES};\`);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  if (archive !== null) return new Store(db, archive, null, clock, priority.buffer);
+  if (memory) {
+    const dir = join(tmpdir(), \`stillfail-archive-\${randomBytes(8).toString("hex")}\`);
+    mkdirSync(dir, { recursive: true });
+    return new Store(db, dir, dir, clock, priority.buffer);
+  }
+  return new Store(db, join(dirname(path), "archive"), null, clock, priority.buffer);
+};
+Store.open = __storeTemplated(Store.open, __openTemplatedStore);
+`;
     return { ...loaded, source: `${loaded.source}${tail}` };
   },
 });
@@ -86,7 +109,7 @@ Module.registerHooks({
 // that file started with its output (a far side in a sandbox, a fake's helper, a `tail -f`) holds it while it lives:
 // the whole run waits on it, past CI's time, every test passed. Each such process carries the file's mark in its
 // environment. Any leak fails the file. Only signal processes we can still verify.
-const mark = process.env.NODE_TEST_CONTEXT === "child-v8" && process.platform !== "win32" ? markTestFile() : undefined;
+const mark = (process.env.NODE_TEST_CONTEXT === "child-v8" || process.env.STILLFAIL_TEST_BATCH === "1") && process.platform !== "win32" ? markTestFile() : undefined;
 if (mark) {
   process.on("exit", () => {
     const left = leftRunning(mark);

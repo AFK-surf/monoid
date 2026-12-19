@@ -17,10 +17,10 @@ import { completeTitle, type TitleCompletion } from "./title-completion.ts";
 export const ORGANIZE_TIMEOUT_MS = 45_000;
 export const ORGANIZE_COMPLETION_MS = 20_000;
 export const ORGANIZE_HELPER_MS = 30_000;
-const ORGANIZE_ATTEMPTS = 3;
+const ORGANIZE_ATTEMPTS = 5;
 /// The sessions whose accounts the helpers are chosen among.
 const ORGANIZE_MEMBERS = 8;
-const ORGANIZE_MAX_TOKENS = 2048;
+const ORGANIZE_MAX_TOKENS = 8192;
 /// What of a helper's words is read at most (the plan's, longer than a Poke's reply).
 const ORGANIZE_REPLY_MOST = 32_768;
 
@@ -67,6 +67,37 @@ export function decisionCompletion(hub: Hub, ws: string | null): TitleCompletion
   return { endpoint: config.endpoint, key: config.apiKey, model: config.model, headers: config.sessionHeader ? { "x-opencode-session": randomUUID() } : {} };
 }
 
+/// Completions first (a second or two where a process takes ten), then CLI helpers interleaved by runtime so multiple
+/// failing profiles of one runtime do not exhaust `ORGANIZE_ATTEMPTS` before another healthy runtime is tried.
+export function orderOrganizeCandidates(helpers: Candidate[]): Candidate[] {
+  const out: Candidate[] = [];
+  const buckets = new Map<string, Candidate[]>();
+  for (const c of helpers) {
+    if (c.runtime === "api") {
+      out.push(c);
+      continue;
+    }
+    let list = buckets.get(c.runtime);
+    if (list === undefined) {
+      list = [];
+      buckets.set(c.runtime, list);
+    }
+    list.push(c);
+  }
+  const lists = [...buckets.values()];
+  for (let round = 0; ; round += 1) {
+    let added = false;
+    for (const list of lists) {
+      if (round < list.length) {
+        out.push(list[round]!);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
+}
+
 /// Plans the folders of `input` for workspace `ws`.
 export async function planOrganize(
   hub: Hub,
@@ -77,9 +108,7 @@ export async function planOrganize(
   after: (ms: number, f: () => void) => () => void = wall.after,
 ): Promise<OrganizePlan> {
   const completion = decisionCompletion(hub, ws);
-  // (completions first: a second or two where a process takes ten)
-  const helpers = pickCandidates(hub, organizeMembers(hub, ws, viewer, input), null);
-  const candidates = [...helpers.filter((c) => c.runtime === "api"), ...helpers.filter((c) => c.runtime !== "api")];
+  const candidates = orderOrganizeCandidates(pickCandidates(hub, organizeMembers(hub, ws, viewer, input), null));
   if (completion === null && candidates.length === 0) throw new OrganizeError("noOrganizeModel");
   const modelInput = organizeModelInput(input);
   let closed = false;

@@ -65,6 +65,10 @@ struct Lending {
   mut events : Option[ShareEventQueue]
   // When a pool station next looks at its own sign-ins (share_pool.pion `pool_keep_due`; -1: at once).
   mut keep_at : Int64
+  // Local profiles whose keepalive/lend renewal was permanently refused (`over_here`), storing the refused
+  // credential's `expires` (-1 if unreadable): skipped by `pool_keep_due` while `expires` is unchanged, and
+  // cleared on external credential replacement, successful renewal, `LoginUpdated`, `StatusUpdated`, or `profile_ops` re-enable.
+  keep_refused : Map[String,Int64]
   // Each copy's lend generation (`bump_lend`): a lend asked before it was raised is not used.
   gens : Map[String,Int]
   // The shared profiles here lent lately, when each was last lent (share_pre_renew.pion): kept renewed ahead of a lend.
@@ -75,7 +79,7 @@ struct Lending {
   pre_renew_retry : Map[String,Int64]
 }
 
-fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new()} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new()} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
@@ -239,7 +243,17 @@ fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String
   if why != "" { sh_log(w,"share: a shared login was not renewed here: " + id + ": " + why) }
   let permanent = over_here(why)
   // (a login over here is never asked again behind; one renewed is kept ahead from its new end)
-  if permanent { self.pre_renew_forget(id) } else if self.lending.lent_active.contains(id) { self.schedule_pre_renew_for(w,id,sh_now(w)) }
+  if permanent {
+    let exp = match profile_by_id_disk(self.data,id) {
+      Some(p) => { let (ok,e) = self.pre_renew_login(w,p); if ok { e } else { -1L } }
+      None => -1L
+    }
+    self.lending.keep_refused.set(id,exp)
+    self.pre_renew_forget(id)
+  } else {
+    if why == "" { let _ = self.lending.keep_refused.remove(id) }
+    if self.lending.lent_active.contains(id) { self.schedule_pre_renew_for(w,id,sh_now(w)) }
+  }
   let left : Array[PendingLend] = []
   for pl in self.lending.waiting {
     if pl.id == id {

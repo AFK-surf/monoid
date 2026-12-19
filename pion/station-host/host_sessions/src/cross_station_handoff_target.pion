@@ -395,6 +395,7 @@ fn handoff_handle_prepare(
   let origin_name = { let s = field(origin, "stationName"); if s != "" { s } else { origin_station } }
   let origin_session = field(origin, "session")
   let origin_link = field(origin, "link")
+  let origin_path = field(origin, "workspacePath")
   let anchor = prop(request, "workspaceAnchor")
   let anchor_station = { let s = field(anchor, "station"); if s != "" { s } else { origin_station } }
   let anchor_name = { let s = field(anchor, "stationName"); if s != "" { s } else { origin_name } }
@@ -410,7 +411,7 @@ fn handoff_handle_prepare(
   }
   let note = format_cross_station_handoff_note(
     origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
-    anchor_name, anchor_path, chain, origin_msg_count,
+    anchor_name, anchor_path, chain, origin_msg_count, origin_path~,
   )
   let home_ws_str = home.unwrap_or("")
   let hint_surf = field(threads[0], "surface")
@@ -447,6 +448,24 @@ fn handoff_handle_prepare(
         Some((id, _)) => id
         None => match station_store::open_thread(t, create_surf, ch, tts, if created_by != "" { Some(created_by) } else { None }, now_ms) {
           Ok(id) => id
+          Err(e) => return Err(e.message)
+        }
+      }
+      // (the thread's name goes with it, never over one a person gave this thread here)
+      let th_title = field(th, "title")
+      if th_title != "" {
+        match t.run("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(th_title), sql_db::int64_to_json(tid)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      let th_auto_title = field(th, "autoTitle")
+      if th_auto_title != "" {
+        match t.run(
+          "UPDATE threads SET auto_title=?1 WHERE id=?2 AND (title IS NULL OR title='') AND (auto_title IS NULL OR auto_title='')",
+          [base_codec::json_str(th_auto_title), sql_db::int64_to_json(tid)],
+        ) {
+          Ok(_) => ()
           Err(e) => return Err(e.message)
         }
       }
@@ -573,30 +592,35 @@ fn handoff_handle_activate(
         Ok(Some(tr)) => int_column(tr, "id")
         _ => continue
       }
-      let exists = match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]) {
-        Ok(Some(_)) => true
-        _ => false
+      // (a message an earlier hop of this thread kept here is not kept again, but this session still takes it)
+      let existing_n = match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]) {
+        Ok(Some(er)) => Some(int_column(er, "n"))
+        _ => None
       }
-      if !exists {
-        let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) {
-          Ok(Some(nr)) => int_column(nr, "n")
-          _ => 1L
+      let n = match existing_n {
+        Some(n) => n
+        None => {
+          let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) {
+            Ok(Some(nr)) => int_column(nr, "n")
+            _ => 1L
+          }
+          let att_j = if att != "" { base_codec::json_str(att) } else { base_codec::json_null() }
+          match t.run(
+            "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, at) VALUES(?1,?2,'message',?3,'person',?4,?5,?6,?7)",
+            [sql_db::int64_to_json(tid), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(author), base_codec::json_str(text), att_j, sql_db::int64_to_json(now_ms)],
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          next_n
         }
-        let att_j = if att != "" { base_codec::json_str(att) } else { base_codec::json_null() }
-        match t.run(
-          "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, at) VALUES(?1,?2,'message',?3,'person',?4,?5,?6,?7)",
-          [sql_db::int64_to_json(tid), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(author), base_codec::json_str(text), att_j, sql_db::int64_to_json(now_ms)],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e.message)
-        }
-        match t.run(
-          "INSERT OR IGNORE INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,?3,NULL)",
-          [base_codec::json_str(session_key), sql_db::int64_to_json(tid), sql_db::int64_to_json(next_n)],
-        ) {
-          Ok(_) => { if !touched_tids.contains(tid) { touched_tids.push(tid) } }
-          Err(e) => return Err(e.message)
-        }
+      }
+      match t.run(
+        "INSERT OR IGNORE INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,?3,NULL)",
+        [base_codec::json_str(session_key), sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+      ) {
+        Ok(_) => { if !touched_tids.contains(tid) { touched_tids.push(tid) } }
+        Err(e) => return Err(e.message)
       }
     }
     Ok(())

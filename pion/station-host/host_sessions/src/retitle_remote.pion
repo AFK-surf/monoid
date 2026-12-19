@@ -38,7 +38,7 @@ fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Opti
     let named = match prop(a.json(),"title") { Str(t) if t != "" => t; _ => title }
     // (only while this chat leads it still, so an answer come late never names one another took up; one opened here and
     // handed over since keeps its row as opened here: store.ts `setOpenedTitle`)
-    match db.run("UPDATE opened_chats SET title=?1 WHERE (child_station=?2 OR (child_station='' AND EXISTS (SELECT 1 FROM handed_over WHERE session=opened_chats.child AND station=?2))) AND child=?3 AND parent_station='' AND parent=?4 AND led=1 AND title IS NOT ?1",[base_codec::json_str(named),base_codec::json_str(station),base_codec::json_str(target),base_codec::json_str(caller)]) {
+    match db.run_opened_view_child("UPDATE opened_chats SET title=?1 WHERE (child_station=?2 OR (child_station='' AND EXISTS (SELECT 1 FROM handed_over WHERE session=opened_chats.child AND station=?2))) AND child=?3 AND parent_station='' AND parent=?4 AND led=1 AND title IS NOT ?1",[base_codec::json_str(named),base_codec::json_str(station),base_codec::json_str(target),base_codec::json_str(caller)],target,false) {
       Ok(n) => { if n > 0 {
         match owner.told { Some(f) => f([chat_mark_event(caller)]); None => () }
         told_session(owner,caller)

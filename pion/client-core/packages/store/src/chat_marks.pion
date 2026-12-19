@@ -83,7 +83,7 @@ pub fn chat_marks_slim_parsed(raw_json : String) -> Option[base_codec::Json] {
 }
 
 fn sql_chat_marks_row_put() -> String {
-  "INSERT OR REPLACE INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1))"
+  "INSERT INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)) ON CONFLICT (station, id) DO UPDATE SET last_active = excluded.last_active, unread = excluded.unread, json = excluded.json WHERE chat_marks_row.last_active IS NOT excluded.last_active OR chat_marks_row.unread IS NOT excluded.unread OR chat_marks_row.json IS NOT excluded.json"
 }
 
 /// A row held to be kept: its text, or its record (`chat_marks_slim_parsed`) written out only as it is kept.
@@ -196,7 +196,7 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
     }
     for sum in sums {
       let (station, viewer, ver, base) = sum
-      match b.run_typed("INSERT OR REPLACE INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,?,?)",
+      match b.run_typed("INSERT INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,?,?) ON CONFLICT(station) DO UPDATE SET viewer = excluded.viewer, ver = excluded.ver, base = excluded.base WHERE chat_marks_sum.viewer IS NOT excluded.viewer OR chat_marks_sum.ver IS NOT excluded.ver OR chat_marks_sum.base IS NOT excluded.base",
         [sql::SqlParam::Text(station), sql::SqlParam::Text(viewer), sql::SqlParam::Int64(ver.to_int64()), sql::SqlParam::Text(base)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -209,4 +209,40 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
     if db.has_soon_open() { db.verified_tables.remove("chat_marks_sum") } else { db.verified_tables.set("chat_marks_sum", true) }
   }
   result
+}
+
+pub fn MarksRowPending::has_pending(self : MarksRowPending) -> Bool {
+  self.fills.length() > 0 || self.sums.length() > 0
+}
+
+/// What is held to be kept, carried over writes of `chat` from `gen_before` to `gen_after` whose rows are all of
+/// `station` (`OpenedMetaPending::advance_over_chat_writes`): the counts and rows of every other station carried, the
+/// station's counts let go of (they count all its rows), and of its rows those `touched_keys` names, all where
+/// `drop_station_all`. Carried only where held as of `gen_before` on this database with no write lost since; an empty
+/// `station` carries nothing (its writes are not known), and `flush` checks `chat` stands at what it is carried to.
+pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false) -> Unit {
+  if station.length() == 0 || gen_before < 0L || gen_after <= gen_before || !self.has_pending() { return }
+  let stood = match self.db {
+    Some(d) => physical_equal(d, db) && self.gen == gen_before && self.losses == db.soon_rollback_count()
+    None => false
+  }
+  if !stood { return }
+  let sums : Array[(String, String, Int, String)] = []
+  for s in self.sums { if s.0 != station { sums.push(s) } }
+  let fills : Array[MarksRowFill] = []
+  for f in self.fills {
+    if f.station == station && (drop_station_all || touched_keys.contains(f.id)) {
+      self.seen.remove(f.station.length().to_string() + ":" + f.station + f.id)
+    } else {
+      fills.push(f)
+    }
+  }
+  if sums.length() == 0 && fills.length() == 0 {
+    self.clear()
+    return
+  }
+  self.sums = sums
+  self.fills = fills
+  self.gen = gen_after
 }

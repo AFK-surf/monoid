@@ -543,6 +543,17 @@ fn check_profile_into(
       }
     }
   }
+  // (an Antigravity CLI subscription's own check reads its sign-in and allowance; only a session opened to ask says
+  // what it offers: agy_catalog.pion. One that reads none keeps what was found before.)
+  if field(profile, "runtime") == "agy" && field(check, "state") == "ok" && !is_borrowed(profile) && field(prop(profile, "access"), "kind") == "subscription" {
+    match agy_catalog(w, stop, data, profile) {
+      Ok(c) => return agy_catalog_apply(check, c)
+      Err(err) => {
+        io_eprintln(w, "accounts: could not list Antigravity CLI models profile=" + field(profile, "id") + " error=" + err)
+        return check
+      }
+    }
+  }
   // (fx's own check says whether its credential works; only a session opened to ask says its models' levels:
   // accounts/index.ts `modelEfforts`, fx_catalog.pion)
   if field(profile, "runtime") == "vibe" {

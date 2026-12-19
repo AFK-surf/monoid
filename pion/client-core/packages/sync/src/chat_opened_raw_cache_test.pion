@@ -213,3 +213,184 @@ test "chat_opened_raw clears draw facts on a hit restored from a pack" {
   om_must(draw.opened.keys().length() == 0 && draw.opened_cache_id == 0L && draw.opened_chat_gen == -1L, "clear pack draw")
   sh.dispose()
 }
+
+// A put's `chat_opened` write of one parent carried for the others (`advance_opened_table`), on real SQLite.
+fn w140_row(c : ClientCore, thread : Int, station : String = CO_ST) -> base_codec::Json {
+  match c.chat_opened_source(station, Some(thread), None) {
+    Some(r) => r
+    None => panic("w140: no row of " + thread.to_string())
+  }
+}
+
+fn w140_list(n : Int, title : String = "", station : String = "a") -> Array[base_codec::Json] {
+  let xs : Array[base_codec::Json] = []
+  for i in 0..<n {
+    xs.push(base_codec::json_obj([("station", base_codec::json_str(station)), ("session", base_codec::json_str("sub-" + i.to_string())), ("title", base_codec::json_str("child " + i.to_string() + title))]))
+  }
+  xs
+}
+
+fn w140_put(ev : StationEvents, id : String, thread : Int, items : Array[base_codec::Json]) -> Unit {
+  match ev.apply_snapshot(base_codec::json_arr([co_parent(id, thread, items)])) {
+    sql::SqlResult::Err(e) => panic("w140: put: " + e.to_string())
+    _ => ()
+  }
+}
+
+/// The list a core holding nothing of it shows (a read-only handle keeps no split list).
+fn w140_cold(rt : effect::Runtime, s : sqlite_shell::SqliteShell, c : ClientCore, name : String, row : base_codec::Json) -> String {
+  let _ = c.db.flush_soon()
+  let cold = opb_core(rt, s, name)
+  cold.db.set_read_only(true)
+  base_codec::json_stringify(cold.chat_opened_cached(CO_ST, row, "en").1)
+}
+
+/// The entry of `split_raw` holding `items` (one held before under another list may name the same split list).
+fn w140_entry(c : ClientCore, split_raw : String, items : Option[Array[base_codec::Json]] = None) -> OpenedKeptEntry {
+  for k in c.opened_kept.entries.keys() {
+    match c.opened_kept.entries.get(k) {
+      Some(e) if e.split_raw == split_raw && (match items { Some(xs) => physical_equal(xs, e.items); None => true }) => return e
+      _ => ()
+    }
+  }
+  panic("w140: no entry of " + split_raw)
+}
+
+test "w140: another parent's chat_opened put, with its chat row or alone, on this station or another, keeps parent A's split list and entry" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-w140-keep"
+  let c = co_open(rt, s, name, 0)
+  let ev_b = oc_station_b(c, rt)
+  let row_a = w140_row(c, 7)
+  let key_a = opened_raw_cache_key(CO_ST, row_a)
+  let first = c.chat_opened_cached(CO_ST, row_a, "en").0
+  om_must(first.length() == 20 && c.opened_kept.raw_rows.contains(key_a), "A warm")
+  let steps : Array[(String, StationEvents, String, Int, Array[base_codec::Json])] = [
+    ("same station, chat and chat_opened", c.events, "parent-1", 8, w140_list(11)),
+    ("same station, chat_opened alone", c.events, "parent-1", 8, w140_list(11, title=" renamed")),
+    ("other station, chat and chat_opened", ev_b, "pb", 9, w140_list(3, station="b")),
+    ("other station, chat_opened alone", ev_b, "pb", 9, w140_list(3, title=" renamed", station="b")),
+    ("same station, list deleted", c.events, "parent-1", 8, []),
+    ("same station, list made again", c.events, "parent-1", 8, w140_list(10)),
+  ]
+  for step in steps {
+    let (what, ev, id, thread, items) = step
+    let og = c.db.table_generation("chat_opened")
+    let cg = c.db.table_generation("chat")
+    w140_put(ev, id, thread, items)
+    om_must(c.db.table_generation("chat_opened") > og, "chat_opened written: " + what)
+    if what.contains("alone") { om_must(c.db.table_generation("chat") == cg, "chat not written: " + what) }
+    let start = s.ran.length()
+    let next = c.chat_opened_cached(CO_ST, row_a, "en")
+    om_must(physical_equal(first, next.0) && s.ran.length() == start, "A kept with no SQL: " + what)
+    om_must(c.opened_kept.raw_rows.contains(key_a) && physical_equal(c.chat_opened_raw(CO_ST, row_a), c.opened_kept.raw_rows.get(key_a).unwrap_or([])), "A's split list kept: " + what)
+    om_must(co_ran(s, start, RAW_SELECT) == 0, "no split read: " + what)
+  }
+  om_must(base_codec::json_stringify(c.chat_opened_cached(CO_ST, row_a, "en").1) == w140_cold(rt, s, c, name, row_a), "A as a cold core shows it")
+  s.dispose()
+}
+
+test "w140: the parent whose list a put wrote lets go of its split list and entry and reads the new list, deleted and made again" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-w140-self"
+  let c = co_open(rt, s, name, 0)
+  let row_a = w140_row(c, 7)
+  let _ = c.chat_opened_cached(CO_ST, row_a, "en")
+  for step in [11, 0, 10] {
+    let row_b = w140_row(c, 8)
+    let key_b = opened_raw_cache_key(CO_ST, row_b)
+    let had = c.chat_opened_cached(CO_ST, row_b, "en").0
+    let og = c.db.table_generation("chat_opened")
+    let entry_b = w140_entry(c, key_b, items=Some(had))
+    let arch_b = nr_json("{\"id\":\"parent-1\",\"~opened\":[1,0,0],\"archived\":true}")
+    let _ = c.chat_opened_raw(CO_ST, arch_b)
+    om_must(entry_b.opened_gen == og && c.opened_kept.raw_rows.contains(key_b) && c.opened_kept.raw_rows.contains(opened_raw_key(CO_ST, "parent-1", 1)), "B warm")
+    w140_put(c.events, "parent-1", 8, w140_list(step))
+    om_must(!c.opened_kept.raw_rows.contains(key_b) && !c.opened_kept.raw_rows.contains(opened_raw_key(CO_ST, "parent-1", 1)), "B's split lists let go of")
+    om_must(entry_b.opened_gen == og, "B's entry not carried")
+    let row_b2 = w140_row(c, 8)
+    let got = c.chat_opened_cached(CO_ST, row_b2, "en")
+    om_must(got.0.length() == step && !physical_equal(had, got.0) && c.chat_opened_raw(CO_ST, arch_b).length() == step, "B reads its new list: " + step.to_string())
+    om_must(base_codec::json_stringify(got.1) == w140_cold(rt, s, c, name, row_b2), "B as a cold core shows it")
+    if step == 0 { w140_put(c.events, "parent-1", 8, w140_list(1)) }
+  }
+  s.dispose()
+}
+
+test "w140: chat_opened written past the puts (direct SQL, a rollback) carries nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-w140-closed"
+  let c = co_open(rt, s, name, 0)
+  let row_a = w140_row(c, 7)
+  let first = c.chat_opened_cached(CO_ST, row_a, "en").0
+  let keys_b = [opened_raw_key(CO_ST, "parent-1", 0), opened_raw_key(CO_ST, "parent-1", 1)]
+  // (one write told, two made: A's list written past the puts)
+  let g0 = c.db.table_generation("chat_opened")
+  om_run(c.db, "UPDATE chat_opened SET json = json WHERE station = 'ws/a' AND id = 'parent-1'")
+  om_run(c.db, "UPDATE chat_opened SET json = '[{\"station\":\"a\",\"session\":\"sub-1\"}]' WHERE station = 'ws/a' AND id = 'parent-0'")
+  c.events.rows_told_clear()
+  c.events.tell_opened_written((g0, g0 + 1L, keys_b))
+  om_must(c.opened_kept.raw_opened_gen == g0, "nothing carried")
+  let start = s.ran.length()
+  let got = c.chat_opened_cached(CO_ST, row_a, "en")
+  om_must(co_ran(s, start, RAW_SELECT) == 1 && got.0.length() == 1 && !physical_equal(first, got.0), "A read again")
+  om_must(base_codec::json_stringify(got.1) == w140_cold(rt, s, c, name, row_a), "A as a cold core shows it")
+  // (a direct write, then a put told whole: A's list held from before the direct write is not carried)
+  let row_a2 = w140_row(c, 7)
+  let _ = c.chat_opened_cached(CO_ST, row_a2, "en")
+  om_run(c.db, "UPDATE chat_opened SET json = '[{\"station\":\"a\",\"session\":\"sub-2\"}]' WHERE station = 'ws/a' AND id = 'parent-0'")
+  w140_put(c.events, "parent-1", 8, w140_list(11))
+  let start2 = s.ran.length()
+  let got2 = c.chat_opened_cached(CO_ST, row_a2, "en")
+  om_must(co_ran(s, start2, RAW_SELECT) == 1 && j_str(got2.0[0], "session") == "sub-2", "direct write read")
+  // (a rollback between: the same)
+  let _ = dns_ok(c.db.exec("BEGIN"))
+  om_run(c.db, "UPDATE chat_opened SET json = '[{\"station\":\"a\",\"session\":\"sub-3\"}]' WHERE station = 'ws/a' AND id = 'parent-0'")
+  let _ = c.chat_opened_cached(CO_ST, row_a2, "en")
+  let _ = dns_ok(c.db.exec("ROLLBACK"))
+  w140_put(c.events, "parent-1", 8, w140_list(12))
+  let start3 = s.ran.length()
+  let got3 = c.chat_opened_cached(CO_ST, row_a2, "en")
+  om_must(co_ran(s, start3, RAW_SELECT) == 1 && base_codec::json_stringify(got3.1) == base_codec::json_stringify(got2.1), "rolled back list read again")
+  om_must(base_codec::json_stringify(got3.1) == w140_cold(rt, s, c, name, row_a2), "A as a cold core shows it")
+  s.dispose()
+}
+
+test "w140: an entry of no split list (a pack's not yet matched, an inline list) is carried over another station's put alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-w140-pack"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let raw = pack_children(32)
+  let row = nr_json("{\"id\":\"big\",\"~opened\":[32,0,0]}")
+  let _ = dns_ok(c.db.run("INSERT INTO chat_opened VALUES ('ws/a','big',0,?)", params=[base_codec::json_str(pack_array(raw))]))
+  let expected = pack_show(c, raw)
+  c.flush_all_md_stores()
+  let reader = om_core_again(rt, s, name)
+  let _ = reader.chat_opened_cached(CO_ST, row, "en")
+  let packed = w140_entry(reader, opened_raw_cache_key(CO_ST, row))
+  om_must(packed.from_pack, "restored of the pack")
+  // (as `opened_pack` makes it, before a read matched it to its split list)
+  packed.split_raw = ""
+  let inline = nr_json("{\"id\":\"inl\",\"opened\":[{\"station\":\"a\",\"session\":\"sub-1\"}]}")
+  let _ = reader.chat_opened_cached(CO_ST, inline, "en")
+  let entries : Array[OpenedKeptEntry] = []
+  for k in reader.opened_kept.entries.keys() {
+    match reader.opened_kept.entries.get(k) { Some(e) if e.split_raw == "" => entries.push(e); _ => () }
+  }
+  om_must(entries.length() == 2, "two entries of no split list")
+  let ev_b = oc_station_b(reader, rt)
+  let g0 = reader.db.table_generation("chat_opened")
+  for e in entries { om_must(e.opened_gen == g0, "entry current") }
+  w140_put(ev_b, "pb", 9, w140_list(3, station="b"))
+  let g1 = reader.db.table_generation("chat_opened")
+  for e in entries { om_must(g1 > g0 && e.opened_gen == g1, "carried over another station's put") }
+  w140_put(reader.events, "parent-1", 8, w140_list(11))
+  for e in entries { om_must(reader.db.table_generation("chat_opened") > g1 && e.opened_gen == g1, "not carried over its own station's put") }
+  om_must(pack_array(reader.chat_opened_cached(CO_ST, row, "en").0) == expected, "the same list")
+  om_must(reader.chat_opened_cached(CO_ST, inline, "en").0.length() == 1, "the same inline list")
+  s.dispose()
+}

@@ -895,7 +895,7 @@ fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool
     let key = sql::col_text(r, 1)
     let detail = sql::col_text(r, 2)
     match db.run(
-      "INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)",
+      "INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET detail = excluded.detail WHERE session_detail.detail IS NOT excluded.detail",
       params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(detail)],
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

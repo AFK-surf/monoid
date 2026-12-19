@@ -1,3 +1,4 @@
+import "codec"
 import "core_bus"
 
 test "chat things and pulls alone agree with JSON for duplicate keys, odd rows and missing files" {
@@ -6,28 +7,31 @@ test "chat things and pulls alone agree with JSON for duplicate keys, odd rows a
   let head = tt_codec("{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1}}")
   let was = chats_typed_lookup.v
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ChatThings(snap)) } else { Option::None } }
-  let typed = chat_things_of(Some(head))
   let pulls = chat_things_pulls_of(Some(head))
   let plain = Some(tt_codec(text))
-  let rows = chat_things_of(plain)
   let fallback = chat_things_pulls_of(plain)
   let kinds = ["media", "files", "links", "pulls", "other"]
-  let typed_kinds : Array[Array[ChatThing]] = []
-  let plain_kinds : Array[Array[ChatThing]] = []
+  let typed_kinds : Array[ImmArray[core_bus::TypedChatThing]] = []
+  let plain_kinds : Array[ImmArray[core_bus::TypedChatThing]] = []
   for k in kinds {
     typed_kinds.push(chat_things_list_of(Some(head), k))
     plain_kinds.push(chat_things_list_of(plain, k))
   }
   let typed_media = chat_things_media_of(Some(head))
   let plain_media = chat_things_media_of(plain)
+  let none_media = chat_things_media_of(Option::None)
   chats_typed_lookup.v = was
-  for i, got in [typed_kinds, plain_kinds] {
-    if got[0] != rows.media || got[1] != rows.files || got[2] != rows.links || got[3] != rows.pulls || got[4].length() != 0 { panic("kind \{i}") }
+  if !physical_equal(typed_kinds[0], snap.media) || !physical_equal(typed_media.1, snap.media_days) { panic("typed rows copied") }
+  for i, got in typed_kinds {
+    if got != plain_kinds[i] { panic("kind \{i}") }
   }
-  if typed_media != (true, rows.media_days) || plain_media != typed_media || rows.files.length() != 3 || rows.links.length() != 1 { panic("media alone") }
-  if typed != rows || pulls != rows.pulls || fallback != pulls || pulls[0].checks_failed != 2 { panic("different rows") }
-  if typed.files[0] != chat_thing_empty() || typed.files[1] != chat_thing_empty() || typed.media[0].file.name != "M" || typed.media_days[0].groups[0].items[0].key != "n" { panic("file or day") }
-  if chat_things_of(Some(head)) != chat_things_empty() || chat_things_of(Option::None) != chat_things_empty() { panic("no rows") }
+  if typed_kinds[4].length() != 0 || typed_kinds[1].length() != 3 || typed_kinds[2].length() != 1 { panic("kinds") }
+  if typed_media.0 != true || plain_media != typed_media || none_media.0 || none_media.1.length() != 0 { panic("media alone") }
+  if pulls != typed_kinds[3] || fallback != pulls || pulls[0].checks_failed != 2 { panic("different rows") }
+  let files = typed_kinds[1]
+  let media = typed_kinds[0]
+  if files[0] != chat_thing_empty() || files[1] != chat_thing_empty() || chat_thing_file(media[0]).name != "M" || chat_thing_file(files[0]) != attachment_of(codec::Json::Null) || typed_media.1[0].groups[0].items[0].key != "n" { panic("file or day") }
+  if chat_thing_file(plain_kinds[1][2]).name != "F" || chat_things_list_of(Option::None, "media").length() != 0 { panic("no rows") }
 }
 
 test "the media grid uses the flat list alone to decide whether it is empty" {
