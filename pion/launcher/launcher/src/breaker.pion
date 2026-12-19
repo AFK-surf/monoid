@@ -1,7 +1,7 @@
 fn recent(history : Array[Crash], t : Int64) -> Array[Crash] {
   let kept : Array[Crash] = []
   for crash in history {
-    if t - crash.at <= 300000L { kept.push(crash) }
+    if t - crash.at <= 900000L { kept.push(crash) }
   }
   kept
 }
@@ -34,7 +34,7 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
     let installed_key = stamp(installed).split("/")[0]
     key = if installed_key != "" { installed_key } else { e.key }
   }
-  let mut fields = "\"trippedAtMs\":" + at + ",\"reason\":\"three crashes within 300 seconds\",\"pionVersion\":" + quote(version) + ",\"pionStamp\":" + quote(key) + ",\"crashes\":[" + s.history[0].detail + "," + s.history[1].detail + "," + s.history[2].detail + "]"
+  let mut fields = "\"trippedAtMs\":" + at + ",\"reason\":\"three crashes within 900 seconds\",\"pionVersion\":" + quote(version) + ",\"pionStamp\":" + quote(key) + ",\"crashes\":[" + s.history[0].detail + "," + s.history[1].detail + "," + s.history[2].detail + "]"
   if prev.kind != "" {
     fields = fields + ",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":" + quote(prev.version) + ",\"fallbackPionStamp\":" + quote(prev.key)
     info("falling back to a cold start of the last known good Pion " + prev.version)

@@ -1,3 +1,5 @@
+import "base_codec"
+import "station_common"
 import "station_sys"
 test "a stall is a step not gone on from for ten seconds, never a wait" {
   debug_assert(!stalled(STEP_WAITING, 3600000L), "a wait for the next event is no stall")
@@ -106,4 +108,17 @@ test "a stall on a request says which request it was, until the next step begins
   debug_assert(request_kind_name(request_kind_of(Some(Request::PublishOverview))) == "PublishOverview", "PublishOverview named")
   debug_assert(request_kind_name(request_kind_of(Some(Request::ProfilesConfigChanged))) == "Other", "one not named is Other")
   debug_assert(request_kind_of(None) == 0, "none taken: unknown")
+}
+
+test "actorWatch logs a stalled request and omits unavailable pressure" {
+  let kind = request_kind_of(Some(Request::ConnectsChanged))
+  let fields = base_codec::json_obj(watch_fields(STEP_REQUEST, kind, 10999L, "cpu busy"))
+  debug_assert(station_common::json_int64_field(fields, "elapsedSec") == Some(10L), "whole seconds")
+  debug_assert(station_common::json_str_field(fields, "step") == Some(step_label(STEP_REQUEST, kind)), "step")
+  debug_assert(station_common::json_int64_field(fields, "stepCode") == Some(STEP_REQUEST.to_int64()), "step code")
+  debug_assert(station_common::json_str_field(fields, "reqKind") == Some("ConnectsChanged"), "request")
+  debug_assert(station_common::json_str_field(fields, "pressure") == Some("cpu busy"), "pressure")
+  let stop = base_codec::json_obj(watch_fields(STEP_STOPPING, kind, 20000L, ""))
+  debug_assert(station_common::json_str_field(stop, "reqKind") == Some(""), "ignore stale request")
+  debug_assert(base_codec::json_get(stop, "pressure") is None, "no pressure")
 }

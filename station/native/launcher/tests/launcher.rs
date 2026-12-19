@@ -1553,7 +1553,7 @@ fn pion_engines(station: &Station) -> Vec<(String, i32)> {
 }
 
 // G6 with a last known good Pion, through the real launcher and real processes: v1 serves `stable` and is kept in
-// `<data>/run/pion-last-good/`; the release updates to a v2 that crash-loops; the third crash within 5 minutes starts
+// `<data>/run/pion-last-good/`; the release updates to a v2 that crash-loops; the third crash within 15 minutes starts
 // v1 from there (the release's v2 left in place), no Node at all, and the breaker says so.
 #[test]
 fn a_release_whose_pion_crash_loops_falls_back_to_the_last_known_good_pion_without_node() {
@@ -1682,7 +1682,7 @@ fn the_last_known_good_pion_of_a_real_release_layout_runs_by_its_kept_build() {
 }
 
 // When the release's Pion fails its `--version` probe with no open breaker, the launcher starts the kept `pion-prev`
-// directly. If that `pion-prev` then crash-loops 3 times within 300s, the breaker must trip straight to Node (never
+// directly. If that `pion-prev` then crash-loops 3 times within 900s, the breaker must trip straight to Node (never
 // loop back to `pion-prev` for 6 crashes), record the installed BUILD version and stamp, stay on Node on restart, and
 // auto-reset when a newer release upgrades the Pion binary.
 #[test]
@@ -1848,7 +1848,7 @@ fn renew_with_strict_unusable_pion_and_a_latched_breaker_keeps_old_node_serving(
     std::fs::create_dir_all(station.data.join("run")).unwrap();
     std::fs::write(
         station.data.join("run/engine-circuit-breaker.json"),
-        r#"{"trippedAtMs":1,"reason":"three crashes within 300 seconds","crashes":[],"fallbackEngine":"node","pionVersion":"0.2.0"}"#,
+        r#"{"trippedAtMs":1,"reason":"three crashes within 900 seconds","crashes":[],"fallbackEngine":"node","pionVersion":"0.2.0"}"#,
     )
     .unwrap();
     station.start("");

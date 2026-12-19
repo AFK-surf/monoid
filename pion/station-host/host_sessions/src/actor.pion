@@ -103,7 +103,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       None => ()
     }
-    spawn(outer, fn() -> Unit { watch.run(w, data, stop, shutdown_started=shutdown_started) })
+    spawn(outer, fn() -> Unit { watch.run(w, data, version, stop, shutdown_started=shutdown_started) })
     let (count,grace) = warm_policy(w,data)
     let rooms = RoomUses::new(pack_control=match upkeep { Some(u) => Some(u.pack_control); None => None })
     let group_bridge = host_connects::GroupBridge::new()

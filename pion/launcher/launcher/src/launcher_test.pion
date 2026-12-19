@@ -85,7 +85,7 @@ test "a persisted identity differs from the process cache key" {
 test "G6 excludes ordinary exits and retains a rolling window" {
   debug_assert(!abnormal(0) && !abnormal(257) && !abnormal(258) && !abnormal(271) && abnormal(265) && abnormal(1), "classification")
   let history = [Crash::{ at : 1L, detail : "" }, Crash::{ at : 3L, detail : "" }, Crash::{ at : 4L, detail : "" }]
-  debug_assert(recent(history, 300001L).length() == 3 && recent(history, 300002L).length() == 2, "rolling")
+  debug_assert(recent(history, 900001L).length() == 3 && recent(history, 900002L).length() == 2, "rolling")
 }
 
 test "ready promotes once and publication waits for both ports and retirement" {
