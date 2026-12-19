@@ -696,10 +696,12 @@ describe("jobs", { concurrency: true }, () => {
       const work = join(dir, "work");
       mkdirSync(work);
       const checked = Promise.withResolvers<void>();
+      let checkedOnce = false;
       const jobs = new Jobs({
         store, data: dir, notify: (s, t) => void told.push([s, t]), link: () => null,
         fence: async () => null,
         isSystemStopping: async () => {
+          checkedOnce = true;
           checked.resolve();
           return true;
         },
@@ -709,7 +711,7 @@ describe("jobs", { concurrency: true }, () => {
       const exitGone = Promise.withResolvers<void>();
       const exitDir = join(dir, "jobs", "exit");
       const watcher = watch(exitDir, () => {
-        if (!existsSync(jobs.exitFile(job.id))) exitGone.resolve();
+        if (checkedOnce && !existsSync(jobs.exitFile(job.id))) exitGone.resolve();
       });
       try {
         await checked.promise;

@@ -139,6 +139,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/git-history.sh
+            scripts/with-timeout.sh
             pion/app/scripts/ci_plan_pion_ui.py
             .github/workflows/pion-ui.yml
 

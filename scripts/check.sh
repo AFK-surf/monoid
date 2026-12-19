@@ -516,6 +516,10 @@ if part ts; then
   if touches '^scripts/git-sparse-expand'; then
     step "CI: sparse checkout widening retries" node --test scripts/git-sparse-expand.test.mjs
   fi
+  # History deepening and PLAN_RANGE fetches, bounded by per-attempt timeout and retried with real exit status.
+  if touches '^scripts/git-history'; then
+    step "CI: git history fetch timeout and retries" node --test scripts/git-history.test.mjs
+  fi
   # A networked pionc fetch, bounded by per-attempt timeout and retried so one stalled git-remote-https cannot hang a job.
   if touches '^scripts/pion-fetch-retry'; then
     step "CI: pionc fetch timeout and retries" node --test scripts/pion-fetch-retry.test.mjs
