@@ -40,12 +40,14 @@ export const EnrollLive = Layer.effectDiscard(
           throw new Refused("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to call station_enroll instead");
         }
         const ws = workspaceOf(session);
-        const r = await requests.ask(session, ws, name, mode, reason, person, signal);
-        return pendingSaid(r);
+        const { request, existing } = await requests.askWithStatus(session, ws, name, mode, reason, person, signal);
+        return pendingSaid(request, existing);
       },
       cancel: (session, id) => requests.cancel(session, id),
-      run: (session, id, command, cwd, timeout, signal) =>
-        requests.run(session, id, command, cwd, timeout, signal),
+      run: (session, id, command, cwd, timeout, signal) => {
+        const ws = workspaceOf(session);
+        return requests.run(session, ws, id, command, cwd, timeout, signal);
+      },
     }));
 
     const parseBody = (r: Request): Json | null => {
@@ -102,6 +104,7 @@ export const EnrollLive = Layer.effectDiscard(
           const res = requests.decide(id!, r.viewer.workspace, r.viewer, allow, grant);
           if (!res.ok) return error(res.status, res.message, code(res.code));
           return json(200, JSON.stringify({
+            ok: true,
             request: {
               id: res.request.id,
               status: res.request.status,

@@ -9,11 +9,11 @@
 // expiring quickly; the agent executes installation commands via `station_enroll { run, command }` where credentials
 // are injected via `STILLFAIL_ENROLL_*` environment variables and scrubbed from stdout/stderr.
 import { randomBytes } from "node:crypto";
-import { resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
-import { UNDECIDED } from "../agents/instructions.ts";
-import { Fibers } from "../ops/fibers.ts";
+import { Fibers, wall } from "../ops/fibers.ts";
 import { CodedRefusal } from "../ops/notice-code.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { spawnScrubbed } from "../secret-run/run.ts";
@@ -179,14 +179,33 @@ const baseEnv = (): Record<string, string> =>
     ),
   );
 
+function isWithinRoot(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
+}
+
 function resolveCwd(workspace: string, sub?: string): string {
-  const root = resolve(workspace);
+  let root: string;
+  try {
+    root = realpathSync(resolve(workspace));
+  } catch {
+    throw new Refused("this chat's workspace directory is unavailable");
+  }
   if (!sub || sub.trim() === "") return root;
-  const target = resolve(root, sub);
-  if (target !== root && !target.startsWith(root + sep)) {
+  const lexical = resolve(root, sub);
+  if (!isWithinRoot(root, lexical)) {
     throw new Refused("cwd must stay inside this chat's workspace directory");
   }
-  return target;
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(lexical);
+  } catch {
+    throw new Refused("cwd does not exist inside this chat's workspace directory");
+  }
+  if (!isWithinRoot(root, realTarget)) {
+    throw new Refused("cwd must stay inside this chat's workspace directory");
+  }
+  return realTarget;
 }
 
 const cleanName = (raw: string): string => {
@@ -286,16 +305,26 @@ export function expiredNotice(r: EnrollRequest): string {
   return `Station enrollment request ${r.id} for ${kind} "${r.name}" expired after 24 hours without a decision. Ask again with station_enroll if it is still needed.`;
 }
 
-export function pendingSaid(r: EnrollRequest): string {
-  const kind = r.mode === "tasks" ? "tasks-only station" : "full station";
-  const who = r.person ? r.person : (r.mode === "full" ? "a workspace owner or admin" : "the member");
-  return `Station enrollment request ${r.id} for ${kind} "${r.name}" waits for ${who} to approve it on the card in your chat. ${UNDECIDED} To withdraw it, call station_enroll with cancel: "${r.id}".`;
+export function pendingSaid(r: EnrollRequest, existing = false): string {
+  return JSON.stringify({
+    request: r.id,
+    status: "pending",
+    ...(existing ? { existing: true } : {}),
+    name: r.name,
+    mode: r.mode,
+    reason: r.reason,
+    ...(r.person ? { person: r.person } : {}),
+    hint: existing
+      ? "An approval card for this station is already pending. End your turn with kind=need_human to wait for approval, or cancel it first."
+      : `Approval card posted. End your turn with kind=need_human so the member can approve in the still.fail app; once approved you will be woken with grant id ${r.id} to run your install command via station_enroll { run, command } (credentials stay in station memory as $STILLFAIL_ENROLL_*).`,
+  });
 }
 
 export class EnrollRequests {
   readonly #d: EnrollDeps;
   readonly #fibers: Fibers | null;
   readonly #held = new Map<string, HeldEnrollGrant>();
+  readonly #running = new Map<string, Set<() => void>>();
   #due: { at: number; cancel: () => void } | null = null;
   #sweeping = false;
 
@@ -321,20 +350,33 @@ export class EnrollRequests {
 
   async close(): Promise<void> {
     this.#due = null;
+    for (const id of [...this.#running.keys()]) this.#abortRunning(id);
     this.#held.clear();
     await this.#fibers?.close();
   }
 
+  #abortRunning(id: string): void {
+    const set = this.#running.get(id);
+    if (!set) return;
+    for (const stop of [...set]) stop();
+  }
+
   #evictSessionGrants(session: string): void {
     for (const [id, g] of this.#held) {
-      if (g.session === session) this.#held.delete(id);
+      if (g.session === session) {
+        this.#held.delete(id);
+        this.#abortRunning(id);
+      }
     }
   }
 
   #sweepHeld(): void {
     const now = this.#d.now();
     for (const [id, g] of this.#held) {
-      if (now >= g.expiresAtMs || this.#gone(g.session)) this.#held.delete(id);
+      if (now >= g.expiresAtMs || this.#gone(g.session)) {
+        this.#held.delete(id);
+        this.#abortRunning(id);
+      }
     }
   }
 
@@ -432,6 +474,19 @@ export class EnrollRequests {
     rawPerson: string | undefined,
     signal?: AbortSignal,
   ): Promise<EnrollRequest> {
+    const { request } = await this.askWithStatus(session, ws, rawName, rawMode, rawReason, rawPerson, signal);
+    return request;
+  }
+
+  async askWithStatus(
+    session: string,
+    ws: string,
+    rawName: string,
+    rawMode: unknown,
+    rawReason: string,
+    rawPerson: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<{ request: EnrollRequest; existing: boolean }> {
     signal?.throwIfAborted();
     if (this.#gone(session)) throw new Refused("this chat is archived or gone");
     const name = cleanName(rawName);
@@ -440,7 +495,7 @@ export class EnrollRequests {
 
     for (const existing of this.#pendingOf(session)) {
       if (existing.name.toLowerCase() === name.toLowerCase() && existing.mode === mode && this.#live(existing)) {
-        return existing;
+        return { request: existing, existing: true };
       }
     }
 
@@ -460,7 +515,7 @@ export class EnrollRequests {
         await prepare([session], signal);
         signal?.throwIfAborted();
         if (this.#gone(session)) throw new Refused("this chat is archived or gone");
-        return this.ask(session, ws, rawName, rawMode, rawReason, rawPerson, signal);
+        return this.askWithStatus(session, ws, rawName, rawMode, rawReason, rawPerson, signal);
       }
       thread = ready.call(this.#d.hub.store, session) ?? null;
     } else {
@@ -497,7 +552,7 @@ export class EnrollRequests {
         r.cardTs = posted.ts;
       }
     }
-    return this.get(r.id) ?? r;
+    return { request: this.get(r.id) ?? r, existing: false };
   }
 
   cancel(session: string, id: string): string {
@@ -505,12 +560,13 @@ export class EnrollRequests {
     if (r === null || r.session !== session) throw new Refused(`no such station enrollment request ${id}`);
     if (r.status === "pending") {
       this.#settle(r, "withdrawn", "", false);
-      return `Withdrew station enrollment request ${r.id} for "${r.name}".`;
+      return JSON.stringify({ request: r.id, status: "withdrawn" });
     }
     if (this.#held.delete(r.id)) {
-      return `Revoked active station enrollment grant ${r.id} for "${r.name}".`;
+      this.#abortRunning(r.id);
+      return JSON.stringify({ request: r.id, status: "revoked" });
     }
-    return `Station enrollment request ${r.id} is already ${r.status}.`;
+    throw new Refused(`enrollment request is already ${r.status}`);
   }
 
   #checkDecision(
@@ -586,26 +642,28 @@ export class EnrollRequests {
 
   async run(
     session: string,
+    ws: string,
     id: string,
     command: string,
     cwd: string | undefined,
     timeoutSecs: number | undefined,
     signal?: AbortSignal,
   ): Promise<string> {
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw new Refused("station enrollment command cancelled");
     if (this.#gone(session)) throw new Refused("this chat is archived or gone");
     const cmd = command.trim();
     if (cmd === "") throw new Refused("command is required when run is given");
     this.#sweepHeld();
     const held = this.#held.get(id);
-    if (held === undefined || held.session !== session) {
+    if (held === undefined || held.session !== session || held.ws !== ws) {
       const r = this.get(id);
-      if (r !== null && r.session === session && r.status === "approved") {
+      if (r !== null && r.session === session && r.ws === ws && r.status === "approved") {
         throw new Refused(`station enrollment grant ${id} has expired or was cleared (station restarts clear in-memory grants); ask again with station_enroll`);
       }
       throw new Refused(`no active station enrollment grant ${id} for this chat`);
     }
-    if (this.#d.now() >= held.expiresAtMs) {
+    const remainingMs = held.expiresAtMs - this.#d.now();
+    if (remainingMs <= 0) {
       this.#held.delete(id);
       throw new Refused(`station enrollment grant ${id} has expired; ask again with station_enroll`);
     }
@@ -617,14 +675,61 @@ export class EnrollRequests {
       : Math.max(1, Math.min(RUN_MAX_TIMEOUT_SECS, Math.floor(timeoutSecs)));
     const env = { ...baseEnv(), ...populatedEnrollEnv(held.grant) };
     const hidden = hiddenFromGrant(held.grant);
-    const ran = await spawnScrubbed(
-      { command: cmd, cwd: resolvedCwd, timeoutMs: secs * 1000 },
-      env,
-      hidden,
-    );
-    const status = ran.timedOut ? "timed out" : ran.signal ? `signal ${ran.signal}` : `exit ${ran.code ?? "error"}`;
-    const body = ran.output.trimEnd();
-    return body ? `[${status}]\n${body}` : `[${status}]`;
+
+    const isActive = (): boolean => {
+      const cur = this.#held.get(id);
+      return cur !== undefined && cur.session === session && cur.ws === ws && this.#d.now() < cur.expiresAtMs && !this.#gone(session);
+    };
+
+    const runAbort = new AbortController();
+    const stopRun = () => runAbort.abort();
+    let set = this.#running.get(id);
+    if (!set) {
+      set = new Set();
+      this.#running.set(id, set);
+    }
+    set.add(stopRun);
+    if (signal) {
+      if (signal.aborted) stopRun();
+      else signal.addEventListener("abort", stopRun, { once: true });
+    }
+    const cancelExpiry = wall.after(remainingMs, () => {
+      const cur = this.#held.get(id);
+      if (cur !== undefined && this.#d.now() >= cur.expiresAtMs) {
+        this.#held.delete(id);
+      }
+      stopRun();
+    });
+
+    let ran;
+    try {
+      ran = await spawnScrubbed(
+        { command: cmd, cwd: resolvedCwd, timeoutMs: secs * 1000 },
+        env,
+        hidden,
+        { signal: runAbort.signal, active: isActive },
+      );
+    } finally {
+      cancelExpiry();
+      signal?.removeEventListener("abort", stopRun);
+      set.delete(stopRun);
+      if (set.size === 0) this.#running.delete(id);
+    }
+
+    if (signal?.aborted) {
+      throw new Refused("station enrollment command cancelled");
+    }
+    if (!isActive() && runAbort.signal.aborted) {
+      throw new Refused(`station enrollment grant ${id} expired or was revoked during execution`);
+    }
+    return JSON.stringify({
+      grant: id,
+      exitCode: ran.code,
+      ...(ran.signal ? { signal: ran.signal } : {}),
+      ...(ran.timedOut ? { timedOut: true } : {}),
+      ...(ran.cut ? { truncated: true } : {}),
+      output: ran.output,
+    });
   }
 
   #appCardThread(session: string, decider: string | undefined): SessionThread | null {

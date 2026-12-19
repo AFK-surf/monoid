@@ -163,13 +163,6 @@ fn enroll_standing(db : sql_db::Db, id : String) -> Result[Option[(String, Int64
   }
 }
 
-fn enroll_is_led_session(db : sql_db::Db, session : String) -> Bool {
-  match db.first("SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => int_column(r, "led") == 1L
-    _ => false
-  }
-}
-
 fn enroll_session_starter(db : sql_db::Db, session : String) -> String {
   match db.first("SELECT COALESCE(created_by, '') AS created_by FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => text_column(r, "created_by").trim()
@@ -495,10 +488,7 @@ fn enroll_approved_notice(row : EnrollRow, by : String, grant : HeldEnrollGrant)
     "Once enrolled, verify the new station appears in `station_list`, or call `station_enroll { cancel: \"" + row.id + "\" }` to revoke the in-memory grant early.",
   ]
   if grant.lock {
-    lines.push("Note: this workspace requires a lock; new stations start protected/locked as configured by the workspace.")
-  }
-  if row.mode == "full" {
-    lines.push("Note: new stations start in safe mode until a workspace owner/admin disables safe mode in the app if full access is needed.")
+    lines.push("Note: this workspace has a lock / safe mode enabled, so the new station will start in safe mode until approved or disabled in the app.")
   }
   lines.join("\n\n")
 }
@@ -591,8 +581,8 @@ fn enroll_ask(
   if ws == "" {
     return Err("this station is not enrolled in a workspace")
   }
-  if enroll_is_led_session(db, session) {
-    return Err("led sub-chats cannot request station enrollment directly; ask your leader chat to request it")
+  if is_session_led_by_opener(db, session) {
+    return Err("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to call station_enroll instead")
   }
   let name = name_raw.trim()
   if name == "" || name.length() > ENROLL_NAME_MAX {
@@ -870,9 +860,13 @@ fn enroll_decide(
       let _ = tell_agent(db, owner, s.row.session, notice)
       Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
-        ("id", base_codec::json_str(id)),
-        ("status", base_codec::json_str(next_status)),
-        ("by", base_codec::json_str(viewer.email)),
+        ("request", base_codec::json_obj([
+          ("id", base_codec::json_str(s.row.id)),
+          ("status", base_codec::json_str(next_status)),
+          ("by", base_codec::json_str(viewer.email)),
+          ("mode", base_codec::json_str(s.row.mode)),
+          ("name", base_codec::json_str(s.row.name)),
+        ])),
       ]))
     }
     Ok(None) => Err((422, "station.refused.enroll.gone", "enrollment request is no longer pending"))
@@ -914,6 +908,12 @@ fn enroll_run_now(
     stop,
     active=active,
   )?
+  if host_runtime::cancelled(stop) {
+    return Err("station enrollment command cancelled")
+  }
+  if !active() && ran.code.is_none() {
+    return Err("station enrollment grant \"" + grant_id + "\" expired or was revoked during execution")
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("grant", base_codec::json_str(grant_id)),
     ("exitCode", match ran.code { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }),

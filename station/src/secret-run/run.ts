@@ -155,18 +155,34 @@ function nulBoundaryError(command: string, env: Record<string, string>): string 
   return null;
 }
 
-export async function spawnScrubbed(ask: RunAsk, env: Record<string, string>, hidden: string[]): Promise<Ran> {
-  return spawned(ask, env, hidden);
+export async function spawnScrubbed(
+  ask: RunAsk,
+  env: Record<string, string>,
+  hidden: string[],
+  opts?: { signal?: AbortSignal; active?: () => boolean },
+): Promise<Ran> {
+  return spawned(ask, env, hidden, opts);
 }
 
-async function spawned(ask: RunAsk, env: Record<string, string>, hidden: string[]): Promise<Ran> {
+async function spawned(
+  ask: RunAsk,
+  env: Record<string, string>,
+  hidden: string[],
+  opts?: { signal?: AbortSignal; active?: () => boolean },
+): Promise<Ran> {
   const nulErr = nulBoundaryError(ask.command, env);
   if (nulErr !== null) return { code: null, signal: null, output: nulErr, cut: false, timedOut: false };
+  if (opts?.signal?.aborted || (opts?.active !== undefined && !opts.active())) {
+    return { code: null, signal: "SIGKILL", output: "", cut: false, timedOut: false };
+  }
   let shell: string;
   try {
     shell = await shellFor(env);
   } catch (e) {
     return { code: null, signal: null, output: (e as Error).message, cut: false, timedOut: false };
+  }
+  if (opts?.signal?.aborted || (opts?.active !== undefined && !opts.active())) {
+    return { code: null, signal: "SIGKILL", output: "", cut: false, timedOut: false };
   }
   return new Promise((resolve) => {
     const child = startCommand(shell, ["-c", ask.command], { cwd: ask.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -179,12 +195,22 @@ async function spawned(ask: RunAsk, env: Record<string, string>, hidden: string[
       timedOut = true;
       endCommand(child, "SIGKILL");
     });
-    child.on("error", (e) => {
+    const onAbort = () => endCommand(child, "SIGKILL");
+    const sig = opts?.signal;
+    if (sig) {
+      if (sig.aborted) onAbort();
+      else sig.addEventListener("abort", onAbort, { once: true });
+    }
+    const cleanup = () => {
       stop();
+      sig?.removeEventListener("abort", onAbort);
+    };
+    child.on("error", (e) => {
+      cleanup();
       resolve({ code: null, signal: null, output: `could not start ${shell}: ${e.message}`, cut: false, timedOut: false });
     });
     child.on("close", (code, signal) => {
-      stop();
+      cleanup();
       kept.add(out.end());
       kept.add(err.end());
       resolve({ code, signal, output: kept.text(), cut: kept.cut, timedOut });

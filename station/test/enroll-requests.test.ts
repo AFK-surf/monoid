@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { EnrollRequests, Refused } from "../src/enroll/requests.ts";
+import { EnrollRequests, Refused, pendingSaid } from "../src/enroll/requests.ts";
 import { SystemCards } from "../src/sessions/system-cards.ts";
 import { isSystemCard } from "../src/store/card-kinds.ts";
 import { Store } from "../src/store/store.ts";
@@ -60,9 +60,16 @@ test("station_enroll posts system card, avoids full-mode assignee deadlock, pref
     assert.equal(card.enroll.name, "gpu-box");
     assert.equal(card.enroll.person, undefined);
 
-    // Idempotent reuse of same pending (name, mode).
-    const r2 = await ctx.enroll.ask(ctx.session, "ws1", "GPU-BOX", "full", "Again", undefined);
-    assert.equal(r2.id, r.id);
+    // Idempotent reuse of same pending (name, mode) and unified JSON tool output.
+    const r2 = await ctx.enroll.askWithStatus(ctx.session, "ws1", "GPU-BOX", "full", "Again", undefined);
+    assert.equal(r2.request.id, r.id);
+    assert.equal(r2.existing, true);
+    const askJson = JSON.parse(pendingSaid(r2.request, r2.existing));
+    assert.equal(askJson.request, r.id);
+    assert.equal(askJson.status, "pending");
+    assert.equal(askJson.existing, true);
+    assert.equal(askJson.mode, "full");
+    assert.equal(askJson.name, "gpu-box");
 
     // Preflight check enforces workspace (404), viewer (403), and member-on-full (403), and allows a different admin (200).
     const wrongWs = ctx.enroll.check(r.id, "ws_other", { sub: "u_own", email: "admin@example.com", role: "owner" });
@@ -136,27 +143,55 @@ test("station_enroll posts system card, avoids full-mode assignee deadlock, pref
     // Zero-exposure execution: env vars are injected inside subprocess and scrubbed from stdout & stderr!
     const runOut = await ctx.enroll.run(
       ctx.session,
+      "ws1",
       r.id,
       'printf "len=%s raw=%s b64=%s\\n" "${#STILLFAIL_ENROLL_TOKEN}" "$STILLFAIL_ENROLL_TOKEN" "$(printf %s "$STILLFAIL_ENROLL_TOKEN" | base64 | tr -d "\\n")"; printf "err=%s\\n" "$STILLFAIL_ENROLL_INSTALL" >&2',
       undefined,
       30,
     );
-    assert.match(runOut, /^\[exit 0\]/);
-    assert.match(runOut, /len=20/);
-    assert.equal(runOut.includes(secretToken), false, "stdout must scrub raw token");
-    assert.equal(runOut.includes(Buffer.from(secretToken).toString("base64")), false, "stdout must scrub base64 token");
-    assert.equal(runOut.includes("https://still.fail/install.sh"), false, "stderr must scrub install command");
-    assert.match(runOut, /\[已隐藏\]/);
+    const runJson = JSON.parse(runOut);
+    assert.equal(runJson.grant, r.id);
+    assert.equal(runJson.exitCode, 0);
+    assert.match(runJson.output, /len=20/);
+    assert.equal(runJson.output.includes(secretToken), false, "stdout must scrub raw token");
+    assert.equal(runJson.output.includes(Buffer.from(secretToken).toString("base64")), false, "stdout must scrub base64 token");
+    assert.equal(runJson.output.includes("https://still.fail/install.sh"), false, "stderr must scrub install command");
+    assert.match(runJson.output, /\[已隐藏\]/);
 
-    // cwd escape outside session workspace is refused.
-    await assert.rejects(() => ctx.enroll.run(ctx.session, r.id, "echo hi", "..", 10), Refused);
+    // Workspace mismatch is refused.
+    await assert.rejects(() => ctx.enroll.run(ctx.session, "ws_other", r.id, "echo hi", undefined, 10), Refused);
 
-    // Revoking active grant via cancel clears memory and blocks subsequent runs.
+    // Lexical cwd escape and symlink escape outside session workspace are both refused.
+    await assert.rejects(() => ctx.enroll.run(ctx.session, "ws1", r.id, "echo hi", "..", 10), Refused);
+    const outsideDir = mkdtempSync(join(tmpdir(), "sf-enroll-outside-"));
+    try {
+      const linkPath = join(ctx.workspaceDir, "escape-link");
+      symlinkSync(outsideDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+      await assert.rejects(() => ctx.enroll.run(ctx.session, "ws1", r.id, "echo hi", "escape-link", 10), Refused);
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    // Mid-run AbortSignal terminates the subprocess promptly.
+    const ac = new AbortController();
+    const abortedRun = ctx.enroll.run(ctx.session, "ws1", r.id, "sleep 30", undefined, 30, ac.signal);
+    setTimeout(() => ac.abort(), 150);
+    await assert.rejects(() => abortedRun, Refused);
+
+    // Mid-run cancel() revokes the active grant, kills the in-flight subprocess, and blocks subsequent runs.
     assert.equal(ctx.enroll.hasActiveGrant(r.id), true);
-    const revokeMsg = ctx.enroll.cancel(ctx.session, r.id);
-    assert.match(revokeMsg, /Revoked/);
+    const revokedRun = ctx.enroll.run(ctx.session, "ws1", r.id, "sleep 30", undefined, 30);
+    let revokeMsg = "";
+    setTimeout(() => {
+      revokeMsg = ctx.enroll.cancel(ctx.session, r.id);
+    }, 150);
+    await assert.rejects(() => revokedRun, Refused);
+    const revokeJson = JSON.parse(revokeMsg);
+    assert.equal(revokeJson.request, r.id);
+    assert.equal(revokeJson.status, "revoked");
     assert.equal(ctx.enroll.hasActiveGrant(r.id), false);
-    await assert.rejects(() => ctx.enroll.run(ctx.session, r.id, "echo hi", undefined, 10), Refused);
+    await assert.rejects(() => ctx.enroll.run(ctx.session, "ws1", r.id, "echo hi", undefined, 10), Refused);
+    assert.throws(() => ctx.enroll.cancel(ctx.session, r.id), Refused);
   } finally {
     await ctx.cleanup();
   }
@@ -198,11 +233,13 @@ test("station_enroll enforces person assignee on tasks mode, supports cancel, ex
     // Grant expires after its TTL (15m default when expiresAt omitted).
     ctx.advance(16 * 60_000);
     assert.equal(ctx.enroll.hasActiveGrant(r.id), false);
-    await assert.rejects(() => ctx.enroll.run(ctx.session, r.id, "echo hi", undefined, 10), Refused);
+    await assert.rejects(() => ctx.enroll.run(ctx.session, "ws1", r.id, "echo hi", undefined, 10), Refused);
 
     const rCancel = await ctx.enroll.ask(ctx.session, "ws1", "temp-box", "full", "Testing cancel", undefined);
     const msg = ctx.enroll.cancel(ctx.session, rCancel.id);
-    assert.match(msg, /Withdrew/);
+    const cancelJson = JSON.parse(msg);
+    assert.equal(cancelJson.request, rCancel.id);
+    assert.equal(cancelJson.status, "withdrawn");
     assert.equal(ctx.enroll.get(rCancel.id)?.status, "withdrawn");
 
     const rExp = await ctx.enroll.ask(ctx.session, "ws1", "old-box", "full", "Testing expiry", undefined);

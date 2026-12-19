@@ -50,6 +50,34 @@ fn enroll_decide_body(made : base_codec::Json) -> Result[base_codec::Json, proto
   Ok(base_codec::json_obj(out))
 }
 
+/// Validates the station preflight response (`GET /enroll/requests/:id/check`) and returns the
+/// station-authoritative station name, refusing if `request.mode` disagrees with the requested mode
+/// or if `request.name` is missing.
+fn enroll_checked_name(chk : base_codec::Json, expected_mode : String) -> Result[String, protocol::CoreError] {
+  let req = match base_codec::json_get(chk, "request") {
+    Some(o) => match o {
+      Obj(_) => o
+      _ => return Err(protocol::CoreError::{ code: "bad_response", message: "station enrollment preflight returned no request object" })
+    }
+    None => return Err(protocol::CoreError::{ code: "bad_response", message: "station enrollment preflight returned no request object" })
+  }
+  let srv_mode = match base_codec::json_get(req, "mode") {
+    Some(Str(s)) => present::js_trim(s)
+    _ => ""
+  }
+  if srv_mode != expected_mode {
+    return Err(protocol::CoreError::{ code: "bad_params", message: "station enrollment request mode does not match (" + srv_mode + " != " + expected_mode + ")" })
+  }
+  let srv_name = match base_codec::json_get(req, "name") {
+    Some(Str(s)) => present::js_trim(s)
+    _ => ""
+  }
+  if srv_name == "" {
+    return Err(protocol::CoreError::{ code: "bad_response", message: "station enrollment preflight returned empty station name" })
+  }
+  Ok(srv_name)
+}
+
 /// Handle `station.decideEnroll`.
 /// Params: `{ station: "ws/sid", request: "en_...", allow: Bool, mode?: "full"|"tasks", name?: String, session?: String }`.
 fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -88,7 +116,7 @@ fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params 
     return None
   }
 
-  let name = match self.rig_need(params, "name", false) { Ok(v) => v; Err(e) => return refused(e) }
+  let _name = match self.rig_need(params, "name", false) { Ok(v) => v; Err(e) => return refused(e) }
   let role = self.ws_view_role(ws, false)
   if mode == "full" {
     if role != "" && role != "owner" && role != "admin" {
@@ -99,17 +127,24 @@ fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params 
       Some(e) => return refused(e)
       None => ()
     }
-    // Preflight on the station before minting a one-time cloud enrollment token (prevents orphan tokens).
+    // Preflight on the station before minting a one-time cloud enrollment token (prevents orphan tokens)
+    // and enforce station-authoritative `request.mode` and `request.name`.
     self.rig_call_k(st, "GET", check_path, base_codec::json_null(), "enroll-check", fn(chk : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
-      match chk {
+      let checked_name = match chk {
         Err(e) => {
           self.rig_reply(id, Err(e))
           return
         }
-        Ok(_) => ()
+        Ok(doc) => match enroll_checked_name(doc, mode) {
+          Ok(n) => n
+          Err(e) => {
+            self.rig_reply(id, Err((e, 0)))
+            return
+          }
+        }
       }
       let cloud_path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/enrollments"
-      let req_body = base_codec::json_obj([("name", base_codec::json_str(name)), ("lang", base_codec::json_str(self.lang))])
+      let req_body = base_codec::json_obj([("name", base_codec::json_str(checked_name)), ("lang", base_codec::json_str(self.lang))])
       self.rig_cloud_k(f, "POST", cloud_path, req_body, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         let got = match r {
           Ok(m) => m
@@ -155,14 +190,20 @@ fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params 
     None => ()
   }
   self.rig_call_k(st, "GET", check_path, base_codec::json_null(), "enroll-check", fn(chk : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
-    match chk {
+    let checked_name = match chk {
       Err(e) => {
         self.rig_reply(id, Err(e))
         return
       }
-      Ok(_) => ()
+      Ok(doc) => match enroll_checked_name(doc, mode) {
+        Ok(n) => n
+        Err(e) => {
+          self.rig_reply(id, Err((e, 0)))
+          return
+        }
+      }
     }
-    self.rig_add_k(f, name, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+    self.rig_add_k(f, checked_name, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
       let made = match r {
         Ok(m) => m
         Err(e) => {

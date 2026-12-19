@@ -119,13 +119,17 @@ test "enroll_requests: ask, zero-exposure approve & run, preflight check, RBAC, 
     Ok(j) => j
     Err((_, _, e)) => panic("enroll_decide approve failed: " + e)
   }
-  debug_assert(field(dec, "status") == "approved", "approved status")
+  debug_assert(field(prop(dec, "request"), "status") == "approved", "approved status in unified request envelope")
+  debug_assert(field(prop(dec, "request"), "id") == req_id, "id in unified request envelope")
+  debug_assert(field(prop(dec, "request"), "mode") == "full", "mode in unified request envelope")
+  debug_assert(field(prop(dec, "request"), "name") == "gpu-box", "name in unified request envelope")
 
   // Zero-exposure notice check: notice mentions grant id & env var names, NEVER the raw secret
   let notes = owner.notices.pending.get(session).unwrap_or([])
   debug_assert(notes.length() == 1, "one in-memory notice queued")
   debug_assert(notes[0].text.contains(req_id), "notice names grant id")
   debug_assert(notes[0].text.contains("STILLFAIL_ENROLL_INSTALL") && notes[0].text.contains("STILLFAIL_ENROLL_TOKEN"), "notice lists env var names")
+  debug_assert(notes[0].text.contains("safe mode"), "locked approval mentions safe mode")
   debug_assert(!notes[0].text.contains(secret), "zero-exposure: notice NEVER contains raw secret")
   debug_assert(!notes[0].text.contains("install.sh"), "zero-exposure: notice NEVER contains raw install command")
 
@@ -280,6 +284,35 @@ test "enroll_requests: ask, zero-exposure approve & run, preflight check, RBAC, 
   match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread = 20 AND card IS NULL AND text IS NOT NULL", []) {
     Ok(Some(r)) => debug_assert(int_column(r, "n") == 1L, "plain-text approval hint posted to Slack thread")
     _ => panic("slack hint query failed")
+  }
+
+  // 11. Safe-mode notice parity: full-mode approval with lock=false must NOT emit safe-mode note
+  let asked_unlocked = match enroll_ask(w, db, owner, session, "ws-1", "open-box", "full", "Unlocked workspace", "", now + 14000L) {
+    Ok(j) => j
+    Err(e) => panic("enroll_ask unlocked failed: " + e)
+  }
+  let req_unlocked = field(asked_unlocked, "request")
+  let before_notes = owner.notices.pending.get(session).unwrap_or([]).length()
+  debug_assert(
+    enroll_decide(db, owner, req_unlocked, admin, true, enroll_payload("curl -fsSL https://still.fail/install.sh | sh -s -- tok_open", "", "", "", "tok_open", lock=false), now + 15000L).is_ok(),
+    "unlocked full approve succeeds",
+  )
+  let after_notes = owner.notices.pending.get(session).unwrap_or([])
+  debug_assert(after_notes.length() == before_notes + 1, "unlocked approval queued notice")
+  debug_assert(!after_notes[after_notes.length() - 1].text.contains("safe mode"), "lock=false full approval omits safe mode note")
+  let _ = enroll_cancel(db, owner, session, req_unlocked, now + 15500L)
+
+  // 12. Led sub-chat guard using shared is_session_led_by_opener
+  let ok_led = db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES (30, 'chat', 'CHAT', '3000.1', 'Led child', 'bob@example.com', 3000);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES ('CHAT/3000.1', 'chat', 'thread', 'claude', 'p1', '/tmp', 'ws-1', 'tok-3', 'bob@example.com', 3000, 3000);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (30, 'CHAT/3000.1', 'chat', 3000);" +
+    "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, title, created_at, led) VALUES ('', 'CHAT/3000.1', '', 'CHAT/1000.1', 'led-sub', 'Led child', 3000, 1);",
+  )
+  debug_assert(ok_led.is_ok(), "seed led child session")
+  match enroll_ask(w, db, owner, "CHAT/3000.1", "ws-1", "led-box", "full", "From led sub-chat", "", now + 16000L) {
+    Err(e) => debug_assert(e.contains("led by another chat"), "led sub-chat refused with leader guidance: " + e)
+    Ok(_) => panic("led sub-chat must not post enrollment card")
   }
 
   db.close()
