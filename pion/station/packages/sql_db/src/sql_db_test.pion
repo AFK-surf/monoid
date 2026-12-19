@@ -1053,7 +1053,7 @@ test "answers: a thread's own write tells that thread alone, any other write tha
   let every = [
     "UPDATE entries SET thread = ?1 WHERE thread = ?2", "UPDATE entries SET rowid = 9", "UPDATE OR REPLACE entries SET text = 1",
     "INSERT OR REPLACE INTO entries (thread, n) VALUES (1, 2)", "REPLACE INTO deliveries (thread, n) VALUES (1, 2)",
-    "DELETE FROM closed_cards WHERE thread = 1", "UPDATE deliveries SET delivered_at = 1", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
+    "DELETE FROM closed_cards WHERE thread = 1 -- comment", "UPDATE deliveries SET delivered_at = 1", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
     "UPDATE card_post_scopes SET phase = 2", "DELETE FROM legacy_edit_dirty", "INSERT INTO legacy_closed_scopes (thread) VALUES (1)",
     "UPDATE threads SET surface = 'chat' WHERE id = 1", "INSERT INTO threads (id) VALUES (1)", "DELETE FROM threads WHERE id = 1",
     "ROLLBACK", "CREATE INDEX x ON entries(n)", "INSERT INTO entries (thread) VALUES (1); DELETE FROM entries",
@@ -1297,6 +1297,11 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     "UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", "DELETE FROM outflow_chat_order WHERE thread = ?1",
     "UPDATE outflow_chat_order SET at = (SELECT 1 FROM threads t WHERE t.id = ?1), dirty = 0 WHERE thread = ?1",
     "INSERT INTO outflow_chat_order (thread, scope, at) SELECT DISTINCT m.thread, 'H', 0 FROM thread_sessions m WHERE m.thread = ?1",
+    "UPDATE threads SET title = 'x' WHERE id = 3", "UPDATE threads SET auto_title = 'x', hidden_at = 1, home = 'a' WHERE id = 3",
+    "DELETE FROM threads WHERE id = 3", "INSERT OR IGNORE INTO thread_sessions(thread,session) VALUES(3,'s')",
+    "UPDATE thread_sessions SET left_at=1 WHERE thread=3", "DELETE FROM thread_sessions WHERE thread=3",
+    "DELETE FROM closed_cards WHERE thread=3", "DELETE FROM deliveries WHERE thread=3",
+    "DELETE FROM comma_router_connects WHERE thread=3", "DELETE FROM comma_task_participants WHERE thread=3",
   ]
   for sql in own_threads {
     let (g, _) = og()
@@ -1307,6 +1312,7 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     expect(outflow_chats_write_gen() == g + 1, "moves once: " + sql)
   }
   let own_sessions = [
+    "DELETE FROM turns WHERE session_key = ?1",
     "INSERT INTO turns (id, session_key, kind, started_at) VALUES (?1, ?2, ?3, ?4)",
     "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key",
     "UPDATE turns SET ended_at = ?2, outcome = 'aborted' WHERE session_key = ?1 AND ended_at IS NULL",
@@ -1328,10 +1334,10 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     ("UPDATE OR REPLACE reads SET n = 1", OutflowTouch::Thread(3L)), ("INSERT INTO reads (viewer) VALUES (1); DELETE FROM reads", OutflowTouch::Thread(3L)),
     ("WITH x AS (SELECT 1) INSERT INTO reads (viewer) SELECT 1 FROM x", OutflowTouch::Thread(3L)), ("INSERT INTO outflow_chat_progress (id) VALUES (1)", OutflowTouch::Thread(3L)),
     ("INSERT INTO thread_people (thread, author) VALUES (1, 'a')", OutflowTouch::Thread(3L)), ("UPDATE turns SET session_key = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
-    ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")), ("DELETE FROM turns WHERE session_key = ?1", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
     ("INSERT OR REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")), ("REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")),
     ("UPDATE turns SET declared = 1; DELETE FROM turns", OutflowTouch::Session("chat:a")), ("INSERT INTO reads (viewer, thread) VALUES (1, 2)", OutflowTouch::Session("chat:a")),
-    ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)), ("UPDATE threads SET title = 'x' WHERE id = 1", OutflowTouch::Thread(3L)),
+    ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)),
     ("UPDATE threads SET home = ?1 WHERE home = ?2", OutflowTouch::All),
     ("INSERT INTO thread_sessions (thread, session) VALUES (1, 's')", OutflowTouch::All), ("UPDATE sessions SET ws = 'w'", OutflowTouch::All),
     ("INSERT INTO pending_system_cards (thread, n) VALUES (1, 2)", OutflowTouch::All), ("INSERT INTO comma_router_connects (thread) VALUES (1)", OutflowTouch::All),
@@ -2140,5 +2146,95 @@ test "projects_live touches: a commit held as committing gives no generation, to
   match projects_live_touched_since(s0) {
     Some(arr) => expect(arr.length() == 1 && pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(5L)), "the touch told")
     None => panic("the touch told")
+  }
+}
+
+test "outflow touches: accept only stable identities and plain thread inserts" {
+  for col in ["id", "surface", "channel", "thread_ts", "created_at", "rowid", "_rowid_", "oid"] {
+    let sql = "UPDATE threads SET " + col + " = 1 RETURNING id"
+    expect(!is_outflow_thread_sql(sql) && outflow_returning_mode(sql) == 0, "unsafe thread " + col)
+  }
+  for col in ["thread", "session", "rowid", "_rowid_", "oid"] {
+    let sql = "UPDATE thread_sessions SET " + col + " = 1 RETURNING thread"
+    expect(!is_outflow_thread_sql(sql) && outflow_returning_mode(sql) == 0, "unsafe member " + col)
+  }
+  for sql in ["INSERT OR REPLACE INTO threads(id) VALUES(1)", "INSERT INTO threads(id) VALUES(1) ON CONFLICT DO NOTHING",
+    "INSERT INTO threads(id) VALUES(1) -- comment", "INSERT OR REPLACE INTO thread_sessions(thread,session) VALUES(1,'a')",
+    "DELETE FROM turns; DELETE FROM turns", "DELETE FROM deliveries -- comment", "DELETE FROM closed_cards /* comment */",
+    "UPDATE sessions SET model='m'", "UPDATE sessions SET ws='w'", "UPDATE sessions SET runtime='r'"] {
+    expect(!is_outflow_thread_sql(sql) && !is_outflow_session_sql(sql) && !is_thread_entry_sql(sql) && outflow_returning_mode(sql) == 0, sql)
+  }
+  expect(outflow_returning_mode("INSERT OR IGNORE INTO threads(title) VALUES('x') RETURNING id") == 1, "insert")
+  expect(outflow_returning_mode("DELETE FROM thread_sessions WHERE session=?1 RETURNING thread") == 2, "members")
+}
+
+test "outflow touches: returning holds the commit before rows, no rows tell nothing, bad rows and failures tell all" {
+  let db = Db::mock_for_test(95L)
+  db.outflow_returning = 2
+  db.answers_returning = 2
+  let sql = "DELETE FROM deliveries WHERE session=?1 RETURNING thread"
+  let (g, seq) = og()
+  let aq = answers_told_seq()
+  db.note_table_write(sql, false)
+  db.guard_outflow_commit(false, true)
+  expect(outflow_chats_committing() && capture_outflow_gen() == None, "returning barrier before step")
+  db.note_outflow_returning_rows([])
+  db.note_answers_returning_rows([])
+  db.publish_shared_writes()
+  db.end_outflow_commit()
+  expect(og() == (g, seq) && answers_told_seq() == aq, "zero rows tell nothing")
+  let rows : Array[Map[String, base_codec::Json]] = []
+  for i in 0..<(OUTFLOW_TOUCH_MAX_PER_COMMIT + 1) {
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("thread", base_codec::json_int(i))
+    rows.push(row)
+  }
+  db.note_table_write(sql, false)
+  db.note_outflow_returning_rows([rows[1], rows[1], rows[2]])
+  db.note_answers_returning_rows([rows[1], rows[1], rows[2]])
+  db.publish_shared_writes()
+  expect(outflow_chats_touched_since(seq) == Some((seq + 1, [1L, 2L], [])), "distinct threads")
+  expect(answers_touched_since(aq) == Some((aq + 1, [1L, 2L])), "distinct answers")
+  let missing : Map[String, base_codec::Json] = Map::new()
+  let bad : Map[String, base_codec::Json] = Map::new()
+  bad.set("thread", base_codec::Json::Num(1.5, ""))
+  for batch in [[missing], [bad], rows, []] {
+    let before = og().1
+    let answers = answers_told_seq()
+    db.note_table_write(sql, false)
+    if batch.length() == 0 {
+      db.note_outflow_returning_failed()
+      db.note_answers_returning_failed()
+    } else {
+      db.note_outflow_returning_rows(batch)
+      db.note_answers_returning_rows(batch)
+    }
+    db.publish_shared_writes()
+    expect(outflow_chats_touched_since(before).is_none() && answers_touched_since(answers).is_none(), "invalid returning must tell all")
+  }
+}
+test "outflow touches: only named thread creation and deletion share the project barrier" {
+  let db = Db::mock_for_test(96L)
+  let add = "INSERT INTO threads(title) VALUES('a') RETURNING id"
+  let drop = "DELETE FROM threads WHERE id=1"
+  let edit = "UPDATE threads SET project='a' WHERE id=1"
+  let g = thread_project_write_gen()
+  db.outflow_returning = 1
+  db.note_table_write(add, false)
+  db.note_outflow_returning_rows([])
+  db.outflow_returning = 0
+  db.outflow_thread = Some(1L)
+  db.note_table_write(drop, false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g, "named insert and delete")
+  db.note_table_write(edit, false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g + 1, "named project update")
+  db.outflow_thread = None
+  for sql in [add, drop, edit] {
+    let before = thread_project_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(thread_project_write_gen() == before + 1, sql)
   }
 }

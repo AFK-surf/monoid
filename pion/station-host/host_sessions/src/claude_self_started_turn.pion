@@ -165,7 +165,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
     return None
   }
   if e.store("setRunning",[target,base_codec::json_bool(true)]).is_err() {
-    let _ = db.run("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[base_codec::json_str(turn),target])
+    let _ = db.run_outflow_session("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[base_codec::json_str(turn),target], key)
     steer.release(w)
     return None
   }

@@ -392,7 +392,7 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if (self.pending_projects_live_write || (!reads_only && self.projects_live_returning_hit)) && commits {
     self.begin_projects_live_commit()
   }
-  if self.has_pending_answers() && commits {
+  if (self.has_pending_answers() || (!reads_only && self.answers_returning_hit)) && commits {
     self.begin_answers_commit()
   }
   if self.pending_thread_project_write && commits {
@@ -410,9 +410,7 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if self.pending_jobs_added_write && commits {
     self.begin_jobs_added_commit()
   }
-  if self.pending_outflow_chats_write && commits {
-    self.begin_outflow_commit()
-  }
+  self.guard_outflow_commit(reads_only, commits)
   if self.pending_usage_15m_hist_write && commits {
     self.begin_usage_15m_commit()
   }
@@ -722,5 +720,12 @@ fn row_i64(v : base_codec::Json) -> Int64 {
   match v {
     base_codec::Json::Num(d, repr) => parse_int64_strict(repr).unwrap_or(d.to_int64())
     _ => -1L
+  }
+}
+
+// RETURNING is stepped after this point. Its first step may already commit the write.
+fn Db::guard_outflow_commit(self : Db, reads_only : Bool, commits : Bool) -> Unit {
+  if (self.pending_outflow_chats_write || (!reads_only && self.outflow_returning_hit)) && commits {
+    self.begin_outflow_commit()
   }
 }

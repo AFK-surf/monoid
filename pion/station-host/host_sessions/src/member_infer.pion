@@ -166,7 +166,7 @@ fn apply_generated_title(db : sql_db::Db, thread : Int64, title : String, revisi
   if !latest || title_revision(thread) != revision || !there {
     return Ok(false)
   }
-  match db.run("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2", [base_codec::json_str(title), sql_db::int64_to_json(thread)]) {
+  match db.run_outflow_thread("UPDATE threads SET title = NULL, auto_title = ?1, auto_title_n = (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = ?2), auto_title_changes = auto_title_changes + CASE WHEN auto_title IS NULL THEN 0 ELSE 1 END WHERE id = ?2", [base_codec::json_str(title), sql_db::int64_to_json(thread)], thread) {
     Ok(_) => Ok(true)
     Err(e) => Err(e.message)
   }

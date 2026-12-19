@@ -49,14 +49,12 @@
   `Db::run_usage_session` (its key alone, `usage_range_sessions`: the reader looks up what is kept of it). Never name
   fewer than the write and its triggers change. Another process's writes are told by none: the reader checks those in
   its snapshot.
-- What is kept of the cards answered (`answers_touched_since`) is told every write to the tables they read, every
-  thread at once, but a write of one thread's rows through `Db::run_thread_entry` (that thread alone). Name there only
-  the thread every row the statement and its triggers write is of; another process's writes are told by none.
-- What is kept of outflowChats chat by chat (`outflow_chats_touched_since`) is told every write that moves
-  `outflow_chats_write_gen`, every chat at once, but a write of one thread's rows through `Db::run_thread_entry` or
-  `Db::run_outflow_thread` (`reads`, `outflow_chat_order`) and of one session's turns through `Db::run_outflow_session`
-  (that thread or session alone). The same rule for what is named; no trigger on those tables may write another chat's
-  rows an answer reads (host_sessions `outflow_threads_cache_test.pion` holds it to a real store's triggers).
+- Name only the thread or session every row and trigger changes. Outflow and card answers accept single-thread
+  writes and the actual unmodified `id` or `thread` of every row from `all_outflow_threads`. A thread insert or
+  deletion so named also refreshes search's project field. Never alias an expression to those names. Session
+  creation and deletion also name the key to the opened view for search. Outflow must remember even dangling
+  memberships. A turn names its session alone, which search ignores, so never treat a model or workspace change
+  as a turn write. Other processes' commits are checked by the reader.
 - What is kept of the opened chats view (`opened_view_touched_since`) is told every write that moves
   `opened_view_write_gen`, every entry at once (`All`), except whitelisted writes through `Db::run_opened_view_child`,
   `Db::run_opened_view_parent`, `Db::run_opened_view_link`, `Db::run_opened_view_session`,
@@ -66,7 +64,7 @@
   (`run_opened_view_link`): a row a parent's list leaves out may become one it shows, unknown to a child's touch.
 - What is kept of the live projects and tags (`projects_live_touched_since`) is told every write that moves
   `projects_live_write_gen`, everything at once (`All`), but one thread's rows through `Db::run_projects_live_thread`
-  or `Db::all_projects_live_threads` (the `id`s it returns), and one session's through `Db::run_projects_live_session`,
+  or `Db::all_projects_live_threads` / `Db::all_outflow_threads` (returned thread ids), and one session's through `Db::run_projects_live_session`,
   `Db::run_opened_view_session`, `Db::all_opened_view_sessions` and a plain `INSERT INTO sessions` via
   `Db::run_usage_session`. A plain `INSERT [OR IGNORE] INTO threads` naming neither `project` nor `tags` moves nothing:
   add a trigger or default writing them and it must again. Name only the thread or session every row the statement and

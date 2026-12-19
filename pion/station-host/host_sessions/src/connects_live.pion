@@ -315,22 +315,22 @@ fn handle_connect_inbound_in_db(
                 }
                 restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                 if hidden_by == "manual" {
-                  let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
+                  let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
                 }
                 if !matches_null(sql_db::row_val(jrow, "left_at")) {
-                  let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+                  let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                 }
               }
             } else if hidden_by == "manual" {
               if !ev.is_mention {
                 record_only = true
               } else {
-                let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
+                let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
                 if is_archived {
                   restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                 }
                 if !matches_null(sql_db::row_val(jrow, "left_at")) {
-                  let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+                  let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                 }
               }
             } else {
@@ -339,7 +339,7 @@ fn handle_connect_inbound_in_db(
               }
               if !matches_null(sql_db::row_val(jrow, "left_at")) {
                 if !ev.is_mention { return Ok(false) }
-                let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+                let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
               }
             }
             let direct = ev.is_mention || (single && prop(hub_description, "requireMention") is Bool(false) && !ev.from_bot)
@@ -355,7 +355,7 @@ fn handle_connect_inbound_in_db(
             if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
             if !ensure_session_in_tx()? { return Ok(false) }
             if hidden_by == "manual" {
-              let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
+              let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
             }
             let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
           }

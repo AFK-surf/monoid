@@ -512,10 +512,9 @@ fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64, on_ro
     )?
     for r in rows {
       moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
-      let _ = t.run(
+      let _ = t.run_thread_entry_json(
         "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)],
-      )?
+        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)], sql_db::row_val(r, "thread"))?
       closed = closed + 1
     }
     Ok(())

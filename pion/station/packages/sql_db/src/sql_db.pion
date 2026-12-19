@@ -288,6 +288,10 @@ pub struct Db {
   mut projects_live_touch : Option[ProjectsLiveTouch]
   mut projects_live_returning : Int
   mut projects_live_returning_hit : Bool
+  mut answers_returning : Int
+  mut answers_returning_hit : Bool
+  mut outflow_returning : Int
+  mut outflow_returning_hit : Bool
   mut committing_projects_live : Bool
   mut pending_opened_view_write : Bool
   mut pending_opened_view_all : Bool
@@ -829,6 +833,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     projects_live_touch: None,
     projects_live_returning: 0,
     projects_live_returning_hit: false,
+    answers_returning: 0,
+    answers_returning_hit: false,
+    outflow_returning: 0,
+    outflow_returning_hit: false,
     committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
@@ -971,6 +979,10 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     projects_live_touch: None,
     projects_live_returning: 0,
     projects_live_returning_hit: false,
+    answers_returning: 0,
+    answers_returning_hit: false,
+    outflow_returning: 0,
+    outflow_returning_hit: false,
     committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
@@ -1871,10 +1883,12 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
   }
   self.usage_range_session = Some(session_key)
   if is_plain_insert_sessions_sql(sql) {
+    self.outflow_session = Some(session_key)
     self.opened_view_touch = Some(OpenedViewTouch::SessionInserted(session_key))
     self.projects_live_touch = Some(ProjectsLiveTouch::Session(session_key))
   }
   let out = self.run(sql, params)
+  self.outflow_session = None
   self.usage_range_session = None
   self.opened_view_touch = None
   self.projects_live_touch = None
@@ -1974,7 +1988,9 @@ pub fn Db::run_opened_view_session(
   }
   self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
   self.projects_live_touch = if session_key.contains("\u{0}") { None } else { Some(ProjectsLiveTouch::Session(session_key)) }
+  if affects_waiting && session_key.length() > 0 && !session_key.contains("\u{0}") && is_plain_delete_sql(sql, "sessions") { self.outflow_session = Some(session_key) }
   let out = self.run(sql, params)
+  self.outflow_session = None
   self.opened_view_touch = None
   self.projects_live_touch = None
   out
@@ -2017,7 +2033,11 @@ pub fn Db::run_projects_live_thread(
     return self.run(sql, params)
   }
   self.projects_live_touch = Some(ProjectsLiveTouch::Thread(thread_id))
+  if is_outflow_thread_sql(sql) { self.outflow_thread = Some(thread_id) }
+  if is_plain_delete_sql(sql, "threads") { self.answers_thread = Some(thread_id) }
   let out = self.run(sql, params)
+  self.outflow_thread = None
+  self.answers_thread = None
   self.projects_live_touch = None
   out
 }
@@ -2035,7 +2055,10 @@ pub fn Db::all_projects_live_threads(
     return self.all(sql, params)
   }
   self.projects_live_returning = 2
+  if outflow_returning_mode(sql) == 1 { self.outflow_returning = 1 }
   let out = self.all(sql, params)
+  self.outflow_returning = 0
+  self.outflow_returning_hit = false
   self.projects_live_returning = 0
   self.projects_live_returning_hit = false
   out
@@ -2062,8 +2085,8 @@ pub fn Db::run_projects_live_session(
 }
 
 /// `Db::run` of one write of thread `thread`'s rows alone (`is_thread_entry_sql`: an `INSERT [OR IGNORE] INTO`
-/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` moving none to another thread, a `DELETE FROM
-/// entries`): what it may change of the cards answered is that thread's alone (`answers_touched_since`). The caller
+/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` moving none to another thread, a delete from
+/// any of the three tables): what it may change of the cards answered is that thread's alone (`answers_touched_since`). The caller
 /// names the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every thread taken as
 /// changed.
 pub fn Db::run_thread_entry(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
@@ -2096,10 +2119,11 @@ fn outflow_thread_of(thread : base_codec::Json) -> Option[Int64] {
   }
 }
 
-/// `Db::run` of one write of thread `thread`'s rows of `reads` or `outflow_chat_order` alone (`is_outflow_thread_sql`):
+/// `Db::run` of one write of thread `thread`'s rows alone (`is_outflow_thread_sql`):
 /// what it may change of an outflowChats answer is that chat's alone (`outflow_chats_touched_since`). The caller names
 /// the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
 pub fn Db::run_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
+  if is_plain_delete_sql(sql, "threads") { return self.run_projects_live_thread(sql, params, thread) }
   if !is_outflow_thread_sql(sql) {
     return self.run(sql, params)
   }
@@ -2144,12 +2168,12 @@ pub fn Db::all_outflow_thread(self : Db, sql : String, params : Array[base_codec
   }
 }
 
-/// `Db::run` of one write of session `session_key`'s turns alone (`is_outflow_session_sql`: an `INSERT INTO turns` or
+/// `Db::run` of one write of session `session_key`'s turns alone (`is_outflow_session_sql`: a delete, an insert or
 /// an `UPDATE turns` moving no turn to another session): what it may change of an outflowChats answer is what its
 /// chats read of that session's latest turn (`outflow_chats_touched_since`). The caller names the session every turn
 /// it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
 pub fn Db::run_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
-  if !is_outflow_session_sql(sql) {
+  if session_key.length() == 0 || !is_outflow_session_sql(sql) {
     return self.run(sql, params)
   }
   self.outflow_session = Some(session_key)
@@ -2253,6 +2277,12 @@ fn Db::all_timed(
       if !kept.reads_only && self.projects_live_returning != 0 {
         self.note_projects_live_returning_failed()
       }
+      if !kept.reads_only && self.answers_returning != 0 {
+        self.note_answers_returning_failed()
+      }
+      if !kept.reads_only && self.outflow_returning != 0 {
+        self.note_outflow_returning_failed()
+      }
       self.flush_shared_writes_with(false)
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
@@ -2267,6 +2297,12 @@ fn Db::all_timed(
   }
   if !kept.reads_only && self.projects_live_returning != 0 {
     self.note_projects_live_returning_rows(rows)
+  }
+  if !kept.reads_only && self.answers_returning != 0 {
+    self.note_answers_returning_rows(rows)
+  }
+  if !kept.reads_only && self.outflow_returning != 0 {
+    self.note_outflow_returning_rows(rows)
   }
   self.flush_shared_writes()
   match self.observer {
@@ -2984,4 +3020,26 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     Some(p) => Within::Out(p)
     None => Within::Done(res)
   }
+}
+
+/// Return the actual id of each thread written, or thread for membership and delivery writes.
+/// Callers must return the unmodified column for every affected row.
+pub fn Db::all_outflow_threads(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  let mode = outflow_returning_mode(sql)
+  if mode == 0 { return self.all(sql, params) }
+  if is_projects_live_threads_returning_sql(sql) { return self.all_projects_live_threads(sql, params) }
+  self.outflow_returning = mode
+  if sql_write_target_table(sql) == Some("thread_sessions") {
+    self.projects_live_returning = 3
+  } else {
+    self.answers_returning = mode
+  }
+  let out = self.all(sql, params)
+  self.outflow_returning = 0
+  self.outflow_returning_hit = false
+  self.answers_returning = 0
+  self.answers_returning_hit = false
+  self.projects_live_returning = 0
+  self.projects_live_returning_hit = false
+  out
 }

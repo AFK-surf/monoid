@@ -806,7 +806,7 @@ let LEAVE_THREAD_SQL : String = "UPDATE thread_sessions SET left_at=?1 WHERE ses
 fn leave_chat_at(db : sql_db::Db, session : String, args : base_codec::Json, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,sql_db::SqlError] {
   let to = field(args, "to").trim()
   if to == "" { return Err(reject("give the thread to leave (CHANNEL/THREAD_TS)")) }
-  let left = db.all(
+  let left = db.all_outflow_threads(
     LEAVE_THREAD_SQL,
     [sql_db::int64_to_json(now), base_codec::json_str(session), base_codec::json_str(to)],
   )?

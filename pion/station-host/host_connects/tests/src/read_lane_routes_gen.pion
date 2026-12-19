@@ -3,7 +3,6 @@
 fn read_lane_routes() -> Array[(String, String)] {
   [
     ("DELETE", "/devices/:p"),
-    ("DELETE", "/machine-logins/:p"),
     ("DELETE", "/me/slack/:p"),
     ("DELETE", "/memory"),
     ("DELETE", "/preset-projects"),
@@ -26,7 +25,6 @@ fn read_lane_routes() -> Array[(String, String)] {
     ("GET", "/jobs"),
     ("GET", "/jobs/:p"),
     ("GET", "/jobs/:p/log"),
-    ("GET", "/machine-logins/:p"),
     ("GET", "/memory"),
     ("GET", "/preset-projects"),
     ("GET", "/progress"),
@@ -101,7 +99,6 @@ fn read_lane_routes() -> Array[(String, String)] {
     ("POST", "/sessions/:p/title"),
     ("POST", "/sessions/batch-pin"),
     ("POST", "/sessions/dismiss-interrupted"),
-    ("POST", "/sessions/resume-interrupted"),
     ("POST", "/tags/delete"),
     ("POST", "/tags/rename"),
     ("POST", "/threads"),

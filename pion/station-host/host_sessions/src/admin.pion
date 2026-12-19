@@ -556,7 +556,7 @@ fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body 
   if surface != "ember" && surface != "chat" {
     return reply(400,"{\"error\":\"only still.fail chats can be renamed\"}")
   }
-  match db.run("UPDATE threads SET title=?1 WHERE id=?2",[title_val,sql_db::int64_to_json(id)]) {
+  match db.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2",[title_val,sql_db::int64_to_json(id)], id) {
     Ok(_) => ()
     Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
   }
