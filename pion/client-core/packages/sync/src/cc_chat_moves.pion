@@ -302,7 +302,10 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
     None => {
       self.chat_back_at(st, session, prior_thread)
       match self.station_sync(st) {
-        Some(sy) => self.schedule_marks_read(st, sy, [], [], true, at_once=true)
+        Some(sy) => {
+          sy.events.shared_refetch = true
+          self.schedule_marks_read(st, sy, [], [], true, at_once=true)
+        }
         None => ()
       }
     }
@@ -370,6 +373,10 @@ fn short_station_id(st : String) -> String {
 }
 
 fn ClientCore::chat_move_still_named(self : ClientCore, st : String, dest : String, session : String) -> Bool {
+  match store::is_moved_away(self.db, dest, session) {
+    sql::SqlResult::Ok(true) => return false
+    _ => ()
+  }
   let origin = short_station_id(st)
   match store::session_summary(self.db, dest, session) {
     Some(summary) if j_str(summary, "from") == origin => return true

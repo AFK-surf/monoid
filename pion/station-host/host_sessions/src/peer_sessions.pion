@@ -155,6 +155,13 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
               if target_key != "" {
                 settle_moved_cards(self.db, self.system_cards(self.passwords, self.vault_door()), target_key, owner.wall_ms(w))
                 self.events.invalidate_session_ws(target_key)
+                if prop(v, "clearedMoved") is Bool(true) {
+                  evs.push(base_codec::json_obj([
+                    ("type", base_codec::json_str("moved")), ("key", base_codec::json_str(target_key)),
+                    ("station", base_codec::json_null()), ("ws", base_codec::json_str(ws)),
+                    ("thread", base_codec::json_null()), ("there", base_codec::json_null()),
+                  ]))
+                }
                 evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(target_key))]))
               }
               if target_tid > 0L { evs.push(shared_thread_event(target_tid)) }

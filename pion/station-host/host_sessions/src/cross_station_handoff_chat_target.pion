@@ -517,7 +517,7 @@ fn handoff_chat_activate_db(
   delta_deliveries : Array[base_codec::Json],
   delta_letters~ : Array[base_codec::Json] = [],
   delta_letter_deliveries~ : Array[base_codec::Json] = [],
-) -> Result[Unit, String] {
+) -> Result[Bool, String] {
   let note = field(meta, "note")
   // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
   let ws_col = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
@@ -526,6 +526,7 @@ fn handoff_chat_activate_db(
     _ => ""
   }
   if ws_dir != "" { let _ = station_sys::mkdir_p(ws_dir) }
+  let mut cleared_moved = false
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     for r in delta_entries { handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, r)? }
     for r in delta_deliveries { handoff_chat_insert_row_in_tx(t, "deliveries", tid, session_key, r)? }
@@ -535,7 +536,10 @@ fn handoff_chat_activate_db(
       "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
       [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
     )
-    let _ = t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)])
+    match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
+      Ok(n) => { if n > 0 { cleared_moved = true } }
+      Err(e) => return Err(e.message)
+    }
     match handoff_chat_home_opened(t, session_key, field(prop(meta, "origin"), "station")) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -618,7 +622,7 @@ fn handoff_chat_activate_db(
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
-  Ok(())
+  Ok(cleared_moved)
 }
 
 /// Target-side Fence 3 activation (`session.handoff.chat.activate`): idempotent via `activatedByOrigin`;
@@ -648,15 +652,16 @@ fn handoff_handle_chat_activate(
     return Err("handoff metadata mismatch")
   }
   let tid = handoff_json_i64(meta, "thread", 0L)
-  let ok_reply = fn(woke : Bool) -> base_codec::Json {
+  let ok_reply = fn(woke : Bool, cleared_moved : Bool) -> base_codec::Json {
     base_codec::json_obj([
       ("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key)),
       ("thread", sql_db::int64_to_json(tid)), ("woke", base_codec::json_bool(woke)),
+      ("clearedMoved", base_codec::json_bool(cleared_moved)),
     ])
   }
   if prop(meta, "activatedByOrigin") is Bool(true) {
     let _ = owner.failover.handoff_prepared.remove(session_key)
-    return Ok(ok_reply(false))
+    return Ok(ok_reply(false, false))
   }
   let b_already_handed = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(r)) => text_column(r, "ws") == "handed:" + ws
@@ -669,7 +674,7 @@ fn handoff_handle_chat_activate(
     let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "activatedByOrigin", base_codec::json_bool(true)))
     let _ = owner.failover.handoff_prepared.remove(session_key)
     let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
-    return Ok(ok_reply(false))
+    return Ok(ok_reply(false, false))
   }
   let delta_entries = values(prop(request, "deltaEntries"))
   let delta_deliveries = values(prop(request, "deltaDeliveries"))
@@ -709,14 +714,14 @@ fn handoff_handle_chat_activate(
     let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "activatedByOrigin", base_codec::json_bool(true)))
     let _ = owner.failover.handoff_prepared.remove(session_key)
     let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
-    return Ok(ok_reply(added_deliveries > 0))
+    return Ok(ok_reply(added_deliveries > 0, false))
   }
-  handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries, delta_letters~, delta_letter_deliveries~)?
+  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries, delta_letters~, delta_letter_deliveries~)?
   let updated = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
   let _ = handoff_write_json(handoff_in_path(data, session_key), updated)
   let _ = owner.failover.handoff_prepared.remove(session_key)
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
-  Ok(ok_reply(true))
+  Ok(ok_reply(true, cleared_moved))
 }
 
 /// Target-side self-activation after `session.handoff.chat.status` confirms `"committed"` on origin A.
@@ -734,7 +739,7 @@ fn handoff_chat_self_activate(
 ) -> Result[Unit, String] {
   let ws = field(meta, "workspace")
   let tid = handoff_json_i64(meta, "thread", 0L)
-  handoff_chat_activate_db(db, session_key, tid, ws, meta, [], [])?
+  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, [], [])?
   let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "state", base_codec::json_str("active")))
   let _ = owner.failover.handoff_prepared.remove(session_key)
   if owner.failover.handoff_prepared.length() == 0 {
@@ -745,7 +750,15 @@ fn handoff_chat_self_activate(
     Some(r) => {
       settle_moved_cards(db, r.system_cards(r.passwords, r.vault_door()), session_key, owner.wall_ms(w))
       r.events.invalidate_session_ws(session_key)
-      let evs : Array[base_codec::Json] = [base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))])]
+      let evs : Array[base_codec::Json] = []
+      if cleared_moved {
+        evs.push(base_codec::json_obj([
+          ("type", base_codec::json_str("moved")), ("key", base_codec::json_str(session_key)),
+          ("station", base_codec::json_null()), ("ws", base_codec::json_str(ws)),
+          ("thread", base_codec::json_null()), ("there", base_codec::json_null()),
+        ]))
+      }
+      evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))]))
       if tid > 0L { evs.push(shared_thread_event(tid)) }
       for pin in handoff_pin_events(db, session_key) { evs.push(pin) }
       r.events.changed(evs)
