@@ -1034,11 +1034,21 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
 ///|
 /// A button that is not the main one in `parent` (soft_button_box's: the chip under the ink's words), named `label`;
 /// pressed, `press`.
-fn soft_button_node(parent : view::View, label : () -> String, press : () -> Unit) -> Unit {
+fn soft_button_node(parent : view::View, label : () -> String, press : () -> Unit, wrap_label~ : Bool = false) -> Unit {
   sf::action_box_node(parent, label, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { soft_button_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() {
+      if wrap_label { soft_button_box().then(css_kept("max_w=Full py=S1")) } else { soft_button_box() }
+    }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    if wrap_label {
+      let corner = drop_key_side / 2.0
+      b.corners(.Is(Some((corner, corner, corner, corner))), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+      b.height(.Is(Option::None), loc="src/sfpages/screen_stage.pion@stillfail")
+      .min_height(.Is(Some(drop_key_side)), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+    }
     sf::hover_ground_node(b)
-    sf::words_node(b, label, fn() { soft_button_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+    sf::words_node(b, label, fn() {
+      if wrap_label { soft_button_words.then(ui::text_style(wrap=true, max_lines=2)) } else { soft_button_words }
+    }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_stage.pion@stillfail")
   |> ignore
 }
