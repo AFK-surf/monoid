@@ -1077,7 +1077,7 @@ fn handle_turn_ended_failover_with(
           // (held here until the handoff ends: no station took it, it goes on on a billed-per-use key here)
           match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None, subscription_only=true) {
             Ok(token) => {
-              owner.failover.handoff_rate_limit_runs.set(key, HandoffParkedRun::{ token, run, leaving_id, on_start })
+              owner.failover.handoff_rate_limit_runs.set(key, HandoffParkedRun::{ token, run, leaving_id, tried: [], on_start })
               owner.borrow.release_slot(key)
               true
             }

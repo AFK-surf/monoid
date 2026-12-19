@@ -120,7 +120,7 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
   let _ = owner.active.remove("c1")
 
   // 3. Auth-recheck suspended turn: HoldAllOrWait waits, abort_auth_recheck_for_session wakes it, then Held.
-  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "c1", run: ssl_mk_running("t-auth", 1L, "1"), error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L }])
+  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "c1", run: ssl_mk_running("t-auth", 1L, "1"), error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
   let ch_auth : Channel[HoldOutcome] = Channel::new(1)
   handle_hold_all_or_wait(db, jobs, owner, ["c1"], ch_auth)
   let wch_auth = match ch_auth.recv() {

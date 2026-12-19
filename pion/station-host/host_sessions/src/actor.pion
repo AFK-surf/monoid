@@ -721,6 +721,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           continue
         }
         if cap_delay > 0L && (wait_ms < 0L || cap_delay < wait_ms) { wait_ms = cap_delay }
+        let auth_recheck_wait = auth_recheck_delay(owner, owner.mono_ms())
+        if auth_recheck_wait == 0L {
+          let _ = fire_due_auth_recheck_timeouts(w, s, engine, db, owner)
+          continue
+        }
+        if auth_recheck_wait > 0L && (wait_ms < 0L || auth_recheck_wait < wait_ms) { wait_ms = auth_recheck_wait }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
