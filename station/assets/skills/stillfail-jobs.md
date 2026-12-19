@@ -22,8 +22,12 @@ available to workspace members through its returned link.
 - Never wait with `sleep` in a shell command (Claude Code blocks it): wait on a condition with `Monitor` or a
   background job, and for a notice or a job's completion end the turn `waiting`.
 - Inside long jobs, `stillfail-job notify "<words>"` reports meaningful milestones or trouble, not every line.
-  Scripts in Node, Python, Go, etc. can invoke `stillfail-job` directly or `POST` plain text to `$STILLFAIL_JOB_NOTIFY`
-  with `Authorization: Bearer $STILLFAIL_JOB_TOKEN`. Notices arrive via="station"; relay only what matters and act on failures.
+  In Node, Python, Go, or similar scripts, send an HTTP `POST` directly to `$STILLFAIL_JOB_NOTIFY` instead of spawning a subprocess.
+  Set `Authorization: Bearer $STILLFAIL_JOB_TOKEN`, set `Content-Type: text/plain; charset=utf-8`, and put the message in the request body.
+  If a script runs `stillfail-job` on Windows, invoke `stillfail-job.exe` directly without `shell: true` or `cmd.exe`.
+  Enterprise Windows Defender ASR rule `C1DB55AB` blocks `cmd.exe` from launching an unsigned `stillfail-job.exe` with `Access is denied`.
+  Check the HTTP response status or process exit code before marking an event as sent.
+  Notices arrive via="station". Relay only what matters and act on failures.
 - Completion includes the exit code and log tail. `job_log` reads more (up to 1000 lines); `job_list` shows your
   jobs; `job_stop` stops one. A completed step needs no separate user post unless it is useful news.
 
