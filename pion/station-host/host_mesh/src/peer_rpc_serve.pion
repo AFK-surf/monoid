@@ -58,8 +58,10 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
           if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() || org_oneway_forward_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
         }
       } else {
-        for m in self.client.store.full_memberships(secs.to_double()) {
-          if eligible(self.client.store,m.workspace,id,secs).is_some() || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+        if self.client.store.peers_current && !self.client.store.removed() {
+          for m in self.client.store.full_memberships(secs.to_double()) {
+            if (eligible_in_membership(m, id).is_some() && workspace_admitted(self.client.store, m, secs)) || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+          }
         }
         if !allowed {
           for m in self.client.store.memberships(secs.to_double()) {

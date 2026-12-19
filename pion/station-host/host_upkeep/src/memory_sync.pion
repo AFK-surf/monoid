@@ -77,13 +77,34 @@ struct Memory {
 
 fn mem_cloud_fs() -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
-    read_text: host_native::read_text_strict,
-    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
-      if station_sys::write_file_atomic(path, text.to_bytes(), mode=384) { Ok(()) } else { Err("cannot write " + path) }
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if host_native::is_mesh_state_file(path) {
+        host_native::optional_mesh_text(path)
+      } else {
+        host_native::read_text_strict(path)
+      }
     },
-    remove_file: host_native::remove_file_strict,
+    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
+      if station_sys::write_file_atomic(path, text.to_bytes(), mode=384) {
+        host_native::cloud_changed(path)
+        Ok(())
+      } else {
+        Err("cannot write " + path)
+      }
+    },
+    remove_file: fn(path : String) -> Result[Unit, String] {
+      host_native::remove_file_strict(path)?
+      host_native::cloud_changed(path)
+      Ok(())
+    },
     rename_file: fn(src : String, dest : String) -> Result[Unit, String] {
-      if station_sys::rename(src, dest) { Ok(()) } else { Err("cannot rename " + src) }
+      if station_sys::rename(src, dest) {
+        host_native::cloud_changed(src)
+        host_native::cloud_changed(dest)
+        Ok(())
+      } else {
+        Err("cannot rename " + src)
+      }
     },
     mkdir_p: fn(path : String) -> Result[Unit, String] {
       if station_sys::mkdir_p(path) { Ok(()) } else { Err("cannot create " + path) }
@@ -112,10 +133,12 @@ fn Memory::store(self : Memory) -> station_cloud::CloudStore {
 }
 
 fn Memory::me(self : Memory) -> String {
-  match self.store().state { Some(s) => s.station; None => "" }
+  host_native::cloud_station_id(self.data)
 }
 
-fn Memory::home_ws(self : Memory) -> Option[String] { self.store().home() }
+fn Memory::home_ws(self : Memory) -> Option[String] {
+  host_native::cloud_home_workspace(self.data)
+}
 
 // The agents' home (config.json `agentHome`, in the data directory where it is not absolute).
 fn Memory::agent_home(self : Memory) -> String {
