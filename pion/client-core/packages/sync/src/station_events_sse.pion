@@ -859,6 +859,9 @@ fn StationEvents::write_overview(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      if !(skip_primary && split >= 0) {
+        self.rd.held.note_write(b.db.id, (if edited.is_some() { "P" } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }) + (if !self.rd.profiles_split_proven { "!S" } else { "" }) + (if n == 0 { "=" } else { "" }), moved_edits)
+      }
       self.rd.profiles_split_proven = split >= 0
       if n == 0 {
         // (nothing written: the readings it let go of are said apart)
