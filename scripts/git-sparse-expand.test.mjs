@@ -11,22 +11,23 @@ import { fileURLToPath } from "node:url";
 const script = fileURLToPath(new URL("./git-sparse-expand.sh", import.meta.url));
 
 // Runs the script with a fake git that fails (exit 128, curl 56 on stderr) for its first `failures` calls.
-function run(t, args, failures) {
+function run(t, args, failures, envExtra = {}, bodyOverride = null) {
   const dir = mkdtempSync(join(tmpdir(), "git-sparse-expand-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "calls"), count = join(dir, "count"), git = join(dir, "git");
   writeFileSync(count, "0");
+  const body = bodyOverride ?? `if [ "$n" -le ${failures} ]; then
+  echo "error: RPC failed; curl 56 GnuTLS recv error (-110): The TLS connection was non-properly terminated." >&2
+  exit 128
+fi`;
   writeFileSync(git, `#!/bin/sh
 n=$(($(cat "${count}") + 1)); echo "$n" > "${count}"
 printf '%s\\n' "$*" >> "${log}"
-if [ "$n" -le ${failures} ]; then
-  echo "error: RPC failed; curl 56 GnuTLS recv error (-110): The TLS connection was non-properly terminated." >&2
-  exit 128
-fi
+${body}
 `);
   chmodSync(git, 0o755);
   const r = spawnSync("bash", [script, ...args], {
-    encoding: "utf8", env: { ...process.env, GIT_BIN: git, GIT_SPARSE_RETRY_DELAYS: "0 0" },
+    encoding: "utf8", env: { ...process.env, GIT_BIN: git, GIT_SPARSE_RETRY_DELAYS: "0 0", ...envExtra },
   });
   let calls = [];
   try { calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean); } catch {}
@@ -64,4 +65,13 @@ test("a missing or unknown subcommand fails at once without calling git", (t) =>
     assert.deepEqual(r.calls, [], args.join(" "));
     assert.match(r.stderr, /usage: git-sparse-expand\.sh set\|add\|disable/);
   }
+});
+
+test("first-try hang is killed by timeout (exit 124) and succeeds on retry", (t) => {
+  const r = run(t, paths, 0, { GIT_SPARSE_TIMEOUT_SEC: "1" }, `if [ "$n" -le 1 ]; then
+  sleep 10
+fi`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.calls, [expected, expected]);
+  assert.match(r.stderr, /sparse-checkout set failed \(exit 124\), attempt 1; retrying in 0s/);
 });
