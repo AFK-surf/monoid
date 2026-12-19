@@ -561,3 +561,60 @@ test("agent instructions only offer tags when enabled", () => {
     }
   }
 });
+
+test("formatInbound reports a client switch with source and reachable station, staying silent when unchanged", () => {
+  const base = {
+    thread: 7,
+    ts: "1700000001.000001",
+    author: "u@example.com",
+    authorKind: "person" as const,
+    text: "hi",
+    attachments: [],
+    quotes: [],
+    createdAt: 1700000001000,
+    editedAt: null,
+  };
+  const same = ts.formatInbound(
+    [
+      { message: { ...base, n: 1, client: "desktop 0.1.16413 (Windows)" }, surface: "chat", connect: "chat", channel: "CHAT", threadTs: "1700000001.000000" },
+      { message: { ...base, n: 2, ts: "1700000002.000002", client: "desktop 0.1.16413 (Windows)" }, surface: "chat", connect: "chat", channel: "CHAT", threadTs: "1700000001.000000" },
+    ],
+    new Set(),
+    new Map(),
+    new Map(),
+  );
+  assert.ok(!same.includes("<client-switch"), same);
+
+  const switched = ts.formatInbound(
+    [
+      { message: { ...base, n: 1, client: "desktop 0.1.16413 (Windows)" }, surface: "chat", connect: "chat", channel: "CHAT", threadTs: "1700000001.000000" },
+      { message: { ...base, n: 2, ts: "1700000002.000002", client: "android 0.1.16416" }, surface: "chat", connect: "chat", channel: "CHAT", threadTs: "1700000001.000000" },
+    ],
+    new Set(),
+    new Map(),
+    new Map(),
+    new Map(),
+    new Map(),
+    "",
+    new Map(),
+    new Map(),
+    new Map(),
+    (c) => (c.includes("Windows") ? "Windows" : null),
+  );
+  assert.ok(switched.includes('<client-switch thread="CHAT/1700000001.000000" from="desktop 0.1.16413 (Windows)" to="android 0.1.16416">The sender switched from desktop 0.1.16413 (Windows) to android 0.1.16416.</client-switch>'), switched);
+
+  const acrossTurns = ts.formatInbound(
+    [{ message: { ...base, n: 3, ts: "1700000003.000003", client: "desktop 0.1.16413 (Windows)" }, surface: "chat", connect: "chat", channel: "CHAT", threadTs: "1700000001.000000" }],
+    new Set(),
+    new Map(),
+    new Map(),
+    new Map(),
+    new Map(),
+    "",
+    new Map(),
+    new Map(),
+    new Map([[7, "android 0.1.16416"]]),
+    (c) => (c.includes("Windows") ? "Windows" : null),
+  );
+  assert.ok(acrossTurns.includes("Reachable station: Windows."), acrossTurns);
+});
