@@ -77,13 +77,7 @@ struct Memory {
 
 fn mem_cloud_fs() -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
-    read_text: fn(path : String) -> Result[Option[String], String] {
-      if host_native::is_mesh_state_file(path) {
-        host_native::optional_mesh_text(path)
-      } else {
-        host_native::read_text_strict(path)
-      }
-    },
+    read_text: host_native::cloud_read_text,
     write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
       if station_sys::write_file_atomic(path, text.to_bytes(), mode=384) {
         host_native::cloud_changed(path)
@@ -109,7 +103,7 @@ fn mem_cloud_fs() -> station_cloud::CloudFs {
     mkdir_p: fn(path : String) -> Result[Unit, String] {
       if station_sys::mkdir_p(path) { Ok(()) } else { Err("cannot create " + path) }
     },
-    exists: fn(path : String) -> Bool { station_sys::lstat_raw(path).is_some() },
+    exists: host_native::cloud_exists_strict,
     with_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] { station_ops::with_file_lock(path, f) }),
   }
 }

@@ -62,12 +62,7 @@ fn readonly_cloud_fs() -> station_cloud::CloudFs {
     remove_file: fn(_p : String) -> Result[Unit, String] { Err("read-only") },
     rename_file: fn(_src : String, _dst : String) -> Result[Unit, String] { Err("read-only") },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Err("read-only") },
-    exists: fn(p : String) -> Bool {
-      if host_native::is_mesh_state_file(p) {
-        return match host_native::file_fingerprint(p) { Ok(None) => false; Ok(Some(_)) => true; Err(_) => true }
-      }
-      match station_sys::read_file_strict(p) { Ok(_) => true; Err(NotFound) => false; Err(_) => true }
-    },
+    exists: host_native::cloud_exists_strict,
     with_lock: None,
   }
 }

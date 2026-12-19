@@ -354,9 +354,8 @@ fn VaultDoor::route_with(
   routed(r, match lock_fn(m.workspace) { Some(l) => l.genesis == ""; None => false })
 }
 
-fn station_cloud_home(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
+fn station_cloud_home(_w : World, data : String) -> Option[String] {
+  host_native::cloud_home_workspace(data)
 }
 
 fn same_lock_state(a : Option[lock::LockState], b : Option[lock::LockState]) -> Bool {

@@ -67,7 +67,8 @@ pub fn is_mesh_state_file(path : String) -> Bool {
   if p.contains("/mesh/locks/") && (p.ends_with(".json") || p.ends_with(".json.off")) {
     return true
   }
-  false
+  // (read every 200 ms by the rig sync, written by the rig grants' and downgrade's own writers)
+  p.ends_with("/rig/grants.json")
 }
 
 pub fn cloud_changed(path : String) -> Unit {
@@ -280,6 +281,12 @@ pub fn optional_mesh_text(path : String) -> Result[Option[String], String] {
   optional_mesh_text_with(path, read_text_strict)
 }
 
+// A cloud store's `exists`: one `lstat`, false only for a file that is not there; a link, a directory, a denied or
+// failed look says it is (fail-closed: a store never takes an unreadable lock file for none and writes over it).
+pub fn cloud_exists_strict(path : String) -> Bool {
+  match file_fingerprint(path) { Ok(None) => false; _ => true }
+}
+
 pub fn mesh_file_exists(w : World, path : String) -> Bool {
   if is_mesh_state_file(path) {
     match file_fingerprint(path) {
@@ -303,7 +310,16 @@ fn station_document(path : String) -> Option[StationFile] {
 pub fn station_disk_text(path : String) -> Result[String, String] {
   match station_document(path) {
     Some(kind) => match station_snapshot(kind, path) { Ok(s) => Ok(s.raw); Err(_) => Err("cannot read " + path) }
-    None => match station_sys::read_file_strict(path) { Ok(b) => Ok(b.to_string()); Err(_) => Err("cannot read " + path) }
+    None => {
+      if is_mesh_state_file(path) {
+        match optional_mesh_text(path) {
+          Ok(Some(s)) => return Ok(s)
+          Ok(None) => return Err("cannot read " + path)
+          Err(_) => ()
+        }
+      }
+      match station_sys::read_file_strict(path) { Ok(b) => Ok(b.to_string()); Err(_) => Err("cannot read " + path) }
+    }
   }
 }
 
@@ -312,7 +328,17 @@ pub fn station_text(w : World, path : String, config_override : Bool = false) ->
   let file = if config_override { Some(StationFile::Config) } else { station_document(path) }
   match file {
     Some(kind) => match station_snapshot(kind, path) { Ok(s) => Ok(s.raw); Err(_) => fs_read(w, path) }
-    None => fs_read(w, path)
+    None => {
+      // (a mesh file that cannot be read for another reason is read as before, with its own error)
+      if is_mesh_state_file(path) {
+        match optional_mesh_text(path) {
+          Ok(Some(s)) => return Ok(s)
+          Ok(None) => return Err("ENOENT: " + path)
+          Err(_) => ()
+        }
+      }
+      fs_read(w, path)
+    }
   }
 }
 

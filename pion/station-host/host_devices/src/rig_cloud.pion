@@ -690,7 +690,9 @@ fn persist_rig_grant_used_at_json(
     _ => ()
   }
   if !changed { return }
-  let _ = fs_write_atomic_bytes(path, form::json_stringify(form::Json::Obj(root)).to_bytes())
+  if fs_write_atomic_bytes(path, form::json_stringify(form::Json::Obj(root)).to_bytes()).is_ok() {
+    host_native::cloud_changed(path)
+  }
 }
 
 pub fn DevicesService::probe_rig_tunnel(
