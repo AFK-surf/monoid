@@ -2364,8 +2364,8 @@ jobs:
             if cargo test --manifest-path station/native/launcher/Cargo.toml --locked -q > "$RUNNER_TEMP/launcher.log" 2>&1; then echo "· Rust: station/native/launcher on macOS … ok"
             else echo "· Rust: station/native/launcher on macOS … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/launcher.log"; status=1; fi
           fi
-          # (the iOS app's product identity and its bundle, as TestFlight packs it: Foundation alone)
-          if touches '^pion/app/(scripts/(ios-bundle\.sh|ios-product-test\.(sh|m))|native/apple_product\.h|ios/)'; then
+          # (the iOS app's product identity and its bundle, as TestFlight packs it, and its notification extension's words held to the web's: Foundation alone)
+          if touches '^pion/app/(scripts/(ios-bundle\.sh|ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh))|native/(apple_product|push_lang)\.h|ios/)|^(client/i18n/(push-notice-vectors\.json|brand\.ts)|web/src/push-notice\.ts|shared/plain\.ts)$'; then
             if bash pion/app/scripts/ios-product-test.sh > "$RUNNER_TEMP/ios-product.log" 2>&1; then echo "· iOS product identity … ok"
             else echo "· iOS product identity … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/ios-product.log"; status=1; fi
           fi
@@ -2383,7 +2383,7 @@ jobs:
             done
           fi
           # (iOS's silent push over the Pion core: ASan/UBSan)
-          if touches '^pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$'; then
+          if touches '^pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|^pion/app/native/push_lang\.h$'; then
             d=pion/app/packages/stillfail_host/native
             if { clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_test" &&
                  "$RUNNER_TEMP/pushed_test"; } > "$RUNNER_TEMP/apple-pushed.log" 2>&1; then echo "· iOS silent push test … ok"

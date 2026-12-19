@@ -1,7 +1,8 @@
 // pion/app/scripts/gen-carried.mjs on a copy of what it reads and writes: current as checked in; a word changed in the
 // catalog written again; a key the tables say that one language's catalog lacks fails it, the tables left byte for byte
 // as they were (never written without that key); a catalog's key a source names that the tables lack fails it too; two
-// changes that each add a key merge, as git merges them, into what the merged keys write.
+// changes that each add a key merge, as git merges them, into what the merged keys write; the notification service
+// extension's words are the catalog's as web/push-words.ts says them.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -19,7 +20,7 @@ const SOURCE = "pion/app/packages/sfpages/src/connect.pion";
 const SETTINGS_SOURCE = "pion/app/packages/settings/src/adb_node.pion";
 const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
 const READONLY = ["web/src/viz", "design/icons", "pion/app/assets/preview/page.js"];
-const MUTABLE_DIRS = ["pion/app/ios/share"];
+const MUTABLE_DIRS = ["pion/app/ios/share", "pion/app/ios/notify"];
 const MUTABLE_FILES = [SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
 const KEY = "android-misc.invite.otherLink";
 
@@ -474,3 +475,69 @@ function merge3(ours: string, base: string, theirs: string): [string, boolean] {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("the notification service extension's words: web/push-words.ts's, --check fails where they differ or are gone, writing puts them back", async () => {
+  const { pushWords } = await import("../web/push-words.ts");
+  const dir = copy({ catalog: true });
+  try {
+    for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+      const text = readFileSync(join(dir, `pion/app/ios/notify/words/${lang}.json`), "utf8");
+      assert.deepEqual(JSON.parse(text), pushWords(lang), lang);
+      assert.ok(text.startsWith("{\n\"") && text.endsWith("\n}\n"), `${lang}: braces on lines of their own`);
+      assert.equal(text.split("\n").length, Object.keys(pushWords(lang)).length + 3, `${lang}: one key a line`);
+    }
+    const f = join(dir, "client/i18n/catalog/ja/station.json");
+    const words = JSON.parse(readFileSync(f, "utf8"));
+    words["station.adb.grantFailed"] = words["station.adb.grantFailed"] + "（改）";
+    writeFileSync(f, JSON.stringify(words, null, 2) + "\n");
+    const out = join(dir, "pion/app/ios/notify/words/ja.json");
+    let r = run(dir, "--check");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /ios\/notify\/words\/ja\.json is not what web\/push-words\.ts says of client\/i18n\/catalog\/ja/);
+    assert.equal(run(dir).status, 0);
+    assert.match(readFileSync(out, "utf8"), /^"station\.adb\.grantFailed":".*（改）",?$/m);
+    rmSync(join(dir, "pion/app/ios/notify/words/ko.json"));
+    writeFileSync(join(dir, "pion/app/ios/notify/words/en.json"), "{}\n");
+    r = run(dir, "--check");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /words\/ko\.json/);
+    assert.match(r.stderr, /words\/en\.json/);
+    assert.equal(run(dir).status, 0);
+    assert.equal(run(dir, "--check").status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a push wrapper the extension needs that a language lacks or leaves blank, or a station key whose placeholders a language changes: fails, nothing written", () => {
+  const cases: [string, string, string, (words: Record<string, unknown>) => void, RegExp][] = [
+    ["ko", "cloud.json", "wrapper blank", (w) => { w["cloud.notice.failed"] = "   "; }, /catalog\/ko: cloud\.notice\.failed is not words/],
+    ["zh", "cloud.json", "wrapper gone (zh-TW says it as zh does, and fails with it)", (w) => { delete w["cloud.notice.plain.image"]; }, /catalog\/zh: cloud\.notice\.plain\.image is not words/],
+    ["en", "cloud.json", "a block's words without {text}", (w) => { w["cloud.notice.block"] = "Needs you"; }, /catalog\/en: cloud\.notice\.block lacks \{text\}/],
+    ["ja", "cloud.json", "a failure's words without {text}", (w) => { w["cloud.notice.failed"] = "エラー"; }, /catalog\/ja: cloud\.notice\.failed lacks \{text\}/],
+    ["ko", "station.json", "a station entry that is blank", (w) => { w["station.adb.grantFailed"] = " "; }, /catalog\/ko: station\.adb\.grantFailed is not words/],
+    ["zh", "station.json", "a station entry that is a number", (w) => { w["station.adb.grantFailed"] = 42; }, /catalog\/zh: station\.adb\.grantFailed is not words/],
+    ["en", "station.json", "a plural without other", (w) => { w["station.adb.grantFailed"] = { one: "x {said}" }; }, /catalog\/en: station\.adb\.grantFailed is not words/],
+    ["ja", "station.json", "a placeholder renamed", (w) => { w["station.adb.grantFailed"] = "許可できません: {said2}"; }, /catalog\/ja: station\.adb\.grantFailed says \{said2\}, en says \{said\}/],
+    ["ko", "station.json", "a placeholder dropped", (w) => { w["station.adb.grantFailed"] = "허용 실패"; }, /catalog\/ko: station\.adb\.grantFailed says \{\}, en says \{said\}/],
+  ];
+  for (const [lang, file, what, change, said] of cases) {
+    const dir = copy({ catalog: true });
+    try {
+      const f = join(dir, `client/i18n/catalog/${lang}/${file}`);
+      const words = JSON.parse(readFileSync(f, "utf8"));
+      change(words);
+      writeFileSync(f, JSON.stringify(words, null, 2) + "\n");
+      const before = readFileSync(join(dir, `pion/app/ios/notify/words/${lang}.json`));
+      for (const args of [[], ["--check"]]) {
+        const r = run(dir, ...args);
+        assert.equal(r.status, 1, `${what} ${args.join(" ") || "write"}: ${r.stdout}`);
+        assert.match(r.stderr, said);
+        assert.match(r.stderr, /nothing written/);
+        assert.ok(readFileSync(join(dir, `pion/app/ios/notify/words/${lang}.json`)).equals(before), `${what}: words changed`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

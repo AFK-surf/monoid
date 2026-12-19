@@ -39,6 +39,8 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
   // and the product the words name, its cloud's (still.fail, monoid)
   sf::set_product(settings::text(prefs, "product"))
   set_test_channel(if prefs is Some(_) { Some(settings::flag(prefs, "testChannel")) } else { Option::None })
+  // and, on iOS, the language the notification extension says a push in (its app group's)
+  push_lang_sync(prefs)
 }
 
 ///|

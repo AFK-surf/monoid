@@ -470,6 +470,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/film.sh": ("ui_check",),
     "pion/app/scripts/ios-bundle.sh": ("ui_check",),
+    "pion/app/scripts/ios-notify-gate.sh": ("ui_check",),
     "pion/app/scripts/ios-product-test.sh": ("ui_check",),
     "pion/app/scripts/ios.sh": ("ui_check",),
     "pion/app/scripts/link-stillfail.sh": ("ui_check", "web_build", "host", "host_win"),
@@ -516,6 +517,8 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
 _APP_SCRIPT_IGNORED = frozenset({
     "pion/app/scripts/cold-start-web.mjs",
     "pion/app/scripts/gen-carried.mjs",
+    "pion/app/scripts/ios-notify-corpus.mjs",
+    "pion/app/scripts/ios-notify-test.m",
     "pion/app/scripts/ios-product-test.m",
     "pion/app/scripts/mac-dmg-bg.swift",
     "pion/app/scripts/mac-dmg-layout.py",
