@@ -719,6 +719,127 @@ fn fdrag_hint_limit(text_room : Double, title_w : Double) -> Double {
 }
 
 ///|
+/// The 2pt accent insertion rule and dot at `edges` over `line` (non-interactive, owned by `owner`).
+fn drag_seam_node(owner : view::View, line : view::View, edges : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
+  line.box(fn(seam) {
+    seam
+    .over(.Is(true), edges=edges, loc="src/sfpages/folder_drag.pion@stillfail")
+    .height(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .points(.Is(false))
+    .presses(.Is(false))
+    |> ignore
+    seam.box(fn(rule) {
+      rule
+      .over(.Is(true), edges=(Some(0.0), Some((fdrag_seam_dot - fdrag_seam_w) / 2.0), Some(0.0), Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+      .height(.Is(Some(fdrag_seam_w)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .radius(.Is(fdrag_seam_w / 2.0), loc="src/sfpages/folder_drag.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/folder_drag.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+    seam.box(fn(dot) {
+      dot
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+      .width(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .height(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .radius(.Is(fdrag_seam_dot / 2.0), loc="src/sfpages/folder_drag.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/folder_drag.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+  .lives_with(owner)
+  |> ignore
+}
+
+///|
+/// The lifted drag card rendered on `window` (`peek_layer(host)`), beside `bounds` when the window has room (`>= 128pt`),
+/// otherwise clear of the pointer and any insertion seam (`seam_y`).
+fn drag_card_node(host : view::View, layer : view::View, window : view::View, origin : () -> (Double, Double), at : () -> (Double, Double), bounds : () -> (Double, Double, Double, Double), row_h : Double, title : () -> String, hint : () -> String, seam_y : () -> Option[Double], icon : (view::View) -> Unit) -> Unit {
+  let pad = 10.0
+  // (as high as a one-line row of the list, at any size of words)
+  let h = sf::dmax(folder_head_least, sf::list_row_compact_h(host))
+  let (title_px, _) = ui::tree_theme().text_size(.Ui)
+  let (hint_px, _) = ui::tree_theme().text_size(.Meta)
+  let title_w = fn() { ui::measure_text_width(title(), sf::node_sp(host, title_px), weight=500) + 2.0 }
+  let hint_w = signals::computed(fn(_) {
+    let text = hint()
+    if text == "" { 0.0 } else { folder_head_gap + sf::dmin(112.0, ui::measure_text_width(text, sf::node_sp(host, hint_px), weight=500) + 2.0) }
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+  let space = fn() {
+    let (wx, _, ww, _) = window.placed_window_now()
+    let (sx, _, sw, _) = bounds()
+    let gap = folder_head_gap
+    let right = sx + sw + gap
+    let left = sx - gap
+    let to_right = wx + ww - gap - right
+    let to_left = left - wx - gap
+    if to_right >= 128.0 { (1, right, to_right) } else if to_left >= 128.0 { (-1, left, to_left) } else { (0, wx, ww - 2.0 * gap) }
+  }
+  let size = fn() {
+    let (_, _, room) = space()
+    sf::dmax(0.0, sf::dmin(room, sf::dmin(240.0, 2.0 * pad + folder_mark + folder_head_gap + title_w() + hint_w.get())))
+  }
+  layer.box(fn(card) {
+    card
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
+    .offset(.By(fn() {
+      let (ox, oy) = origin()
+      let (x, y) = at()
+      let (wx, _, ww, _) = window.placed_window_now()
+      let (_, top, _, sh) = bounds()
+      let foot = top + sh
+      let (side, edge, _) = space()
+      let gap = folder_head_gap
+      let w = size()
+      let (px, py) = if side > 0 {
+        (edge, y - h / 2.0)
+      } else if side < 0 {
+        (edge - w, y - h / 2.0)
+      } else {
+        let away = 2.0 * sf::dmax(row_h, h) + gap
+        // A drop after an expanded folder draws its line below the last child, away from the pointer.
+        let line = seam_y()
+        let clear_line = fn(py : Double, below : Bool) {
+          let clear = row_h + gap + fdrag_seam_dot / 2.0
+          match line {
+            Some(ly) if py < ly + clear && py + h > ly - clear =>
+            if below { ly + clear } else { ly - clear - h }
+            _ => py
+          }
+        }
+        let lower = clear_line(y + away, true)
+        (x - w / 2.0, if lower + h <= foot - gap { lower } else { clear_line(y - away - h, false) })
+      }
+      (sf::dmax(wx + gap, sf::dmin(px, wx + ww - w - gap)) - ox, sf::dmax(top + gap, sf::dmin(py, foot - h - gap)) - oy)
+    }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .width(.By(fn() { Some(size()) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .height(.Is(Some(h)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .edge(.By(fn() { (sf::rule_w, sf::rule_color()) }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .shadow(.By(fn() { sf::glass_control_shadow() }), loc="src/sfpages/folder_drag.pion@stillfail")
+    .row(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .gap(.Is(folder_head_gap), loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+    card.padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+    sf::style_node(card, compact_side_corners, loc="src/sfpages/folder_drag.pion@stillfail")
+    icon(card)
+    sf::words_node(card, title, fn() { fdrag_card_words }, loc="src/sfpages/folder_drag.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/folder_drag.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_drag.pion@stillfail")
+    .cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
+    |> ignore
+    card.show(at_once=true, fn() { hint() != "" }, fn(hint_box) {
+      hint_box.shrink(.Is(0.0), loc="src/sfpages/folder_drag.pion@stillfail").max_width(.By(fn() { Some(fdrag_hint_limit(size() - 2.0 * pad - folder_mark - 2.0 * folder_head_gap, title_w())) }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      sf::words_node(hint_box, hint, fn() { fdrag_hint_words }, loc="src/sfpages/folder_drag.pion@stillfail").cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+  }, loc="src/sfpages/folder_drag.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// The window holds the lifted row above the clipped sidebar. The list owns its lifetime.
 pub fn fdrag_layer_node(host : view::View) -> Unit {
   host.show(at_once=true, fn() { fdrag_holding() }, fn(owner) {
@@ -756,114 +877,21 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       } else {
         (Some(start), Option::None, Some(end), Some(-fdrag_seam_dot / 2.0 - s.extra.to_double() / 10.0))
       }
-      line.box(fn(seam) {
-        seam
-        .over(.Is(true), edges=edges, loc="src/sfpages/folder_drag.pion@stillfail")
-        .height(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
-        .points(.Is(false))
-        .presses(.Is(false))
-        |> ignore
-        seam.box(fn(rule) {
-          rule
-          .over(.Is(true), edges=(Some(0.0), Some((fdrag_seam_dot - fdrag_seam_w) / 2.0), Some(0.0), Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
-          .height(.Is(Some(fdrag_seam_w)), loc="src/sfpages/folder_drag.pion@stillfail")
-          .radius(.Is(fdrag_seam_w / 2.0), loc="src/sfpages/folder_drag.pion@stillfail")
-          .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/folder_drag.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/folder_drag.pion@stillfail")
-        |> ignore
-        seam.box(fn(dot) {
-          dot
-          .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
-          .width(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
-          .height(.Is(Some(fdrag_seam_dot)), loc="src/sfpages/folder_drag.pion@stillfail")
-          .radius(.Is(fdrag_seam_dot / 2.0), loc="src/sfpages/folder_drag.pion@stillfail")
-          .ground(.By(fn() { sf::theme().p.accent }), loc="src/sfpages/folder_drag.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/folder_drag.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/folder_drag.pion@stillfail")
-      .lives_with(p)
-      |> ignore
+      drag_seam_node(p, line, edges)
     }, loc="src/sfpages/folder_drag.pion@stillfail")
     let (_, _, _, row_h) = fd().grab
     let folder = fd().folder.untracked()
     let icon = fd().icon
     let item = fd().item.untracked()
     let title = if folder != "" { match fd().src { Some(src) => folder_shown(src, fd().ws, folder); None => folder } } else { collections::opt_map_or(item, "", fn(i) { i.title }) }
-    let pad = 10.0
-    // (as high as a one-line row of the list, at any size of words)
-    let h = sf::dmax(folder_head_least, sf::list_row_compact_h(host))
     let window = peek_layer(host)
-    let (title_px, _) = ui::tree_theme().text_size(.Ui)
-    let (hint_px, _) = ui::tree_theme().text_size(.Meta)
-    let title_w = ui::measure_text_width(title, sf::node_sp(host, title_px), weight=500) + 2.0
-    let hint_w = signals::computed(fn(_) {
-      let hint = fdrag_said()
-      if hint == "" { 0.0 } else { folder_head_gap + sf::dmin(112.0, ui::measure_text_width(hint, sf::node_sp(host, hint_px), weight=500) + 2.0) }
-    }, loc="src/sfpages/folder_drag.pion@stillfail")
     let bounds = fn() { collections::opt_map_or(fd().scroll, window.placed_window_now(), fn(s) { fdrag_bounds(s.0) }) }
-    let space = fn() {
-      let (wx, _, ww, _) = window.placed_window_now()
-      let (sx, _, sw, _) = bounds()
-      let gap = folder_head_gap
-      let right = sx + sw + gap
-      let left = sx - gap
-      let to_right = wx + ww - gap - right
-      let to_left = left - wx - gap
-      if to_right >= 128.0 { (1, right, to_right) } else if to_left >= 128.0 { (-1, left, to_left) } else { (0, wx, ww - 2.0 * gap) }
-    }
-    let size = fn() {
-      let (_, _, room) = space()
-      sf::dmax(0.0, sf::dmin(room, sf::dmin(240.0, 2.0 * pad + folder_mark + folder_head_gap + title_w + hint_w.get())))
-    }
-    layer.box(fn(card) {
-      card
-      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
-      .offset(.By(fn() {
-        let (ox, oy) = origin()
-        let (x, y) = fd().at.get()
-        let (wx, _, ww, _) = window.placed_window_now()
-        let (_, top, _, sh) = bounds()
-        let foot = top + sh
-        let (side, edge, _) = space()
-        let gap = folder_head_gap
-        let w = size()
-        let (px, py) = if side > 0 {
-          (edge, y - h / 2.0)
-        } else if side < 0 {
-          (edge - w, y - h / 2.0)
-        } else {
-          let away = 2.0 * sf::dmax(row_h, h) + gap
-          // A drop after an expanded folder draws its line below the last child, away from the pointer.
-          let line = match fdrag_seam() {
-            Some((key, above)) => fdrag_line(key, above)
-            None => None
-          }
-          let clear_line = fn(py : Double, below : Bool) {
-            let clear = row_h + gap + fdrag_seam_dot / 2.0
-            match line {
-              Some((_, ly, _)) if py < ly + clear && py + h > ly - clear =>
-              if below { ly + clear } else { ly - clear - h }
-              _ => py
-            }
-          }
-          let lower = clear_line(y + away, true)
-          (x - w / 2.0, if lower + h <= foot - gap { lower } else { clear_line(y - away - h, false) })
-        }
-        (sf::dmax(wx + gap, sf::dmin(px, wx + ww - w - gap)) - ox, sf::dmax(top + gap, sf::dmin(py, foot - h - gap)) - oy)
-      }), loc="src/sfpages/folder_drag.pion@stillfail")
-      .width(.By(fn() { Some(size()) }), loc="src/sfpages/folder_drag.pion@stillfail")
-      .height(.Is(Some(h)), loc="src/sfpages/folder_drag.pion@stillfail")
-      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/folder_drag.pion@stillfail")
-      .edge(.By(fn() { (sf::rule_w, sf::rule_color()) }), loc="src/sfpages/folder_drag.pion@stillfail")
-      .shadow(.By(fn() { sf::glass_control_shadow() }), loc="src/sfpages/folder_drag.pion@stillfail")
-      .row(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_drag.pion@stillfail")
-      .gap(.Is(folder_head_gap), loc="src/sfpages/folder_drag.pion@stillfail")
-      |> ignore
-      card.padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
-      sf::style_node(card, compact_side_corners, loc="src/sfpages/folder_drag.pion@stillfail")
+    drag_card_node(host, layer, window, origin, fn() { fd().at.get() }, bounds, row_h, fn() { title }, fdrag_said, fn() {
+      match fdrag_seam() {
+        Some((key, above)) => collections::opt_map(fdrag_line(key, above), fn(l) { l.1 })
+        None => None
+      }
+    }, fn(card) {
       if folder != "" && icon != "" {
         sf::station_mark_node(card, fn() { if icon.starts_with("glyph:") { "" } else { icon } }, fn() { if icon.starts_with("glyph:") { icon } else { "" } }, folder_mark, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/folder_drag.pion@stillfail")
       } else if folder != "" {
@@ -872,18 +900,7 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       } else {
         sf::icon_node(card, "chat", folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
       }
-      sf::words_node(card, fn() { title }, fn() { fdrag_card_words }, loc="src/sfpages/folder_drag.pion@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/folder_drag.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_drag.pion@stillfail")
-      .cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
-      .allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
-      |> ignore
-      card.show(at_once=true, fn() { fdrag_said() != "" }, fn(hint) {
-        hint.shrink(.Is(0.0), loc="src/sfpages/folder_drag.pion@stillfail").max_width(.By(fn() { Some(fdrag_hint_limit(size() - 2.0 * pad - folder_mark - 2.0 * folder_head_gap, title_w)) }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
-        sf::words_node(hint, fdrag_said, fn() { fdrag_hint_words }, loc="src/sfpages/folder_drag.pion@stillfail").cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
-      }, loc="src/sfpages/folder_drag.pion@stillfail")
-    }, loc="src/sfpages/folder_drag.pion@stillfail")
-    |> ignore
+    })
   }, loc="src/sfpages/folder_drag.pion@stillfail")
 }
 
