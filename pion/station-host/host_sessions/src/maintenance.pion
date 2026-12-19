@@ -51,6 +51,9 @@ struct RoomUses {
   delete_op_seq : AtomicInt
   cascades : Mutex[Map[Int64,CascadeDeleteState]]
   cascade_usage_waits : Mutex[Map[String,Int64]]
+  // Moves each time a hold `held` reads is let go (an exclusive lease's or an arrival stopped's end): the auto-archive
+  // schedule's wake for a pass that skipped a held session (`AutoArchiveSchedule::tick`).
+  release_seq : AtomicInt
 }
 
 fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> RoomUses {
@@ -70,6 +73,7 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
     delete_op_seq: AtomicInt::new(0),
     cascades: Mutex::new(Map::new()),
     cascade_usage_waits: Mutex::new(Map::new()),
+    release_seq: AtomicInt::new(0),
   }
 }
 
@@ -423,14 +427,23 @@ fn RoomUses::end(self : RoomUses,key : String) -> Unit {
       self.restoring.with_lock(fn(restoring) {
         let _ = restoring.remove(key)
       })
+      if n == -1 { let _ = self.release_seq.fetch_add(1) }
     }
   })
 }
 
 fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
   self.stopped.with_lock(fn(stopped) {
-    let _ = stopped.remove(key)
+    if stopped.contains(key) {
+      let _ = stopped.remove(key)
+      let _ = self.release_seq.fetch_add(1)
+    }
   })
+}
+
+/// How many holds `held` reads were let go so far (`release_seq`).
+fn RoomUses::release_gen(self : RoomUses) -> Int {
+  self.release_seq.load()
 }
 
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {

@@ -189,10 +189,13 @@ struct ArchiveInterval {
   mut generation : Int
   mut stamp : Option[String]
   mut delay : Int64
+  // Moves each time the config is read again (its generation or file stamp moved), so the auto-archive schedule
+  // runs a pass at once after an edit that keeps the same interval (`AutoArchiveSchedule::tick`).
+  mut rev : Int
 }
 
 fn ArchiveInterval::new() -> ArchiveInterval {
-  ArchiveInterval::{generation: -1, stamp: None, delay: -1L}
+  ArchiveInterval::{generation: -1, stamp: None, delay: -1L, rev: 0}
 }
 
 fn ArchiveInterval::get(self : ArchiveInterval, generation : Int, stamp : Option[String], read_days : () -> Double) -> Int64 {
@@ -201,6 +204,7 @@ fn ArchiveInterval::get(self : ArchiveInterval, generation : Int, stamp : Option
     self.delay = if days <= 0.0 { -1L } else if days < 0.01 { 500L } else { 5000L }
     self.stamp = stamp
     self.generation = generation
+    self.rev += 1
   }
   self.delay
 }
@@ -310,6 +314,7 @@ fn autoarchive_pass_core(
   now : Int64,
   on_need_prep : () -> Unit,
   slack_days~ : Double = 0.0,
+  on_mem_blocked~ : (String) -> Unit = fn(_k : String) -> Unit {},
 ) -> Bool {
   let has_days = days > 0.0
   let has_slack = slack_days > 0.0
@@ -382,7 +387,7 @@ fn autoarchive_pass_core(
         if members.length() == 0 { continue }
         let mut all_ok = true
         for m in members {
-          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff, has_cutoff=has_days, slack_cutoff=slack_cutoff, on_need_up_jobs=fn(sk : String) -> Unit { enqueue_autoarchive_key(KEY_SESSION_PREFIX + sk, on_need_prep) }) { all_ok = false; break }
+          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff, has_cutoff=has_days, slack_cutoff=slack_cutoff, on_need_up_jobs=fn(sk : String) -> Unit { enqueue_autoarchive_key(KEY_SESSION_PREFIX + sk, on_need_prep) }, on_mem_blocked=on_mem_blocked) { all_ok = false; break }
         }
         if !all_ok { continue }
         if archived_count >= AUTO_ARCHIVE_PER_PASS { more = true; break }
@@ -406,7 +411,7 @@ fn autoarchive_pass_core(
     }
   }
   if !more && has_days {
-    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count, on_need_archive_last=fn(tid : Int64) -> Unit { enqueue_autoarchive_key(KEY_ARCHIVE_LAST_PREFIX + tid.to_string(), on_need_prep) })
+    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count, on_need_archive_last=fn(tid : Int64) -> Unit { enqueue_autoarchive_key(KEY_ARCHIVE_LAST_PREFIX + tid.to_string(), on_need_prep) }, on_mem_blocked=on_mem_blocked)
     if own_more { more = true }
   }
   more

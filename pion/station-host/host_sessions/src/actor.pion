@@ -217,7 +217,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let auto_timer = AutoArchiveTimer::new()
     let archive_interval = ArchiveInterval::new()
     let config_file = data + "/config.json"
-    let mut auto_next_at = clock_now_ms(w)
+    let auto_sched = AutoArchiveSchedule::new(clock_now_ms(w))
     let mut seen_bindings_gen = bindings_ready_gen()
     let mut seen_bindings_fail_gen = bindings_fail_gen()
     let mut last_rig_reconcile = 0L
@@ -590,15 +590,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.up_jobs() }, now_tick).unwrap_or(true))
           p.busy_sessions(turns, up_jobs, working)
         }
+        let auto_iv = archive_interval.get(host_upkeep::config_generation(), station_sys::stat_raw(config_file), fn() -> Double {
+          autoarchive_min_positive_days(autoarchive_config(w, data))
+        })
         let cur_bgen = bindings_ready_gen()
         if cur_bgen != seen_bindings_gen {
           seen_bindings_gen = cur_bgen
-          auto_next_at = auto_timer.on_bindings_gen(now_tick, auto_next_at)
+          auto_sched.on_bindings_gen(auto_timer, now_tick)
         }
         let cur_bfail = bindings_fail_gen()
         if cur_bfail != seen_bindings_fail_gen {
           seen_bindings_fail_gen = cur_bfail
-          auto_timer.on_bindings_failed()
+          auto_sched.on_bindings_failed(auto_timer, now_tick, auto_iv)
         }
         if serving && ((expire_next_at >= 0L && now_tick >= expire_next_at) || waits.empty_finished.load() != 0) {
           expire_next_at = next_expire_archived_at(
@@ -606,25 +609,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             expire_archived_workspaces(w, db, jobs, owner, data, now_tick, expire_cursor, waits),
           )
         }
-        let auto_iv = archive_interval.get(host_upkeep::config_generation(), station_sys::stat_raw(config_file), fn() -> Double {
-          autoarchive_min_positive_days(autoarchive_config(w, data))
-        })
-        if serving && auto_iv > 0L && now_tick >= auto_next_at {
+        // (a pass every 10 minutes once idle; between, the store file's stamp alone tells another process's write)
+        let mut auto_fired = false
+        let _ = auto_sched.tick(serving, auto_iv, archive_interval.rev, now_tick, db, jobs, owner, fn() -> (Option[Int64], Array[String], Bool) {
           let (auto_days, slack_days) = autoarchive_config(w, data)
           if auto_days > 0.0 || slack_days > 0.0 {
+            auto_fired = true
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
             }, slack_days=slack_days)
-            drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-            let next_d = match auto_timer.next_delay_ms {
-              Some(d) => if d < auto_iv { d } else { auto_iv }
-              None => auto_iv
-            }
-            auto_next_at = now_tick + next_d
+            (auto_timer.next_delay_ms, auto_timer.mem_wait_keys, auto_timer.mem_wait_overflow)
           } else {
-            auto_next_at = now_tick + auto_iv
+            (None, [], false)
           }
-        }
+        })
+        if auto_fired { drain_archived(w,db,owner,remoting,passwords,connects,devices=devices) }
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
         tell_vault_browser_changes(remoting.events,vault,db)
@@ -665,7 +664,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let expire_due = if expire_next_at > now_tick { expire_next_at - now_tick } else { 0L }
           if wait_ms < 0L || expire_due < wait_ms { wait_ms = expire_due }
         }
-        let auto_due = autoarchive_wait_delay_ms(serving, auto_iv, auto_next_at, now_tick)
+        let auto_due = auto_sched.wait_delay_ms(serving, auto_iv, now_tick, release_gen=Some(owner.rooms.release_gen()))
         if auto_due >= 0L && (wait_ms < 0L || auto_due < wait_ms) { wait_ms = auto_due }
         let signins_wait = signins.delay(w,db,now_tick,box)
         if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
