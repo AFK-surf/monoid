@@ -149,7 +149,7 @@ pub struct RowTold {
   mut counts : Option[views::ListCountDelta]
 }
 
-/// A row as `upsert_chat_change_in_burst` wrote it: its id, whether archived, whether it changed, and the row before and after.
+/// A row as `upsert_chat_change_in_burst` wrote it: its id, whether archived, whether it changed, the row before and after, and what its `chat_opened` write moved that table's generation by.
 struct ChatPut {
   opened : Option[OpenedWrites]
   id : String
@@ -159,6 +159,7 @@ struct ChatPut {
   before : Option[base_codec::Json]
   after : base_codec::Json
   counts : Option[views::ListCountDelta]
+  opened_table_writes : Int64
 }
 
 let chat_target_columns : String = ", made, thread, session, client_key, last_active, state, watched, waiting, hidden, led, title, archived_mark, archived_at, project, origin_thread, tags_json, agents_json"
@@ -325,6 +326,7 @@ fn StationEvents::old_columns(self : StationEvents) -> views::CountRead {
 fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   self.touch_shared_slice(put.id)
   self.rows_told_chat_writes += put.chat_writes.to_int64()
+  self.note_opened_put(put)
   if put.archived && (put.changed || put.chat_writes > 0) {
     self.rows_told_archived.touched = true
     self.note_archived_key(put.id)
@@ -413,6 +415,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit { }
   self.on_rows_archived = fn(_st : String, _proj : Bool, _tags : Bool) -> Unit { }
   self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit { }
+  self.on_opened_table_written = fn(_st : String, _keys : Array[String], _before : Int64, _after : Int64) -> Unit { }
   self.count_read = None
   self.rows_told_counts = None
   self.chat_gen_of = None
@@ -440,10 +443,8 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_chat_writes = 0L
   self.rows_told_db_gen = self.db.table_generation("chat")
   self.rd.told_any_gen = self.db.table_generation(ANY_TABLE)
-  self.rows_told_chat_gen = match self.chat_gen_of {
-    Some(f) => f()
-    None => -1L
-  }
+  self.rows_told_opened = (opened_table_gen(self.db), opened_table_gen(self.db), [])
+  self.rows_told_chat_gen = match self.chat_gen_of { Some(f) => f(); None => -1L }
 }
 
 /// A sidebar row as the account's database holds it (`chats.ts` `#chatRow`: its record with `unread` of its column).
@@ -506,12 +507,11 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let archived_projects = self.rows_told_archived_projects
   let archived_tags = self.rows_told_archived_tags
   let tracked_writes = self.rows_told_chat_writes
-  let gen_after = match self.chat_gen_of {
-    Some(f) => f()
-    None => -1L
-  }
+  let gen_after = match self.chat_gen_of { Some(f) => f(); None => -1L }
   let rows = self.rows_told.copy()
+  let opened = self.rows_told_opened
   self.rows_told_clear()
+  self.tell_opened_written(opened)
   let observed_writes = gen_after - gen_before
   // The search observer and the SQL cache have independent generations.
   // Only a complete interval can carry the counts of other stations forward.
@@ -885,7 +885,7 @@ fn finish_chat_change(
       }
       None => ()
     }
-    return sql::SqlResult::Ok(ChatPut::{ opened: None, id: cid, archived: archived != 0, changed, chat_writes, before, after, counts })
+    return sql::SqlResult::Ok(ChatPut::{ opened: None, id: cid, archived: archived != 0, changed, chat_writes, before, after, counts, opened_table_writes: 0L })
   }
   let before = match existing { Some(r) => r.held(); None => None }
   let old = match existing { Some(r) if count_active => r.old_count(need_counts); _ => None }
@@ -966,7 +966,7 @@ fn finish_chat_change(
         }
         None => ()
       }
-      sql::SqlResult::Ok(ChatPut::{ opened, id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts })
+      sql::SqlResult::Ok(ChatPut::{ opened, id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts, opened_table_writes: 0L })
     }
   }
 }

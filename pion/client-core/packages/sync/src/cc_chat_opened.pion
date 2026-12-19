@@ -489,6 +489,23 @@ fn ClientCore::advance_opened_lists(
   self.stash_pending_drawn_pages(station, touched_pages)
 }
 
+/// Carry the split lists and entries held across `chat_opened` written by `station`'s puts alone (`touched`: their
+/// lists' keys): those lists go; an entry made of no split list (a pack's, an inline list) stands only off `station`.
+fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched : Array[String], og_before : Int64, og_after : Int64) -> Unit {
+  if og_before < 0L || og_after <= og_before || opened_table_gen(self.db) != og_after { return }
+  let k = self.opened_kept
+  let raw = store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == og_before && k.raw_rollback == self.db.soon_rollback_count()
+  let hit : Map[String, Bool] = Map::new()
+  for rk in touched { hit.set(rk, true) }
+  if raw { for rk in touched { k.raw_rows.remove(rk) } }
+  if raw { k.raw_opened_gen = og_after }
+  for okey in k.entries.keys() {
+    let entry = match k.entries.get(okey) { Some(e) => e; None => continue }
+    if entry.dirty || entry.opened_gen != og_before || hit.contains(entry.split_raw) || (entry.split_raw == "" && entry.station == station) { continue }
+    entry.opened_gen = og_after
+  }
+}
+
 /// Whether an entry stands as made: its parent's list, the rows and moves it read, the reads it was made under; a
 /// `workspace` write since is carried where every station's place it shows is still the same (`workspace` written of
 /// its name, emoji, icon or stations lets it go, any other field keeps it).
