@@ -560,7 +560,8 @@ setTimeout(main, 120);
     const extWs = join(dir, "ext", "workspace"); mkdirSync(extWs, { recursive: true });
     writeFileSync(join(dir, "ext", "workspace.tar.zst"), tarZstdSingle("uploads/ext.txt", Buffer.from("EXT_SECRET")));
     const extTh = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','777.000001','Ext','u',1,'ext_s') RETURNING id").get() as any;
-    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ext_s','chat','ext_s','Ext','u','claude','cc',?,'tok_ext',1,1,'ws_1')").run(extWs);
+    const extNow = Date.now();
+    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ext_s','chat','ext_s','Ext','u','claude','cc',?,'tok_ext',?,?,'ws_1')").run(extWs, extNow, extNow);
     db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'ext_s','chat',1)").run(extTh.id);
     db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,1,'message','agent','ext_s','ext',?,103)").run(extTh.id, JSON.stringify([{ id: "e1", name: "ext.txt", size: 10, path: join(extWs, "uploads", "ext.txt") }]));
     assert.equal((await fake.request("task.read_file", { task: String(extTh.id), seq: 1, file: "ext.txt", offset: 0 })).result.missing, "no longer on its station", "P1-1: external /workspace archive must be ignored");
@@ -590,7 +591,8 @@ setTimeout(main, 120);
     const crossTh = db.prepare(
       "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','888.000001','Cross','u',1,?) RETURNING id",
     ).get(key1) as any;
-    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ws2_sess','chat','ws2_sess','B','u','claude','cc',?,'tok2',1,1,'ws_2')").run(dir);
+    const crossNow = Date.now();
+    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ws2_sess','chat','ws2_sess','B','u','claude','cc',?,'tok2',?,?,'ws_2')").run(dir, crossNow, crossNow);
     db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,1)").run(crossTh.id, key1, "chat");
     db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,2)").run(crossTh.id, "ws2_sess", "chat");
     const crossSay = await fake.request("task.say", { task: String(crossTh.id), text: "cross ws", key: "rk-cross", requester_name: "Router" });
