@@ -19,12 +19,20 @@ import "views"
 /// An image this small or smaller is read whole in the viewer at once: its station makes no preview of it
 /// (`drive-kept.ts` `PREVIEW_SMALL`).
 let PREVIEW_SMALL : Int64 = 307200L
+/// A chat thumbnail exceeding `FILE_KEPT_MOST` is kept as raw bytes in `drive_kept` (`kind = "file"`,
+/// bounded by `FILES_MAX`) up to this size so oversized thumbnails are not re-fetched on every switch.
+let THUMB_DRIVE_KEPT_MOST : Int64 = 33554432L
 /// As much as anything kept is asked for whole.
 let FILE_ALL : Int64 = 9007199254740991L
 
 /// A chat's image's preview among those kept (`drive-kept.ts` `previewKeptId`).
 pub fn preview_kept_id(station : String, key : String, name : String) -> String {
   "preview\n" + station + "\n" + key + "\n" + name
+}
+
+/// A chat's image's thumbnail kept in `drive_kept` when it exceeds `FILE_KEPT_MOST`.
+pub fn thumb_kept_id(station : String, key : String, name : String) -> String {
+  "thumb\n" + station + "\n" + key + "\n" + name
 }
 
 /// `previewOnly`'s refusal: its station makes no preview of it, and the image itself is not read in its place.
@@ -221,7 +229,27 @@ fn ClientCore::station_file_read(
         progress(size, Some(size))
         k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
       }
-      None => self.station_file_of(c, c.preview, progress, k)
+      None =>
+      if c.thumb {
+        self.drive_kept.held_k(thumb_kept_id(c.st, c.key, c.name), 0L, FILE_ALL, fn(held : Option[(KeptBytes, Int64)]) -> Unit {
+          match self.file_gone(c) {
+            Some(f) => {
+              k(Err(f))
+              return
+            }
+            None => ()
+          }
+          match held {
+            Some((g, size)) => {
+              progress(size, Some(size))
+              k(Ok(FileWhole::{ type_: g.type_, preview: false, held: true, bytes: g.bytes }))
+            }
+            None => self.station_file_of(c, c.preview, progress, k)
+          }
+        })
+      } else {
+        self.station_file_of(c, c.preview, progress, k)
+      }
     }
   })
 }
@@ -245,8 +273,21 @@ fn ClientCore::station_file_whole(
           }
           None => ()
         }
-        if c.thumb && file_kept_fits(bytes.length()) {
-          self.keep_file(c.st, c.key, c.name, "thumb", type_, file_base64(bytes))
+        if c.thumb {
+          if file_kept_fits(bytes.length()) {
+            self.keep_file(c.st, c.key, c.name, "thumb", type_, file_base64(bytes))
+          } else if bytes.length() > 0 && bytes.length().to_int64() <= THUMB_DRIVE_KEPT_MOST {
+            self.drive_kept.keep_k(
+              thumb_kept_id(c.st, c.key, c.name),
+              "file",
+              0L,
+              bytes.length().to_int64(),
+              type_,
+              0L,
+              bytes,
+              fn() -> Unit { () },
+            )
+          }
         }
         k(Ok((type_, bytes)))
       }
