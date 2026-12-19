@@ -251,18 +251,21 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
       }, at_start=false)
 
       // Leave a `#0a1022` top strip for system bars (mobile) or macOS traffic lights / Windows & Linux
-      // `window_keys_node` `.Bar` + drag region (desktop, 38pt) so the summary card never covers window controls.
+      // `window_keys_node` `.Bar` + drag region so neither the summary card nor the drag band collides with window controls.
       let top_bar_h = fn() {
         if sess.fallback_reason.get() == "export3x" {
           return 0.0
         }
         let top = sf::dmax(0.0, ui::system_bars().top)
-        if sf::native_on() {
+        if ui::window_keys_own_now() {
+          let _ = sf::comma_look()
+          sf::dmax(top, sf::wide_bar_h_now())
+        } else if sf::native_on() {
           sf::viewer_room_of(n).0
-        } else if n.window_w() <= sf::viewer_small_w {
-          top
-        } else {
+        } else if ui::window_inset_now() || n.window_w() > sf::viewer_small_w {
           sf::dmax(top, 38.0)
+        } else {
+          top
         }
       }
 
