@@ -50,7 +50,7 @@ static pthread_mutex_t core_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t core_more = PTHREAD_COND_INITIALIZER;
 static stillfail_core_message_fn core_say;
 static void *core_ctx;
-static int core_up, core_starts, core_stops, core_quiet, core_fatal_at_start;
+static int core_up, core_starts, core_stops, core_quiet, core_fatal_at_start, core_timeout_bring;
 static NSMutableArray<NSString *> *core_got;  // what it was sent, in order
 static NSMutableArray<NSString *> *core_queue;
 static pthread_t core_thread;
@@ -68,10 +68,13 @@ static void *core_run(void *arg) {
     NSString *json = core_queue.firstObject;
     [core_queue removeObjectAtIndex:0];
     int quiet = core_quiet;
+    int timeout_bring = core_timeout_bring;
     pthread_mutex_unlock(&core_lock);
     NSDictionary *call = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if (quiet || ![call[@"call"] isKindOfClass:NSString.class]) continue;
-    NSString *answer = [NSString stringWithFormat:@"{\"id\":%.0f,\"ok\":null}", [call[@"id"] doubleValue]];
+    NSString *answer = (timeout_bring && [call[@"call"] isEqualToString:@"notice.bring"])
+      ? [NSString stringWithFormat:@"{\"id\":%.0f,\"error\":{\"code\":\"timeout\",\"message\":\"timed out\"}}", [call[@"id"] doubleValue]]
+      : [NSString stringWithFormat:@"{\"id\":%.0f,\"ok\":null}", [call[@"id"] doubleValue]];
     core_say(answer.UTF8String, strlen(answer.UTF8String), NULL, 0, core_ctx);
   }
 }
@@ -167,7 +170,7 @@ static void run_until(BOOL (^done)(void)) {
 
 static void reset(void) {
   stillfail_host_ios_core_stop();
-  core_starts = core_stops = core_quiet = core_fatal_at_start = 0;
+  core_starts = core_stops = core_quiet = core_fatal_at_start = core_timeout_bring = 0;
   core_got = [NSMutableArray array];
   app_heard = [NSMutableArray array];
 }
@@ -232,13 +235,20 @@ int main(void) {
     run_until(^BOOL { return finished > 0; });
     CHECK(finished == 1 && brought, "brought: %d %d", finished, brought);
     CHECK(core_starts == 1 && core_stops == 1 && core_up == 0, "its own core started and stopped: %d %d", core_starts, core_stops);
-    CHECK(sent(@"client.wake") == 1 && sent(@"notice.bring") == 1, "woken, then brought");
+    CHECK(sent(@"notice.pushed") >= 1 && sent(@"client.wake") == 1 && sent(@"notice.bring") == 1, "pushed, woken, then brought");
     pthread_mutex_lock(&core_lock);
+    NSString *pushed = core_got.count >= 3 ? core_got[core_got.count - 3] : @"";
     NSString *wake = core_got.count >= 2 ? core_got[core_got.count - 2] : @"";
     NSString *bring = core_got.lastObject;
     pthread_mutex_unlock(&core_lock);
+    CHECK([pushed containsString:@"\"call\":\"notice.pushed\""] && [pushed containsString:@"\"provider\":\"apns\""] &&
+          [pushed containsString:@"\"observed\":true"] && [pushed containsString:@"\"core_acquire_ms\":"] &&
+          [pushed containsString:@"\"received_at\":"], "notice.pushed reports apns observed telemetry: %s", pushed.UTF8String);
     CHECK([wake containsString:@"\"call\":\"client.wake\""] && [wake containsString:@"\"station\":\"ws\\/st\""], "wake scoped to pushed station: %s", wake.UTF8String);
     CHECK([bring containsString:@"\"id\":2147483"] && [bring containsString:@"\"station\":\"ws\\/st\""] && [bring containsString:@"\"seq\":7"], "its id a push's, what it is about: %s", bring.UTF8String);
+    pthread_mutex_lock(&g_asks_lock);
+    CHECK(g_asks.count == 0, "no g_asks leak after quiet notice.pushed + bring");
+    pthread_mutex_unlock(&g_asks_lock);
     run_until(^BOOL { return NO; });
     CHECK(finished == 1, "finished once");
 
@@ -267,7 +277,8 @@ int main(void) {
     intercept = YES;
     finished = 0;
     for (int i = 0; i < 2; i++) {
-      double ask = g_next_ask;
+      // `pushed_ask_quiet("notice.pushed", ...)` consumes `g_next_ask` before `client.wake`.
+      double ask = g_next_ask + 1;
       mb_core_pushed(@"ws", @"st", @"slow", @"1", 10, ^(BOOL x) { (void)x, finished++; });
       NSString *reply = [NSString stringWithFormat:@"{\"id\":%.0f,\"ok\":true}", ask];
       if (i) pushed_from_core(reply.UTF8String, reply.length);
@@ -315,7 +326,8 @@ int main(void) {
       reset();
       core_quiet = busy = intercept = 1;
       armed = finished = 0;
-      double bring_ask = g_next_ask;
+      // `pushed_ask_quiet("notice.pushed", ...)` consumes `g_next_ask` before `notice.bring`.
+      double bring_ask = g_next_ask + 1;
       mb_core_pushed(@"ws", @"st", @"held", @"1", -1, ^(BOOL x) { finished++; brought = x; });
       expiry();
       expiry = nil;
@@ -416,6 +428,31 @@ int main(void) {
     CHECK(atomic_load(&answered) == 1, "B's ask answered on the core A started: %d", atomic_load(&answered));
     pushed_bring_end();
     CHECK(!core_up && core_stops == 1, "stopped after B");
+
+    // mb_core_pushed_info passes at and kind into notice.pushed (both NSString and NSNumber at)
+    reset();
+    finished = 0;
+    brought = NO;
+    mb_core_pushed_info(@{@"workspace" : @"ws", @"station" : @"st", @"session" : @"s10", @"seq" : @"9", @"kind" : @"done", @"at" : @"1700000001234"}, -1, ^(BOOL x) {
+      finished++, brought = x;
+    });
+    run_until(^BOOL { return finished > 0; });
+    CHECK(finished == 1 && brought, "mb_core_pushed_info brought");
+    pthread_mutex_lock(&core_lock);
+    NSString *info_pushed = core_got.count >= 2 ? core_got[core_got.count - 2] : @"";
+    pthread_mutex_unlock(&core_lock);
+    CHECK([info_pushed containsString:@"\"call\":\"notice.pushed\""] && [info_pushed containsString:@"\"kind\":\"done\""] &&
+          [info_pushed containsString:@"\"at\":1700000001234"] && [info_pushed containsString:@"\"observed\":true"],
+          "mb_core_pushed_info forwarded kind and at: %s", info_pushed.UTF8String);
+
+    // notice.bring returning {"error":{"code":"timeout",...}} calls finish(NO)
+    reset();
+    core_timeout_bring = 1;
+    finished = 0;
+    brought = YES;
+    mb_core_pushed(@"ws", @"st", @"s11", @"3", -1, ^(BOOL x) { finished++, brought = x; });
+    run_until(^BOOL { return finished > 0; });
+    CHECK(finished == 1 && !brought, "notice.bring timeout error finishes NO (%d %d)", finished, brought);
 
     unlink(kept);
     rmdir(data_dir);

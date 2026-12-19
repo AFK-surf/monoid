@@ -11,6 +11,22 @@ import { errorText, failureWorthTelling, type Outcome, type PushFailed } from ".
 
 const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 
+/** Extracts a safe FCM error code (`error.details[].errorCode` or `error.status`, no token/PII) from a JSON error body. */
+function fcmErrorCode(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { error?: { status?: unknown; details?: unknown } };
+    const err = parsed?.error;
+    if (Array.isArray(err?.details)) {
+      for (const d of err.details) {
+        const code = (d as { errorCode?: unknown } | null)?.errorCode;
+        if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
+      }
+    }
+    if (typeof err?.status === "string" && /^[A-Z0-9_]{1,64}$/.test(err.status)) return err.status;
+  } catch {}
+  return undefined;
+}
+
 /** FCM_SERVICE_ACCOUNT, then each of FCM_SERVICE_ACCOUNT_MORE (one account's JSON, or a list of them): those that are one. */
 export function serviceAccounts(json: string | undefined, more: string | undefined): ServiceAccount[] {
   const all: (ServiceAccount | null)[] = [serviceAccount(json)];
@@ -59,7 +75,8 @@ export async function fcmPush(account: ServiceAccount, token: string, data: Reco
     if (text.includes("SENDER_ID_MISMATCH")) return "other";
     if (response.status === 404 || text.includes("UNREGISTERED")) return "gone";
     console.warn(`fcm push: ${response.status} ${text.slice(0, 200)}`);
-    if (failureWorthTelling(response.status)) told?.({ status: response.status });
+    const code = fcmErrorCode(text);
+    if (failureWorthTelling(response.status)) told?.({ status: response.status, ...(code ? { error: code } : {}) });
     return "failed";
   }
   return "failed";

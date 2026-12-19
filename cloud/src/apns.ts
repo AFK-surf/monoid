@@ -21,6 +21,17 @@ export interface ApnsKey {
 const TOPIC = "fail.still.iphone";
 const KEEP_S = 40 * 60;
 
+/** Extracts a safe APNs error reason identifier (no token/PII) from a JSON error body. */
+function apnsReason(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { reason?: unknown };
+    if (typeof parsed?.reason === "string" && /^[A-Za-z0-9_]{1,64}$/.test(parsed.reason)) {
+      return parsed.reason;
+    }
+  } catch {}
+  return undefined;
+}
+
 /** Each key's provider token, by its key id. */
 const cached = new Map<string, { token: Promise<string>; until: number }>();
 
@@ -155,7 +166,8 @@ export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, da
     if (text.includes("DeviceTokenNotForTopic")) return "other";
     if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
     console.warn(`apns push: ${response.status} ${text.slice(0, 200)}`);
-    if (failureWorthTelling(response.status)) told?.({ status: response.status });
+    const reason = apnsReason(text);
+    if (failureWorthTelling(response.status)) told?.({ status: response.status, ...(reason ? { error: reason } : {}) });
     return "failed";
   }
   return "failed";

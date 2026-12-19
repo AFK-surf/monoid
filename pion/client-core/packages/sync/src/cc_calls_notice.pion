@@ -87,9 +87,11 @@ pub fn ClientCore::notice_titled(self : ClientCore, ws : String, title : String)
   }
 }
 
-/// `notice.pushed {workspace?, kind?, title?, at?, received_at?, core_acquire_ms?, provider?}`: `{show}`
+/// `notice.pushed {workspace?, kind?, title?, at?, received_at?, core_acquire_ms?, provider?, observed?}`: `{show}`
 /// (notifications on, no page in view, its kind wanted as no page is in front, its workspace heard of),
 /// with `title` as shown where both a workspace and a title are given. Emits `push.received` when `provider` is given.
+/// When `observed=true` (e.g. iOS APNs already delivered/displayed by the OS), the `push.received` span records
+/// `show=true` and `reason="os_delivered"` while keeping the `{show}` return value unchanged for existing callers.
 fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [
     param("workspace", ParamKind::Str, ParamMode::Opt),
@@ -99,6 +101,7 @@ fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_c
     param("received_at", ParamKind::U64, ParamMode::Opt),
     param("core_acquire_ms", ParamKind::U64, ParamMode::Opt),
     param("provider", ParamKind::Str, ParamMode::Opt),
+    param("observed", ParamKind::Bool, ParamMode::Opt),
   ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -127,12 +130,15 @@ fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_c
     "shown"
   }
   let show = reason == "shown"
+  let observed = param_bool(p, "observed")
+  let span_show = if observed { true } else { show }
+  let span_reason = if observed { "os_delivered" } else { reason }
   match param_opt_str(p, "provider") {
     Some(prov) if prov.length() > 0 => {
       let attrs : Array[(String, base_codec::Json)] = [
         ("stillfail.push.provider", base_codec::json_str(prov)),
-        ("stillfail.push.show", base_codec::json_bool(show)),
-        ("stillfail.push.reason", base_codec::json_str(reason)),
+        ("stillfail.push.show", base_codec::json_bool(span_show)),
+        ("stillfail.push.reason", base_codec::json_str(span_reason)),
       ]
       match kind {
         Some(k) if k.length() > 0 => attrs.push(("stillfail.push.kind", base_codec::json_str(k)))
@@ -351,7 +357,12 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
             match ex {
               effect::Exit::Succeeded(_) =>
               if !call.over {
-                self.notice_bring_finish(call, run, "timeout", protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+                self.notice_bring_finish(
+                  call,
+                  run,
+                  "timeout",
+                  protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }),
+                )
               }
               _ => ()
             }

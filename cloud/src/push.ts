@@ -26,6 +26,9 @@ const MAX_PUSHES = 200;
 const MAX_DISMISS = 50;
 /** How long a notify waits for each person's devices in use (`activePresence`) before pushing as if none were. */
 const PRESENCE_WAIT_MS = 800;
+const NOTIFY_TRACE_SAMPLE_RATE = 0.1;
+const SLOW_NOTIFY_MS = 1_000;
+export const pushTrace = { sample: () => Math.random() < NOTIFY_TRACE_SAMPLE_RATE };
 
 function vapid(env: Env): Vapid | null {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return null;
@@ -350,20 +353,29 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     "stillfail.push.web_sent": stats.webSent,
     "stillfail.push.web_failed": stats.webFailed,
   };
-  if (notices.length > 0 || dismiss.length > 0) {
+  const notifyMs = Math.max(0, notifyEnded - notifyStarted);
+  const sampledReason =
+    stats.failed > 0 ? "failed"
+    : presenceTimedOut ? "presence_timeout"
+    : notifyMs >= SLOW_NOTIFY_MS ? "slow"
+    : pushTrace.sample() ? "sampled"
+    : null;
+  let pushTraced = false;
+  if ((notices.length > 0 || dismiss.length > 0) && sampledReason !== null) {
+    pushTraced = true;
     const recorded = recordRootSpan(
       env,
       "cloud.push.notify",
       notifyStarted,
       notifyEnded,
-      { ...noteAttrs, "stillfail.push.presence_timed_out": presenceTimedOut },
+      { ...noteAttrs, "stillfail.push.presence_timed_out": presenceTimedOut, "stillfail.sampled_reason": sampledReason },
       stats.failed > 0 && stats.sent === 0,
       2,
     );
     if (ctx) ctx.waitUntil(recorded);
     else await recorded;
   }
-  return noted(reply({ sent: stats.sent }), noteAttrs);
+  return noted(reply({ sent: stats.sent }), pushTraced ? { ...noteAttrs, "stillfail.push.traced": 1 } : noteAttrs);
 }
 
 async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {

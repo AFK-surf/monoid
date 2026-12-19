@@ -129,6 +129,7 @@ test "cloud_notify_error_retryable and post_cloud_notify_batch_with bounded retr
   if cloud_notify_error_retryable("still.fail cloud answered 403: not_in_workspace") { panic("403 non-retryable") }
   if cloud_notify_error_retryable("still.fail cloud answered 404: not found") { panic("404 non-retryable") }
   if cloud_notify_error_retryable("this station is not in still.fail cloud") { panic("not in cloud non-retryable") }
+  if cloud_notify_error_retryable("this station is not in Comma") { panic("not in Comma non-retryable") }
   if cloud_notify_error_retryable("this station was removed from its workspace") { panic("removed non-retryable") }
   if cloud_notify_error_retryable("this station has no identity key") { panic("no key non-retryable") }
   if cloud_notify_error_retryable("cancelled") { panic("cancelled non-retryable") }
@@ -233,5 +234,68 @@ test "cloud_notify_error_retryable and post_cloud_notify_batch_with bounded retr
   if res_multi.is_ok() { panic("expected Err summarizing failed workspace batch") }
   if told_ws.length() != 1 || told_ws[0] != "ws-b" {
     panic("workspace b must still be delivered and recorded in told")
+  }
+}
+
+test "CloudNotifier per-workspace wire batch FIFO, isolation, 64-cap drop-oldest, and clean release" {
+  let n = CloudNotifier::new(1000L)
+
+  // 1) First batch for ws-a dispatches immediately; second & third queue FIFO.
+  let a1 = n.enqueue_wire_batch("ws-a", (Some("ws-a"), "a1"))
+  let a2 = n.enqueue_wire_batch("ws-a", (Some("ws-a"), "a2"))
+  let a3 = n.enqueue_wire_batch("ws-a", (Some("ws-a"), "a3"))
+  match a1 {
+    Some((_, p)) if p == "a1" => ()
+    _ => panic("first batch for ws-a must dispatch immediately")
+  }
+  if a2.is_some() || a3.is_some() { panic("subsequent ws-a batches must queue while in flight") }
+
+  // 2) Different workspace ws-b dispatches immediately without waiting on ws-a.
+  let b1 = n.enqueue_wire_batch("ws-b", (Some("ws-b"), "b1"))
+  match b1 {
+    Some((_, p)) if p == "b1" => ()
+    _ => panic("ws-b must dispatch immediately independent of ws-a")
+  }
+
+  // 3) Completing ws-a drains FIFO: a2 -> a3 -> None, and clears in_flight_ws cleanly.
+  match n.complete_wire_batch("ws-a") {
+    Some((_, p)) if p == "a2" => ()
+    _ => panic("expected a2 next")
+  }
+  match n.complete_wire_batch("ws-a") {
+    Some((_, p)) if p == "a3" => ()
+    _ => panic("expected a3 next")
+  }
+  if n.complete_wire_batch("ws-a").is_some() { panic("ws-a queue should be empty") }
+  if n.in_flight_ws.contains("ws-a") { panic("in_flight_ws must be cleared when ws-a drains") }
+
+  // 4) release_wire_batch releases ws-b when WaitPool::submit fails.
+  n.release_wire_batch("ws-b")
+  if n.in_flight_ws.contains("ws-b") { panic("release_wire_batch must clear in_flight_ws") }
+  match n.enqueue_wire_batch("ws-b", (Some("ws-b"), "b2")) {
+    Some((_, p)) if p == "b2" => ()
+    _ => panic("ws-b must dispatch immediately after release")
+  }
+  let _ = n.complete_wire_batch("ws-b")
+
+  // 5) 64-batch queue cap drops oldest queued batch on overflow.
+  let _ = n.enqueue_wire_batch("ws-cap", (Some("ws-cap"), "in-flight"))
+  for i in 0..<70 {
+    let r = n.enqueue_wire_batch("ws-cap", (Some("ws-cap"), "q-" + i.to_string()))
+    if r.is_some() { panic("queued batch while in-flight must return None") }
+  }
+  let drained : Array[String] = []
+  while true {
+    match n.complete_wire_batch("ws-cap") {
+      Some((_, p)) => drained.push(p)
+      None => break
+    }
+  }
+  if drained.length() != 64 { panic("expected 64 drained batches, got " + drained.length().to_string()) }
+  if drained[0] != "q-6" || drained[63] != "q-69" {
+    panic("expected oldest 6 dropped (q-6..q-69), got " + drained[0] + ".." + drained[63])
+  }
+  if n.in_flight_ws.contains("ws-cap") || n.pending_by_ws.contains("ws-cap") {
+    panic("ws-cap maps must be cleanly empty after full drain")
   }
 }

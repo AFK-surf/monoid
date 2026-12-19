@@ -266,6 +266,17 @@ test "notice.pushed emits push.received with delivery_ms, clock_skew_ms, core_ac
   ch_must(base_codec::json_stringify(nc_span_attr(s2[0], "stillfail.push.show").unwrap_or(base_codec::json_null())) == "false", "show false")
   ch_must(nc_span_attr(s2[0], "stillfail.push.delivery_ms").is_none(), "no delivery_ms on negative delta")
   ch_must(base_codec::json_stringify(nc_span_attr(s2[0], "stillfail.push.clock_skew_ms").unwrap_or(base_codec::json_null())) == "-500", "clock_skew_ms=-500")
+
+  // Observed APNs delivery while attend_visible == true: span forces show=true and reason="os_delivered".
+  let p3 = "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"done\",\"provider\":\"apns\",\"observed\":true,\"at\":300000,\"received_at\":300420,\"core_acquire_ms\":18}"
+  let _ = ch_ok(core, 5, "notice.pushed", p3)
+  let s3 = sp_named(core.take_client_spans(), "push.received")
+  ch_must(s3.length() == 1, "one observed apns push.received span")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.provider").unwrap_or(base_codec::json_null())) == "\"apns\"", "observed provider=apns")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.show").unwrap_or(base_codec::json_null())) == "true", "observed forces show=true")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.reason").unwrap_or(base_codec::json_null())) == "\"os_delivered\"", "observed forces reason=os_delivered")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.delivery_ms").unwrap_or(base_codec::json_null())) == "420", "observed delivery_ms=420")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.core_acquire_ms").unwrap_or(base_codec::json_null())) == "18", "observed core_acquire_ms=18")
 }
 
 test "notice.bring: Cancel(id) cancels in-flight /sessions, /threads, and entries reads immediately and emits push.bring cancelled" {
@@ -320,7 +331,7 @@ test "notice.bring: Cancel(id) cancels in-flight /sessions, /threads, and entrie
   ch_must(sp3.length() == 1 && base_codec::json_stringify(nc_span_attr(sp3[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "push.bring cancelled (entries)")
 }
 
-test "notice.bring: times out at NOTICE_BRING_TIMEOUT_MS, cancels active request, answers Ok(null), and emits push.bring timeout" {
+test "notice.bring: times out at NOTICE_BRING_TIMEOUT_MS, cancels active request, answers Err(timeout), and emits push.bring timeout" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -336,7 +347,7 @@ test "notice.bring: times out at NOTICE_BRING_TIMEOUT_MS, cancels active request
   let _ = rt.advance(NOTICE_BRING_TIMEOUT_MS)
   let _ = rt.run_ready()
   ch_must(!core.has_open_call(201L), "closed after timeout")
-  ch_must(base_codec::json_stringify(ch_later(core, 201)) == "{\"id\":201,\"ok\":null}", "answers Ok(null) on timeout")
+  ch_must(ch_s(ch_at(ch_later(core, 201), ["error"]), "code") == "timeout", "answers Err(timeout) on timeout")
   let sp = sp_named(core.take_client_spans(), "push.bring")
   ch_must(sp.length() == 1, "one push.bring timeout span")
   ch_must(base_codec::json_stringify(nc_span_attr(sp[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"timeout\"", "outcome=timeout")

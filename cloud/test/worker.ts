@@ -16,6 +16,7 @@ import { sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
 import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
+import { pushTrace } from "../src/push";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 // Generation-scoped isolation for reusing one workerd/Miniflare instance across sequential test harnesses
@@ -1745,6 +1746,13 @@ export default {
     if (path === "/__test/logs") {
       return reply({ logs: capturedLogs.splice(0) });
     }
+    if (path === "/__test/push-sample") {
+      const body = (await readJson(request)) as { sample?: boolean | null };
+      if (body.sample === true) pushTrace.sample = () => true;
+      else if (body.sample === false) pushTrace.sample = () => false;
+      else pushTrace.sample = origPushSample;
+      return reply({ ok: true });
+    }
     if (movingOverride !== null) {
       env = { ...env, MOVING: movingOverride ? "1" : undefined };
     }
@@ -1790,6 +1798,7 @@ export default {
 let offline = false;
 let movingOverride: boolean | null = null;
 let loseRefreshResponse = false;
+const origPushSample = pushTrace.sample;
 
 const capturedLogs: { level: "log" | "warn"; text: string }[] = [];
 const origLog = console.log;

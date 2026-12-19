@@ -320,6 +320,23 @@ void mb_core_ask(const char *call, const char *params, void (^done)(int)) {
   pushed_ask(call, params, done);
 }
 
+// Fire-and-forget push call: allocates a push-range id (without inserting into `g_asks`) so `pushed_from_core`
+// swallows its reply without leaking it to `g_app` or `g_asks`. Preserves `g_asks_lock` -> `g_alone_lock` lock order.
+static double pushed_ask_quiet(const char *call, const char *params) {
+  double id;
+  pthread_mutex_lock(&g_asks_lock);
+  id = g_next_ask;
+  g_next_ask = g_next_ask + 1 >= STILLFAIL_MIC_FIRST ? STILLFAIL_PUSH_FIRST : g_next_ask + 1;
+  pthread_mutex_unlock(&g_asks_lock);
+  NSString *json = [NSString stringWithFormat:@"{\"id\":%.0f,\"call\":\"%s\",\"params\":%s}", id, call, params];
+  pthread_mutex_lock(&g_alone_lock);
+  if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) {
+    mb_core_send(json.UTF8String, strlen(json.UTF8String), NULL, 0);
+  }
+  pthread_mutex_unlock(&g_alone_lock);
+  return id;
+}
+
 // Whether the core's files can be read: not before the device's first unlock, when a core started would find its
 // database and Keychain closed and take them for empty. An empty directory has no account to bring anything for.
 static BOOL pushed_files_open(const char *dir) {
@@ -393,9 +410,7 @@ static inline void stillfail_push_dismiss(NSString *workspace, NSString *station
 }
 
 
-// What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
-// away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
-void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+static void stillfail_pushed_run(NSString *workspace, NSString *station, NSString *session, NSString *seq, NSString *kind, NSString *at_str, double away, void (^finish)(BOOL)) {
   // (a chat read on another device: its notifications taken off, no core started)
   if (stillfail_push_is_dismiss(seq)) {
     stillfail_push_dismiss(workspace, station, session, finish);
@@ -421,6 +436,21 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
   }
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   long long core_acquire_ms = (long long)((began - acquire_start) / 1000000ULL);
+  long long received_at = (long long)([NSDate.date timeIntervalSince1970] * 1000.0);
+  NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+  NSMutableDictionary *pushed = [@{
+    @"provider" : @"apns",
+    @"observed" : @YES,
+    @"received_at" : @(received_at),
+    @"core_acquire_ms" : @(core_acquire_ms)
+  } mutableCopy];
+  if (workspace.length > 0) pushed[@"workspace"] = workspace;
+  if (kind.length > 0) pushed[@"kind"] = kind;
+  if (at_str.length > 0 && [at_str rangeOfCharacterFromSet:notDigits].location == NSNotFound) {
+    long long at_val = at_str.longLongValue;
+    if (at_val >= 0) pushed[@"at"] = @(at_val);
+  }
+  pushed_ask_quiet("notice.pushed", pushed_json_of(pushed).UTF8String);
   // Only the main queue advances this push. Retire just its current ask on expiry,
   // including when the app owns the core and it will never be stopped for this push.
   __block double pending = 0;
@@ -460,7 +490,6 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     @"provider" : @"apns",
     @"core_acquire_ms" : @(core_acquire_ms)
   } mutableCopy];
-  NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
   if (seq.length && [seq rangeOfCharacterFromSet:notDigits].location == NSNotFound) bring[@"seq"] = @(seq.longLongValue);
   NSString *params = pushed_json_of(bring);
   void (^ask_bring)(void) = ^{
@@ -478,6 +507,33 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     (void)ok;
     dispatch_async(dispatch_get_main_queue(), ask_bring);
   });
+}
+
+// What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
+// away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
+void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+  stillfail_pushed_run(workspace, station, session, seq, nil, nil, away, finish);
+}
+
+// Extended entry point accepting full APNs userInfo dictionary (`workspace`, `station`, `session`, `seq`, `kind`, `at`).
+void mb_core_pushed_info(NSDictionary *info, double away, void (^finish)(BOOL)) {
+  if (![info isKindOfClass:NSDictionary.class]) {
+    finish(NO);
+    return;
+  }
+  id raw_ws = info[@"workspace"];
+  id raw_st = info[@"station"];
+  id raw_sess = info[@"session"];
+  id raw_seq = info[@"seq"];
+  id raw_kind = info[@"kind"];
+  id raw_at = info[@"at"];
+  NSString *workspace = [raw_ws isKindOfClass:NSString.class] ? raw_ws : @"";
+  NSString *station = [raw_st isKindOfClass:NSString.class] ? raw_st : @"";
+  NSString *session = [raw_sess isKindOfClass:NSString.class] ? raw_sess : @"";
+  NSString *seq = [raw_seq isKindOfClass:NSString.class] ? raw_seq : ([raw_seq isKindOfClass:NSNumber.class] ? [raw_seq stringValue] : @"");
+  NSString *kind = [raw_kind isKindOfClass:NSString.class] ? raw_kind : nil;
+  NSString *at_str = [raw_at isKindOfClass:NSString.class] ? raw_at : ([raw_at isKindOfClass:NSNumber.class] ? [raw_at stringValue] : nil);
+  stillfail_pushed_run(workspace, station, session, seq, kind, at_str, away, finish);
 }
 
 #endif

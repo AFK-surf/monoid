@@ -1109,6 +1109,18 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       match base_codec::json_parse(raw) { Ok(Arr(ns)) => owner.failover.cloud_notifier.pushed.sent(ws, ns, at); _ => () }
       false
     }
+    CloudBatchesDone(ws_key) => {
+      match owner.failover.cloud_notifier.complete_wire_batch(ws_key) {
+        Some(next) => {
+          let one : Array[(Option[String], String)] = [next]
+          if !self.pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: self.data, stop: self.stop, box: self.box, share: self.share, ask: 0L })) {
+            owner.failover.cloud_notifier.release_wire_batch(ws_key)
+          }
+        }
+        None => ()
+      }
+      false
+    }
     Made(token,trial,login) => {
       let ask = self.asker(token)
       match self.made(w,trial) {
