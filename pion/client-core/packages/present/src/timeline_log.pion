@@ -121,3 +121,8 @@ pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, Strin
   state.base = ActivityTimeline::{ call, replying: state.selected.replying, last_at }
   (state.base, select)
 }
+
+/// Synchronous readers can visit a range without publishing the mutable array.
+pub fn TimelineLog::entry_count(self : TimelineLog) -> Int { self.entries.length() }
+
+pub fn TimelineLog::entry_at(self : TimelineLog, i : Int) -> base_codec::Json { self.entries[i] }
