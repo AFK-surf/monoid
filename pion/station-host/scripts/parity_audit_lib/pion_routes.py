@@ -196,6 +196,8 @@ def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str
             clean = blank_comments(raw, ts=False)
             for dm in re.finditer(r"serve_device_http_stream\([^;\n]*?(?:\b[\w]+::)?(\w+_http_routes)\(", clean):
                 fn_doors[dm.group(1)].add("device_bridge")
+        if "register_account_lease(" in raw:
+            fn_doors["register_account_lease"].add("account_lease_socket")
         if "pub fn serve_routes(" not in raw:
             continue
         clean = blank_comments(raw, ts=False)

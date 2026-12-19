@@ -783,6 +783,7 @@ export class Hub {
   private peersHook: PeerSender | null = null;
   private outsideHook: ((ws: string | null) => OutsideChat[]) | null = null;
   private slotCoordinator: SlotCoordinator | null = null;
+  private externalActiveSource: (() => readonly [string, string][]) | null = null;
   /// The model servers this station starts for the sessions on them (agents/model-servers.ts); none: none run here.
   private modelServers: ModelServers | null = null;
   /// The model server each session's process was started on (given its address as it opened, or taken up on it), until
@@ -826,7 +827,10 @@ export class Hub {
     this.accounts = new Accounts({
       config: () => this.config(),
       store: this.store,
-      running: (except) => [...this.actors.values()].filter((a) => a.key !== except && a.processState() !== "cold").flatMap((a) => this.store.getSession(a.key)?.profile ?? []),
+      running: (except) => [
+        ...[...this.actors.values()].filter((a) => a.key !== except && a.processState() !== "cold").flatMap((a) => this.store.getSession(a.key)?.profile ?? []),
+        ...(this.externalActiveSource ? this.externalActiveSource().filter(([k]) => k !== except).map(([, p]) => p) : []),
+      ],
       active: (except) => this.activeProfileEntries(except).map(([, profile]) => profile),
       remoteActive: (id) => this.slotCoordinator?.remoteActive(id) ?? 0,
       remoteCap: (id) => this.slotCoordinator?.remoteCap?.(id),
@@ -4001,7 +4005,19 @@ export class Hub {
       if (key === except || out.has(key)) continue;
       out.set(key, profile);
     }
+    if (this.externalActiveSource) {
+      for (const [key, profile] of this.externalActiveSource()) {
+        if (key === except || out.has(key)) continue;
+        out.set(key, profile);
+      }
+    }
     return [...out.entries()];
+  }
+
+  /// Registers active external account leases (`account-lease.sock`) so native turns and external workers share one
+  /// concurrency-cap and load count.
+  setExternalActive(source: (() => readonly [string, string][]) | null): void {
+    this.externalActiveSource = source;
   }
 
   /// Count of locally active sessions on this station whose profile maps to canonical `accountKey`.

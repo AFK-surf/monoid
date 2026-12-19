@@ -373,8 +373,11 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
                   let mcp_path = dir + "/mcp.sock"
                   hold.mcp_unix = host_status_listener(mcp_path.as_cstr())
                   if hold.mcp_unix >= 0 { hold.mcp_unix_id = file_id(mcp_path) }
+                  let al_path = dir + "/account-lease.sock"
+                  hold.account_lease_unix = host_status_listener(al_path.as_cstr())
+                  if hold.account_lease_unix >= 0 { hold.account_lease_unix_id = file_id(al_path) }
                 }
-                serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=hold.mcp_unix)
+                serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=hold.mcp_unix,account_lease_unix=hold.account_lease_unix)
               }
               match served {
                 Err(e) => {
@@ -425,7 +428,7 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, mcp_unix : Int = -1) -> Result[Unit, String] {
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, mcp_unix : Int = -1, account_lease_unix : Int = -1) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
   let fresh_schema = open_schema(w,data + "/stillfail.db")?
@@ -433,12 +436,12 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let id = public_id(seed(w,data + "/mesh")?)?
   let token = host_runtime::CancelToken::new()
   with_actors(w,data,app,assets,id,token,control.handover,fn(actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,mcp_unix=mcp_unix,fresh_schema=fresh_schema))
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,mcp_unix=mcp_unix,account_lease_unix=account_lease_unix,fresh_schema=fresh_schema))
   },previous_gone=!control.expecting_carried(),vault_settled=!(control.carries && control.took_over.load() == 1))?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
@@ -460,10 +463,20 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     None
   }
   let mcp_unix_ready : Channel[Bool] = Channel::new(1)
+  let al_unix_box : Option[host_runtime::Mailbox[host_http::Publication]] = if account_lease_unix >= 0 {
+    let opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+    match opened {
+      Ok(b) => Some(b)
+      Err(e) => { for b in boxes { b.release(w) }; if let Some(ub) = mcp_unix_box { ub.release(w) }; let _ = db.close(); return Err(e) }
+    }
+  } else {
+    None
+  }
+  let al_unix_ready : Channel[Bool] = Channel::new(1)
   let failed = AtomicInt::new(0)
   let ready : Channel[Bool] = Channel::new(3)
   let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
-  let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; if let Some(ub) = mcp_unix_box { ub.release(w) }; let _ = db.close(); return Err(e) } }
+  let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; if let Some(ub) = mcp_unix_box { ub.release(w) }; if let Some(ab) = al_unix_box { ab.release(w) }; let _ = db.close(); return Err(e) } }
   // (the store's changes the cloud archive's thread tells, kept for the sessions actor: never lost to its full mailbox)
   let store_changes = host_sessions::PendingStoreChanges::new()
   let station_id = key.id
@@ -766,7 +779,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         let agents_token = host_runtime::CancelToken::new()
         let agents_drain_deadlines : Mutex[(Int64, Int64)] = Mutex::new((0L, 0L))
         let agents_done : Channel[Bool] = Channel::new(2)
-        let agents_doors = if mcp_unix_box.is_some() { 2 } else { 1 }
+        let agents_doors = 1 + (if mcp_unix_box.is_some() { 1 } else { 0 }) + (if al_unix_box.is_some() { 1 } else { 0 })
         // (the local status's door, the last, only where its socket was had)
         let bootstrap_state = host_upkeep::BootstrapState::new()
         let bootstrap_gate = BootstrapGate::{
@@ -844,9 +857,21 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let _ = agents_done.send(true)
           })
         }
+        if let Some(abox) = al_unix_box {
+          spawn(s, fn() -> Unit {
+            let report = fn() -> String { "" }
+            let aroutes = host_http::Routes::new()
+            host_sessions::register_account_lease(aroutes, sessions)
+            let result = host_http::serve_routes(w, None, agents_token, account_lease_unix, host_http::Door::Agents, abox, report, al_unix_ready, aroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines))
+            match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
+            abox.stop()
+            let _ = agents_done.send(true)
+          })
+        }
         let mut ok = true
         for _i in 0..<doors { if ready.recv() != Some(true) { ok = false } }
         if mcp_unix_box.is_some() && mcp_unix_ready.recv() != Some(true) { ok = false }
+        if al_unix_box.is_some() && al_unix_ready.recv() != Some(true) { ok = false }
         if ok {
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
@@ -911,6 +936,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   sessions.release(w)
   for b in boxes { b.release(w) }
   if let Some(ub) = mcp_unix_box { ub.release(w) }
+  if let Some(ab) = al_unix_box { ab.release(w) }
   let _ = db.close()
   if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }
 }

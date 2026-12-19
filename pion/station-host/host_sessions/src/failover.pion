@@ -290,6 +290,7 @@ fn select_profile_with_config(
   let scopes : Map[String, String] = Map::new()
   let circuits : Map[String, AccountCircuit] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+  owner.failover.account_leases.add_active_counts(active)
   match pending_active {
     Some(more) => { for id in more.keys() { active.set(id, active.get(id).unwrap_or(0) + more[id]) } }
     None => ()
@@ -1292,6 +1293,7 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     let id = owner.active[key].profile
     active.set(id, active.get(id).unwrap_or(0) + 1)
   }
+  owner.failover.account_leases.add_active_counts(active)
   let eff_since = if since_ms > 0L { since_ms } else { now_ms }
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let listed = parse_session_profiles(srow)

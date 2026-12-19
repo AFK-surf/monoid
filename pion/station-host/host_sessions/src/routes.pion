@@ -73,6 +73,8 @@ pub enum Command {
   GitIdentities(String, String, String)
   // A connects' route of the station's own door (connects_door.pion): method, path under /admin-api, query, language, body.
   Connects(String, String, String, String, String)
+  // Local account-lease Unix socket (`<data>/run/account-lease.sock`, account_lease.pion): action, lease id, query, body.
+  AccountLease(String, String, String, String)
 }
 
 pub enum Request {
@@ -274,12 +276,14 @@ pub enum Request {
   HandoffOpen(String,Channel[String])
   // A machine session going on in a chat, as far as the wait pool took it (machine_sessions.pion).
   GoingOn(Int64,MachineGoOn)
+  // Off-actor credential fetch / slot claim finished for `<data>/run/account-lease.sock` (account_lease.pion).
+  AccountLeaseDone(AccountLeaseJobDone)
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
 // full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
 fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  let is_mcp = (command is Mcp(_,_)) || (command is McpScoped(_,_,_))
+  let is_mcp = (command is Mcp(_,_)) || (command is McpScoped(_,_,_)) || (command is AccountLease(_,_,_,_))
   if box.try_send(Request::Http(command, done)) { wake() } else {
     let words = "the station is busy or stopping; try again shortly"
     let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }

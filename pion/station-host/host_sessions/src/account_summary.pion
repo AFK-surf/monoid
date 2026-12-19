@@ -362,6 +362,7 @@ fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, h
 fn active_by_account(owner : TurnOwner) -> Map[String,Int] {
   let active : Map[String,Int] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id,active.get(id).unwrap_or(0) + 1) }
+  owner.failover.account_leases.add_active_counts(active)
   active
 }
 

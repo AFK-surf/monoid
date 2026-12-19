@@ -25,6 +25,7 @@ DOORS: dict[str, tuple[str, str]] = {
     "station/src/tools/http.ts": ("agents", ""),
     "station/src/ops/loopback.ts": ("loopback", ""),
     "station/src/api/status.ts": ("status_socket", ""),
+    "station/src/api/account-lease.ts": ("account_lease_socket", ""),
     "station/src/devices/airplay/server.ts": ("device_bridge", ""),
     "station/src/devices/android-tv/server.ts": ("device_bridge", ""),
 }

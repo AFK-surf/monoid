@@ -853,10 +853,11 @@ fn pid_in(path : String) -> Int64 {
 // mcp.json too: the launcher started next takes the port it names first (ports.rs), the one the agents left running
 // were told; a station on its own leaves neither. hub.json and health.json are this process's by the pid they name
 // (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
-fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L) -> Unit {
+fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L, account_lease_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
   gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
+  gone("account-lease.sock", account_lease_unix_id >= 0L && file_id(dir + "/account-lease.sock") == account_lease_unix_id)
   gone("health.json", pid_in(dir + "/health.json") == pid)
   gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
   gone("mcp.json", control.fd < 0 && control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
