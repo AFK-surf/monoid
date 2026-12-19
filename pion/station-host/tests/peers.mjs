@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 
@@ -27,6 +27,7 @@ async function until(check) {
   throw reason;
 }
 
+describe("peers", { concurrency: 2 }, () => {
 test("peers serve chats, skills, search, load and queued tasks over QUIC", async () => {
   const root = await mkdtemp(join(tmpdir(), "n3-peer-"));
   const server = createServer((req, res) => {
@@ -135,7 +136,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       presence.delete(p.id);
       let stderrText = "";
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
         stdio: ["ignore", "ignore", "pipe"],
       });
       p.child.stderr.on("data", (chunk) => {
@@ -165,10 +166,10 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
         });
       }
     };
-    for (const p of peers) {
+    await Promise.all(peers.map(async (p) => {
       await writeFile(join(p.dir, "mesh/cloud.json"), JSON.stringify({ origin, station: p.id, ...place(p) }));
       await boot(p);
-    }
+    }));
     const [alpha, beta] = peers;
     async function request(path, body, token, host = alpha) {
       const reply = await fetch("http://127.0.0.1:" + host.port + path, {
@@ -450,11 +451,11 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await postParent("Batch visible message two");
     await call("session_send", { to: parentLink, text: "Batch letter" }, child.token, beta);
     const beforeBatchNotices = visibleCount();
-    for (const n of [1, 2, 3]) {
+    await Promise.all([1, 2, 3].map(async (n) => {
       const key = `queued-notice-${n}`;
       await call("chat_create", { station: "beta", key, for: "me", title: `Queued notice ${n}`, text: "Finish while the parent is busy." });
       await until(() => assert.equal(row(alpha, "SELECT state FROM opened_chats WHERE parent=? AND key=?", parent, key).state, "all_done"));
-    }
+    }));
     assert.equal(visibleCount(), beforeBatchNotices);
     await writeFile(hold, "");
     await until(async () => {
@@ -709,7 +710,7 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     });
     await writeFile(join(dir, "mesh/cloud.json"), JSON.stringify({ origin, station: id, ...place }));
     child = spawn(binary, ["run", "--data", dir, "--app", dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
       stdio: ["ignore", "ignore", "inherit"],
     });
     ended = once(child, "exit");
@@ -733,4 +734,5 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     server.close();
     await rm(root, { recursive: true, force: true });
   }
+});
 });
