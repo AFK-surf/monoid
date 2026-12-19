@@ -5159,6 +5159,8 @@ jobs:
             node pion/client-core/scripts/gen-hub-open-contract.mjs --check
             # (what each page of a workspace no account reaches is told, as test/fixtures/unreached-topics.json says)
             node pion/client-core/scripts/gen-unreached-topics.mjs --check
+            # (a push's words said on a device, as client/i18n/push-notice-vectors.json says)
+            node pion/client-core/scripts/gen-push-vectors.mjs --check
             # (the maintenance register the core runs, as maintenance.json and maint-sql.mjs declare it)
             node pion/client-core/scripts/gen-maint.mjs --check
             # (the bench's own checks: a figure not measured fails it, never a green median of what was)

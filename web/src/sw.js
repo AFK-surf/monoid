@@ -1,9 +1,11 @@
 // still.fail's service worker: pushes, drive streaming (`/__drive/<token>`), and immutable built-asset caching
 // (`/mbui/*?b=...` and hashed `/assets/*`). HTML documents are never intercepted or cached so WebKit bfcache
 // keeps `cache-control: no-store`.
-// The source of web/public/sw.js, which `node scripts/build-sw.mjs` makes from it and the SFDELTA1 decoder invar ships
-// (web/vendor/invar-wasm-delta.mjs, inlined there so the worker stays a classic script).
+// The source of web/public/sw.js, which `node scripts/build-sw.mjs` makes from it, the SFDELTA1 decoder invar ships
+// (web/vendor/invar-wasm-delta.mjs) and the push words' renderer (./push-notice.ts, with the two modules it imports),
+// each inlined there so the worker stays a classic script.
 import { applyWasmDelta, DEFAULT_MAX_OUTPUT, DEFAULT_STALL_TIMEOUT_MS } from "../vendor/invar-wasm-delta.mjs";
+import { langOf, pushBody, pushWordsComplete } from "./push-notice.ts";
 
 const ASSET_CACHE_PREFIX = "stillfail-assets-";
 const ASSET_CACHE = "stillfail-assets-v1";
@@ -13,6 +15,10 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROGRESS_CHANNEL = "stillfail-boot-progress";
 const PROGRESS_MIN_BYTES = 32 * 1024;
 const PROGRESS_MIN_MS = 200;
+// (not named as the assets' caches are: activate lets go of those it does not know)
+const PUSH_WORDS_CACHE = "stillfail-push-words-v1";
+/** How long the words a push is said in are waited for before the cloud's own text is shown (a deadline, not a poll). */
+const PUSH_WORDS_MS = 2000;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil((async () => {
@@ -50,6 +56,57 @@ function noticeAsk(page, message) {
   });
 }
 
+/** The words object a `/push-words/<lang>.json` answer holds, or null where it is not one or lacks the cloud's wrapper words. */
+async function pushWordsRead(res) {
+  try {
+    const words = await res.json();
+    return pushWordsComplete(words) ? words : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The catalog words of `lang` a push is said from: the build's, kept for when the device is offline; null if neither. */
+async function pushWordsOf(lang) {
+  const path = `/push-words/${lang}.json`;
+  let cache = null;
+  try {
+    cache = typeof caches === "undefined" ? null : await caches.open(PUSH_WORDS_CACHE);
+  } catch {
+    // Cache Storage unavailable (private mode / quota): fail open.
+  }
+  try {
+    const res = await fetch(path, { cache: "no-cache", signal: AbortSignal.timeout(PUSH_WORDS_MS) });
+    if (res.ok && /json/i.test(res.headers.get("content-type") ?? "")) {
+      const kept = res.clone();
+      const words = await pushWordsRead(res);
+      if (words) {
+        await cache?.put(path, kept).catch(() => undefined);
+        return words;
+      }
+    }
+  } catch {
+    // offline, late, or no words there: the kept ones
+  }
+  try {
+    const hit = await cache?.match(path);
+    return hit ? await pushWordsRead(hit) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a notice of the station's own says in this reader's language, from the code the cloud forwarded beside its text
+ * (cloud/src/push.ts `withCode`): null where it cannot be said, and the notice's own text is shown.
+ */
+async function localized(notice) {
+  if (typeof notice.noticeCode !== "string" || (notice.kind !== "block" && notice.kind !== "failed")) return null;
+  const lang = langOf(typeof notice.lang === "string" && notice.lang !== "" ? notice.lang : navigator.language);
+  const words = await pushWordsOf(lang);
+  return words ? pushBody(notice.kind, notice.noticeCode, words, lang, self.location.origin) : null;
+}
+
 self.addEventListener("push", (event) => {
   let notice = null;
   try { notice = event.data?.json() ?? null; } catch { /* not ours */ }
@@ -60,7 +117,8 @@ self.addEventListener("push", (event) => {
     const looked = pages.filter((page) => page.visibilityState === "visible");
     const answers = await Promise.all(looked.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
     if (answers.some((answer) => answer?.showing === true)) return;
-    await self.registration.showNotification(notice.title, { body: notice.body, tag: notice.tag, icon: "/icon-192.png", data: { url: notice.url } });
+    const body = (await localized(notice).catch(() => null)) ?? notice.body;
+    await self.registration.showNotification(notice.title, { body, tag: notice.tag, icon: "/icon-192.png", data: { url: notice.url } });
   })());
 });
 

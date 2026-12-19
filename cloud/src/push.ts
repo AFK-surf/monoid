@@ -13,6 +13,7 @@ import { apnsActivity, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
+import { pushNoticeCode } from "./pushCode.ts";
 import { chatTag, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { cloudLogToTelemetry, noted, recordRootSpan, stationSender } from "./tracing";
@@ -115,9 +116,28 @@ interface Notice {
   title: string;
   by?: string;
   text: string;
+  /**
+   * The station's own words as a code (`failed`/`block` kinds only), canonical JSON, forwarded as it is to the devices that
+   * show what was said (`withCode`). Lives within the request: never stored in an object, sent on an event or logged.
+   */
+  noticeCode?: string;
   at: number;
   /** The message it is about (its number in the chat), which a notification opens the chat at; older stations give none. */
   seq?: number;
+}
+
+/** The most bytes of a push's data a channel takes (FCM's 4096, Web Push's 4096 less its encryption), with room to spare. */
+const CODE_BUDGET = { fcm: 3800, web: 3900 } as const;
+
+/**
+ * What a device is sent besides `said`: the notice's code and the device's language, for it to say the station's words in
+ * it. Only to a device that shows what was said (not APNs, which takes none yet), and only where it all fits: else `said`
+ * as it is, the text the cloud made of it (never cut).
+ */
+function withCode(said: Record<string, string>, n: Notice, device: PushRegistration): Record<string, string> {
+  if (n.noticeCode === undefined || device.kind === "apns" || (device.shows && !device.shows.preview)) return said;
+  const out = { ...said, noticeCode: n.noticeCode, lang: device.lang };
+  return new TextEncoder().encode(JSON.stringify(out)).length <= CODE_BUDGET[device.kind] ? out : said;
 }
 
 /** A notice as a station sends it, or null for one that is not (it is skipped). Kinds it does not know read as `done`. */
@@ -133,7 +153,9 @@ function notice(value: unknown): Notice | null {
   const at = typeof n.at === "number" && Number.isFinite(n.at) ? Math.floor(n.at) : clock.now();
   const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
   const requestKind = n.requestKind === "approval" || n.requestKind === "reply" ? n.requestKind : undefined;
-  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, at, seq };
+  // (a code not of the shape a push carries is none: the notice goes on with its text, as one from before codes did)
+  const noticeCode = n.kind === "block" || n.kind === "failed" ? pushNoticeCode(n.noticeCode) : undefined;
+  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(noticeCode === undefined ? {} : { noticeCode }), at, seq };
 }
 
 /** A chat read, archived or put aside on one device: its notifications taken off the others (`dismiss`). */
@@ -308,7 +330,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
         continue;
       }
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
-      sends.push({ device, said: () => payload(device.lang, device.shows) });
+      sends.push({ device, said: () => withCode(payload(device.lang, device.shows), n, device) });
     }
   }
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a

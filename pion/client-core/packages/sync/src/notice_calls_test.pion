@@ -76,6 +76,30 @@ test "notice.pushed: shown while no page is in view, its kind wanted and its wor
   ch_must(c == "invalid_params" && m.contains("expected a string"), "a kind not a string: " + m)
 }
 
+test "notice.pushed: a block or failed push's station code said in this reader's language as its body; none where it cannot be said or is not shown" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let pushed = fn(id : Int, params : String) -> String { base_codec::json_stringify(ch_ok(core, id, "notice.pushed", params)) }
+  let login = "{\\\"key\\\":\\\"station.notice.profileLogin\\\",\\\"args\\\":{\\\"profile\\\":\\\"work\\\",\\\"runtime\\\":\\\"claude\\\",\\\"station\\\":\\\"mac-1\\\"}}"
+  let said = "需要你处理 · 账号 work（claude · mac-1）登录已失效，请重新登录"
+  ch_must(pushed(1, "{\"kind\":\"block\",\"noticeCode\":\"" + login + "\"}") == "{\"show\":true,\"body\":\"" + said + "\"}", "block said: " + pushed(2, "{\"kind\":\"block\",\"noticeCode\":\"" + login + "\"}"))
+  let failed = "{\\\"key\\\":\\\"station.failure.auth\\\"}"
+  ch_must(pushed(3, "{\"kind\":\"failed\",\"noticeCode\":\"" + failed + "\"}") == "{\"show\":true,\"body\":\"" + i18n::tr("zh", "cloud.notice.failed", [("text", i18n::tr("zh", "station.failure.auth"))]) + "\"}", "failed said")
+  // the title and the body come together
+  ch_must(pushed(4, "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"failed\",\"title\":\"Maple\",\"noticeCode\":\"" + failed + "\"}").contains("\"title\":\"Maple\",\"body\":"), "title then body")
+  // nothing said of a code that is not valid, a kind that carries none, or no code: the push's own text stands
+  ch_must(pushed(5, "{\"kind\":\"block\",\"noticeCode\":\"{\\\"key\\\":\\\"station.notice.noSuchKey\\\"}\"}") == "{\"show\":true}", "unknown key")
+  ch_must(pushed(6, "{\"kind\":\"block\",\"noticeCode\":\"not json\"}") == "{\"show\":true}", "not JSON")
+  ch_must(pushed(7, "{\"kind\":\"message\",\"noticeCode\":\"" + failed + "\"}") == "{\"show\":true}", "a kind with no code")
+  ch_must(pushed(8, "{\"kind\":\"block\",\"noticeCode\":\"{\\\"key\\\":\\\"station.failure.auth\\\",\\\"failed\\\":true}\"}") == "{\"show\":true}", "a member a push does not carry")
+  ch_must(pushed(9, "{\"kind\":\"block\"}") == "{\"show\":true}", "no code")
+  // not shown: nothing is said
+  let _ = ch_ok(core, 10, "notify.set", "{\"on\":false}")
+  ch_must(pushed(11, "{\"kind\":\"block\",\"noticeCode\":\"" + login + "\"}") == "{\"show\":false}", "notifications off")
+  let (c, m) = ch_refused(core, 12, "notice.pushed", "{\"kind\":\"block\",\"noticeCode\":3}")
+  ch_must(c == "invalid_params" && m.contains("expected a string"), "a code not a string: " + m)
+}
+
 /// Thread 7 of Maple held up to `n` of `last`, chat `s-1` naming it.
 fn nc_held(core : ClientCore, n : Int, last : Int) -> Unit {
   ch_session(core)

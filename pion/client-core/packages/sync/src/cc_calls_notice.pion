@@ -87,9 +87,12 @@ pub fn ClientCore::notice_titled(self : ClientCore, ws : String, title : String)
   }
 }
 
-/// `notice.pushed {workspace?, kind?, title?, at?, received_at?, core_acquire_ms?, provider?, observed?}`: `{show}`
-/// (notifications on, no page in view, its kind wanted as no page is in front, its workspace heard of),
-/// with `title` as shown where both a workspace and a title are given. Emits `push.received` when `provider` is given.
+/// `notice.pushed {workspace?, kind?, title?, noticeCode?, at?, received_at?, core_acquire_ms?, provider?, observed?}`: `{show}`
+/// (notifications on, no page in view, its kind wanted as no page is in front, its workspace heard of), with `title` as
+/// shown where both a workspace and a title are given, and, where it is shown and its `kind` and `noticeCode` (the
+/// station's own words as the cloud forwards them) say words in this reader's language, `body`
+/// (`views::push_notice_body`); none where they cannot be said: the push's own text stands. Emits `push.received` when
+/// `provider` is given.
 /// When `observed=true` (e.g. iOS APNs already delivered/displayed by the OS), the `push.received` span records
 /// `show=true` and `reason="os_delivered"` while keeping the `{show}` return value unchanged for existing callers.
 fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -97,6 +100,7 @@ fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_c
     param("workspace", ParamKind::Str, ParamMode::Opt),
     param("kind", ParamKind::Str, ParamMode::Opt),
     param("title", ParamKind::Str, ParamMode::Opt),
+    param("noticeCode", ParamKind::Str, ParamMode::Opt),
     param("at", ParamKind::U64, ParamMode::Opt),
     param("received_at", ParamKind::U64, ParamMode::Opt),
     param("core_acquire_ms", ParamKind::U64, ParamMode::Opt),
@@ -166,6 +170,14 @@ fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_c
   let fields = [("show", base_codec::json_bool(show))]
   match (ws, param_opt_str(p, "title")) {
     (Some(w), Some(t)) => fields.push(("title", base_codec::json_str(self.notice_titled(w, t))))
+    _ => ()
+  }
+  match (show, param_opt_str(p, "kind"), param_opt_str(p, "noticeCode")) {
+    (true, Some(k), Some(c)) =>
+    match views::push_notice_body(k, c, self.lang, self.cloud_origin) {
+      Some(body) => fields.push(("body", base_codec::json_str(body)))
+      None => ()
+    }
     _ => ()
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj(fields), None))

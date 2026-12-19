@@ -25,6 +25,8 @@ export function moved(request: Request, env: Omit<WebEnv, "ASSETS">): Response |
   // The notifications' service worker stays: a browser checking it for an update follows no redirect, and pushes
   // subscribed on the old host keep coming through it.
   if (url.pathname === "/sw.js") return null;
+  // (and so does the words it says a push in, which it fetches from the host it was registered on: no redirect to follow)
+  if (url.pathname.startsWith("/push-words/")) return null;
   return Response.redirect(`${env.PUBLIC_ORIGIN}${url.pathname}${url.search}`, 302);
 }
 
@@ -87,14 +89,36 @@ async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: 
   const url = new URL(request.url);
   const compressible = hasBrotliCopy(url.pathname);
   const copy = compressible && acceptsBrotli(request) ? await packed(url, assets) : null;
-  const answer = hardened(copy ?? await page(request, env, assets), connectConsole(request, env), copy !== null);
+  // (the words a push is said in are a file or none: never through `page`, whose test channel rewrites the app's page that the single-page fallback answers with)
+  const words = url.pathname.startsWith("/push-words/");
+  const answer = hardened(copy ?? (words ? unkept(await assets(fileOf(request))) : await page(request, env, assets)), connectConsole(request, env), copy !== null);
   if (compressible) answer.headers.append("vary", "accept-encoding");
+  if (words) return pushWords(answer, url.origin === betaOrigin(env));
   await built(url, answer, assets);
   if (copy) {
     answer.headers.append("cache-control", "no-transform");
     if (url.origin === betaOrigin(env)) answer.headers.set("x-robots-tag", NOINDEX);
   }
   return answer;
+}
+
+/**
+ * The words a service worker says a push in (web/vite.config.ts: /push-words/<lang>.json): checked against the build on
+ * each use, so a notification never says what an older build's words say. A file that is not there is a 404, never the
+ * app's page (the single-page fallback), which the worker would take for words.
+ */
+function pushWords(file: Response, beta: boolean): Response {
+  // (a 304 answers a conditional request for the file there is: it stays one, revalidated again next time)
+  const there = file.status === 304 || (file.status === 200 && /^application\/json/i.test(file.headers.get("content-type") ?? ""));
+  if (!there) {
+    void file.body?.cancel();
+    const missing = hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
+    if (beta) missing.headers.set("x-robots-tag", NOINDEX);
+    return missing;
+  }
+  file.headers.set("cache-control", "no-cache");
+  if (beta) file.headers.set("x-robots-tag", NOINDEX);
+  return file;
 }
 
 /** Vite names its output with an eight-character hash. The app uses one version for the whole package. */
