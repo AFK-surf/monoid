@@ -139,12 +139,159 @@ fn ocs_value_end(t : String, i : Int) -> (Int, Int) {
   (-1, 0)
 }
 
-/// Where the value of the record's one top-level `opened` key stands in `t`, an array: none where `t` is not an object
-/// read so to its end, a top-level key is escaped, `opened` is told twice or not as an array, or it nests as deep as
-/// parsing it apart would take but parsing it in its record would not.
-fn opened_span(t : String) -> Option[(Int, Int)] {
+// The slice leaves the outer parser as null. Validate every token inside it before holding it.
+// An escaped item key needs the codec's decoded name, so leave that array to the codec.
+fn ocs_quoted(t : String, start : Int, key : Bool) -> Int {
+  let mut i = start + 1
+  while i < t.length() {
+    let c = t.code_unit_at(i)
+    i += 1
+    if c == 34 { return i }
+    if c < 32 { return -1 }
+    if c == 92 {
+      if key || i == t.length() { return -1 }
+      let e = t.code_unit_at(i)
+      i += 1
+      if e == 117 {
+        if t.length() - i < 4 { return -1 }
+        for k in 0..<4 {
+          let h = t.code_unit_at(i + k)
+          if !(h >= 48 && h <= 57 || h >= 65 && h <= 70 || h >= 97 && h <= 102) { return -1 }
+        }
+        i += 4
+      } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
+        return -1
+      }
+    }
+  }
+  -1
+}
+
+fn ocs_digits(t : String, start : Int) -> Int {
+  let mut i = start
+  while i < t.length() {
+    let c = t.code_unit_at(i)
+    if c < 48 || c > 57 { break }
+    i += 1
+  }
+  if i == start { -1 } else { i }
+}
+
+// As in JsonParser::skip_value, depth counts enclosing containers, never scalars.
+fn ocs_skip_strict_json_value(t : String, start : Int, depth : Int) -> Int {
   let n = t.length()
-  let mut i = ocs_skip(t, 0)
+  if start >= n { return -1 }
+  let c = t.code_unit_at(start)
+  if c == 34 { return ocs_quoted(t, start, false) }
+  if c == 110 || c == 116 || c == 102 {
+    let word = if c == 110 { "null" } else if c == 116 { "true" } else { "false" }
+    let end = start + word.length()
+    return if end <= n && t.view(start, end).eq_str(word) { end } else { -1 }
+  }
+  if c == 123 || c == 91 {
+    if depth >= base_codec::JSON_PARSE_MAX_DEPTH { return -1 }
+    let mut i = ocs_skip(t, start + 1)
+    if i < n && t.code_unit_at(i) == c + 2 { return i + 1 }
+    while i < n {
+      if c == 123 {
+        if t.code_unit_at(i) != 34 { return -1 }
+        i = ocs_quoted(t, i, false)
+        if i < 0 { return -1 }
+        i = ocs_skip(t, i)
+        if i == n || t.code_unit_at(i) != 58 { return -1 }
+        i = ocs_skip(t, i + 1)
+      }
+      i = ocs_skip_strict_json_value(t, i, depth + 1)
+      if i < 0 { return -1 }
+      i = ocs_skip(t, i)
+      if i == n { return -1 }
+      if t.code_unit_at(i) == c + 2 { return i + 1 }
+      if t.code_unit_at(i) != 44 { return -1 }
+      i = ocs_skip(t, i + 1)
+    }
+    return -1
+  }
+  let mut i = if c == 45 { start + 1 } else { start }
+  if i == n { return -1 }
+  i = if t.code_unit_at(i) == 48 { i + 1 } else { ocs_digits(t, i) }
+  if i < 0 { return -1 }
+  if i < n && t.code_unit_at(i) == 46 {
+    i = ocs_digits(t, i + 1)
+    if i < 0 { return -1 }
+  }
+  if i < n && (t.code_unit_at(i) == 69 || t.code_unit_at(i) == 101) {
+    i += 1
+    if i < n && (t.code_unit_at(i) == 43 || t.code_unit_at(i) == 45) { i += 1 }
+    i = ocs_digits(t, i)
+  }
+  i
+}
+
+/// Count as views::opened_counts does, without building the items or decoding their strings.
+fn opened_wire_summary(wire : String, base_depth : Int) -> Option[(Int, Int, Int)] {
+  let end = wire.length()
+  let mut i = ocs_skip(wire, 0)
+  if i == end || wire.code_unit_at(i) != 91 || base_depth >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+  i = ocs_skip(wire, i + 1)
+  let mut n = 0
+  let mut a = 0
+  let mut q = 0
+  while i < end {
+    if wire.code_unit_at(i) == 93 {
+      if ocs_skip(wire, i + 1) != end { return None }
+      return Some((n, a, q))
+    }
+    if n > 0 {
+      if wire.code_unit_at(i) != 44 { return None }
+      i = ocs_skip(wire, i + 1)
+      if i == end { return None }
+    }
+    n += 1
+    if wire.code_unit_at(i) != 123 {
+      i = ocs_skip_strict_json_value(wire, i, base_depth + 1)
+      if i < 0 { return None }
+    } else {
+      if base_depth + 1 >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+      let mut led = false
+      let mut active = false
+      let mut asks = false
+      i = ocs_skip(wire, i + 1)
+      if i < end && wire.code_unit_at(i) != 125 {
+        while i < end {
+          if wire.code_unit_at(i) != 34 { return None }
+          let k = i + 1
+          let stop = ocs_quoted(wire, i, true)
+          if stop < 0 { return None }
+          i = ocs_skip(wire, stop)
+          if i == end || wire.code_unit_at(i) != 58 { return None }
+          i = ocs_skip(wire, i + 1)
+          let value = i
+          i = ocs_skip_strict_json_value(wire, i, base_depth + 2)
+          if i < 0 { return None }
+          // The last occurrence wins, including a non-boolean after true.
+          let yes = wire.code_unit_at(value) == 116
+          let key = wire.view(k, stop - 1)
+          if key.eq_str("led") { led = yes } else if key.eq_str("active") { active = yes } else if key.eq_str("asks") { asks = yes }
+          i = ocs_skip(wire, i)
+          if i == end || wire.code_unit_at(i) != 44 { break }
+          i = ocs_skip(wire, i + 1)
+        }
+      }
+      if i == end || wire.code_unit_at(i) != 125 { return None }
+      i += 1
+      if led && active {
+        a += 1
+        if asks { q += 1 }
+      }
+    }
+    i = ocs_skip(wire, i)
+  }
+  None
+}
+
+// A unique unescaped array field, with its original nesting checked before any cache lookup.
+fn ocs_array_field(t : String, start : Int, n : Int, name : String, depth : Int) -> Option[(Int, Int)] {
+  let mut i = ocs_skip(t, start)
   if i >= n || t.code_unit_at(i) != 123 { return None }
   i = ocs_skip(t, i + 1)
   let mut found : Option[(Int, Int)] = None
@@ -156,21 +303,21 @@ fn opened_span(t : String) -> Option[(Int, Int)] {
     for k in (i + 1)..<(key_end - 1) {
       if t.code_unit_at(k) == 92 { return None }
     }
-    let is_opened = key_end - i == 8 && t.view(i + 1, key_end - 1).eq_str("opened")
+    let wanted = key_end - i == name.length() + 2 && t.view(i + 1, key_end - 1).eq_str(name)
     i = ocs_skip(t, key_end)
     if i >= n || t.code_unit_at(i) != 58 { return None }
     i = ocs_skip(t, i + 1)
     let (end, most) = ocs_value_end(t, i)
     if end < 0 { return None }
-    if is_opened {
-      if found.is_some() || t.code_unit_at(i) != 91 || most + 1 >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+    if wanted {
+      if found.is_some() || t.code_unit_at(i) != 91 || most + depth >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
       found = Some((i, end))
     }
     i = ocs_skip(t, end)
     if i >= n { return None }
     let c = t.code_unit_at(i)
     if c == 125 {
-      if ocs_skip(t, i + 1) != n { return None }
+      if i + 1 != n && ocs_skip(t, i + 1) != n { return None }
       return found
     }
     if c != 44 { return None }
@@ -179,7 +326,70 @@ fn opened_span(t : String) -> Option[(Int, Int)] {
   None
 }
 
-/// The body is parsed with a placeholder. Keep the validated slice with the event until its turn to write.
+fn opened_span_in(t : String, start : Int, end : Int, container_depth : Int) -> Option[(Int, Int)] {
+  ocs_array_field(t, start, end, "opened", container_depth)
+}
+
+fn opened_span(t : String) -> Option[(Int, Int)] {
+  opened_span_in(t, 0, t.length(), 1)
+}
+
+fn ocs_plain_array(wire : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(wire) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => Some(base_codec::json_arr(xs))
+    _ => None
+  }
+}
+
+fn ocs_read_value(texts : OpenedTexts, t : String, from : Int, to : Int, id : String, depth : Int) -> Option[base_codec::Json] {
+  match texts.by_id.get(id) {
+    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => {
+      texts.touch(id)
+      return Some(h.slice)
+    }
+    _ => ()
+  }
+  let wire = t.slice(from, to)
+  let summary = match opened_wire_summary(wire, depth) {
+    Some((n, a, q)) => {
+      if n < OPENED_ITEMS_MIN { return if depth == 1 { None } else { ocs_plain_array(wire) } }
+      base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(a), base_codec::json_int(q)])
+    }
+    None => {
+      if !wire.contains("\\") { return None }
+      match ocs_plain_array(wire) {
+        Some(base_codec::Json::Arr(xs)) => {
+          if xs.length() < OPENED_ITEMS_MIN { return if depth == 1 { None } else { Some(base_codec::json_arr(xs)) } }
+          opened_summary(xs)
+        }
+        _ => return None
+      }
+    }
+  }
+  let slice = base_codec::json_arr([SLICE_TAG, base_codec::json_str(wire), summary])
+  texts.put(id, OpenedText::{ wire, slice, written: None })
+  Some(slice)
+}
+
+// Only patch freshly parsed fields. No placeholder, including one from a failed batch, escapes to a writer.
+fn ocs_patch(texts : OpenedTexts, t : String, fields : Array[(String, base_codec::Json)], from : Int, to : Int, depth : Int) -> Bool {
+  let id = match base_codec::json_obj_get(fields, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  for i in 0..<fields.length() {
+    if fields[i].0 != "opened" { continue }
+    if !(fields[i].1 is base_codec::Json::Null) { return false }
+    // Without a station digest the protocol hashes the full object.
+    let value = if id == "" || !(base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_))) {
+      if depth == 1 { return false }
+      ocs_plain_array(t.slice(from, to))
+    } else { ocs_read_value(texts, t, from, to, id, depth) }
+    match value {
+      Some(v) => { fields[i] = ("opened", v); return true }
+      None => return false
+    }
+  }
+  false
+}
+
 fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
   if t.length() < OPENED_TEXT_MIN { return None }
   let (from, to) = match opened_span(t) { Some(span) => span; None => return None }
@@ -187,40 +397,91 @@ fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json]
   sb.write_substring(t, 0, from)
   sb.write_string("null")
   sb.write_substring(t, to, t.length())
-  let fields = match base_codec::json_parse(sb.to_string()) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
-    _ => return None
+  match base_codec::json_parse(sb.to_string()) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) if ocs_patch(texts, t, fs, from, to, 1) => Some(base_codec::Json::Obj(fs))
+    _ => None
   }
-  let mut at = -1
-  for i in 0..<fields.length() {
-    if fields[i].0 == "opened" {
-      if !(fields[i].1 is base_codec::Json::Null) { return None }
-      at = i
+}
+
+fn patch_sliced_opened_rows(texts : OpenedTexts, t : String, items : Array[base_codec::Json], cuts : Array[(Int, Int, Int)], depth : Int) -> Bool {
+  for cut in cuts {
+    let (idx, from, to) = cut
+    if idx >= items.length() { return false }
+    match items[idx] {
+      base_codec::Json::Obj(fs) => if !ocs_patch(texts, t, fs, from, to, depth) { return false }
+      _ => return false
     }
   }
-  if at < 0 { return None }
-  let id = match base_codec::json_obj_get(fields, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-  // Without a station digest the protocol hashes the full object.
-  if id == "" || !(base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_))) { return None }
-  let value = match texts.by_id.get(id) {
-    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => { texts.touch(id); h.slice }
-    _ => {
-      let wire = t.slice(from, to)
-      match base_codec::json_parse(wire) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() >= OPENED_ITEMS_MIN => {
-          let slice = base_codec::json_arr([SLICE_TAG, base_codec::json_str(wire), opened_summary(xs)])
-          texts.put(id, OpenedText::{ wire, slice, written: None })
-          slice
+  true
+}
+
+// A single outer parse checks all the separators, uncut values and fields around the rows.
+fn ocs_batch(texts : OpenedTexts, t : String, start : Int, end : Int, depth : Int) -> Option[base_codec::Json] {
+  if start >= end || t.code_unit_at(start) != 91 { return None }
+  let mut i = ocs_skip(t, start + 1)
+  let mut idx = 0
+  let mut size = t.length()
+  let mut cuts : Option[Array[(Int, Int, Int)]] = None
+  while i < end && t.code_unit_at(i) != 93 {
+    let (stop, _) = ocs_value_end(t, i)
+    if stop <= i || stop >= end { return None }
+    if stop - i >= OPENED_TEXT_MIN && t.code_unit_at(i) == 123 {
+      match opened_span_in(t, i, stop, depth) {
+        Some((from, to)) => {
+          size = size - (to - from) + 4
+          match cuts {
+            Some(xs) => xs.push((idx, from, to))
+            None => cuts = Some([(idx, from, to)])
+          }
         }
-        _ => return None
+        None => ()
       }
     }
+    idx += 1
+    i = ocs_skip(t, stop)
+    if i >= end || t.code_unit_at(i) != 44 { break }
+    i = ocs_skip(t, i + 1)
   }
-  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fields.length())
-  for i in 0..<fields.length() {
-    out.push(if i == at { ("opened", value) } else { fields[i] })
+  if i >= end || t.code_unit_at(i) != 93 || (if depth == 2 { ocs_skip(t, i + 1) } else { i + 1 }) != end { return None }
+  let spans = match cuts { Some(xs) => xs; None => return None }
+  let sb = StringBuilder::with_capacity(size)
+  let mut prev = 0
+  for cut in spans {
+    sb.write_substring(t, prev, cut.1)
+    sb.write_string("null")
+    prev = cut.2
   }
-  Some(base_codec::Json::Obj(out))
+  sb.write_substring(t, prev, t.length())
+  let j = match base_codec::json_parse(sb.to_string()) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return None
+  }
+  let rows = if depth == 2 { Some(j) } else { base_codec::json_get(j, "rows") }
+  match rows {
+    Some(base_codec::Json::Arr(items)) if patch_sliced_opened_rows(texts, t, items, spans, depth) => Some(j)
+    _ => None
+  }
+}
+
+fn chat_shared_list_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
+  if t.length() < OPENED_TEXT_MIN || !t.contains("\"opened\"") { return None }
+  ocs_batch(texts, t, ocs_skip(t, 0), t.length(), 2)
+}
+
+fn chat_shared_delta_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
+  if t.length() < OPENED_TEXT_MIN || !t.contains("\"opened\"") { return None }
+  match ocs_array_field(t, 0, t.length(), "rows", 0) {
+    Some((start, end)) => ocs_batch(texts, t, start, end, 3)
+    None => None
+  }
+}
+
+fn shared_http_parse(texts : OpenedTexts, raw : String, delta : Bool) -> base_codec::JsonParseResult {
+  let sliced = if delta { chat_shared_delta_read(texts, raw) } else { chat_shared_list_read(texts, raw) }
+  match sliced {
+    Some(j) => base_codec::JsonParseResult::Ok(j)
+    None => base_codec::json_parse(raw)
+  }
 }
 
 fn opened_summary(xs : Array[base_codec::Json]) -> base_codec::Json {

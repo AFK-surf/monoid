@@ -1034,7 +1034,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     return
                   }
                   shared_tag_box[0] = capture_shared_tag(reply)
-                  match base_codec::json_parse(bytes_to_str(reply.body)) {
+                  let raw = bytes_to_str(reply.body)
+                  match shared_http_parse(self.events.rd.hot_chats.texts, raw, false) {
                     base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
                     base_codec::JsonParseResult::Ok(j) => fk(effect::Exit::Succeeded(j))
                   }
@@ -1115,7 +1116,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                           fetch_whole()
                           return
                         }
-                        match base_codec::json_parse(bytes_to_str(reply.body)) {
+                        let raw = bytes_to_str(reply.body)
+                        match shared_http_parse(self.events.rd.hot_chats.texts, raw, true) {
                           base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
                           base_codec::JsonParseResult::Ok(j) => {
                             match (base_codec::json_get(j, "order"), base_codec::json_get(j, "rows")) {
@@ -1255,7 +1257,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     } else if reply.status < 200 || reply.status >= 300 {
                       fk(effect::Exit::Failed(effect::EffectError::Custom("shared check status " + reply.status.to_string())))
                     } else {
-                      match base_codec::json_parse(bytes_to_str(reply.body)) {
+                      let raw = bytes_to_str(reply.body)
+                      match shared_http_parse(self.events.rd.hot_chats.texts, raw, false) {
                         base_codec::JsonParseResult::Ok(arr) => {
                           match arr {
                             base_codec::Json::Arr(_) => {
