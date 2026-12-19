@@ -154,6 +154,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
     for pair in cloud_catalog_scopes(db,t)? {
       if workspace!="" && workspace!=pair.0 { continue }
       if force && self.is_stopping() { return Err("Backup cleanup stopped") }
+      if !force && !compact_needed_locally(db, t, pair.0, pair.1, now)? { continue }
       let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,pair.0,pair.1)?
         if cat.root_rows.contains("v:pending") {

@@ -314,3 +314,89 @@ test "cloud archive: the store refuses an eviction whose receipt was marked stal
   rig.db.close()
   ca_cleanup(rig.root)
 }
+
+test "compact skips a busy writer only for a clean scope swept within a day" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  let now = rig.now_ref[0]
+  let cloud = rig.cloud(is_stopping=fn() -> Bool { true })
+  let active = rig.cloud()
+  if let Err(e) = active.compact(rig.db, now, false) { panic(e) }
+  let reset = "UPDATE cloud_catalog_upkeep SET pending_legacy=0,pending_compaction=0,swept_at=" + now.to_string()
+  ca_le_exec(rig, reset)
+  let mut requests = 0
+  rig.bucket.on_request = fn(_ : String) -> Unit { requests += 1 }
+  let result = with_catalog_write_lock(cloud.targets(false)[0], "ws", CA_ORIGIN, fn() -> Bool { false }, fn() -> Result[Unit, String] {
+    cloud.compact(rig.db, now + CLOUD_DAY_MS - 1L, false)
+  })
+  if let Err(e) = result { panic(e) }
+  if let Err(e) = active.compact(rig.db, now, false) { panic(e) }
+  ca_round_must(requests == 0, "no S3 request")
+  for tc in [
+    ("", now, true), ("", now - 1L, false), ("", now + CLOUD_DAY_MS, false),
+    ("UPDATE cloud_catalog_upkeep SET pending_legacy=1", now, false),
+    ("UPDATE cloud_catalog_upkeep SET pending_compaction=1", now, false),
+    ("UPDATE cloud_catalog_upkeep SET swept_at=NULL", now, false),
+    ("DELETE FROM cloud_catalog_upkeep", now, false),
+  ] {
+    ca_le_exec(rig, reset)
+    if tc.0 != "" { ca_le_exec(rig, tc.0) }
+    let count = requests
+    if let Err(e) = active.compact(rig.db, tc.1, tc.2, workspace="ws") { panic(e) }
+    ca_round_must(requests > count, "must open catalog " + tc.0)
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "ready archive leaves before sealing starts even when the upload stops upkeep" (w : World) {
+  station_sys::set_world(w)
+  for stop in [true, false] {
+    let (rig, transcripts) = ca_round_sealed(1)
+    let (next, _, _) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+    let mut uploading = false
+    let mut gone_at_upload = false
+    let mut told = 0
+    let cloud = rig.cloud(
+      is_stopping=fn() -> Bool { stop && uploading },
+      on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit { told += 1 },
+    )
+    if let Err(e) = cloud.compact(rig.db, rig.now_ref[0], false) { panic(e) }
+    rig.bucket.on_request = fn(method : String) -> Unit {
+      if method == "PUT" && !uploading {
+        uploading = true
+        gone_at_upload = station_sys::lstat_raw(transcripts[0]).is_none() && ca_round_thread_gone(rig, 1L)
+      }
+    }
+    let done = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    ca_round_must(gone_at_upload, "ready archive gone before first upload")
+    ca_round_must(done.evicted == 1 && told == 1, "one eviction and notification")
+    ca_round_must(stop || done.sealed == 1, "second conversation sealed")
+    ca_round_must(station_sys::lstat_raw(next).is_some(), "second conversation kept")
+    rig.db.close()
+    ca_cleanup(rig.root)
+  }
+}
+
+test "a read that cancels the first eviction leaves the round free to evict a new seal" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(1)
+  let (next, _, _) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let mut attempts = 0
+  let mut told = 0
+  let cloud = rig.cloud(
+    config_held=fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
+      attempts += 1
+      if attempts == 1 {
+        cb_run(rig.db, "UPDATE cloud_archives SET touched_at = " + rig.now_ref[0].to_string() + " WHERE conversation_key = 's1'")
+      }
+      f()
+    },
+    on_evicted=fn(_ : Array[Int64], _ : Array[String]) -> Unit { told += 1 },
+  )
+  let done = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(attempts == 2 && told == 1 && done.sealed == 1 && done.evicted == 1, "only the second commit succeeded")
+  ca_round_must(station_sys::lstat_raw(transcripts[0]).is_some() && station_sys::lstat_raw(next).is_none(), "only the new seal went")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

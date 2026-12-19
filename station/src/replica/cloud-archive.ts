@@ -330,9 +330,9 @@ export class CloudArchive {
     const days = this.#d.backup().evictArchivedAfterDays ?? DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
     const checkMost = this.#d.most?.check ?? CHECK_MOST;
     const sealMost = this.#d.most?.seal ?? SEAL_MOST;
-    const evictMost = this.#d.most?.evict ?? EVICT_MOST;
     const seen = new Set<string>();
-    const anchors: string[] = [];
+    const readyEvict: string[] = [];
+    const sealAnchors: string[] = [];
     /// Where the cursor stood before each conversation looked at: one not let go for the round's bound is gone on from.
     const before = new Map<string, { archivedAt: number; key: string } | null>();
     const through = now - SEAL_AFTER_MS;
@@ -344,18 +344,17 @@ export class CloudArchive {
     }
     // (none let go this round: a round let some go within EVICT_EVERY_MS; a clock set back holds back nothing)
     const evictHeld = evictEvery > 0 && this.#lastEvictAt !== null && now >= this.#lastEvictAt && now - this.#lastEvictAt < evictEvery;
-    let toSeal = 0;
     let passed = 0;
-    scan: while (!this.#stopping && anchors.length < checkMost) {
+    scan: while (!this.#stopping && readyEvict.length + sealAnchors.length < checkMost) {
       const page = this.#d.store.archivedSessions(this.#cursor, through);
       if (!page.length) { this.#cursor = null; break; }
       for (const s of page) {
-        if (this.#stopping || anchors.length >= checkMost) break scan;
+        if (this.#stopping || readyEvict.length + sealAnchors.length >= checkMost) break scan;
         const anchor = this.#d.store.conversationOf(s.key);
         if (seen.has(anchor)) { this.#cursor = s; continue; }
         const status = this.#scanStatus(anchor, targets, now, days);
         const needs = status === "seal";
-        if (needs && toSeal >= sealMost) break scan;
+        if (needs && sealAnchors.length >= sealMost) break scan;
         seen.add(anchor);
         // Done with for now (its archive fresh and not due to go, let go wholly, or held; due to go while no round may
         // let any go): passed over uncounted, so a station started again (its cursor gone) reaches what is left to do in
@@ -372,24 +371,34 @@ export class CloudArchive {
             await this.dropDerivedCaches(anchor);
             if (needs) await this.#wholeIfStale(anchor, now, days);
           });
-          anchors.push(anchor);
-          if (needs) toSeal++;
+          (needs ? sealAnchors : readyEvict).push(anchor);
         } catch (error) {
           log.warn("copies", "archive preparation deferred", { error: (error as Error).message });
         }
         await yieldLoop();
       }
     }
+    // Finish verified evictions before a seal can wait on a writer or upload.
+    if (!evictHeld && days > 0 && readyEvict.length) {
+      done.evicted = await this.#evictRound(readyEvict, before, now, days);
+    }
     if (this.#stopping) return done;
-    if (toSeal) done.sealed = await this.#sealGroups(anchors);
-    if (evictHeld) return done;
+    if (sealAnchors.length) done.sealed = await this.#sealGroups(sealAnchors);
+    if (!done.evicted && !evictHeld && !this.#stopping && days > 0 && done.sealed > 0) {
+      done.evicted = await this.#evictRound(sealAnchors, before, now, days);
+    }
+    return done;
+  }
+
+  async #evictRound(candidates: string[], before: Map<string, { archivedAt: number; key: string } | null>, now: number, days: number): Promise<number> {
+    const evictMost = this.#d.most?.evict ?? EVICT_MOST;
     // Letting go is in two steps. First what is slow, read only (each archive opened and verified, each local file
     // hashed: a second or so a conversation), the store untouched. Then every conversation still as it was checked is let
     // go in one synchronous run, no `await` between two: the copies, told of each eviction, fold their generation once
     // for the round rather than once as the first goes and again for all that went while that fold ran.
     const prepared: { prep: PreparedEvict; mine: Promise<unknown> | undefined }[] = [];
-    for (const anchor of anchors) {
-      if (days <= 0 || this.#stopping) break;
+    for (const anchor of candidates) {
+      if (this.#stopping) break;
       // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
       if (prepared.length >= evictMost) { this.#cursor = before.get(anchor) ?? null; break; }
       try {
@@ -403,7 +412,7 @@ export class CloudArchive {
       }
     }
     // (a stop while archives were checked: none let go, no round's time kept)
-    if (this.#stopping) return done;
+    if (this.#stopping || !prepared.length) return 0;
     // Each is held from as it is let go until its files are gone (`#holdUntilGone`): a bringing back, a deletion or an
     // `evictNow` waits for its files to go first, never finds them there and then loses them to the round.
     const committed: { prep: PreparedEvict; release: () => void }[] = [];
@@ -424,7 +433,6 @@ export class CloudArchive {
       release();
     }
     // (each let go counts and keeps the round's time, its files removed or not; every hold let go, whatever throws)
-    done.evicted = committed.length;
     if (committed.length > 0) this.#lastEvictAt = now;
     try {
       for (const { prep, release } of committed) {
@@ -441,7 +449,7 @@ export class CloudArchive {
     }
     // (a round letting none go keeps the next free to)
     // (the store kept it with each eviction: `#commitEvict`)
-    return done;
+    return committed.length;
   }
 
   /// What a round does with a conversation, read once (its row and receipts, the round's `targets`): `seal` it into some
@@ -1645,6 +1653,11 @@ export class CloudArchive {
           if (visited.has(key)) continue;
           visited.add(key);
           const db = this.#d.store.db;
+          if (!force) {
+            const { pending, compaction, swept } = catalogUpkeep(db, binding, ws, origin);
+            const sweep = swept === null || now < swept || now - swept >= DAY_MS;
+            if (!sweep && !pending && !compaction) continue;
+          }
           await this.#writing(target, ws, origin, async () => {
             const cat = await this.#catalog(target, ws, origin, true);
             const { pending, swept } = catalogUpkeep(db, binding, ws, origin);
