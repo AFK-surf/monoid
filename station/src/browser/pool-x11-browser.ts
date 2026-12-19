@@ -190,11 +190,12 @@ export function buildXauthBuffer(host: string, displayNum: number, cookie: Buffe
 }
 
 /// Builds the Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
-export function x11PoolChromiumArgs(profile: string, initialUrl: string, width = 1280, height = 900): string[] {
+/// When `transparentEgress` is true (`pool-netns` transparent veth+SNAT mode), omits `--proxy-server` and
+/// `--proxy-bypass-list` so Chromium connects directly inside its isolated netns without proxy flags.
+export function x11PoolChromiumArgs(profile: string, initialUrl: string, width = 1280, height = 900, transparentEgress = false): string[] {
   return [
     `--user-data-dir=${profile}`,
-    "--proxy-server=@POOL_PROXY_URL@",
-    "--proxy-bypass-list=<-loopback>",
+    ...(transparentEgress ? [] : ["--proxy-server=@POOL_PROXY_URL@", "--proxy-bypass-list=<-loopback>"]),
     "--window-position=0,0",
     `--window-size=${width},${height}`,
     "--no-first-run",
@@ -206,6 +207,8 @@ export function x11PoolChromiumArgs(profile: string, initialUrl: string, width =
 }
 
 /// Builds the full `sudo -n <helper> ... --env DISPLAY=... -- <chromium> ...` argv for launching isolated Chromium.
+/// When `egressSourceIp` is set, passes `--egress-source-ip` (and optional `--egress-dns`) to `pool-netns` and
+/// launches Chromium without `--proxy-server` (transparent veth+SNAT mode).
 export function x11PoolLaunchArgs(o: {
   helper: string;
   uid: number;
@@ -220,7 +223,11 @@ export function x11PoolLaunchArgs(o: {
   lang?: string;
   width?: number;
   height?: number;
+  egressSourceIp?: string;
+  egressDns?: string;
+  callbackPort?: number;
 }): { program: string; args: string[] } {
+  const transparentEgress = typeof o.egressSourceIp === "string" && o.egressSourceIp.trim() !== "";
   const args = [
     "-n",
     o.helper,
@@ -230,15 +237,26 @@ export function x11PoolLaunchArgs(o: {
     String(o.gid),
     "--proxy-sock",
     o.proxySock,
+  ];
+  if (transparentEgress) {
+    args.push("--egress-source-ip", o.egressSourceIp!.trim());
+    if (typeof o.egressDns === "string" && o.egressDns.trim() !== "") {
+      args.push("--egress-dns", o.egressDns.trim());
+    }
+    if (typeof o.callbackPort === "number" && Number.isInteger(o.callbackPort) && o.callbackPort >= 1024 && o.callbackPort <= 65535) {
+      args.push("--callback-port", String(o.callbackPort));
+    }
+  }
+  args.push(
     "--watch-stdin",
     "--env",
     `DISPLAY=${o.display}`,
     "--env",
     `XAUTHORITY=${o.xauthority}`,
-  ];
+  );
   if (o.home) args.push("--env", `HOME=${o.home}`);
   args.push("--env", `LANG=${o.lang || "en_US.UTF-8"}`);
-  args.push("--", o.chromium, ...x11PoolChromiumArgs(o.profile, o.initialUrl, o.width ?? 1280, o.height ?? 900));
+  args.push("--", o.chromium, ...x11PoolChromiumArgs(o.profile, o.initialUrl, o.width ?? 1280, o.height ?? 900, transparentEgress));
   return { program: "sudo", args };
 }
 
@@ -658,6 +676,8 @@ export type X11PoolBrowserOptions = {
   chromium: string;
   helper?: string;
   env?: NodeJS.ProcessEnv;
+  egressSourceIp?: string;
+  egressDns?: string;
   noteRequest: (url: string) => void;
   noteNavigation?: (url: string) => void;
   now: () => number;
@@ -736,6 +756,9 @@ export class X11PoolBrowser implements PoolBrowserLike {
         lang: baseEnv.LANG,
         width: this.#size.width,
         height: this.#size.height,
+        ...(this.#o.egressSourceIp !== undefined ? { egressSourceIp: this.#o.egressSourceIp } : {}),
+        ...(this.#o.egressDns !== undefined ? { egressDns: this.#o.egressDns } : {}),
+        ...(callbackPort != null ? { callbackPort } : {}),
       });
       // Keep stdin pipe open so `pool-netns --watch-stdin` tears down isolated Chromium cleanly on EOF;
       // capture up to 2 KiB of trailing stderr asynchronously for abnormal exit diagnostics.

@@ -415,16 +415,16 @@ export class LoginManager {
     return this.pages?.poolBrowser(pageKey(profile)) ?? null;
   }
 
-  async openPoolPage(profile: string, run: number | undefined): Promise<PoolBrowserLike> {
+  async openPoolPage(profile: string, run: number | undefined, egress?: { sourceIp: string; dnsServer?: string }): Promise<PoolBrowserLike> {
     const running = this.jobs.get(profile);
     if (!running?.job.pool || running.job.run !== run) throw new Error("the pool sign-in has changed");
-    await this.#openPage(profile, running.lang, null, true);
+    await this.#openPage(profile, running.lang, null, true, egress);
     const browser = this.poolBrowser(profile);
     if (browser === null) throw new Error("the pool sign-in browser closed");
     return browser;
   }
 
-  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean): Promise<string> {
+  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean, poolEgress?: { sourceIp: string; dnsServer?: string }): Promise<string> {
     const running = this.jobs.get(profile);
     if (!running || Boolean(running.job.pool) !== pool) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (this.pages === null || !this.pages.can()) throw new Error(tr(lang, "station.loginPage.noBrowser"));
@@ -439,6 +439,7 @@ export class LoginManager {
         generation: String(running.run),
         workspace,
         ...(pool ? { pool: true } : {}),
+        ...(poolEgress !== undefined ? { poolEgress } : {}),
       });
     } catch (error) {
       throw new Error(tr(lang, "station.loginPage.failed", { error: (error as Error).message }));

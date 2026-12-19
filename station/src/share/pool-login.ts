@@ -20,6 +20,7 @@
 // Pion: host_sessions `pool_logins.pion`, host_upkeep `share_pool_login.pion`: the same rules and words.
 
 import { readFile, rename } from "node:fs/promises";
+import { isIP } from "node:net";
 import { LoginCommitting, type LoginJob, type LoginState } from "../accounts/login.ts";
 import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
@@ -70,6 +71,12 @@ const ID = /^[0-9A-Za-z_.:-]{1,128}$/;
 const PROFILE_ID = /^[0-9A-Za-z_.:@+-]{1,256}$/;
 const URL_MOST = 4096;
 const USER_CODE = /^[A-Z0-9]{3,16}(?:-[A-Z0-9]{3,16}){0,3}$/;
+const IP_LITERAL_CHARS = /^[0-9A-Fa-f:.]{2,45}$/;
+
+/// Strict IPv4 or IPv6 literal check (no brackets, zone IDs, CIDR, whitespace, or shell metacharacters).
+export function isPoolIpLiteral(v: unknown): v is string {
+  return typeof v === "string" && IP_LITERAL_CHARS.test(v) && isIP(v) !== 0;
+}
 
 export const POOL_NOT_POOL = "machine is not a pool host";
 export const POOL_LOGIN_BUSY = "pool_login_busy";
@@ -248,8 +255,8 @@ const only = (o: Record<string, unknown>, keys: string[], what: string) => {
 
 /// A sign-in asked for: a new account of `runtime` (`enterprise`: a company's Google account, the Antigravity CLI's
 /// alone), or profile `profile_id` signed in again (its `runtime` checked against the profile's where both are given);
-/// with a code to apply at once, by its sequence or not.
-export type PoolLoginStart = { id: string; runtime?: PoolLoginRuntime; profile_id?: string; enterprise?: boolean; code?: string; code_seq?: number };
+/// with a code to apply at once, by its sequence or not, and optional transparent egress IP/DNS for `pool-netns`.
+export type PoolLoginStart = { id: string; runtime?: PoolLoginRuntime; profile_id?: string; enterprise?: boolean; code?: string; code_seq?: number; egress_source_ip?: string; egress_dns?: string };
 /// A `login` of `PUT /v1/pool/config` (DESIGN-CONTRACT §3.2): what the console wants of its sign-in, put again as it
 /// stands; `code_seq` alone (0 before any code, or once the console let a code go) asks no code to be typed in.
 export type PoolLoginDirective = PoolLoginStart & { action: "run" | "cancel" };
@@ -278,13 +285,23 @@ function startOf(o: Record<string, unknown>, what: string, needSeq: boolean): Po
     out.code = codeOf(o.code);
     if (needSeq && (out.code_seq === undefined || out.code_seq < 1)) throw new PoolLoginRefused(400, `${what}: a code goes with its code_seq of 1 or more`);
   }
+  if (o.egress_source_ip !== undefined && o.egress_source_ip !== null) {
+    if (!isPoolIpLiteral(o.egress_source_ip)) throw new PoolLoginRefused(400, `${what}: egress_source_ip must be a valid IPv4 or IPv6 literal`);
+    out.egress_source_ip = o.egress_source_ip;
+  }
+  if (o.egress_dns !== undefined && o.egress_dns !== null) {
+    if (!isPoolIpLiteral(o.egress_dns)) throw new PoolLoginRefused(400, `${what}: egress_dns must be a valid IPv4 or IPv6 literal`);
+    if (out.egress_source_ip === undefined) throw new PoolLoginRefused(400, `${what}: egress_dns requires egress_source_ip`);
+    if (isIP(out.egress_source_ip) !== isIP(o.egress_dns)) throw new PoolLoginRefused(400, `${what}: egress_source_ip and egress_dns must use the same IP family`);
+    out.egress_dns = o.egress_dns;
+  }
   return out;
 }
 
 /// `POST /v1/pool/logins`'s body, or why not.
 export function parsePoolLoginStart(body: unknown): PoolLoginStart {
   if (!isObject(body)) throw new PoolLoginRefused(400, "a pool login is a JSON object");
-  only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq"], "pool login");
+  only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "pool login");
   return startOf(body, "pool login", false);
 }
 
@@ -299,7 +316,7 @@ export function parsePoolLoginCode(body: unknown): { code: string; seq?: number 
 /// A config's `login`, or why not (share/pool.ts `parsePoolConfig` words it as a PoolConfigError).
 export function parsePoolLoginDirective(v: unknown): PoolLoginDirective {
   if (!isObject(v)) throw new PoolLoginRefused(400, "login must be an object");
-  only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq"], "login");
+  only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "login");
   if (v.action === "cancel") {
     if (typeof v.id !== "string" || !ID.test(v.id)) throw new PoolLoginRefused(400, "login: id must be an id of at most 128 characters");
     return { id: v.id, action: "cancel" };
@@ -325,7 +342,7 @@ export type PoolLoginDeps = {
   submitCode(key: string, code: string): Promise<LoginJob>;
   browserAvailable?(): boolean;
   browser?(key: string): PoolBrowserLike | null;
-  openBrowser?(key: string, run: number | undefined): Promise<PoolBrowserLike>;
+  openBrowser?(key: string, run: number | undefined, egress?: { sourceIp: string; dnsServer?: string }): Promise<PoolBrowserLike>;
   changes?: (listener: () => void) => () => void;
   file?: string;
   /// How `file` is read (tests hold a read back; none: from disk).
@@ -355,6 +372,9 @@ type Entry = {
   endedAt: number | null;
   /// Whether it is one of the kept (started, or read back): a refusal said in its place is not, and its id may start.
   kept: boolean;
+  /// Optional transparent egress IP/DNS carried on the login directive for `pool-netns`.
+  egressSourceIp?: string;
+  egressDns?: string;
 };
 /// One that ended, kept POOL_LOGIN_KEPT_MS for its id asked again: its public fields alone (no link, no code).
 type Recent = Omit<PoolLoginSnapshot, "url" | "user_code" | "browser_available" | "browser_open"> & { ended_at: number };
@@ -780,7 +800,8 @@ export class PoolLogins {
       const e = this.#browserEntry(id, gen, true);
       if (!this.deps.browserAvailable?.() || !this.deps.openBrowser) throw new PoolLoginRefused(409, "the station browser is unavailable");
       try {
-        const browser = await this.deps.openBrowser(e.key, e.run);
+        const egress = e.egressSourceIp !== undefined ? { sourceIp: e.egressSourceIp, ...(e.egressDns !== undefined ? { dnsServer: e.egressDns } : {}) } : undefined;
+        const browser = await this.deps.openBrowser(e.key, e.run, egress);
         try {
           if (this.#browserEntry(id, gen, true) !== e || !browser.open) throw new PoolLoginRefused(409, "the sign-in browser closed");
         } catch (err) {
@@ -868,7 +889,7 @@ export class PoolLogins {
       const job = await started(this.deps.startLogin(asked.profile_id));
       // (another start took the profile meanwhile: its run is not this one's to follow)
       if (job.state === "cancelled" || this.deps.job(asked.profile_id)?.run !== job.run) throw new PoolLoginRefused(409, POOL_LOGIN_WORDS.replaced);
-      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true };
+      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}) };
       if (this.#leftMeanwhile(gen)) {
         // (one the accounts are already finishing is followed on until it ends)
         if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) {
@@ -881,7 +902,7 @@ export class PoolLogins {
     } else {
       const runtime = asked.runtime!;
       const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }));
-      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true };
+      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}) };
       if (this.#leftMeanwhile(gen)) {
         if (!(await this.deps.dropLogin(key))) {
           this.#entries.set(asked.id, entry);

@@ -193,7 +193,8 @@ fn codex_renew_running(owner : TurnOwner, id : String, quota_text : String) -> U
 
 /// A profile's ChatGPT allowance, its login renewed once where ChatGPT refused it (`auth_file`: the login read first).
 fn codex_quota_renewing(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, auth_file : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
-  let first = codex_usage_read(w, stop, data, auth_file, words, now)
+  let pid = field(profile, "id")
+  let first = codex_usage_read(w, stop, data, auth_file, words, now, profile_id=pid)
   if !(prop(first, "signedOut") is Bool(true)) || is_borrowed(profile) { return first }
   if codex_serving(data, field(profile, "id")) {
     let fs = make_quota("unavailable", [], Some(words.tr("station.quota.codexFailed", [])), now)
@@ -208,7 +209,7 @@ fn codex_quota_renewing(w : World, stop : host_runtime::CancelToken, data : Stri
   let renewed = codex_app_server_call(w, stop, argv, env_set, codex_home, "account/read", base_codec::json_obj([("refreshToken", base_codec::json_bool(true))]))
   if prop(profile, "machine") is Bool(true) { let _ = codex_machine_login_kept(w, codex_home) }
   let read_again = fn() -> base_codec::Json {
-    let again = codex_usage_read(w, stop, data, codex_home + "/auth.json", words, now)
+    let again = codex_usage_read(w, stop, data, codex_home + "/auth.json", words, now, profile_id=pid)
     if prop(again, "signedOut") is Bool(true) { codex_login_over(words, now) } else { again }
   }
   match renewed {
@@ -237,7 +238,7 @@ fn codex_login_over(words : host_upkeep::Words, now : Int64) -> base_codec::Json
 }
 
 /// ChatGPT's usage endpoint read with the login in `auth_file` (quota.ts `codexUsage`): one it refused 401 `signedOut`.
-fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, auth_file : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, auth_file : String, words : host_upkeep::Words, now : Int64, profile_id~ : String = "") -> base_codec::Json {
   let auth = match disk_json(w, auth_file) { Ok(j) => j; Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.codexLogin", [])), now)) }
   let toks = prop(auth, "tokens")
   let access_tok = field(toks, "access_token")
@@ -246,7 +247,7 @@ fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, 
   let aid = field(toks, "account_id")
   if aid != "" { hdrs.push(("chatgpt-account-id", aid)) }
   let base = env_get(w, "STILLFAIL_CHATGPT_API").unwrap_or("https://chatgpt.com")
-  match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000) {
+  match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000, profile_id=profile_id) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => {
         let q = codex_usage_of(j, words, now)
@@ -256,7 +257,7 @@ fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, 
           _ => false
         }
         if !wants { return q }
-        let detail = match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/rate-limit-reset-credits", hdrs, "", 15000) {
+        let detail = match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/rate-limit-reset-credits", hdrs, "", 15000, profile_id=profile_id) {
           Ok((dst, dbody, _)) if dst >= 200 && dst < 300 => match base_codec::json_parse(dbody) { Ok(d) => Some(d); Err(_) => None }
           _ => None
         }

@@ -207,7 +207,27 @@ pub fn profile_http_request(
   headers : Array[(String, String)],
   body : String,
   timeout_ms : Int,
+  profile_id~ : String = "",
 ) -> Result[(Int, String, String), String] {
+  if data != "" && profile_id != "" {
+    match host_upkeep::pool_egress_for(Some(w), data, profile_id) {
+      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt) => {
+        return host_connects::http_request_cancel_bound(
+          w,
+          stop,
+          method,
+          url,
+          headers,
+          body,
+          timeout_ms,
+          source_ip,
+          dns_opt.unwrap_or(""),
+        )
+      }
+      host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+      host_upkeep::PoolEgressRoute::EgressDefault => ()
+    }
+  }
   host_connects::http_request_cancel_proxy(
     w,
     stop,

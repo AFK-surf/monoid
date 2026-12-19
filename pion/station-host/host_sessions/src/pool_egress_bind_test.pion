@@ -1,0 +1,71 @@
+import "host_runtime"
+import "net"
+import "station_sys"
+
+// Live loopback tests for `profile_http_request` with `account_egress` binding and `egress_strict` fail-closed.
+
+test "profile_http_request binds local source_ip=127.0.0.1 and fails closed under egress_strict" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-hs-pool-egress-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"bound-ok\":{\"source_ip\":\"127.0.0.1\"},\"bound-bad\":{\"source_ip\":\"192.0.2.1\"}}}"
+  let _ = station_sys::write_file_atomic(dir + "/share/pool.json", pool_json.to_bytes(), mode=384)
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen failed")
+  let port = tcp_local_port(w, lfd)
+  let url = "http://127.0.0.1:" + port.to_string() + "/ping"
+  let hits = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      let cfd = tcp_accept(w2, lfd)
+      if cfd >= 0 {
+        let _ = hits.fetch_add(1)
+        let _ = tcp_read(w2, cfd, 4096)
+        let body = "{\"ok\":true}"
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        let _ = tcp_write(w2, cfd, resp)
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+
+    // 1. Mapped valid loopback IP succeeds.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="bound-ok") {
+      Ok((st, body, _)) => {
+        debug_assert(st == 200, "expected 200, got " + st.to_string())
+        debug_assert(body == "{\"ok\":true}", "unexpected body: " + body)
+      }
+      Err(e) => panic("bound-ok failed: " + e)
+    }
+    debug_assert(hits.load() == 1, "expected 1 hit")
+
+    // 2. Unmapped profile under egress_strict fails closed without touching server.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="unmapped") {
+      Err(e) => debug_assert(e.contains("egress_strict"), "expected egress_strict error: " + e)
+      Ok(_) => panic("unmapped must fail closed under egress_strict")
+    }
+    debug_assert(hits.load() == 1, "unmapped must not hit server")
+
+    // 3. Unassignable local IP (192.0.2.1) fails on bind(source_ip), never falls back to default NIC.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="bound-bad") {
+      Err(_) => ()
+      Ok(_) => panic("bound-bad must fail closed on bind failure")
+    }
+    debug_assert(hits.load() == 1, "bound-bad must not hit server")
+
+    // 4. Cross-family IP literal (IPv4 source_ip=127.0.0.1 -> IPv6 [::1]) is refused upfront.
+    let v6_url = "http://[::1]:" + port.to_string() + "/ping"
+    match profile_http_request(w, stop, dir, "GET", v6_url, [], "", 5000, profile_id="bound-ok") {
+      Err(e) => debug_assert(e.contains("source_ip=127.0.0.1") || e.contains("address family"), "expected cross-family bound refusal: " + e)
+      Ok(_) => panic("cross-family IP literal must be refused")
+    }
+    debug_assert(hits.load() == 1, "cross-family request must not hit server")
+  })
+
+  let _ = tcp_close(w, lfd)
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}

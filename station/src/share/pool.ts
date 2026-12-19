@@ -26,7 +26,8 @@
 //   console paused (`role` none and no `workspace_trusted_hosts` said) borrows from no console's record (`paused`).
 
 import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
-import { parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused } from "./pool-login.ts";
+import { isPoolIpLiteral, parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused } from "./pool-login.ts";
+export { isPoolIpLiteral };
 
 type Json = any;
 
@@ -54,14 +55,17 @@ export const POOL_PROFILE_OPS_MOST = 64;
 export const POOL_PROFILE_OPS_KEPT = 256;
 export const POOL_PROFILE_NAME_MOST = 200;
 export const POOL_APPLIED_OPS_STATE_MOST = 64;
+export const POOL_ACCOUNT_EGRESS_MOST = 512;
 export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
+export type PoolAccountEgress = { source_ip: string; dns_server?: string };
 
 /// The desired state the machine's agent puts (DESIGN-CONTRACT §2.2): `trusted_hosts` this station's own alone,
 /// `workspace_trusted_hosts` (none: not said) those its whole workspace trusts as console
 /// `workspace_trusted_hosts_owner`'s, kept level among its stations; `login` / `logins`, the console's sign-ins on
 /// this pool station as it wants them now (pool-login.ts), never kept with the rest; `profile_ops`, idempotent
-/// account rename / enable / disable ops for pool profiles.
-export type PoolConfig = { revision: number; role: PoolRole; profile_mode?: ProfileMode; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[] };
+/// account rename / enable / disable ops for pool profiles; `account_egress` / `egress_strict`, optional per-account
+/// outbound `bind(source_ip)` mapping and fail-closed strictness.
+export type PoolConfig = { revision: number; role: PoolRole; profile_mode?: ProfileMode; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[]; account_egress?: Record<string, PoolAccountEgress>; egress_strict?: boolean };
 
 /// A pool station a consumer takes leases from: `source` `local` (the machine's agent, status socket) or `member` (a
 /// manager of the workspace, admin API); `consumerWorkspace`, the workspace of this station's it lends to (none: the
@@ -115,6 +119,10 @@ export type PoolKept = {
   legacyHosts?: PoolHost[];
   /// Recent `profile_ops` ids already applied on this pool station (capped at POOL_PROFILE_OPS_KEPT).
   applied_profile_ops: string[];
+  /// Optional per-profile outbound `source_ip` (and optional `dns_server`) binding for pool accounts.
+  account_egress?: Record<string, PoolAccountEgress>;
+  /// When true on a pool station, fail closed if a profile has no valid `source_ip` binding.
+  egress_strict?: boolean;
 };
 
 /// The most stations of other workspaces a pool keeps as heard (`heard`), the oldest let go past it.
@@ -304,7 +312,7 @@ function nameOf(v: unknown, what: string): string | undefined {
 /// only for a consumer, a profile's leases one with all their targets.
 export function parsePoolConfig(body: unknown): PoolConfig {
   if (!isObject(body)) throw new PoolConfigError("the pool config is a JSON object");
-  only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config");
+  only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict"], "pool config");
   const hasLogin = body.login !== undefined && body.login !== null;
   const hasLogins = body.logins !== undefined && body.logins !== null;
   if (hasLogin && hasLogins) throw new PoolConfigError("give login or logins, not both");
@@ -445,7 +453,34 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     }
     profileOps = ops;
   }
-  return { revision, role, ...(profileMode !== undefined ? { profile_mode: profileMode } : {}), leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}) };
+  let egressStrict: boolean | undefined;
+  if (body.egress_strict !== undefined && body.egress_strict !== null) {
+    if (typeof body.egress_strict !== "boolean") throw new PoolConfigError("egress_strict must be a boolean");
+    egressStrict = body.egress_strict;
+  }
+  let accountEgress: Record<string, PoolAccountEgress> | undefined;
+  if (body.account_egress !== undefined && body.account_egress !== null) {
+    if (!isObject(body.account_egress)) throw new PoolConfigError("account_egress must be a JSON object");
+    const entries = Object.entries(body.account_egress);
+    if (entries.length > POOL_ACCOUNT_EGRESS_MOST) throw new PoolConfigError(`account_egress must have at most ${POOL_ACCOUNT_EGRESS_MOST} entries`);
+    if (role !== "pool" && entries.length > 0) throw new PoolConfigError("account_egress is only for a pool station");
+    const parsed: Record<string, PoolAccountEgress> = {};
+    for (const [pid, raw] of entries) {
+      if (!PROFILE_ID.test(pid)) throw new PoolConfigError("account_egress: key must be a profile id");
+      if (!isObject(raw)) throw new PoolConfigError("account_egress: entry must be an object");
+      only(raw, ["source_ip", "dns_server"], "account_egress");
+      if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
+      let dnsServer: string | undefined;
+      if (raw.dns_server !== undefined && raw.dns_server !== null) {
+        if (!isPoolIpLiteral(raw.dns_server)) throw new PoolConfigError("account_egress: dns_server must be a valid IPv4 or IPv6 literal");
+        if (raw.source_ip.includes(":") !== raw.dns_server.includes(":")) throw new PoolConfigError("account_egress: source_ip and dns_server must use the same IP family");
+        dnsServer = raw.dns_server;
+      }
+      parsed[pid] = { source_ip: raw.source_ip, ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}) };
+    }
+    if (entries.length > 0) accountEgress = parsed;
+  }
+  return { revision, role, ...(profileMode !== undefined ? { profile_mode: profileMode } : {}), leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict !== undefined ? { egress_strict: egressStrict } : {}) };
 }
 
 function parseHosts(hostsIn: unknown[], what: string): PoolHostEntry[] {
@@ -549,6 +584,19 @@ export function readPoolKept(raw: unknown): PoolKept {
       }
     }
     out.applied_profile_ops = kept.slice(-POOL_PROFILE_OPS_KEPT);
+  }
+  if (raw.egress_strict === true) out.egress_strict = true;
+  if (isObject(raw.account_egress)) {
+    const parsed: Record<string, PoolAccountEgress> = {};
+    let count = 0;
+    for (const [pid, v] of Object.entries(raw.account_egress)) {
+      if (count >= POOL_ACCOUNT_EGRESS_MOST) break;
+      if (!PROFILE_ID.test(pid) || !isObject(v) || !isPoolIpLiteral(v.source_ip)) continue;
+      const dns = isPoolIpLiteral(v.dns_server) ? v.dns_server : undefined;
+      parsed[pid] = { source_ip: v.source_ip, ...(dns !== undefined ? { dns_server: dns } : {}) };
+      count++;
+    }
+    if (count > 0) out.account_egress = parsed;
   }
   return out;
 }

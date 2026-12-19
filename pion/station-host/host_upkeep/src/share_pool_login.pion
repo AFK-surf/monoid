@@ -86,9 +86,90 @@ pub fn pool_callback_error_word(refused : Option[String]) -> Option[String] {
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
 pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "copilot" }
 
+// Strict IPv4 or IPv6 literal check (pool-login.ts `isPoolIpLiteral`): rejects whitespace, brackets, zone IDs,
+// CIDR, ports, and shell metacharacters.
+pub fn pool_is_ip_literal(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 45 { return false }
+  if s.contains(":") { return pl_is_ipv6(s) }
+  pl_is_ipv4(s)
+}
+
+fn pl_is_ipv4(s : String) -> Bool {
+  let parts = s.split(".")
+  if parts.length() != 4 { return false }
+  for p in parts {
+    let len = p.length()
+    if len == 0 || len > 3 { return false }
+    if len > 1 && p.code_unit_at(0) == 48 { return false }
+    let mut octet = 0
+    for i in 0..<len {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+      octet = octet * 10 + (c - 48)
+    }
+    if octet > 255 { return false }
+  }
+  true
+}
+
+fn pl_is_hex_group(s : String) -> Bool {
+  let len = s.length()
+  if len == 0 || len > 4 { return false }
+  for i in 0..<len {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn pl_is_ipv6(s : String) -> Bool {
+  // Reject leading/trailing single colon (like ":1" or "1:") and triple colons ":::".
+  if s.contains(":::") { return false }
+  let dbl = s.index_of("::")
+  if dbl >= 0 {
+    let rest = s.slice(dbl + 2, s.length())
+    if rest.contains("::") { return false }
+    let left_s = s.slice(0, dbl)
+    let right_s = rest
+    let left = if left_s == "" { [] } else { left_s.split(":") }
+    let right = if right_s == "" { [] } else { right_s.split(":") }
+    let mut groups = 0
+    for g in left {
+      if !pl_is_hex_group(g) { return false }
+      groups += 1
+    }
+    for i in 0..<right.length() {
+      let g = right[i]
+      if i == right.length() - 1 && g.contains(".") {
+        if !pl_is_ipv4(g) { return false }
+        groups += 2
+      } else {
+        if !pl_is_hex_group(g) { return false }
+        groups += 1
+      }
+    }
+    return groups < 8
+  }
+  let parts = s.split(":")
+  let mut groups = 0
+  for i in 0..<parts.length() {
+    let g = parts[i]
+    if i == parts.length() - 1 && g.contains(".") {
+      if !pl_is_ipv4(g) { return false }
+      groups += 2
+    } else {
+      if !pl_is_hex_group(g) { return false }
+      groups += 1
+    }
+  }
+  groups == 8
+}
+
 // A sign-in asked for (pool-login.ts `PoolLoginStart`, a config's `PoolLoginDirective` with its `action`): a new
 // account of `runtime`, or `profile_id` signed in again ("" for none; its `runtime` checked against the profile's where
-// both are given), with a code to apply at once.
+// both are given), with a code to apply at once, and optional transparent egress IP/DNS for `pool-netns`.
 pub struct PoolLoginAsk {
   pub id : String
   pub action : String
@@ -97,6 +178,8 @@ pub struct PoolLoginAsk {
   pub enterprise : Bool
   pub code : Option[String]
   pub code_seq : Option[Int64]
+  pub egress_source_ip : Option[String]
+  pub egress_dns : Option[String]
 }
 
 fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
@@ -164,13 +247,29 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
       Some(c)
     }
   }
-  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq })
+  let egress_source_ip = match pl_get(o, "egress_source_ip") {
+    Null => None
+    Str(ip) if pool_is_ip_literal(ip) => Some(ip)
+    _ => return Err(what + ": egress_source_ip must be a valid IPv4 or IPv6 literal")
+  }
+  let egress_dns = match pl_get(o, "egress_dns") {
+    Null => None
+    Str(dns) if pool_is_ip_literal(dns) => {
+      match egress_source_ip {
+        None => return Err(what + ": egress_dns requires egress_source_ip")
+        Some(src_ip) if src_ip.contains(":") != dns.contains(":") => return Err(what + ": egress_source_ip and egress_dns must use the same IP family")
+        Some(_) => Some(dns)
+      }
+    }
+    _ => return Err(what + ": egress_dns must be a valid IPv4 or IPv6 literal")
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns })
 }
 
 // `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
 pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
-  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq"], "pool login")?
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "pool login")?
   pl_start_of(body, "pool login", false)
 }
 
@@ -188,10 +287,10 @@ pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[
 // A config's `login` (pool-login.ts `parsePoolLoginDirective`).
 pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match v { Obj(_) => (); _ => return Err("login must be an object") }
-  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq"], "login")?
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "login")?
   match pl_get(v, "action") {
     Str("cancel") => match pl_get(v, "id") {
-      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None })
+      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None })
       _ => Err("login: id must be an id of at most 128 characters")
     }
     Str("run") => pl_start_of(v, "login", true)
@@ -207,6 +306,8 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   if a.enterprise { f.push(("enterprise", base_codec::json_bool(true))) }
   match a.code_seq { Some(n) => f.push(("code_seq", base_codec::json_int64(n))); None => () }
   match a.code { Some(c) => f.push(("code", base_codec::json_str(c))); None => () }
+  match a.egress_source_ip { Some(ip) => f.push(("egress_source_ip", base_codec::json_str(ip))); None => () }
+  match a.egress_dns { Some(dns) => f.push(("egress_dns", base_codec::json_str(dns))); None => () }
   base_codec::json_obj(f)
 }
 

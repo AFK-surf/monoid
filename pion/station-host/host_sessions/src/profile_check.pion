@@ -469,9 +469,9 @@ fn check_cursor_subscription_core(
   check_result_at(now, "ok", detail, models, None)
 }
 
-fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words) -> base_codec::Json {
+fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words, profile_id~ : String = "") -> base_codec::Json {
   let http_fn = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   }
   // Test endpoint override for kimi-code (corresponds to Node `urls` injection in accounts-kimi.test.ts).
@@ -595,12 +595,13 @@ fn check_profile_checked(
       Err(detail) => check_result(w,"failed",detail,None,None)
     }
   }
+  let pid = field(profile, "id")
   let home = home_of_profile(data, profile)
   let is_machine = prop(profile, "machine") is Bool(true)
   let is_login = prop(access, "login") is Bool(true)
   let raw_key = field(access, "key").trim()
   let live_http = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid)?
     Ok((st, body))
   }
 
@@ -646,7 +647,7 @@ fn check_profile_checked(
     let ep = if ep_raw == "" { None } else { station_drivers::clean_endpoint(ep_raw) }
     let proto_raw = field(access, "protocol")
     let proto = if proto_raw == "" { None } else { Some(proto_raw) }
-    return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words)
+    return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words, profile_id=pid)
   }
 
   if runtime == "copilot" && (kind == "subscription" || kind == "env") {
@@ -693,7 +694,7 @@ fn check_profile_checked(
   }
 
   match station_drivers::ultra_plan_of(runtime, kind, field(access, "plan")) {
-    Some(h) => return ultra_check(w, stop, data, h, home, words)
+    Some(h) => return ultra_check(w, stop, data, h, home, words, profile_id=pid)
     None => ()
   }
 
@@ -702,9 +703,9 @@ fn check_profile_checked(
       "claude" => {
         if is_machine {
           let mhome = env_get(w, "HOME").unwrap_or("")
-          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck)
+          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck, profile_id=pid)
         }
-        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck)
+        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck, profile_id=pid)
       }
       "codex" => {
         let codex_dir = if is_machine {
