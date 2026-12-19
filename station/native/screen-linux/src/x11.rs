@@ -124,6 +124,109 @@ impl Drop for ShmBuffer {
     }
 }
 
+/// Accumulated XDamage bounding rectangle in display pixels (`x, y, w, h`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Fail-open threshold: if accumulated dirty events exceed this count or the bounding box covers
+/// more than 60% of the screen, fall back to a full-screen capture.
+const MAX_DIRTY_EVENTS: usize = 64;
+
+/// Clamps an X11 `Rectangle` (`x, y, width, height`) to `[0..screen_w, 0..screen_h]` and merges it
+/// into `acc`. Returns `None` if the input rect is empty or out of bounds.
+pub fn merge_dirty_rect(
+    acc: Option<DirtyRect>,
+    rx: i16,
+    ry: i16,
+    rw: u16,
+    rh: u16,
+    screen_w: u32,
+    screen_h: u32,
+) -> Option<DirtyRect> {
+    if rw == 0 || rh == 0 || screen_w == 0 || screen_h == 0 {
+        return acc;
+    }
+    let x0 = (rx as i64).clamp(0, screen_w as i64) as u32;
+    let y0 = (ry as i64).clamp(0, screen_h as i64) as u32;
+    let x1 = (rx as i64 + rw as i64).clamp(0, screen_w as i64) as u32;
+    let y1 = (ry as i64 + rh as i64).clamp(0, screen_h as i64) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return acc;
+    }
+    Some(match acc {
+        None => DirtyRect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        },
+        Some(prev) => {
+            let ux0 = prev.x.min(x0);
+            let uy0 = prev.y.min(y0);
+            let ux1 = (prev.x + prev.w).max(x1);
+            let uy1 = (prev.y + prev.h).max(y1);
+            DirtyRect {
+                x: ux0,
+                y: uy0,
+                w: ux1 - ux0,
+                h: uy1 - uy0,
+            }
+        }
+    })
+}
+
+/// Returns true when `rect` is small enough to benefit from a partial-region capture (<= 60% of screen).
+pub fn should_use_partial_capture(rect: DirtyRect, screen_w: u32, screen_h: u32) -> bool {
+    let total = (screen_w as u64).saturating_mul(screen_h as u64);
+    let area = (rect.w as u64).saturating_mul(rect.h as u64);
+    total > 0 && area > 0 && area.saturating_mul(10) <= total.saturating_mul(6)
+}
+
+/// Returns `Some((new_w, new_h))` if an XDamage event reports a valid root-window geometry change.
+pub fn detect_damage_resize(cur_w: u32, cur_h: u32, geom_w: u16, geom_h: u16) -> Option<(u32, u32)> {
+    let gw = geom_w as u32;
+    let gh = geom_h as u32;
+    if gw >= 2 && gh >= 2 && (gw != cur_w || gh != cur_h) {
+        Some((gw, gh))
+    } else {
+        None
+    }
+}
+
+/// Blits a tightly-packed `rect.w x rect.h` BGRA8 sub-image into `dst_bgra` (`screen_w x screen_h`).
+pub fn blit_rect_bgra(
+    src_rect: &[u8],
+    rect: DirtyRect,
+    dst_bgra: &mut [u8],
+    screen_w: u32,
+    screen_h: u32,
+) -> bool {
+    let rw = rect.w as usize;
+    let rh = rect.h as usize;
+    let sw = screen_w as usize;
+    let sh = screen_h as usize;
+    if rect.x as usize + rw > sw || rect.y as usize + rh > sh {
+        return false;
+    }
+    let src_stride = rw * 4;
+    let dst_stride = sw * 4;
+    if src_rect.len() < src_stride * rh || dst_bgra.len() < dst_stride * sh {
+        return false;
+    }
+    let x_off = (rect.x as usize) * 4;
+    for row in 0..rh {
+        let s_off = row * src_stride;
+        let d_off = (rect.y as usize + row) * dst_stride + x_off;
+        dst_bgra[d_off..d_off + src_stride].copy_from_slice(&src_rect[s_off..s_off + src_stride]);
+    }
+    true
+}
+
 pub struct X11Capture {
     conn: RustConnection,
     root: Window,
@@ -131,6 +234,9 @@ pub struct X11Capture {
     height: u32,
     shm: Option<ShmBuffer>,
     damage: Option<damage::Damage>,
+    dirty_rect: Option<DirtyRect>,
+    dirty_events: usize,
+    dirty_overflow: bool,
     has_xfixes: bool,
     sent_cursor_ids: HashSet<String>,
     last_cursor: Option<(f64, f64, String)>,
@@ -160,7 +266,7 @@ impl X11Capture {
         let damage = (|| {
             conn.damage_query_version(1, 1).ok()?.reply().ok()?;
             let id = conn.generate_id().ok()?;
-            conn.damage_create(id, root, ReportLevel::NON_EMPTY)
+            conn.damage_create(id, root, ReportLevel::BOUNDING_BOX)
                 .ok()?
                 .check()
                 .ok()?;
@@ -186,6 +292,9 @@ impl X11Capture {
             height,
             shm,
             damage,
+            dirty_rect: None,
+            dirty_events: 0,
+            dirty_overflow: true,
             has_xfixes,
             sent_cursor_ids: HashSet::new(),
             last_cursor: None,
@@ -232,13 +341,49 @@ impl X11Capture {
         rc > 0 && (pfd.revents & libc::POLLIN) != 0
     }
 
-    /// Drain pending X11 events. Returns `(screen_damaged, cursor_changed)`.
-    pub fn poll_events(&self) -> Result<(bool, bool), ConnectionError> {
+    fn handle_resize(&mut self, new_w: u32, new_h: u32) {
+        self.width = new_w;
+        self.height = new_h;
+        self.dirty_rect = None;
+        self.dirty_events = 0;
+        self.dirty_overflow = true;
+        if let Some(old_shm) = self.shm.take() {
+            old_shm.detach(&self.conn);
+        }
+        self.shm = ShmBuffer::new(&self.conn, new_w, new_h);
+    }
+
+    /// Drain pending X11 events. Returns `(screen_damaged, cursor_changed)` and accumulates
+    /// XDamage bounding rectangles (failing open to full-screen on overflow or display resize).
+    pub fn poll_events(&mut self) -> Result<(bool, bool), ConnectionError> {
         let mut damaged = false;
         let mut cursor_changed = false;
         while let Some(ev) = self.conn.poll_for_event()? {
             match ev {
-                Event::DamageNotify(_) => damaged = true,
+                Event::DamageNotify(d) => {
+                    damaged = true;
+                    if let Some((nw, nh)) = detect_damage_resize(self.width, self.height, d.geometry.width, d.geometry.height) {
+                        self.handle_resize(nw, nh);
+                        continue;
+                    }
+                    if !self.dirty_overflow {
+                        self.dirty_events += 1;
+                        if self.dirty_events > MAX_DIRTY_EVENTS {
+                            self.dirty_overflow = true;
+                            self.dirty_rect = None;
+                        } else {
+                            self.dirty_rect = merge_dirty_rect(
+                                self.dirty_rect,
+                                d.area.x,
+                                d.area.y,
+                                d.area.width,
+                                d.area.height,
+                                self.width,
+                                self.height,
+                            );
+                        }
+                    }
+                }
                 Event::XfixesCursorNotify(_) => cursor_changed = true,
                 _ => {}
             }
@@ -252,9 +397,63 @@ impl X11Capture {
         Ok((damaged, cursor_changed))
     }
 
-    /// Capture the full screen into `out_bgra` (`width * height * 4` BGRA8).
-    pub fn capture_bgra(&mut self, out_bgra: &mut Vec<u8>) -> Result<(), String> {
+    /// Capture the screen into `out_bgra` (`width * height * 4` BGRA8).
+    /// When `with_damage` is true and a bounded XDamage dirty rectangle is available, copies only
+    /// that sub-rectangle into the existing `out_bgra`; fails open to full-screen on first frame,
+    /// resize, dirty overflow, or partial-capture error.
+    pub fn capture_bgra(&mut self, out_bgra: &mut Vec<u8>, with_damage: bool) -> Result<(), String> {
         let expected = (self.width as usize) * (self.height as usize) * 4;
+        let rect = self.dirty_rect.take();
+        let overflow = self.dirty_overflow;
+        self.dirty_events = 0;
+        self.dirty_overflow = false;
+
+        if with_damage
+            && self.damage.is_some()
+            && !overflow
+            && out_bgra.len() == expected
+            && let Some(r) = rect.filter(|&r| should_use_partial_capture(r, self.width, self.height))
+        {
+            let partial_bytes = (r.w as usize) * (r.h as usize) * 4;
+            if let Some(ref shm) = self.shm {
+                if partial_bytes <= shm.len {
+                    if let Ok(cookie) = self.conn.shm_get_image(
+                        self.root,
+                        r.x as i16,
+                        r.y as i16,
+                        r.w as u16,
+                        r.h as u16,
+                        !0u32,
+                        ImageFormat::Z_PIXMAP.into(),
+                        shm.seg,
+                        0,
+                    ) {
+                        if cookie.reply().is_ok()
+                            && blit_rect_bgra(&shm.as_slice()[..partial_bytes], r, out_bgra, self.width, self.height)
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
+            } else if let Ok(cookie) = self.conn.get_image(
+                ImageFormat::Z_PIXMAP,
+                self.root,
+                r.x as i16,
+                r.y as i16,
+                r.w as u16,
+                r.h as u16,
+                !0u32,
+            ) {
+                if let Ok(reply) = cookie.reply() {
+                    if reply.data.len() >= partial_bytes
+                        && blit_rect_bgra(&reply.data[..partial_bytes], r, out_bgra, self.width, self.height)
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
         if let Some(ref shm) = self.shm {
             if let Ok(cookie) = self.conn.shm_get_image(
                 self.root,
@@ -484,10 +683,13 @@ impl X11InputDriver {
         })
     }
 
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+    }
+
     fn point(&self, x: f64, y: f64) -> (i16, i16) {
-        let px = (x.clamp(0.0, 1.0) * (self.width.saturating_sub(1) as f64)).round() as i16;
-        let py = (y.clamp(0.0, 1.0) * (self.height.saturating_sub(1) as f64)).round() as i16;
-        (px, py)
+        scale_pointer_point(x, y, self.width, self.height)
     }
 
     fn x11_button(button: u8) -> u8 {
@@ -667,6 +869,15 @@ impl X11InputDriver {
     }
 }
 
+/// Maps normalized pointer coordinates `(0.0..=1.0)` into root-window pixel coordinates.
+pub fn scale_pointer_point(x: f64, y: f64, width: u32, height: u32) -> (i16, i16) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let px = (x.clamp(0.0, 1.0) * (w.saturating_sub(1) as f64)).round() as i16;
+    let py = (y.clamp(0.0, 1.0) * (h.saturating_sub(1) as f64)).round() as i16;
+    (px, py)
+}
+
 fn unicode_to_keysym(ch: char) -> u32 {
     match ch {
         '\n' | '\r' => 0xff0d, // Return
@@ -674,5 +885,54 @@ fn unicode_to_keysym(ch: char) -> u32 {
         '\x08' => 0xff08,      // BackSpace
         c if (0x20..=0x7e).contains(&(c as u32)) => c as u32,
         c => 0x0100_0000 | (c as u32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_rect_merges_clamps_and_triggers_partial_threshold() {
+        let mut acc = None;
+        acc = merge_dirty_rect(acc, -10, 20, 50, 30, 1920, 1080);
+        assert_eq!(acc, Some(DirtyRect { x: 0, y: 20, w: 40, h: 30 }));
+        acc = merge_dirty_rect(acc, 100, 10, 60, 80, 1920, 1080);
+        assert_eq!(acc, Some(DirtyRect { x: 0, y: 10, w: 160, h: 80 }));
+        assert!(should_use_partial_capture(acc.unwrap(), 1920, 1080));
+
+        // Large rect (> 60% of display) fails open to full-screen capture.
+        let huge = merge_dirty_rect(None, 0, 0, 1920, 900, 1920, 1080).unwrap();
+        assert!(!should_use_partial_capture(huge, 1920, 1080));
+    }
+
+    #[test]
+    fn blit_rect_bgra_updates_only_damaged_subregion() {
+        let (sw, sh) = (8u32, 6u32);
+        let mut frame = vec![10u8; (sw * sh * 4) as usize];
+        let rect = DirtyRect { x: 2, y: 1, w: 3, h: 2 };
+        let patch = vec![99u8; (rect.w * rect.h * 4) as usize];
+        assert!(blit_rect_bgra(&patch, rect, &mut frame, sw, sh));
+        for y in 0..sh {
+            for x in 0..sw {
+                let off = ((y * sw + x) * 4) as usize;
+                let inside = x >= 2 && x < 5 && y >= 1 && y < 3;
+                assert_eq!(frame[off], if inside { 99 } else { 10 });
+            }
+        }
+    }
+
+    #[test]
+    fn damage_geometry_change_detects_x11_shrink_and_resize() {
+        assert_eq!(detect_damage_resize(1920, 1080, 1920, 1080), None);
+        assert_eq!(detect_damage_resize(1920, 1080, 1280, 720), Some((1280, 720)));
+        assert_eq!(detect_damage_resize(1920, 1080, 1, 1), None);
+        assert_eq!(detect_damage_resize(1920, 1080, 0, 720), None);
+    }
+
+    #[test]
+    fn pointer_mapping_tracks_resized_root_window() {
+        assert_eq!(scale_pointer_point(0.5, 0.5, 1920, 1080), (960, 540));
+        assert_eq!(scale_pointer_point(0.5, 0.5, 1280, 720), (640, 360));
     }
 }

@@ -5,7 +5,7 @@
 use crate::avc;
 use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, QpRange,
-    RateControlMode, UsageType,
+    RateControlMode, UsageType, VuiConfig,
 };
 use openh264::formats::YUVSlices;
 use openh264_sys2::{
@@ -49,6 +49,8 @@ pub struct H264Encoder {
 impl H264Encoder {
     pub fn new(width: u32, height: u32, bitrate: u32, fps: u32) -> Result<Self, String> {
         let bps = bitrate.clamp(MIN_BITRATE, MAX_BITRATE);
+        // OpenH264 0.9.10 (wels_const.h:60 MAX_FRAME_RATE) caps software H.264 at 60 fps;
+        // `pace.rs` keeps `MAX_FPS = 120` for JPEG and future HW encoders.
         let fps = fps.clamp(1, 60);
         let config = EncoderConfig::new()
             .bitrate(BitRate::from_bps(bps))
@@ -60,6 +62,7 @@ impl H264Encoder {
             .qp(QpRange::new(MIN_QP, max_qp(bps)))
             .intra_frame_period(IntraFramePeriod::from_num_frames(0))
             .scene_change_detect(false)
+            .vui(VuiConfig::bt709())
             .debug(false);
 
         let mut encoder = Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
@@ -364,5 +367,34 @@ mod tests {
         assert!(jpg.len() > 100);
         assert_eq!(&jpg[..2], &[0xff, 0xd8]);
         assert_eq!(&jpg[jpg.len() - 2..], &[0xff, 0xd9]);
+    }
+
+    #[test]
+    fn h264_signals_bt709_limited_range_in_vui() {
+        let (w, h) = (320usize, 180usize);
+        let mut enc = H264Encoder::new(w as u32, h as u32, 1_500_000, 120).unwrap();
+        // OpenH264 internal cap keeps software encoder at 60 fps even when 120 is requested.
+        assert_eq!(enc.fps, 60);
+        let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+        let f0 = test_frame(w, h, 0);
+        bgra_to_i420(&f0, w, h, &mut y, &mut u, &mut v);
+        let (p0, _) = enc.encode_i420(&y, &u, &v, false).unwrap();
+        assert!(p0.key);
+
+        let mut param = SEncParamExt::default();
+        let rc = unsafe {
+            enc.encoder.raw_api().get_option(
+                ENCODER_OPTION_SVC_ENCODE_PARAM_EXT,
+                (&mut param as *mut SEncParamExt).cast::<c_void>(),
+            )
+        };
+        assert_eq!(rc, 0);
+        let layer = param.sSpatialLayers[0];
+        assert!(layer.bVideoSignalTypePresent);
+        assert!(!layer.bFullRange);
+        assert!(layer.bColorDescriptionPresent);
+        assert_eq!(layer.uiColorPrimaries, 1);
+        assert_eq!(layer.uiTransferCharacteristics, 1);
+        assert_eq!(layer.uiColorMatrix, 1);
     }
 }

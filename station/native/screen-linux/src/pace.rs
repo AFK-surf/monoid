@@ -5,9 +5,9 @@ pub const MAX_FPS: u32 = 120;
 pub const KEY_EVERY_MS: f64 = 10_000.0;
 pub const STILL_REFINE_MS: f64 = 150.0;
 
-/// Encoder target FPS (clamped to 1..=AUTO_FPS).
+/// Encoder target FPS (defaults to `AUTO_FPS`, clamped to 1..=MAX_FPS to follow requested/display refresh rate).
 pub fn encoder_fps(asked: Option<u32>) -> u32 {
-    asked.unwrap_or(AUTO_FPS).clamp(1, AUTO_FPS)
+    asked.unwrap_or(AUTO_FPS).clamp(1, MAX_FPS)
 }
 
 /// Requested capture FPS (clamped to 1..=MAX_FPS).
@@ -177,8 +177,10 @@ mod tests {
     #[test]
     fn encoder_fps_clamps() {
         assert_eq!(encoder_fps(None), AUTO_FPS);
-        assert_eq!(encoder_fps(Some(120)), 60);
+        assert_eq!(encoder_fps(Some(120)), 120);
+        assert_eq!(encoder_fps(Some(240)), MAX_FPS);
         assert_eq!(encoder_fps(Some(30)), 30);
+        assert_eq!(encoder_fps(Some(0)), 1);
         assert_eq!(fps(Some(0)), Some(1));
         assert_eq!(fps(Some(240)), Some(MAX_FPS));
     }

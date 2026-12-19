@@ -273,6 +273,24 @@ pub fn screen_ack(call : Int, ts : Double) -> Bool {
 }
 
 ///|
+/// Rounds and clamps `wait_us` (µs) to `0..=4294967295` (`u32::MAX`) using JS-compatible half-up rounding,
+/// matching `pion/client-core/packages/sync/src/screen_frames.pion` `screen_ack_frame`.
+pub fn clamp_screen_ack_wait_us(wait_us : Double) -> Int64 {
+  if wait_us > 0.0 {
+    let r = (wait_us + 0.5).floor()
+    if r >= 4294967295.0 { 4294967295L } else { r.to_int64() }
+  } else {
+    0L
+  }
+}
+
+///|
+/// Same as `screen_ack`, forwarding `wait_us` (µs held in the client jitter buffer) to `sf_shell_screen_ack_wait`.
+pub fn screen_ack_wait(call : Int, ts : Double, wait_us : Double) -> Bool {
+  ffi_screen_ack_wait(call.to_double(), ts, clamp_screen_ack_wait_us(wait_us)) != 0
+}
+
+///|
 /// The app's input to a remote screen (`input`: the JSON `screen.input` says in its `input`) sent straight to its
 /// station, in order, where the engine's shell reads the view of call `call` itself (client/shell
 /// `sf_shell_screen_input`): no message to the core, no answer. Only the engine's (none while a made-up core serves).

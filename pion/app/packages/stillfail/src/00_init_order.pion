@@ -56,7 +56,7 @@ let core_source : sfbase::Source = sfbase::shell_answers(sfbase::Source::{ ..sfa
   // nothing through the core (sfpages' screen_ack says the view's call)
   if name == "screen.ack" {
     let view_call = settings::number(Some(params), "call")
-    if view_call > 0.0 && core::screen_ack(view_call.to_int(), settings::number(Some(params), "ts")) {
+    if view_call > 0.0 && core::screen_ack_wait(view_call.to_int(), settings::number(Some(params), "ts"), settings::number(Some(params), "waitUs")) {
       done(Ok(codec::Json::Null))
       return
     }

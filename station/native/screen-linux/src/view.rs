@@ -12,9 +12,29 @@ use crate::region::{self, Region};
 use crate::wayland::{self, WaylandCapture, WaylandInputDriver, WaylandProbe};
 use crate::x11::{self, X11Capture, X11InputDriver};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[inline]
+fn pack_dims(w: u32, h: u32) -> u64 {
+    ((w as u64) << 32) | (h as u64)
+}
+
+#[inline]
+fn unpack_dims(packed: u64) -> (u32, u32) {
+    ((packed >> 32) as u32, packed as u32)
+}
+
+/// Software OpenH264 caps internal frame rate at 60 fps; JPEG and future HW encoders follow `MAX_FPS = 120`.
+fn gate_fps_for_codec(codec: &str, asked_fps: Option<u32>) -> Option<u32> {
+    if codec == "h264" {
+        asked_fps.map(|f| f.min(60))
+    } else {
+        asked_fps
+    }
+}
 
 fn wants_wayland() -> bool {
     let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
@@ -151,7 +171,7 @@ impl Backend {
         should_abort: &dyn Fn() -> bool,
     ) -> Result<bool, String> {
         match self {
-            Backend::X11(x) => x.capture_bgra(out).map(|()| true),
+            Backend::X11(x) => x.capture_bgra(out, with_damage).map(|()| true),
             Backend::Wayland(w) => w.capture_bgra(out, with_damage, overlay_cursor, should_abort),
         }
     }
@@ -180,8 +200,8 @@ pub fn run(request: &Value, out: Out) {
         }
     };
 
-    let src_w = backend.width();
-    let src_h = backend.height();
+    let mut src_w = backend.width();
+    let mut src_h = backend.height();
     let is_wayland = backend.is_wayland();
     let mut crop_rect = (0u32, 0u32, src_w, src_h);
     let (mut enc_w, mut enc_h) = diff::fitted_size(src_w, src_h, max_w, max_h);
@@ -214,14 +234,18 @@ pub fn run(request: &Value, out: Out) {
 
     let control = Arc::new(Control::new());
     let input_queue = Arc::new(InputQueue::new());
+    let input_dims = Arc::new(AtomicU64::new(pack_dims(src_w, src_h)));
 
     // Spawn dedicated input worker thread so input never blocks capture/encode and cleanly
     // cancels pending text + releases held keys/buttons on exit.
     let input_q_worker = Arc::clone(&input_queue);
+    let input_dims_worker = Arc::clone(&input_dims);
     let input_thread = thread::spawn(move || {
         if is_wayland {
             if let Ok(mut driver) = WaylandInputDriver::open(src_w, src_h) {
                 while let Some(op) = input_q_worker.pop_blocking() {
+                    let (w, h) = unpack_dims(input_dims_worker.load(Ordering::Relaxed));
+                    driver.set_size(w, h);
                     driver.apply(&op);
                 }
                 let (keys, buttons) = input_q_worker.take_held();
@@ -230,6 +254,8 @@ pub fn run(request: &Value, out: Out) {
         } else if let Ok(mut driver) = X11InputDriver::open(src_w, src_h) {
             let cancelled = || input_q_worker.is_cancelled();
             while let Some(op) = input_q_worker.pop_blocking() {
+                let (w, h) = unpack_dims(input_dims_worker.load(Ordering::Relaxed));
+                driver.set_size(w, h);
                 driver.apply(&op, &cancelled);
             }
             let (keys, buttons) = input_q_worker.take_held();
@@ -293,7 +319,7 @@ pub fn run(request: &Value, out: Out) {
 
     // Main capture / encode loop.
     let started = Instant::now();
-    let mut gate = Gate::new(asked_fps);
+    let mut gate = Gate::new(gate_fps_for_codec(codec, asked_fps));
     let mut still_refiner = StillRefiner::default();
     let mut sent_region: Option<Region> = None;
     let mut region_dirty = false;
@@ -351,17 +377,23 @@ pub fn run(request: &Value, out: Out) {
             }
             let (nw, nh) = diff::fitted_size(crop_rect.2, crop_rect.3, max_w, max_h);
             if nw != enc_w || nh != enc_h {
+                if codec == "h264" {
+                    match H264Encoder::new(nw, nh, normal_bitrate, enc_fps) {
+                        Ok(e) => {
+                            h264 = Some(e);
+                            refined_bitrate_active = false;
+                        }
+                        Err(err) => {
+                            eprintln!("stillfail-screen-linux: encoder rebuild failed: {err}");
+                            break 'capture;
+                        }
+                    }
+                }
                 enc_w = nw;
                 enc_h = nh;
                 config_dirty = true;
                 force_key = true;
                 prev_scaled.clear();
-                if codec == "h264" {
-                    if let Ok(e) = H264Encoder::new(enc_w, enc_h, normal_bitrate, enc_fps) {
-                        h264 = Some(e);
-                        refined_bitrate_active = false;
-                    }
-                }
             }
         }
 
@@ -485,16 +517,63 @@ pub fn run(request: &Value, out: Out) {
             }
         }
 
-        // 7. Crop and scale to even output dimensions.
-        diff::crop_scale_bgra(
-            &raw_bgra,
-            src_w,
-            src_h,
-            crop_rect,
-            enc_w,
-            enc_h,
-            &mut scaled_bgra,
-        );
+        // 6b. Synchronize display dimensions if Wayland or X11 resized/shrank mid-stream.
+        let cap_w = backend.width();
+        let cap_h = backend.height();
+        if cap_w >= 2 && cap_h >= 2 && (cap_w != src_w || cap_h != src_h) {
+            src_w = cap_w;
+            src_h = cap_h;
+            input_dims.store(pack_dims(src_w, src_h), Ordering::Relaxed);
+            let (rect, norm_reg) = match sent_region {
+                Some(r) => {
+                    let (rect, norm) = region::crop(r, src_w, src_h);
+                    (rect, Some(norm))
+                }
+                None => ((0, 0, src_w, src_h), None),
+            };
+            crop_rect = rect;
+            if norm_reg != sent_region {
+                sent_region = norm_reg;
+                region_dirty = true;
+            }
+            let (nw, nh) = diff::fitted_size(crop_rect.2, crop_rect.3, max_w, max_h);
+            if nw != enc_w || nh != enc_h {
+                if codec == "h264" {
+                    match H264Encoder::new(nw, nh, normal_bitrate, enc_fps) {
+                        Ok(e) => {
+                            h264 = Some(e);
+                            refined_bitrate_active = false;
+                        }
+                        Err(err) => {
+                            eprintln!("stillfail-screen-linux: encoder rebuild failed: {err}");
+                            break 'capture;
+                        }
+                    }
+                }
+                enc_w = nw;
+                enc_h = nh;
+                config_dirty = true;
+                force_key = true;
+                prev_scaled.clear();
+            }
+        }
+
+        // 7. Crop and scale to even output dimensions (1:1 identity skips the copy into `scaled_bgra`,
+        // guarded by exact `raw_bgra.len() == src_w * src_h * 4` so mid-stream shrink never panics).
+        let frame_bgra: &[u8] = if diff::is_identity_crop_scale(raw_bgra.len(), src_w, src_h, crop_rect, enc_w, enc_h) {
+            &raw_bgra
+        } else {
+            diff::crop_scale_bgra(
+                &raw_bgra,
+                src_w,
+                src_h,
+                crop_rect,
+                enc_w,
+                enc_h,
+                &mut scaled_bgra,
+            );
+            &scaled_bgra
+        };
 
         // 8. 32x32 dirty-tile pixel diff: skip encoding if pixels are identical and not forced.
         if !first_frame
@@ -502,7 +581,7 @@ pub fn run(request: &Value, out: Out) {
             && !is_refine
             && !config_dirty
             && !region_dirty
-            && !diff::has_dirty_tile(&prev_scaled, &scaled_bgra, enc_w as usize, enc_h as usize)
+            && !diff::has_dirty_tile(&prev_scaled, frame_bgra, enc_w as usize, enc_h as usize)
         {
             continue;
         }
@@ -536,7 +615,7 @@ pub fn run(request: &Value, out: Out) {
             }
 
             diff::bgra_to_i420(
-                &scaled_bgra,
+                frame_bgra,
                 enc_w as usize,
                 enc_h as usize,
                 &mut y_plane,
@@ -571,10 +650,10 @@ pub fn run(request: &Value, out: Out) {
                 Err(_) => break,
             }
         } else {
-            // JPEG stream: keep cursor-free `scaled_bgra` intact for `prev_scaled`, and blend cursor
+            // JPEG stream: keep cursor-free `frame_bgra` intact for `prev_scaled`, and blend cursor
             // into a separate scratch buffer `jpeg_bgra` before encoding.
-            jpeg_bgra.resize(scaled_bgra.len(), 0);
-            jpeg_bgra.copy_from_slice(&scaled_bgra);
+            jpeg_bgra.resize(frame_bgra.len(), 0);
+            jpeg_bgra.copy_from_slice(frame_bgra);
             if let Backend::X11(ref mut x11) = backend {
                 if let Some(ci) = x11.query_cursor(false, false) {
                     if !ci.rgba.is_empty() && ci.width > 0 && ci.height > 0 {
@@ -617,14 +696,40 @@ pub fn run(request: &Value, out: Out) {
             }
         }
 
-        // Save cursor-free `scaled_bgra` so JPEG cursor compositing never pollutes dirty-tile diffing.
-        prev_scaled.resize(scaled_bgra.len(), 0);
-        prev_scaled.copy_from_slice(&scaled_bgra);
+        // Save cursor-free `frame_bgra` so JPEG cursor compositing never pollutes dirty-tile diffing.
+        prev_scaled.resize(frame_bgra.len(), 0);
+        prev_scaled.copy_from_slice(frame_bgra);
         gate.went(now_ms);
         first_frame = false;
     }
 
     input_queue.cancel();
     let _ = input_thread.join();
-    let _ = reader_thread.join();
+    // Only join `reader_thread` when stdin actually closed; on an internal capture/encoder error
+    // exit immediately so stdout closes and the parent `HelperView`/`LastingView` observes EOF
+    // instead of deadlocking while waiting for each other.
+    if control.state.lock().unwrap().closed {
+        let _ = reader_thread.join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_fps_caps_software_h264_at_60_and_keeps_jpeg_at_120() {
+        assert_eq!(gate_fps_for_codec("h264", Some(120)), Some(60));
+        assert_eq!(gate_fps_for_codec("h264", Some(30)), Some(30));
+        assert_eq!(gate_fps_for_codec("h264", None), None);
+        assert_eq!(gate_fps_for_codec("jpeg", Some(120)), Some(120));
+        assert_eq!(gate_fps_for_codec("jpeg", None), None);
+    }
+
+    #[test]
+    fn pack_unpack_dims_roundtrips_atomically() {
+        assert_eq!(unpack_dims(pack_dims(1920, 1080)), (1920, 1080));
+        assert_eq!(unpack_dims(pack_dims(1280, 720)), (1280, 720));
+        assert_eq!(unpack_dims(pack_dims(u32::MAX, 1)), (u32::MAX, 1));
+    }
 }
