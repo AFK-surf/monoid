@@ -417,3 +417,62 @@ fn ots_slice_canonical(t : String, fs : Array[(String, base_codec::Json)], split
   } else if whole { t } else { join_overview_fields(fields, t.length()) }
   Some((text, fields, index, profiles))
 }
+
+/// Strictly match a split overview row (`raw` with integer `$.profiles`) and its `station_profile` array JSON
+/// (`profiles_json`) against parsed `fs` byte for byte. Fail closed with `None` on any non-canonical formatting.
+fn ots_seed_split_kept(
+  raw : String,
+  profiles_json : String,
+  fs : Array[(String, base_codec::Json)],
+) -> Option[(Array[store::OverviewFieldText], Map[String, Int], Array[store::OverviewProfileText])] {
+  let len = raw.length()
+  if len < 2 || raw.code_unit_at(0) != 123 || raw.code_unit_at(len - 1) != 125 { return None }
+  let fields : Array[store::OverviewFieldText] = Array::with_capacity(fs.length())
+  let index : Map[String, Int] = Map::new()
+  let mut profiles : Option[Array[store::OverviewProfileText]] = None
+  let plain = !raw.contains("\\")
+  let mut p = 1
+  for i in 0..<fs.length() {
+    let (key, value) = fs[i]
+    if index.contains(key) { return None }
+    if i > 0 {
+      if p >= len || raw.code_unit_at(p) != 44 { return None }
+      p += 1
+    }
+    let colon = ots_quoted(raw, p, key, plain)
+    if colon < 0 || colon >= len || raw.code_unit_at(colon) != 58 { return None }
+    let key_text = raw.slice(p, colon)
+    let start = colon + 1
+    let text = if key == "profiles" {
+      let ps = match value {
+        base_codec::Json::Arr(xs) => xs
+        _ => return None
+      }
+      p = ots_literal(raw, start, ps.length().to_string())
+      if p < 0 || p >= len { return None }
+      let items : Array[store::OverviewProfileText] = Array::with_capacity(ps.length())
+      if ots_array_end(profiles_json, 0, ps, Some(items), !profiles_json.contains("\\")) != profiles_json.length() {
+        return None
+      }
+      profiles = Some(items)
+      profiles_json
+    } else {
+      p = ots_canonical_end(raw, start, value, plain)
+      if p < 0 || p >= len { return None }
+      raw.slice(start, p)
+    }
+    let delim = raw.code_unit_at(p)
+    if i + 1 < fs.length() {
+      if delim != 44 { return None }
+    } else if delim != 125 {
+      return None
+    }
+    index.set(key, i)
+    fields.push(store::OverviewFieldText::{ key, key_text, value, text })
+  }
+  if p != len - 1 || raw.code_unit_at(p) != 125 { return None }
+  match profiles {
+    Some(items) => Some((fields, index, items))
+    None => None
+  }
+}
