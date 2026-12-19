@@ -440,6 +440,12 @@ fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, 
   (false, !name.starts_with("chat_counts_"))
 }
 
+let CHAT_PIN_FOLDER_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_pin_folder ON chat (station, pin_folder, id, thread, session, pinned_at, last_active, ord, mine, hidden, led, watched, unread, project, state, created_at) WHERE archived = 0 AND pin_folder IS NOT NULL"
+
+let CHAT_PIN_FOLDER_COVERS : Array[String] = [
+  "thread", "session", "pinned_at", "last_active", "ord", "mine", "hidden", "led", "watched", "unread", "project", "state", "created_at",
+]
+
 // A time range implies last_active IS NOT NULL. Without this predicate
 // SQLite can choose the whole station range over the smaller chat_marks.
 let chat_station_active_ddl : String = "CREATE INDEX IF NOT EXISTS chat_station_active ON chat (station, archived, last_active DESC) WHERE archived = 0 AND last_active IS NOT NULL"
@@ -449,7 +455,7 @@ let chat_station_active_ddl : String = "CREATE INDEX IF NOT EXISTS chat_station_
 pub fn sql_chat_tag_ddl() -> String {
   CHAT_COUNTS_TABLE + "\n" +
   "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade() + ";\n" +
-  "CREATE INDEX IF NOT EXISTS chat_pin_folder ON chat (station, pin_folder, id) WHERE archived = 0 AND pin_folder IS NOT NULL;\n" +
+  CHAT_PIN_FOLDER_INDEX + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_project_folder ON chat (archived, project, coalesce(created_at, 0) DESC, coalesce(thread, -1) DESC, id DESC, station, mine, hidden, led, watched, pinned_at, last_active, ord, session, unread) WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> '';\n" +
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1));\n" +
@@ -517,7 +523,7 @@ pub fn sql_chat_tag_tables() -> String {
 pub fn chat_indexes() -> Array[(String, String, String)] {
   [
     ("chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
-    ("chat_pin_folder", "chat", "CREATE INDEX IF NOT EXISTS chat_pin_folder ON chat (station, pin_folder, id) WHERE archived = 0 AND pin_folder IS NOT NULL"),
+    ("chat_pin_folder", "chat", CHAT_PIN_FOLDER_INDEX),
     ("chat_project_folder", "chat", "CREATE INDEX IF NOT EXISTS chat_project_folder ON chat (archived, project, coalesce(created_at, 0) DESC, coalesce(thread, -1) DESC, id DESC, station, mine, hidden, led, watched, pinned_at, last_active, ord, session, unread) WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> ''"),
     ("chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
     ("chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"),
@@ -644,6 +650,7 @@ pub fn replace_chat_index_with(
 /// so outdated indexes kept on disk during cold open are still recognized as pending atomic swap.
 fn chat_index_current(name : String, ddl : String) -> Bool {
   match name {
+    "chat_pin_folder" => chat_index_covers(Some(ddl), CHAT_PIN_FOLDER_COVERS)
     "chat_listed" => chat_listed_current(ddl)
     "chat_ws_group" => ddl == CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")
     "chat_group" => chat_index_covers(Some(ddl), ["waiting", "pinned_at"])
@@ -873,7 +880,7 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
 }
 
 /// The indexes whose statements `ensure_chat_tag` reads.
-let CHAT_INDEXES_READ : Array[String] = ["chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive"]
+let CHAT_INDEXES_READ : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive"]
 
 /// What `sql_chat_schema_had` binds, in order: each object whose statement it reads, by name, as SQLite keeps the one
 /// this core makes (`IF NOT EXISTS` and the closing `;` aside): `triggers`, `CHAT_INDEXES_READ` and `chat_counts`.
@@ -1020,6 +1027,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   let tag_ok = has_name(tag_cols, "unread") && has_name(tag_cols, "archived_at") && has_name(tag_cols, "archived_mark")
   // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`:
   // made again, as schema.ts does)
+  let pin_folder_old = had.get("chat_pin_folder").is_some() && !chat_index_covers(had.get("chat_pin_folder"), CHAT_PIN_FOLDER_COVERS)
   let listed_old = match had.get("chat_listed") { Some(q) => !chat_listed_current(q); None => false }
   let group_old = had.get("chat_group").is_some() && !chat_index_covers(had.get("chat_group"), ["waiting", "pinned_at"])
   let proj_active_old = match had.get("chat_project_active") { Some(q) => !q.contains("mine = 1 AND unread = 1"); None => false }
@@ -1050,7 +1058,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       tags_changed = true
     }
   }
-  let mut idx_ok = !listed_old && !group_old && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !archive_old && !tag_archive_old
+  let mut idx_ok = !pin_folder_old && !listed_old && !group_old && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !archive_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
   let read_chat_made = fn() -> Option[String] {
@@ -1136,6 +1144,9 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       }
     }
     if !waits {
+      if pin_folder_old {
+        match b.exec("DROP INDEX chat_pin_folder") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
       if tag_archive_old {
         match b.exec("DROP INDEX chat_tag_archive") {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1182,6 +1193,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
         sql::SqlResult::Ok(_) => ()
       }
       let outdated : Map[String, Bool] = Map::new()
+      if pin_folder_old { outdated.set("chat_pin_folder", true) }
       if tag_archive_old { outdated.set("chat_tag_archive", true) }
       if listed_old { outdated.set("chat_listed", true) }
       if group_old { outdated.set("chat_group", true) }
