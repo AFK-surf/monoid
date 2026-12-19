@@ -61,9 +61,11 @@ fn RevIndex::oracle_write(
     let kept : Map[String, String] = Map::new()
     let asked : Map[String, Bool] = Map::new()
     let lookup : Array[String] = []
+    let batch_hex : Array[String] = []
     for i in off..<end {
       let key = given[i].0
       let hex = bytes_hex_lower(key.to_bytes())
+      batch_hex.push(hex)
       match known.get(hex) {
         Some(t) => kept.set(hex, t)
         None => if !asked.contains(hex) { asked.set(hex, true); lookup.push(key) }
@@ -72,7 +74,7 @@ fn RevIndex::oracle_write(
     self.oracle_prefetch_active(lookup, kept)?
     for i in off..<end {
       let (key, kind, json) = given[i]
-      let hex = bytes_hex_lower(key.to_bytes())
+      let hex = batch_hex[i - off]
       keys.set(hex, true)
       let same = match kept.get(hex) {
         Some(t) => t == json
@@ -128,10 +130,27 @@ fn dt_db() -> sql_db::Db { match sql_db::Db::create(":memory:") { Ok(d) => d; Er
 fn dt_dump(db : sql_db::Db, name : String) -> String {
   let sb = StringBuilder::new()
   match db.each_row("SELECT lower(hex(CAST(key AS BLOB))), source, kind, rev, removed, json FROM " + name + " ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
-    sb.write_string(cur.str(0) + "|" + cur.str(1) + "|" + cur.str(2) + "|" + cur.i64(3, -1L).to_string() + "|" + cur.i64(4, -1L).to_string() + "|" + cur.str(5) + "\n")
+    sb.write_string(cur.str(0))
+    sb.write_string("|")
+    sb.write_string(cur.str(1))
+    sb.write_string("|")
+    sb.write_string(cur.str(2))
+    sb.write_string("|")
+    sb.write_string(cur.i64(3, -1L).to_string())
+    sb.write_string("|")
+    sb.write_string(cur.i64(4, -1L).to_string())
+    sb.write_string("|")
+    sb.write_string(cur.str(5))
+    sb.write_string("\n")
   }) { Ok(_) => (); Err(e) => panic(e.message) }
   match db.each_row("SELECT key, value FROM meta ORDER BY key", [], fn(cur : sql_db::RowCursor) -> Unit {
-    if !cur.str(0).ends_with(".epoch") { sb.write_string(cur.str(0) + "=" + cur.str(1) + "\n") }
+    let k = cur.str(0)
+    if !k.ends_with(".epoch") {
+      sb.write_string(k)
+      sb.write_string("=")
+      sb.write_string(cur.str(1))
+      sb.write_string("\n")
+    }
   }) { Ok(_) => (); Err(e) => panic(e.message) }
   sb.to_string()
 }

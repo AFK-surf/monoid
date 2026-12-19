@@ -12,11 +12,10 @@ import "sql_db"
 import "station_store"
 
 fn jpi_open_mem() -> station_store::Store {
-  let st = jno_open_mem()
-  match read_indexes(st.db) {
-    Ok(_) => st
-    Err(e) => panic("read_indexes failed: " + e)
-  }
+  let db = mb_c_db()
+  let efforts_index = db.has_schema("index", "sessions_efforts").unwrap_or(false)
+  let tracker = station_store::TimedTracker::new()
+  station_store::Store::{ db, path: ":memory:", schema_version: station_store::SCHEMA_VERSION, tracker, efforts_index }
 }
 
 fn jpi_open_file(path : String) -> station_store::Store {
@@ -738,15 +737,17 @@ test "parity(job-name-first-bounded): constant vm_steps across 40/400/4000 peers
     jn_add_thread(db, 1L, "chat", "CHAT", "big", Some("Big Chat"), Some("a"), 1L)
     jno_must_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','chat',1)", [])?
-      for i in 0..<peers {
-        let sk = "peer-" + i.to_string()
+      if peers > 0 {
         let _ = t.run(
-          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by) VALUES(?1,'chat','thread','claude','cc','/w',?1,0,1,1,'ann@x')",
-          [base_codec::json_str(sk)],
+          "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by) " +
+          "SELECT 'peer-' || i,'chat','thread','claude','cc','/w','peer-' || i,0,1,1,'ann@x' FROM seq",
+          [base_codec::json_int(peers)],
         )?
         let _ = t.run(
-          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',?2)",
-          [base_codec::json_str(sk), sql_db::int64_to_json((i + 2).to_int64())],
+          "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+          "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT 1,'peer-' || i,'chat',i + 2 FROM seq",
+          [base_codec::json_int(peers)],
         )?
       }
       Ok(())

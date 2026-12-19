@@ -20,10 +20,7 @@ fn wa_test_dir(tag : String) -> String {
 }
 
 fn wa_open_mem() -> sql_db::Db {
-  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
-  match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
-  db
+  mb_c_db()
 }
 
 fn wa_add(db : sql_db::Db, key : String, ws : Option[String], token : String) -> Unit {

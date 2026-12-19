@@ -192,12 +192,11 @@ test "usage-history: card_outcomes_incomplete, workspace isolation across places
 
   // Insert 2000 card_outcomes in workspace-b and verify workspace-a usage_history reads bounded rows and never scans card_outcomes.
   match db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 2..<2002 {
-      match t.run("INSERT INTO card_outcomes(thread,n,author,labels,answered,said) VALUES(?1,?2,'agent','[]',1,0)", [sql_db::int64_to_json(tb), base_codec::json_int(n)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 2001) " +
+      "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) SELECT ?1,n,'agent','[]',1,0 FROM seq",
+      [sql_db::int64_to_json(tb)],
+    )?
     Ok(())
   }) { Ok(_) => (); Err(e) => panic(e.message) }
 

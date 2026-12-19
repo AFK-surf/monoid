@@ -173,8 +173,8 @@ fn ds_open_station(
   let _ = station_sys::mkdir_p(data + "/mesh")
   let _ = station_sys::mkdir_p(data + "/remote")
   let init_db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
-  let _ = init_db.exec("PRAGMA synchronous=OFF")
   ds_must(station_store::init_schema(init_db).is_ok(), "init_schema")
+  let _ = init_db.exec("PRAGMA synchronous=OFF")
   init_db.close()
   let cloud_json = base_codec::json_obj([
     ("station", base_codec::json_str(id)),

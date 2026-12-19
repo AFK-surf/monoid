@@ -117,10 +117,11 @@ test "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bo
   let tx1 = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','close',1)", [])?
     let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','one','agent','a','choose',1,?1)", [base_codec::json_str(card)])?
-    for n in 2..<5002 {
-      let nj = base_codec::json_int(n)
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,?1,'message',?2,'agent','a','work',?1,NULL)", [nj, base_codec::json_str("m-" + n.to_string())])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 5001) " +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) SELECT 1,n,'message','m-' || n,'agent','a','work',n,NULL FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(tx1.is_ok(), "seed 5000 entries")

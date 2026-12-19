@@ -68,6 +68,7 @@ fn aw_store(w : World, tag : String) -> sql_db::Db {
 
 fn aw_fill(db : sql_db::Db) -> Unit {
   if station_store::init_schema(db, 1).is_err() { panic("schema") }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   if station_store::install_card_post_index(db).is_err() { panic("card posts") }
   // (the indexes a store reads its answers natively by, as the lookups builder makes them)
   for ddl in [

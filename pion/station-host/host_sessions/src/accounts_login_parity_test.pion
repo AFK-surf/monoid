@@ -152,9 +152,9 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
   let home = root + "/homes/k1"
   let kdata = kiro_data_dir(home)
   debug_assert(station_sys::mkdir_p(kdata), "mkdir kiro data dir")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "orig-db".to_bytes(), mode=384), "write orig db")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3-wal", "orig-wal".to_bytes(), mode=384), "write orig wal")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3-shm", "orig-shm".to_bytes(), mode=384), "write orig shm")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "orig-db".to_bytes(), 384, false), "write orig db")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3-wal", "orig-wal".to_bytes(), 384, false), "write orig wal")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3-shm", "orig-shm".to_bytes(), 384, false), "write orig shm")
 
   // 1. Set aside moves db + wal + shm to .before-sign-in.
   debug_assert(kiro_set_aside(kdata).is_ok(), "kiro_set_aside succeeds")
@@ -169,7 +169,7 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
   kiro_unmark_active(kdata)
 
   // 3. Failed/cancelled re-login that wrote partial new DB restores original byte-for-byte.
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "partial-failed".to_bytes(), mode=384), "write partial")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "partial-failed".to_bytes(), 384, false), "write partial")
   debug_assert(kiro_finish_aside(kdata, false).is_ok(), "kiro_finish_aside(false) restores")
   debug_assert(station_sys::read_file_strict(kdata + "/data.sqlite3") == Ok("orig-db".to_bytes()), "original db restored")
   debug_assert(station_sys::read_file_strict(kdata + "/data.sqlite3-wal") == Ok("orig-wal".to_bytes()), "original wal restored")
@@ -177,7 +177,7 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
 
   // 4. Successful re-login drops .before-sign-in and keeps new DB.
   debug_assert(kiro_set_aside(kdata).is_ok(), "set aside again")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "fresh-db".to_bytes(), mode=384), "write fresh db")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "fresh-db".to_bytes(), 384, false), "write fresh db")
   debug_assert(kiro_finish_aside(kdata, true).is_ok(), "kiro_finish_aside(true) drops backup")
   debug_assert(station_sys::read_file_strict(kdata + "/data.sqlite3") == Ok("fresh-db".to_bytes()), "fresh db kept")
   debug_assert(station_sys::lstat_raw(kdata + "/data.sqlite3.before-sign-in").is_none(), "backup dropped")
@@ -249,7 +249,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   let khome = root + "/homes/kiro-1"
   let kdata = kiro_data_dir(khome)
   debug_assert(station_sys::mkdir_p(kdata), "mkdir kdata")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "old-kiro".to_bytes(), mode=384), "seed old kiro")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "old-kiro".to_bytes(), 384, false), "seed old kiro")
   debug_assert(kiro_set_aside(kdata).is_ok(), "set aside")
   let ks = KiroLoginSteps::new("google", kdata)
   ks.aside_set = true
@@ -304,7 +304,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   ap.state = "verifying"
   ast.project = Some("my-gcp-proj")
   let tok_json = "{\"token\":{\"access_token\":\"agy-tok-1\"},\"auth_method\":\"enterprise\",\"project_id\":\"my-gcp-proj\",\"id_token_email\":\"lin@example.com\"}"
-  debug_assert(station_sys::write_file_atomic(agy_stage_token_path(astage), tok_json.to_bytes(), mode=384), "write staged agy token")
+  debug_assert(station_sys::write_file_mode(agy_stage_token_path(astage), tok_json.to_bytes(), 384, false), "write staged agy token")
   logins.pending.set(ap.id, ap)
   let gen_before_existing = door.tokens.login_generation_of("agy-1")
   let mut settled_existing = false
@@ -319,7 +319,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   let fresh_tmp = root + "/homes/new-agy-tmp"
   let fresh_stage = root + "/run/agy-login/agy-fresh-2"
   debug_assert(station_sys::mkdir_p(fresh_tmp) && station_sys::mkdir_p(fresh_stage + "/.gemini/antigravity-cli"), "mkdir fresh agy dirs")
-  debug_assert(station_sys::write_file_atomic(agy_stage_token_path(fresh_stage), tok_json.to_bytes(), mode=384), "write fresh staged token")
+  debug_assert(station_sys::write_file_mode(agy_stage_token_path(fresh_stage), tok_json.to_bytes(), 384, false), "write fresh staged token")
   let ast_fresh = AgyLoginSteps::new(true, fresh_stage)
   let ap_fresh = ProfileLogin::{
     ..ap, id: "agy-fresh", home: fresh_tmp, fresh: true, state: "verifying", created: None, create_error: None, agy: Some(ast_fresh),
@@ -355,14 +355,14 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   //     must NOT unlink or overwrite the newer login's data.sqlite3!
   let race_dir = root + "/homes/kiro-race/kiro/data/kiro-cli"
   debug_assert(station_sys::mkdir_p(race_dir), "mkdir kiro race dir")
-  debug_assert(station_sys::write_file_atomic(race_dir + "/data.sqlite3", "orig-v0".to_bytes(), mode=384), "seed orig-v0")
+  debug_assert(station_sys::write_file_mode(race_dir + "/data.sqlite3", "orig-v0".to_bytes(), 384, false), "seed orig-v0")
   let gen1 = match kiro_begin_aside(race_dir) { Ok(g) => g; Err(e) => panic("gen1: " + e) }
   // Login 1 cancelled -> schedules async finalize for gen1 (not run yet!).
   debug_assert(kiro_schedule_finalize(race_dir, gen1, false, ""), "schedule gen1 finalize")
   // Before gen1's worker runs, login 2 starts on the same dir -> drains gen1 synchronously and starts gen2!
   let gen2 = match kiro_begin_aside(race_dir) { Ok(g) => g; Err(e) => panic("gen2: " + e) }
   debug_assert(gen2 > gen1, "gen2 advanced past gen1")
-  debug_assert(station_sys::write_file_atomic(race_dir + "/data.sqlite3", "new-login2-token".to_bytes(), mode=384), "login 2 writes new token")
+  debug_assert(station_sys::write_file_mode(race_dir + "/data.sqlite3", "new-login2-token".to_bytes(), 384, false), "login 2 writes new token")
   // Now the LATE worker for gen1 finally wakes up and tries to run!
   debug_assert(!kiro_run_scheduled_finalize(race_dir, gen1), "late gen1 worker MUST skip after gen2 superseded it")
   debug_assert(station_sys::read_file_strict(race_dir + "/data.sqlite3") == Ok("new-login2-token".to_bytes()), "late gen1 worker must NOT overwrite login 2 token")
@@ -374,7 +374,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   // 5. Claude `--claudeai --email` command & email resolution.
   let chome = root + "/homes/claude-1"
   debug_assert(station_sys::mkdir_p(chome), "mkdir claude home")
-  debug_assert(station_sys::write_file_atomic(chome + "/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"lin@example.com\"}}".to_bytes(), mode=384), "write .claude.json")
+  debug_assert(station_sys::write_file_mode(chome + "/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"lin@example.com\"}}".to_bytes(), 384, false), "write .claude.json")
   debug_assert(claude_email_for_profile(chome, "My Claude") == "lin@example.com", "reads email from .claude.json")
   let (cprog, cargs) = claude_login_command("lin@example.com")
   debug_assert(cprog == "claude" && cargs == ["auth", "login", "--claudeai", "--email", "lin@example.com"], "claude --claudeai --email args")

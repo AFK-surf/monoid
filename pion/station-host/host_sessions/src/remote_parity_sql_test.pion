@@ -291,12 +291,11 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
 
   // 8. remote-run-bounded: 2000 rows in workspace B, readops_usage::remote_runs_since for workspace A unaffected
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<2000 {
-      let _ = t.run(
-        "INSERT INTO remote_runs VALUES (?1, ?2, ?3)",
-        [base_codec::json_str("b" + i.to_string()), sql_db::int64_to_json(now + 10L), base_codec::json_str("remote:B:station:chat" + i.to_string())],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO remote_runs SELECT 'b' || i, ?1, 'remote:B:station:chat' || i FROM seq",
+      [sql_db::int64_to_json(now + 10L)],
+    )?
     Ok(())
   })
   let res_a_after = match readops_usage::remote_runs_since(db, now - 1000L, now + 1000L, 0L, Some(viewer_a)) {

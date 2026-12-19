@@ -18,7 +18,7 @@ import "host_shim"
 // - station/test/mb-reader-session-place.test.ts (Test 1 git/worktree/bare/origin-main/subcwd + Test 2 external repos & isolation)
 
 fn mb_p2_git(client : builders_core::ShellClient, args : Array[String]) -> Unit {
-  let jargs : Array[base_codec::Json] = []
+  let jargs : Array[base_codec::Json] = [base_codec::json_str("-c"), base_codec::json_str("core.fsync=none")]
   for a in args { jargs.push(base_codec::json_str(a)) }
   match client.shell_sync_json(
     "proc.run",
@@ -39,7 +39,7 @@ fn mb_p2_put(path : String, text : String) -> Unit {
   if parent != "" && parent != "." && parent != "/" {
     mb_m_mkdir(parent)
   }
-  debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, text.to_bytes(), 420, false), "write " + path)
 }
 
 fn mb_p2_repo(client : builders_core::ShellClient, dir : String, files : Array[String]) -> Unit {

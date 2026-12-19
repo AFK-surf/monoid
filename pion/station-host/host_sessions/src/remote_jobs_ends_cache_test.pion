@@ -56,7 +56,6 @@ fn rjc_rig(name : String, full : Bool = true) -> RjcRig {
     Ok(d) => d
     Err(e) => panic("create db: " + e.message)
   }
-  let _ = db.exec("PRAGMA synchronous = OFF;")
   // (full: the store as a station opens it, `job_ends` and `job_workload_ended` included; else the core tables alone)
   let made = if full {
     match station_store::init_schema(db) { Ok(_) => None; Err(e) => Some(e.message) }
@@ -67,6 +66,7 @@ fn rjc_rig(name : String, full : Bool = true) -> RjcRig {
     None => ()
     Some(e) => panic("schema: " + e)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box = match box_r {
     Ok(b) => b

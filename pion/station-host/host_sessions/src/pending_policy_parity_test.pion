@@ -19,17 +19,23 @@ test "parity(people-at-unused): reopening older store never rebuilds unused inde
       debug_assert(station_sys::mkdir_p(dir), "mkdir")
       let path = nodepath::join(sep, [dir, "station.db"])
       let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-      let _ = db.exec("PRAGMA synchronous = OFF;")
       debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+      let _ = db.exec("PRAGMA synchronous = OFF;")
       debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','p',1)").is_ok(), "thread")
       debug_assert(
         db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-          for n in 1..<(size + 1) {
-            if kind == "entries_people_at" {
-              let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(1,?1,'message','person','p',?1)", [base_codec::json_int(n)])?
-            } else {
-              let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,?1,'p',?1)", [base_codec::json_int(n)])?
-            }
+          if kind == "entries_people_at" {
+            let _ = t.run(
+              "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?1) " +
+              "INSERT INTO entries(thread,n,kind,author_kind,author,at) SELECT 1,n,'message','person','p',n FROM seq",
+              [base_codec::json_int(size)],
+            )?
+          } else {
+            let _ = t.run(
+              "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?1) " +
+              "INSERT INTO closed_cards(thread,n,viewer,at) SELECT 1,n,'p',n FROM seq",
+              [base_codec::json_int(size)],
+            )?
           }
           Ok(())
         }).is_ok(),
@@ -261,8 +267,8 @@ test "parity(pending-existence): 2000 pending messages stops after 1 row, never 
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let path = nodepath::join(sep, [dir, "store.db"])
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.exec(
@@ -270,10 +276,16 @@ test "parity(pending-existence): 2000 pending messages stops after 1 row, never 
         "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','ember','chat',1);" +
         "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1);",
       )?
-      for n in 1..<2001 {
-        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,?1,'message','person','a','body',?1)", [base_codec::json_int(n)])?
-        let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,'s')", [base_codec::json_int(n)])?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2000) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,n,'message','person','a','body',n FROM seq",
+        [],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2000) " +
+        "INSERT INTO deliveries(thread,n,session) SELECT 1,n,'s' FROM seq",
+        [],
+      )?
       Ok(())
     }).is_ok(),
     "seed 2000",

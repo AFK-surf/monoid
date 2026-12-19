@@ -44,47 +44,42 @@ test "parity(projects-bounded): partial indexes threads_project & threads_tags, 
   // Seed 500 distinct lex-earlier projects in ws-other + 1,001 active threads in ws-a with "zzz-target",
   // plus archived/hidden/left noise threads in ws-a and tagged threads.
   match db.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let mut tid = 1L
-    for i in 0..<500 {
-      let key = "o-" + i.to_string()
-      let proj = "aaa-" + i.to_string()
-      let _ = db.run(
-        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'chat', 'claude', 'p1', '/w', ?2, 1000, 1000, 'ws-other')",
-        [base_codec::json_str(key), base_codec::json_str("tok-" + key)],
-      )?
-      let _ = db.run(
-        "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) VALUES(?1, 'chat', 'CHAT', ?2, 1000, ?3, '[\"noise-tag\"]')",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key + ".1"), base_codec::json_str(proj)],
-      )?
-      let _ = db.run(
-        "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', 1000)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key)],
-      )?
-      tid += 1L
-    }
-    for i in 0..<1001 {
-      let key = "a-" + i.to_string()
-      let tags_j = if i == 0 {
-        base_codec::json_str("[\"legacy-tag\",\"bug\"]")
-      } else if i <= 449 {
-        base_codec::json_str("[\"recent-tag\",\"ci\"]")
-      } else {
-        base_codec::json_null()
-      }
-      let _ = db.run(
-        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'chat', 'claude', 'p1', '/w', ?2, 1000, 1000, 'ws-a')",
-        [base_codec::json_str(key), base_codec::json_str("tok-" + key)],
-      )?
-      let _ = db.run(
-        "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) VALUES(?1, 'chat', 'CHAT', ?2, 1000, 'zzz-target', ?3)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key + ".1"), tags_j],
-      )?
-      let _ = db.run(
-        "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', 1000)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key)],
-      )?
-      tid += 1L
-    }
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 500) " +
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) " +
+      "SELECT 'o-' || i, 'chat', 'chat', 'claude', 'p1', '/w', 'tok-o-' || i, 1000, 1000, 'ws-other' FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 500) " +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) " +
+      "SELECT i + 1, 'chat', 'CHAT', 'o-' || i || '.1', 1000, 'aaa-' || i, '[\"noise-tag\"]' FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 500) " +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) SELECT i + 1, 'o-' || i, 'chat', 1000 FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1001) " +
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) " +
+      "SELECT 'a-' || i, 'chat', 'chat', 'claude', 'p1', '/w', 'tok-a-' || i, 1000, 1000, 'ws-a' FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1001) " +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) " +
+      "SELECT i + 501, 'chat', 'CHAT', 'a-' || i || '.1', 1000, 'zzz-target', " +
+      "CASE WHEN i = 0 THEN '[\"legacy-tag\",\"bug\"]' WHEN i <= 449 THEN '[\"recent-tag\",\"ci\"]' ELSE NULL END FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1001) " +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) SELECT i + 501, 'a-' || i, 'chat', 1000 FROM seq",
+      [],
+    )?
+    let mut tid = 1502L
     // Archived, hidden, and left threads in ws-a must not leak into counts.
     let _ = db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES('arch-1', 'chat', 'chat', 'claude', 'p1', '/w', 'tok-arch-1', 1000, 1000, 'ws-a', 2000)", [])?
     let _ = db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) VALUES(?1, 'chat', 'CHAT', 'arch-1.1', 1000, 'bbb-archived', '[\"arch-tag\"]')", [sql_db::int64_to_json(tid)])?

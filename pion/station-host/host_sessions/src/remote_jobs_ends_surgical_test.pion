@@ -58,10 +58,19 @@ fn rjs_units(desk : RemoteJobsEndsDesk) -> Int {
 }
 
 fn rjs_warm(rig : RjcRig, ids : Array[String]) -> Unit {
-  let _ = rjs_ask(rig, ids, false, "warm ends")
-  let _ = rjs_ask(rig, ids, true, "warm notices")
-  debug_assert(rjs_ask(rig, ids, false, "kept ends") == -1, "all ends kept")
-  debug_assert(rjs_ask(rig, ids, true, "kept notices") == -1, "all notices kept")
+  let sql = [0]
+  let want_ends = rig.direct(ids, false)
+  let (v1, _) = rig.ask(ids, false, sql)
+  rjc_same(v1, want_ends, "warm ends")
+  let want_notices = rig.direct(ids, true)
+  let (v2, _) = rig.ask(ids, true, sql)
+  rjc_same(v2, want_notices, "warm notices")
+  let (v3, n3) = rig.ask(ids, false, sql)
+  rjc_same(v3, want_ends, "kept ends")
+  debug_assert(n3 == -1, "all ends kept")
+  let (v4, n4) = rig.ask(ids, true, sql)
+  rjc_same(v4, want_notices, "kept notices")
+  debug_assert(n4 == -1, "all notices kept")
 }
 
 fn rjs_prune(rig : RjcRig, limit : Int) -> Int {

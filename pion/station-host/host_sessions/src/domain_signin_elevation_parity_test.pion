@@ -99,11 +99,18 @@ test "domain(signin-save-index & builder): 5000-row same-status rowid seek and 1
   co_ok(db.exec(SIGNIN_ASK_FIXTURE), "create signin_asks")
   // Seed 5000 target + 5000 other rows in a single transaction
   co_ok(db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<5000 {
-      let ns = n.to_string()
-      let _ = tx.run("INSERT INTO signin_asks (id,session,owner,status,body) VALUES (?1,'target','p','done',?2)", [base_codec::json_str("old-" + ns), base_codec::json_str("{\"id\":\"old-" + ns + "\",\"session\":\"target\",\"status\":\"done\"}")])?
-      let _ = tx.run("INSERT INTO signin_asks (id,session,owner,status,body) VALUES (?1,'other','p','done',?2)", [base_codec::json_str("other-" + ns), base_codec::json_str("{\"id\":\"other-" + ns + "\",\"session\":\"other\",\"status\":\"done\"}")])?
-    }
+    let _ = tx.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 5000) " +
+      "INSERT INTO signin_asks (id,session,owner,status,body) " +
+      "SELECT 'old-' || n,'target','p','done','{\"id\":\"old-' || n || '\",\"session\":\"target\",\"status\":\"done\"}' FROM seq",
+      [],
+    )?
+    let _ = tx.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 5000) " +
+      "INSERT INTO signin_asks (id,session,owner,status,body) " +
+      "SELECT 'other-' || n,'other','p','done','{\"id\":\"other-' || n || '\",\"session\":\"other\",\"status\":\"done\"}' FROM seq",
+      [],
+    )?
     Ok(())
   }), "seed 10000 rows")
 
