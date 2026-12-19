@@ -8,7 +8,7 @@ import "station_store"
 // Walk backwards from the newest request in the first transaction. The limit applies
 // before filtering. Each probe uses the message timestamp and the ready edit index.
 let VAULT_CARD_PAGE : String =
-"SELECT r.rowid AS seq,r.session,CAST(r.thread AS TEXT) AS thread,r.card_ts,r.status," +
+"SELECT max(0,r.rowid-1) AS through_id,r.session,CAST(r.thread AS TEXT) AS thread,r.card_ts,r.status," +
 " CASE WHEN r.status IN ('granted','denied') AND r.thread>0 AND r.card_ts<>'' AND r.id<>'' THEN EXISTS (" +
 " SELECT 1 FROM entries e INDEXED BY entries_ts" +
 " CROSS JOIN closed_cards c ON c.thread=e.thread AND c.n=e.n" +
@@ -16,28 +16,33 @@ let VAULT_CARD_PAGE : String =
 " AND CASE WHEN json_valid(e.card) THEN coalesce(json_extract(e.card,'$.vault.request'),json_extract(e.card,'$.vault.id'))=r.id" +
 " AND json_extract(e.card,'$.vault.outcome.status')=r.status END" +
 " AND EXISTS (SELECT 1 FROM merged m WHERE m.thread=e.thread AND m.n=e.n AND m.edited_at IS NULL)) END AS repair" +
-" FROM vault_requests r WHERE r.rowid<=(SELECT through_id FROM vault_card_repair WHERE id=1) ORDER BY r.rowid DESC LIMIT 32"
+" FROM vault_requests r WHERE r.rowid<=coalesce(?1,(SELECT max(rowid) FROM vault_requests)) ORDER BY r.rowid DESC LIMIT 32"
 
-enum VaultRepair { Done; More; Wait }
+enum VaultRepair { Done; More(base_codec::Json); Wait }
 
-// The cursor commits with the outbox entries. Zero means done, even after receipt pruning.
-fn repair_vault_cards(db : sql_db::Db) -> Result[VaultRepair, sql_db::SqlError] {
+// Keep the cursor in memory until the first repair. After that, commit it with
+// the outbox entries. Zero means done, even after receipt pruning.
+fn repair_vault_cards(db : sql_db::Db, through : base_codec::Json) -> Result[VaultRepair, sql_db::SqlError] {
   if !db.has_schema("table", "vault_requests")? { return Ok(VaultRepair::Done) }
-  if db.has_schema("table", "vault_card_repair")? && db.first("SELECT 1 FROM vault_card_repair WHERE id=1 AND through_id=0", [])?.is_some() {
+  let saved = db.has_schema("table", "vault_card_repair")?
+  if !saved && through is base_codec::Json::Null && db.first("SELECT 1 FROM vault_requests LIMIT 1", [])?.is_none() {
     return Ok(VaultRepair::Done)
   }
   station_store::try_now_db(db, fn() -> Result[VaultRepair, sql_db::SqlError] {
     db.tx(fn(t : sql_db::Db) -> Result[VaultRepair, sql_db::SqlError] {
+      let cursor = if saved {
+        match t.first("SELECT through_id,through_id=0 AS done FROM vault_card_repair WHERE id=1", [])? {
+          Some(row) if sql_db::row_int(row, "done") == 1 => return Ok(VaultRepair::Done)
+          Some(row) => sql_db::row_val(row, "through_id")
+          None => through
+        }
+      } else { through }
       if !station_store::legacy_merged_read_ready(t)? { return Ok(VaultRepair::Wait) }
-      t.exec(
-        "CREATE TABLE IF NOT EXISTS vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL);" +
-        "INSERT OR IGNORE INTO vault_card_repair SELECT 1,coalesce(max(rowid),0) FROM vault_requests;",
-      )?
-      let rows = t.all(VAULT_CARD_PAGE, [])?
+      let rows = t.all(VAULT_CARD_PAGE, [cursor])?
       let mut installed = false
       let mut last = base_codec::json_int(0)
       for r in rows {
-        last = sql_db::row_val(r, "seq")
+        last = sql_db::row_val(r, "through_id")
         if sql_db::row_int(r, "repair") != 1 { continue }
         let thread = match sql_db::parse_int64_strict(text_column(r, "thread")) { Some(n) => n; None => continue }
         if !installed {
@@ -47,8 +52,13 @@ fn repair_vault_cards(db : sql_db::Db) -> Result[VaultRepair, sql_db::SqlError] 
         let status = base_codec::json_obj([("status", sql_db::row_val(r, "status"))])
         let _ = station_store::enqueue_card_outcome(t, thread, text_column(r, "card_ts"), text_column(r, "session"), "vault", true, base_codec::json_stringify(status), dedup=true)?
       }
-      let _ = t.run("UPDATE vault_card_repair SET through_id=max(0,?1-1) WHERE id=1", [last])?
-      Ok(if rows.length() == 0 { VaultRepair::Done } else { VaultRepair::More })
+      if installed || saved {
+        if !saved {
+          t.exec("CREATE TABLE vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL)")?
+        }
+        let _ = t.run("INSERT OR REPLACE INTO vault_card_repair VALUES(1,?1)", [last])?
+      }
+      Ok(if rows.length() == 0 { VaultRepair::Done } else { VaultRepair::More(last) })
     })
   })
 }
