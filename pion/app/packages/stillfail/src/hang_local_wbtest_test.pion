@@ -1016,8 +1016,27 @@ test "rate diagnostics keep the system default and omit unknown readings" {
   if attrs.length() != 0 {
     panic("unknown rate diagnostics")
   }
-  let r = hostapi::RateDiag::{ active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 5, peak_rate_setting: 0.0 }
-  hang_summary_rate_diag_params(attrs, { ..r, thermal_flags: -1, peak_rate_setting: -1.0 })
+  let r = hostapi::RateDiag::{
+    active_hz_60: 1,
+    active_vote_top: 2,
+    active_settling: 3,
+    settling_redraws: 4,
+    thermal_flags: 5,
+    peak_rate_setting: 0.0,
+    display_mode_hz: 120.0,
+    display_mode_changes: 6,
+    surface_rate_hz: 0.0,
+    surface_rate_calls: 7,
+  }
+  hang_summary_rate_diag_params(attrs, {
+    ..r,
+    thermal_flags: -1,
+    peak_rate_setting: -1.0,
+    display_mode_hz: -1.0,
+    display_mode_changes: -1,
+    surface_rate_hz: -1.0,
+    surface_rate_calls: -1,
+  })
   if attrs.length() != 4 {
     panic("unknown flags and peak rate must be absent")
   }
@@ -1027,8 +1046,8 @@ test "rate diagnostics keep the system default and omit unknown readings" {
   attr_is(attrs, "settling_redraws", 4.0)
   let known : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   hang_summary_rate_diag_params(known, r)
-  if known.length() != 6 {
-    panic("expected six rate diagnostics")
+  if known.length() != 10 {
+    panic("expected ten rate diagnostics")
   }
   attr_is(known, "active_hz_60", 1.0)
   attr_is(known, "active_vote_top", 2.0)
@@ -1036,13 +1055,45 @@ test "rate diagnostics keep the system default and omit unknown readings" {
   attr_is(known, "settling_redraws", 4.0)
   attr_is(known, "thermal_flags", 5.0)
   attr_is(known, "peak_rate_setting", 0.0)
+  attr_is(known, "display_mode_hz", 120.0)
+  attr_is(known, "display_mode_changes", 6.0)
+  attr_is(known, "surface_rate_hz", 0.0)
+  attr_is(known, "surface_rate_calls", 7.0)
 }
 
 ///|
 test "hang summary sums rate counts, combines flags and keeps the last known peak" {
   let s = sealed_summary(0, 0.0, [
-    { ..present_sample_of(1, 2, 12.0, 16.7), rate_diag: { active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 5, peak_rate_setting: 120.0 } },
-    { ..present_sample_of(0, 0, 9.0, 8.4), rate_diag: { active_hz_60: 2, active_vote_top: 3, active_settling: 4, settling_redraws: 5, thermal_flags: 3, peak_rate_setting: 89.976 } },
+    {
+      ..present_sample_of(1, 2, 12.0, 16.7),
+      rate_diag: {
+        active_hz_60: 1,
+        active_vote_top: 2,
+        active_settling: 3,
+        settling_redraws: 4,
+        thermal_flags: 5,
+        peak_rate_setting: 120.0,
+        display_mode_hz: 60.0,
+        display_mode_changes: 2,
+        surface_rate_hz: 120.0,
+        surface_rate_calls: 3,
+      },
+    },
+    {
+      ..present_sample_of(0, 0, 9.0, 8.4),
+      rate_diag: {
+        active_hz_60: 2,
+        active_vote_top: 3,
+        active_settling: 4,
+        settling_redraws: 5,
+        thermal_flags: 3,
+        peak_rate_setting: 89.976,
+        display_mode_hz: 119.996,
+        display_mode_changes: 4,
+        surface_rate_hz: 0.0,
+        surface_rate_calls: 5,
+      },
+    },
   ])
   let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
   attr_is(attrs, "active_hz_60", 3.0)
@@ -1051,6 +1102,10 @@ test "hang summary sums rate counts, combines flags and keeps the last known pea
   attr_is(attrs, "settling_redraws", 9.0)
   attr_is(attrs, "thermal_flags", 7.0)
   attr_is(attrs, "peak_rate_setting", 89.98)
+  attr_is(attrs, "display_mode_hz", 120.0)
+  attr_is(attrs, "display_mode_changes", 6.0)
+  attr_is(attrs, "surface_rate_hz", 0.0)
+  attr_is(attrs, "surface_rate_calls", 8.0)
 }
 
 ///|
