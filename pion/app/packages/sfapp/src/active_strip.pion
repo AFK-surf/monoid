@@ -44,6 +44,7 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
   }
   v.reacts(up, fn(on) { sfbase::active_strip_said(on) })
   v.owns(fn() { sfbase::active_strip_said(false) }) |> ignore
+  sfpages::watch_remote_screens_gone(v, src)
   let rows = fn() { sfpages::remote_strip_rows(src) }
   // (kept by the shell's node while it lives: where it was let go stays as it comes and goes)
   let at = ActiveFloatAt::{ right: signals::signal(true), down: signals::signal(Option::None) }
@@ -76,11 +77,7 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
     // (how far it is off where it rests, across and down: a finger's 1:1 as it carries it, a spring's as it is let go)
     let off_x = motion::NodeWay::new(0.0)
     let off_y = motion::NodeWay::new(0.0)
-    let tag = sf::action_box_node(stand, fn() { sfpages::remote_float_label(rows) }, fn(_) {
-      if signals::untracked(fn() { rows().length() }) == 1 {
-        sfpages::remote_live_open_one(src, rows)
-        return
-      }
+    let open_list = fn() {
       let from : sf::Anchor = match opener.v {
         Some(k) if k.alive() => .Node(k)
         _ => .Unanchored
@@ -98,7 +95,31 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
         })
       }, from=from, w=active_float_list_w, side=.Bottom, hugs=true, gone=fn() { shown.v = 0 })
       shown.v = sf::last_presented()
-    }, fn(hold) {
+    }
+    let open_tap = fn() {
+      if signals::untracked(fn() { rows().length() }) == 1 {
+        sfpages::remote_live_open_one(src, rows)
+        return
+      }
+      open_list()
+    }
+    let open_menu = fn(x : Double, y : Double) {
+      if signals::untracked(fn() { rows().length() }) == 1 {
+        let closable = signals::untracked(fn() { sfpages::remote_live_closable_screen(src, rows) })
+        let items : Array[Option[sf::MenuItem]] = if closable {
+          [
+            Some(sf::menu_item_of(sf::t("web-pages.screen.closeTabFull"), icon="close", danger=true, fn() { sfpages::remote_live_close_tab(src, rows) })),
+            Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", fn() { sfpages::remote_live_end_one(src, rows) })),
+          ]
+        } else {
+          [Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", danger=true, fn() { sfpages::remote_live_end_one(src, rows) }))]
+        }
+        sf::menu(items, from=sf::at_point(x, y))
+      } else {
+        open_list()
+      }
+    }
+    let tag = sf::action_box_node(stand, fn() { sfpages::remote_float_label(rows) }, fn(_) { open_tap() }, fn(hold) {
       // (what a finger takes: active_float_reach high, the tag as drawn in its middle; moved as a whole layer, nothing
       // of it laid out again as it goes)
       hold
@@ -153,13 +174,14 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
     // side and the height it was going to (where it was let go, carried on as far as it was flung), a spring from
     // where it was and as fast as it went, its rest moved there at once and its way off it what is left to go, so
     // nothing jumps: only the way moves the tag, a layer's offset each frame; with motion reduced, there at once)
-    let from : signals::Ref[(Double, Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0, 0.0))
+    let from : signals::Ref[(Double, Double, Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0, 0.0, 0.0))
+    let hold_moved : signals::Ref[Bool] = signals::ref_new(false)
     let carried = fn(d : view::Drag) {
-      let (x0, y0, ox, oy) = from.v
+      let (x0, y0, ox, oy, _) = from.v
       (ox + (d.wx - x0), oy + (d.wy - y0))
     }
     tag
-    .claims(fn(dx, dy) { dx * dx + dy * dy > ui::touch_slop() * ui::touch_slop() })
+    .on_menu(fn(m) { open_menu(m.wx, m.wy) })
     .on_drag(fn(d) {
       match d.kind {
         view::DragIs::Down => {
@@ -167,14 +189,34 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
           let oy = signals::untracked(fn() { off_y.shown(tag) })
           off_x.put(ox, loc="src/sfapp/active_strip.pion@stillfail")
           off_y.put(oy, loc="src/sfapp/active_strip.pion@stillfail")
-          from.v = (d.wx, d.wy, ox, oy)
+          from.v = (d.wx, d.wy, ox, oy, d.at)
+          hold_moved.v = false
         }
         view::DragIs::Moved => {
-          let (cx, cy) = carried(d)
-          off_x.put(cx, loc="src/sfapp/active_strip.pion@stillfail")
-          off_y.put(cy, loc="src/sfapp/active_strip.pion@stillfail")
+          let (x0, y0, _, _, _) = from.v
+          let dx = d.wx - x0
+          let dy = d.wy - y0
+          if !hold_moved.v && dx * dx + dy * dy > ui::touch_slop() * ui::touch_slop() {
+            hold_moved.v = true
+          }
+          if hold_moved.v {
+            let (cx, cy) = carried(d)
+            off_x.put(cx, loc="src/sfapp/active_strip.pion@stillfail")
+            off_y.put(cy, loc="src/sfapp/active_strip.pion@stillfail")
+          }
         }
         view::DragIs::Up => {
+          if !hold_moved.v {
+            if tag.finger_target(d.wx, d.wy) {
+              let (_, _, _, _, down_at) = from.v
+              if d.at - down_at >= ui::long_press_ms {
+                open_menu(d.wx, d.wy)
+              } else {
+                open_tap()
+              }
+            }
+            return
+          }
           let (cx, cy) = carried(d)
           let ww = stand.window_w()
           let (_, _, w, _) = tag.placed_window_now()
@@ -195,8 +237,10 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
           off_y.go(tag, 0.0, motion::move_damped, velocity=vy, loc="src/sfapp/active_strip.pion@stillfail")
         }
         view::DragIs::Off => {
-          off_x.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
-          off_y.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
+          if hold_moved.v {
+            off_x.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
+            off_y.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
+          }
         }
       }
     })

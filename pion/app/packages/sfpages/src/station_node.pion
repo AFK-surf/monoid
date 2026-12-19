@@ -1232,7 +1232,7 @@ fn station_browser_row_node(row : view::View, core : settings::Core, here : () -
             let sr = signals::untracked(fn() { all_screens_read(core, address) })
             if sr.is_confirmed_known() &&
             collections::arr_iter(settings::items(sr.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") && settings::flag(Some(x), "closable") }) {
-              settings::act(core, what, "screen.close", settings::obj([("station", settings::str(address)), ("screen", settings::str(id))]))
+              settings::act(core, what, "screen.close", settings::obj([("station", settings::str(address)), ("screen", settings::str(id))]), then=fn(_) { sfbase::remote_space_evict_screen(address, id) })
             }
           }, busy=fn() { settings::is_doing(core, ["screen.close"], on) }, disabled=fn() { !all_screens_confirmed(core, address) }, loc="src/sfpages/station_node.pion@stillfail")
           |> ignore
