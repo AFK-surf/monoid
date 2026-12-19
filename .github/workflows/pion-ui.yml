@@ -696,7 +696,7 @@ jobs:
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
           # (start the four script tests at nice -n 10 so they yield peak CPUs to pionc and overlap with Phase 2 instead of
-          # blocking Phase 2 behind a 20s wait barrier; each writes its own log and all 8 exit codes are asserted below)
+          # blocking Phase 2 behind a wait barrier; each writes its own log and all exit codes are asserted below)
           nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
           PID_PY_SHARDED=$!
           nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
@@ -705,9 +705,12 @@ jobs:
           PID_PY_JAVA=$!
           nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
-          RC_CHK_UI=0
-          RC_CHK_APP=0
-          RC_CHK_ORG=0
+
+          # Dependency-driven 3-lane pipeline (max 3 concurrent pionc processes, zero polling):
+          #   check_ui  -> sf+motion (Lane 1) + ui_other4 & wasm_ui (queued on Lane 3)
+          #   check_app -> 13_core_app (Lane 2) + wasm_core (queued on Lane 3)
+          #   check_org -> test_org_console (queued on Lane 3)
+          # Any check_* failure kills all active children immediately (fail-fast).
           (
             t="$(date +%s)"
             "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
@@ -726,79 +729,214 @@ jobs:
             echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_org.txt"
           ) &
           PID_CHK_ORG=$!
-          wait "$PID_CHK_UI" || RC_CHK_UI=$?
-          wait "$PID_CHK_APP" || RC_CHK_APP=$?
-          wait "$PID_CHK_ORG" || RC_CHK_ORG=$?
+
+          PID_SF=""; PID_APP=""; PID_AUX=""
+          AUX_CUR=""
+          UI_OK=0; APP_OK=0; ORG_OK=0; APP_DONE=0
+          ORG_DONE=0; UI_OTHER_DONE=0; WASM_UI_DONE=0; WASM_CORE_DONE=0
+          CHK_LEFT=3
+          T1=0
+          RC_CHK_UI=0; RC_CHK_APP=0; RC_CHK_ORG=0
+          RC_SF=0; RC_APP=0; RC_ORG=0; RC_UI_OTHER=0; RC_WASM_UI=0; RC_WASM_CORE=0
+          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
+          PENDING=7
+
+          kill_active() {
+            local p
+            for p in "$PID_CHK_UI" "$PID_CHK_APP" "$PID_CHK_ORG" "$PID_SF" "$PID_APP" "$PID_AUX" \
+                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT"; do
+              if [ -n "$p" ] && [ "$p" -gt 0 ]; then
+                kill "$p" 2>/dev/null || true
+              fi
+            done
+            for p in "$PID_CHK_UI" "$PID_CHK_APP" "$PID_CHK_ORG" "$PID_SF" "$PID_APP" "$PID_AUX" \
+                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT"; do
+              if [ -n "$p" ] && [ "$p" -gt 0 ]; then
+                wait "$p" 2>/dev/null || true
+              fi
+            done
+          }
+
+          maybe_start_aux() {
+            [ -z "$PID_AUX" ] || return 0
+            # Avoid running >2 heavy native `pionc test` suites simultaneously on 4 vCPUs:
+            # org_console and ui_other4 run on Lane 3 either before 13_core_app starts (filling the
+            # Phase 1 check_app wait window) or after 13_core_app finishes (overlapping sf+motion's tail).
+            local native_slot=0
+            if [ -z "$PID_APP" ]; then
+              native_slot=1
+            fi
+            if [ "$native_slot" -eq 1 ] && [ "$ORG_OK" -eq 1 ] && [ "$ORG_DONE" -eq 0 ]; then
+              AUX_CUR="org"
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                nice -n 3 "$PIONC" test --release --json pion/org-console/packages/org_console > "$RUNNER_TEMP/test_org_console.json" 2>&1
+                echo "org_console: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_org.txt"
+              ) &
+              PID_AUX=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$native_slot" -eq 1 ] && [ "$UI_OK" -eq 1 ] && [ "$UI_OTHER_DONE" -eq 0 ]; then
+              AUX_CUR="ui_other"
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                nice -n 3 "$PIONC" test --release --json pion/ui \
+                  -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
+                echo "ui_other4: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_ui_other.txt"
+              ) &
+              PID_AUX=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$UI_OK" -eq 1 ] && [ "$WASM_UI_DONE" -eq 0 ]; then
+              AUX_CUR="wasm_ui"
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                nice -n 5 "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
+                echo "wasm_ui: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_ui.txt"
+              ) &
+              PID_AUX=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$APP_OK" -eq 1 ] && [ "$WASM_CORE_DONE" -eq 0 ]; then
+              AUX_CUR="wasm_core"
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                nice -n 5 "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
+                echo "wasm_core: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_core.txt"
+              ) &
+              PID_AUX=$!
+              PENDING=$((PENDING + 1))
+            fi
+          }
+
+          while [ "$PENDING" -gt 0 ]; do
+            done_pid=""
+            rc=0
+            wait -n -p done_pid || rc=$?
+            if [ -z "$done_pid" ]; then
+              echo "::error::wait -n returned empty pid (rc=$rc, pending=$PENDING)"
+              kill_active
+              exit 1
+            fi
+            PENDING=$((PENDING - 1))
+            case "$done_pid" in
+              "$PID_CHK_UI")
+                PID_CHK_UI=""
+                RC_CHK_UI=$rc
+                CHK_LEFT=$((CHK_LEFT - 1))
+                [ "$CHK_LEFT" -ne 0 ] || T1="$(date +%s)"
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
+                  exit 1
+                fi
+                UI_OK=1
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  env -u STILLFAIL_APP_MOD python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+                    --shard 1/1 \
+                    --motion-fps 60,120 \
+                    --motion-include-file-substr button_reshape \
+                    --motion-include-file-substr menu_node_beside \
+                    --motion-include-file-substr panel_live_motion \
+                    --motion-include-file-substr panel_steps_motion \
+                    --motion-include-file edge_look_node_wbtest_test.pion \
+                    --motion-include-file key_pad_bar_node_wbtest_test.pion \
+                    --motion-include-file progress_node_wbtest_test.pion \
+                    --motion-include-file-substr switch_node_wbtest \
+                    --chunk-size 32 --motion-chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
+                  echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
+                ) &
+                PID_SF=$!
+                PENDING=$((PENDING + 1))
+                maybe_start_aux
+                ;;
+              "$PID_CHK_APP")
+                PID_CHK_APP=""
+                RC_CHK_APP=$rc
+                CHK_LEFT=$((CHK_LEFT - 1))
+                [ "$CHK_LEFT" -ne 0 ] || T1="$(date +%s)"
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
+                  exit 1
+                fi
+                APP_OK=1
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  "$PIONC" test --release --json pion/app \
+                    -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
+                    -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
+                    -p sfdesk -p sf_smoke -p sfnoel_threep
+                  echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
+                ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
+                PID_APP=$!
+                PENDING=$((PENDING + 1))
+                maybe_start_aux
+                ;;
+              "$PID_CHK_ORG")
+                PID_CHK_ORG=""
+                RC_CHK_ORG=$rc
+                CHK_LEFT=$((CHK_LEFT - 1))
+                [ "$CHK_LEFT" -ne 0 ] || T1="$(date +%s)"
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
+                  exit 1
+                fi
+                ORG_OK=1
+                maybe_start_aux
+                ;;
+              "$PID_SF")
+                PID_SF=""
+                RC_SF=$rc
+                ;;
+              "$PID_APP")
+                PID_APP=""
+                APP_DONE=1
+                RC_APP=$rc
+                maybe_start_aux
+                ;;
+              "$PID_AUX")
+                PID_AUX=""
+                case "$AUX_CUR" in
+                  org) ORG_DONE=1; RC_ORG=$rc ;;
+                  ui_other) UI_OTHER_DONE=1; RC_UI_OTHER=$rc ;;
+                  wasm_ui) WASM_UI_DONE=1; RC_WASM_UI=$rc ;;
+                  wasm_core) WASM_CORE_DONE=1; RC_WASM_CORE=$rc ;;
+                esac
+                AUX_CUR=""
+                maybe_start_aux
+                ;;
+              "$PID_PY_SHARDED")
+                PID_PY_SHARDED=""
+                RC_PY_SHARDED=$rc
+                ;;
+              "$PID_PY_PLAN")
+                PID_PY_PLAN=""
+                RC_PY_PLAN=$rc
+                ;;
+              "$PID_PY_JAVA")
+                PID_PY_JAVA=""
+                RC_PY_JAVA=$rc
+                ;;
+              "$PID_PY_GIT")
+                PID_PY_GIT=""
+                RC_PY_GIT=$rc
+                ;;
+            esac
+          done
+
           T_CHK_UI="$(cat "$RUNNER_TEMP/t_chk_ui.txt" 2>/dev/null || echo 0)"
           T_CHK_APP="$(cat "$RUNNER_TEMP/t_chk_app.txt" 2>/dev/null || echo 0)"
           T_CHK_ORG="$(cat "$RUNNER_TEMP/t_chk_org.txt" 2>/dev/null || echo 0)"
-          T1="$(date +%s)"
-          echo "Phase pionc check (30 pkgs + org-console): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s, org: ${T_CHK_ORG}s)"
-          if [ "$RC_CHK_UI" -ne 0 ] || [ "$RC_CHK_APP" -ne 0 ] || [ "$RC_CHK_ORG" -ne 0 ]; then
-            kill "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
-            wait "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
-            cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
-            exit 1
-          fi
-          # Run the 14 app packages and sf at equal priority. sf builds three test binaries (normal, 60 and 120 fps).
-          # Run the remaining UI and console tests after the app packages so they can overlap the motion tests.
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            "$PIONC" test --release --json pion/app \
-              -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
-              -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-              -p sfdesk -p sf_smoke -p sfnoel_threep
-            t_app=$(( $(date +%s) - t ))
-            t2="$(date +%s)"
-            nice -n 3 "$PIONC" test --release --json pion/ui \
-              -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
-            t_uo=$(( $(date +%s) - t2 ))
-            t3="$(date +%s)"
-            nice -n 3 "$PIONC" test --release --json pion/org-console/packages/org_console > "$RUNNER_TEMP/test_org_console.json" 2>&1
-            echo "13_core_app: ${t_app}s, ui_other4: ${t_uo}s, org_console: $(( $(date +%s) - t3 ))s" > "$RUNNER_TEMP/time_app.txt"
-          ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
-          PID_APP=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            env -u STILLFAIL_APP_MOD python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
-              --shard 1/1 \
-              --motion-fps 60,120 \
-              --motion-include-file-substr button_reshape \
-              --motion-include-file-substr menu_node_beside \
-              --motion-include-file-substr panel_live_motion \
-              --motion-include-file-substr panel_steps_motion \
-              --motion-include-file edge_look_node_wbtest_test.pion \
-              --motion-include-file key_pad_bar_node_wbtest_test.pion \
-              --motion-include-file progress_node_wbtest_test.pion \
-              --motion-include-file-substr switch_node_wbtest \
-              --chunk-size 16 --motion-chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
-            echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
-          ) &
-          PID_SF=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            nice -n 5 "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
-            t_wc=$(( $(date +%s) - t ))
-            t2="$(date +%s)"
-            nice -n 5 "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
-            echo "wasm_core: ${t_wc}s, wasm_ui: $(( $(date +%s) - t2 ))s" > "$RUNNER_TEMP/time_wasm.txt"
-          ) &
-          PID_WASM=$!
-          RC_APP=0; RC_SF=0; RC_WASM=0
-          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
-          wait "$PID_APP" || RC_APP=$?
-          wait "$PID_SF" || RC_SF=$?
-          wait "$PID_WASM" || RC_WASM=$?
-          wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
-          wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
-          wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
-          wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
-          echo "Phase sf+motion | 13_core_app+ui_other4+org_console | wasm32 + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
-          echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_wasm.txt" 2>/dev/null | paste -sd ', ' -)"
+          echo "Phase pionc check (30 pkgs + org-console): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s, org: ${T_CHK_ORG}s)"
+          echo "Phase sf+motion | 13_core_app | org_console+ui_other4+wasm32 + scripts' tests (overlapped): $((T2 - T1))s after checks (step total: $((T2 - T0))s)"
+          echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_org.txt" "$RUNNER_TEMP/time_ui_other.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
           cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
           for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
           for f in sf_and_motion.log test_org_console.json test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
@@ -811,7 +949,10 @@ jobs:
           test "$RC_PY_GIT" -eq 0
           test "$RC_APP" -eq 0
           test "$RC_SF" -eq 0
-          test "$RC_WASM" -eq 0
+          test "$RC_ORG" -eq 0
+          test "$RC_UI_OTHER" -eq 0
+          test "$RC_WASM_UI" -eq 0
+          test "$RC_WASM_CORE" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
@@ -1443,12 +1584,7 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Build and exercise the organization console in Wasm
-        run: |
-          bash pion/org-console/scripts/build-web.sh
-          node pion/org-console/scripts/test-org-web.mjs dist/cloud-org
-
-      - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
+      - name: Build and exercise the web Wasm bundles (stillfail_web + org-console)
         id: build
         run: |
           set -euo pipefail
@@ -1456,23 +1592,50 @@ jobs:
           PID_FETCH_APP=$!
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core >/dev/null &
           PID_FETCH_CORE=$!
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/org-console >/dev/null &
+          PID_FETCH_ORG=$!
           RC_FETCH=0
           wait "$PID_FETCH_APP" || RC_FETCH=1
           wait "$PID_FETCH_CORE" || RC_FETCH=1
+          wait "$PID_FETCH_ORG" || RC_FETCH=1
           test "$RC_FETCH" -eq 0
           T0="$(date +%s)"
+          # Overlap org-console (dist/cloud-org) with build-stillfail.sh web ($RUNNER_TEMP/web) at nice -n 5 so
+          # org_console_web yields peak CPUs to stillfail_web.wasm while filling spare cores and the wasm-opt tail.
+          (
+            set -euo pipefail
+            t_org="$(date +%s)"
+            nice -n 5 bash pion/org-console/scripts/build-web.sh
+            nice -n 5 node pion/org-console/scripts/test-org-web.mjs dist/cloud-org
+            echo "org-console (build + test): $(( $(date +%s) - t_org ))s"
+          ) > "$RUNNER_TEMP/org-console-web.log" 2>&1 &
+          PID_ORG_WEB=$!
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
+          RC_WEB_BUILD=0
           if [ -x /usr/bin/time ]; then
-            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
-            grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log"
+            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+            grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log" || true
           else
-            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+          fi
+          if [ "$RC_WEB_BUILD" -ne 0 ]; then
+            if [ -n "$PID_ORG_WEB" ] && [ "$PID_ORG_WEB" -gt 0 ]; then
+              kill "$PID_ORG_WEB" 2>/dev/null || true
+              wait "$PID_ORG_WEB" 2>/dev/null || true
+            fi
+            echo "== org-console-web.log"
+            cat "$RUNNER_TEMP/org-console-web.log" 2>/dev/null || true
+            exit "$RC_WEB_BUILD"
           fi
           T1="$(date +%s)"
           # Keep 2 MiB below the Cloudflare Pages limit for each file.
           for wasm in "$RUNNER_TEMP/web/stillfail_web.wasm" "$RUNNER_TEMP/web/core.wasm"; do
             size=$(stat -c %s "$wasm")
             if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
+              if [ -n "$PID_ORG_WEB" ] && [ "$PID_ORG_WEB" -gt 0 ]; then
+                kill "$PID_ORG_WEB" 2>/dev/null || true
+                wait "$PID_ORG_WEB" 2>/dev/null || true
+              fi
               echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
               exit 1
             fi
@@ -1537,18 +1700,23 @@ jobs:
               echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
             fi
           fi
-          RC_WEB_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
+          RC_ORG_WEB=0; RC_WEB_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
+          wait "$PID_ORG_WEB" || RC_ORG_WEB=$?
           wait "$PID_WEB_TEST" || RC_WEB_TEST=$?
           wait "$PID_WEB_SIZES" || RC_WEB_SIZES=$?
           if [ -n "$PID_MQ_PACK" ]; then
             wait "$PID_MQ_PACK" || RC_MQ_PACK=$?
           fi
           T2="$(date +%s)"
+          echo "== org-console-web.log"
+          cat "$RUNNER_TEMP/org-console-web.log" 2>/dev/null || true
+          echo "== web-test.log + web-sizes.log"
           cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
           if [ -n "$PID_MQ_PACK" ]; then
             cat "$RUNNER_TEMP/mq-web-pack.log" 2>/dev/null || true
           fi
-          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || sizes || mq-pack): $((T2 - T1))s"
+          echo "Phase build-stillfail.sh web (overlapped w/ org-console): $((T1 - T0))s, post-build (test || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
+          test "$RC_ORG_WEB" -eq 0
           test "$RC_WEB_TEST" -eq 0
           test "$RC_WEB_SIZES" -eq 0
           test "$RC_MQ_PACK" -eq 0
