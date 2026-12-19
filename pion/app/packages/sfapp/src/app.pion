@@ -1417,7 +1417,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       .Bar
     }
   }, dark=fn() {
-    if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
+    if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
       true
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
@@ -1876,7 +1876,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
-      if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
+      if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
         true
       } else if sfbase::preview_open() {
         false
