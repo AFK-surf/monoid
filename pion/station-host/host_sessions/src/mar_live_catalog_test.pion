@@ -181,10 +181,19 @@ test "MAR preserves Codex subscription identity, live catalog, and mar_setup" (w
     Err(e) => panic(e)
   }
   mar_lc_must(picked.id == "cx", "picked cx, got " + picked.id)
+
+  let summary = summary_in(db, owner, cfg, "ws1", "ws1", Map::new())
+  let mut saw_mar = false
+  for bucket in values(summary) {
+    if field(bucket, "runtime") == "mar" && mar_lc_has_str(string_items(prop(bucket, "models")), "gpt-6.3-astra") {
+      saw_mar = true
+    }
+  }
+  mar_lc_must(saw_mar, "accountSummary should include mar for codex subscription: " + base_codec::json_stringify(summary))
   db.close()
 }
 
-test "MAR rejects standalone runtime=mar or runtimes=[mar] entries and supports allowlist" (w : World) {
+test "MAR rejects standalone runtime=mar and unbacked runtimes=[mar] entries and supports allowlist" (w : World) {
   station_sys::set_world(w)
   let dir = mar_lc_scratch("mar-lc-allow")
   let cfg_bad = mar_lc_json(

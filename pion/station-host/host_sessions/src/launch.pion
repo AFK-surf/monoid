@@ -264,23 +264,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
 fn profile_own_runtime(j : base_codec::Json, fallback : String) -> Option[station_drivers::RuntimeKind] {
   let derived = station_drivers::profile_runtimes(driver_profile_of_json(j))
   if derived.length() > 0 { return Some(derived[0]) }
-  if fallback != "" && fallback != "mar" {
-    match station_drivers::runtime_kind_from_str(fallback) {
-      Some(k) => return Some(k)
-      None => ()
-    }
-  }
-  let raw_rt = field(j, "runtime").trim()
-  if raw_rt != "" && raw_rt != "mar" { return station_drivers::runtime_kind_from_str(raw_rt) }
-  for rt in string_items(prop(j, "runtimes")) {
-    if rt != "" && rt != "mar" {
-      match station_drivers::runtime_kind_from_str(rt) {
-        Some(k) => return Some(k)
-        None => ()
-      }
-    }
-  }
-  None
+  if fallback != "" && fallback != "mar" { station_drivers::runtime_kind_from_str(fallback) } else { None }
 }
 
 fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
