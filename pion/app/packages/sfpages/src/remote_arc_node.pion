@@ -273,7 +273,7 @@ pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> Str
   }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   |> ignore
   // (what a mouse carries, over all of it)
-  remote_drag_ghost_node(v)
+  remote_drag_ghost_node(v, top=top, foot=foot)
 }
 
 ///|
@@ -773,7 +773,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
       let menu = arc_tab_menu(src, signals::untracked(ws), signals::untracked(item))
       sf::menu(menu, from=sf::at_point(x, y))
     }
-    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(item().page) }, fn() { arc_tab_under(src, item().page) }, on, fn() {
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(item().page) }, fn() { if keys_show() { "" } else { arc_tab_under(src, item().page) } }, on, fn() {
       item().page is sfbase::Page::Screen(a) && a.until_gone
     }, fn() {
       // (a phone's: its page on the stack, as 远程 shows a tab there; else shown in the canvas)
@@ -783,7 +783,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
         sfbase::remote_space_select(signals::untracked(ws), signals::untracked(item).id)
       }
       on_pick()
-    }, icon_now=fn() { sfbase::remote_page_icon(item().page) }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } }, compact=true, held=fn(d) { open_menu(d.wx, d.wy) })
+    }, icon_now=fn() { sfbase::remote_page_icon(item().page) }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, compact=true, held=fn(d) { open_menu(d.wx, d.wy) })
     row.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
     rtab_carried(row, ws, first.id)
     slot.show(keys_show, fn(o) {
@@ -817,8 +817,8 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
     sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
     let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first), fn() { sfbase::remote_page_title(now()) }, fn() {
-      if signing() { sf::t("web-pages.remote.live.signIn") } else { "↗" }
-    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } }, compact=true)
+      if keys_show() { "" } else if signing() { sf::t("web-pages.remote.live.signIn") } else { "↗" }
+    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, compact=true)
     row.on_menu(fn(m) {
       let p = signals::untracked(now)
       sf::menu([

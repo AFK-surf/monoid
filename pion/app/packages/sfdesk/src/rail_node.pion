@@ -1226,9 +1226,17 @@ fn rail_ground_under(v : view::View, at : () -> RailAt, under : Option[() -> Int
 }
 
 ///|
-/// How many are open now (远程's tabs, the windows of their own showing a station's screen or a terminal), the rail's
-/// 远程 key's count. Followed.
+/// How many are open now (the current workspace's 远程 tabs and standalone windows showing a station's screen or a
+/// terminal), the rail's 远程 key's count. Followed.
 pub fn remote_open_count(src : sfbase::Source) -> Int {
   // (the new 远程's alone: 实验性功能's remoteWorkspace)
-  if sfbase::remote_workspace_on(src) { sfpages::remote_live_count() } else { 0 }
+  if sfbase::remote_workspace_on(src) {
+    let ws = match sfbase::workspace_in_view(src).0 {
+      Some(w) => w.id
+      Option::None => ""
+    }
+    sfpages::remote_live_count(ws=ws)
+  } else {
+    0
+  }
 }

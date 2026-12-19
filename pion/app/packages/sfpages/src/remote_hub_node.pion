@@ -278,10 +278,14 @@ pub fn remote_live_lit(rows : () -> Array[RemoteRow]) -> Bool {
 }
 
 ///|
-/// How many are open now (远程's tabs, the windows of their own showing a station's screen or a terminal): the rail's
-/// count. Followed.
-pub fn remote_live_count() -> Int {
-  sfbase::open_remote_windows().length() + sfbase::remote_space_all().length()
+/// How many are open now (workspace `ws`'s tabs when given, else every workspace's, plus windows of their own showing a
+/// station's screen or a terminal): the rail's count. Followed.
+pub fn remote_live_count(ws? : String) -> Int {
+  let tabs = match ws {
+    Some(id) => sfbase::remote_space_tabs(id).length()
+    Option::None => sfbase::remote_space_all().length()
+  }
+  sfbase::open_remote_windows().length() + tabs
 }
 
 ///|

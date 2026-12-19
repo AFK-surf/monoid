@@ -753,7 +753,9 @@ fn rdrag_said() -> String {
 ///|
 /// The lifted drag card and insertion seam shown on the window overlay while something is carried, reusing chatlist's
 /// `drag_card_node` and `drag_seam_node` (folder_drag.pion).
-pub fn remote_drag_ghost_node(v : view::View) -> Unit {
+pub fn remote_drag_ghost_node(v : view::View, top? : () -> Double, foot? : () -> Double) -> Unit {
+  let top = top.unwrap_or(fn() { 0.0 })
+  let foot = foot.unwrap_or(fn() { 0.0 })
   v.show(fn() { rdrag.what.get() is Some(_) }, at_once=true, fn(owner) {
     owner.over(.Is(true), loc="src/sfpages/remote_folders_node.pion@stillfail").points(.Is(false)) |> ignore
     let window = peek_layer(v)
@@ -765,10 +767,12 @@ pub fn remote_drag_ghost_node(v : view::View) -> Unit {
       (x, y)
     }
     let bounds = fn() {
-      match collections::ordered_map_get_mapkey(rdrag.scrolls, rdrag.win.untracked()) {
+      let (x, y, w, h) = match collections::ordered_map_get_mapkey(rdrag.scrolls, rdrag.win.untracked()) {
         Some((port, _)) if port.alive() => port.placed_window_now()
         _ => v.placed_window_now()
       }
+      let top_h = signals::untracked(top)
+      (x, y + top_h, w, h - top_h - signals::untracked(foot))
     }
     // (drawn on `layer`, not inside `t.node`: bookmark rows live inside `fold_part_node`, which clips above y=0)
     layer.switch_by(fn() { rdrag.over.get() }, fn(p, key) {
@@ -966,6 +970,13 @@ fn rkeys_end_at(at : sf::ListAt) -> Double {
 }
 
 ///|
+/// Room reserved at the end of a compact row's head line while its close key shows, guaranteeing at least 4pt between
+/// the row's text and the key's hover box in every look (Comma's square rows sit the key further in than default).
+fn rrow_keys_end_room(at : sf::ListAt) -> Double {
+  sf::row_keys_room(1) + sf::dmax(0.0, rkeys_end_at(at) + 4.0 - sf::list_row_start(at))
+}
+
+///|
 /// How far a row's lit ground reaches past the slot its keys stand in, at its end: a square row's keys clear of its
 /// corner whole are as far in from the ground as it is round.
 let rkeys_ground_out : Double = 2.0
@@ -994,7 +1005,7 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
     let row = arc_line_row_node(slot, at, ritem_icon(first), fn() { item().title }, fn() { if keys_show() { "" } else { item().station_name } }, on, fn() { tab() is Some(_) }, fn() {
       sfbase::remote_item_open(src, signals::untracked(ws), signals::untracked(item))
       on_pick()
-    }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, compact=true, indent=fn() { folder_row_in })
+    }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, compact=true, indent=fn() { folder_row_in })
     row.on_menu(fn(m) { sf::menu(ritem_menu(src, signals::untracked(ws), signals::untracked(item)), from=sf::at_point(m.wx, m.wy)) }) |> ignore
     rdrag_source_node(row, fn() { RDragged::Item(signals::untracked(ws), signals::untracked(item)) })
     rflip_node(row, "i/" + first.realm + "/" + first.id)
