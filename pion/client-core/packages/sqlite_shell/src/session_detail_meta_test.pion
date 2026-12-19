@@ -149,11 +149,81 @@ fn sdm_seed(db : sql::Sql, st : String) -> Array[String] {
   keys
 }
 
+fn sdm_summary(connect : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"connect\":\"" + connect + "\",\"profiles\":[{\"name\":\"聊天😀\"}],\"stats\":{\"turns\":2048},\"title\":\"")
+  for _ in 0..<192 { sb.write_string("摘要😀") }
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
+fn sdm_large_detail() -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"session\":{\"connect\":\"z\"},\"turns\":[")
+  for i in 0..<2048 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"text\":\"0123456789012345678901234567890123456789012345678901\"}")
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+test "changed large summaries reuse jobs until the codec needs the detail session" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "sdm-reuse")).db
+  let st = "ws/a"
+  sar_session(db, st, "k", 1, Some(sdm_summary("own")), None, Some(sdm_large_detail()))
+  sdm_overlay(db, st, "k", "[]")
+  let _ = sdm_fill(db, 4)
+  let read = fn() -> store::SessionAgentCard {
+    match store::session_agent_cards_many(db, st, ["k"]).get("k") {
+      Some(c) => c
+      None => panic("missing card")
+    }
+  }
+  for bad in ["{bad", sar_deep(513)] {
+    sdm_run(db, "UPDATE session SET summary=? WHERE key='k'", [sql::SqlParam::Text(sdm_summary("own"))])
+    db.invalidate_caches()
+    sdm_must(sar_text(read().summary) == sdm_summary("own"), "initial summary")
+    let next = sdm_summary("other")
+    sdm_run(db, "UPDATE session SET summary=? WHERE key='k'", [sql::SqlParam::Text(next)])
+    let at = s.ran.length()
+    let card = read()
+    sdm_must(sar_text(card.summary) == next && sar_jobs(card.jobs) == "[]", "new summary and overlay")
+    sdm_must(s.ran.length() == at + 1 && s.ran[at].contains("EXISTS") && !s.ran[at].contains("sd.detail"), "only the key check")
+    sdm_run(db, "UPDATE session SET summary=? WHERE key='k'", [sql::SqlParam::Text(bad)])
+    let from = s.ran.length()
+    sdm_must(sar_text(read().detail_session) == "{\"connect\":\"z\"}" && sdm_card_statements(s, from) == 1, "reload omitted session")
+  }
+  db.close()
+  s.dispose()
+}
+
 test "cold reads of the kept rows answer as reads of the detail, and read none of it where a row answers" {
   let s = SqliteShell::new(effect::Runtime::new())
   let db = sar_ok(store::open_account_db(s.sh, "sdm-cold")).db
   let st = "ws/a"
   let keys = sdm_seed(db, st)
+  let braces = StringBuilder::new()
+  let arrays = StringBuilder::new()
+  for _ in 0..<513 {
+    braces.write_string("{x")
+    arrays.write_string("[")
+  }
+  arrays.write_string("1")
+  for _ in 0..<513 { arrays.write_string("]") }
+  for item in [
+    ("depth-512-summary", sar_deep(512)),
+    ("deep-summary", arrays.to_string()),
+    ("many-braces-summary", "\"" + braces.to_string() + "\""),
+  ] {
+    let (k, sm) = item
+    sar_session(db, st, k, 1, Some(sm), None, Some("{\"session\":{\"connect\":\"z\"}}"))
+    keys.push(k)
+  }
+  sar_session(db, st, "real-summary", 1, Some(sdm_summary("own")), None, Some(sdm_large_detail()))
+  sdm_overlay(db, st, "real-summary", "[]")
+  keys.push("real-summary")
   // (a detail written the way a station's answer is: its row made with it)
   let answer = base_codec::json_obj([
     ("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p"))])])),
@@ -186,13 +256,23 @@ test "cold reads of the kept rows answer as reads of the detail, and read none o
   }
   // No page of the detail read where its row answers: details changed under rows no trigger let go of read as before,
   // those the rows cannot answer as changed.
-  // (a jobs overlay is let go of with its detail too, so the rows of those with none alone)
-  let fast = ["plain", "own", "null-jobs", "array", "bad", "unicode"]
-  let slow = ["empty-jobs", "jobs", "text-jobs", "dup", "no-summary", "bad-summary", "long-summary"]
+  db.invalidate_caches()
+  let deep_at = s.ran.length()
+  match store::session_agent_cards_many(db, st, ["deep-summary"]).get("deep-summary") {
+    Some(c) => sdm_must(sar_text(c.detail_session) == "{\"connect\":\"z\"}", "deep summary needs session")
+    None => panic("missing deep card")
+  }
+  sdm_must(s.ran.length() == deep_at + 1, "single deep read")
+  let overlay_before = sdm_cold(db, st, ["real-summary"], true)
+  let fast = ["plain", "own", "null-jobs", "array", "bad", "unicode", "long-summary", "depth-512-summary", "real-summary"]
+  let slow = ["empty-jobs", "jobs", "text-jobs", "dup", "no-summary", "bad-summary", "deep-summary", "many-braces-summary"]
   let fast_before = sdm_cold(db, st, fast, true)
   let slow_before = sdm_cold(db, st, slow, true)
   let _ = sar_ok(db.exec("DROP TRIGGER session_detail_meta_det_upd"))
   sdm_run(db, "UPDATE session_detail SET detail = '{\"jobs\":[{\"id\":\"zz\"}],\"threadIds\":[777],\"session\":{\"connect\":\"changed\"}}' WHERE station = ?", [sql::SqlParam::Text(st)])
+  // Reinstall the overlay dropped by the detail update.
+  sdm_overlay(db, st, "real-summary", "[]")
+  sdm_must(sdm_cold(db, st, ["real-summary"], true) == overlay_before, "overlay reads no detail")
   let fast_after = sdm_cold(db, st, fast, true)
   sdm_must(fast_after == fast_before, "fast keys read no detail")
   sdm_must(fast_after != sdm_cold(db, st, fast, false), "the details did change")

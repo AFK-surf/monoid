@@ -148,15 +148,18 @@ let CACHE_SESSION_AGENT_CARD : String = "session_agent_card"
 // the full object for base_codec to read the last one. Check the text first
 // so an ordinary detail never has to enumerate its turns. As with
 // session_detail_exists, both projections accept details nested beyond
-// the codec limit (512) up to SQLite's limit (1000). A summary needs at
-// least 1026 bytes to exceed the codec limit. In that case also read the
-// session in case the codec cannot parse the summary.
+// the codec limit (512) up to SQLite's limit (1000).
+// Depth 513 needs at least 1026 bytes and 513 opening delimiters.
+// Count those bytes only for longer summaries. Delimiters in strings
+// can only overcount, so when unsure read the detail's session too.
+let SM_SHALLOW : String = "CASE WHEN sm IS NULL OR NOT json_valid(sm) THEN 0 WHEN length(CAST(sm AS BLOB))<1026 THEN 1 ELSE length(CAST(sm AS BLOB))-length(CAST(replace(replace(sm,'{',''),'[','') AS BLOB))<513 END"
+
 // A literal record separator cannot occur in JSON. It separates the first
 // jobs value from the session. A ! marks a detail to parse locally.
 // OFFSET prevents flattening. SQLite reads the overflow column once into a
 // coroutine register, then validates it once for both projections. Check
 // the non-null key for a joined row so testing for presence reads no payload.
-let CARD_COLS : String = "sm,CASE WHEN obj THEN coalesce(overlay,CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN overlay IS NULL AND (((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d WHEN (sm IS NULL OR NOT json_valid(sm) OR length(CAST(sm AS BLOB))>=1026) THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d ELSE char(30)||coalesce(d -> '$.session','') END ELSE '' END END AS card," +
+let CARD_COLS : String = "sm,CASE WHEN obj THEN coalesce(overlay,CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN overlay IS NULL AND (((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d WHEN NOT (" + SM_SHALLOW + ") THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d ELSE char(30)||coalesce(d -> '$.session','') END ELSE '' END END AS card," +
 "split,listed,CASE WHEN obj AND json_type(d,'$.session.connect')='text' THEN json_extract(d,'$.session.connect') END," +
 "CASE WHEN obj AND json_type(d,'$.threadIds')='array' THEN json_extract(d,'$.threadIds') END," +
 "CASE WHEN json_valid(sm) THEN CASE WHEN json_type(sm,'$.connect')='text' THEN json_extract(sm,'$.connect') ELSE '' END END,overlay"
@@ -174,15 +177,13 @@ let JOBS_CARD_MANY : String = "SELECT agent_key," + CARD_FIELDS + "sdj.jobs AS o
 let JOBS_CARD_CHECK_ONE : String = "SELECT " + CARD_CHECK + "sdj.jobs FROM session s" + JOBS_JOIN + " WHERE s.station=?1 AND s.key=?2"
 let JOBS_CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "sdj.jobs FROM json_each(?1) k CROSS JOIN session s" + JOBS_JOIN + " WHERE s.station=?2 AND s.key=k.value"
 
-// Where `session_detail_meta` stands, the same columns and one more (`fast_meta`), the detail read only where its row
-// cannot answer: none kept, a detail held inline, jobs needing the detail with no row of their own, or a summary that
-// cannot stand for the detail's session (no valid summary shorter than 1026 bytes). Then `d` is never asked of
-// `session_detail` (its overflow pages never read), and `agent_full` takes the detail's parts of the row; else the
-// columns are those of `CARD_FIELDS` exactly. Each subquery is a co-routine read once (`LIMIT -1 OFFSET 0`).
+// A kept row answers for a split detail when its jobs are known and the codec can read the summary.
+// In that case fast_meta supplies the detail fields without reading overflow pages. Otherwise use
+// CARD_FIELDS. LIMIT -1 OFFSET 0 keeps each subquery a coroutine read once.
 let META_FIELDS : String = CARD_COLS + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
 "CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
 "SELECT *,CASE WHEN fast_meta IS NOT NULL THEN NULL ELSE coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=st AND sd.key=agent_key),inline) END AS d FROM (" +
-"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10')) AND sm IS NOT NULL AND json_valid(sm) AND length(CAST(sm AS BLOB))<1026 THEN meta END AS fast_meta FROM (" +
+"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
 "SELECT s.station AS st,s.key AS agent_key,s.summary AS sm,s.listed,s.detail AS inline,sdm.meta,"
 let META_JOIN : String = "session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station=s.station AND sdm.key=s.key"
 let META_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
@@ -438,7 +439,7 @@ fn agent_reuse_values(
     let detail = if overlay_opt.is_some() { "0*" } else { "0-" }
     return Some(agent_projection(sm, listed, sc, false, "", "", detail, None, overlay_opt))
   }
-  // Jobs-only metadata came from a short valid summary. A changed summary
+  // Jobs-only metadata came from a valid summary within the codec limit. A changed summary
   // already passed the codec above, so its size cannot force a session read.
   if meta.starts_with("1") && sc.is_none() { return None }
   let (connect, at) = card_field(meta, offset)
