@@ -98,7 +98,7 @@ fn route_workspace(dev : RuntimeSession, ws : String, owned : Bool = false, refu
     None => if slots_settled(dev) {
       if refused { SlotRoute::NoAccess } else { SlotRoute::To(dev) }
     } else {
-      open_deferred_slots(dev)
+      open_deferred_slots(dev, prefer=dev.core.kept_workspace_owner(ws))
       SlotRoute::Wait
     }
   }
@@ -125,7 +125,7 @@ fn route_call_workspace(dev : RuntimeSession, ws : String) -> SlotRoute {
     None => if slots_mounted(dev) {
       SlotRoute::NoAccess
     } else {
-      open_deferred_slots(dev)
+      open_deferred_slots(dev, prefer=dev.core.kept_workspace_owner(ws))
       if slots_mounted(dev) {
         match slots_owner_of(dev, ws) {
           Some(sub) => match slot_of(dev, sub) { Some(s) => SlotRoute::To(s); None => SlotRoute::NoAccess }
@@ -289,7 +289,8 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
           let gen_ok = dev.core.sub_gen_ok(topic, gen)
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: if gen_ok { have } else { None }, from_id: if gen_ok { from_id } else { None }, refused: false })
           emit_sub(dev.core, topic, protocol::CoreEvent::Waiting(id))
-          let _ = drain_and_emit(dev)
+          // (its `Waiting` said now; the slot it waits for opens in the wake after this message, never in it)
+          drain_frame_alone(dev)
         }
         SlotRoute::NoAccess => {
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: None, from_id: None, refused: true })
@@ -346,7 +347,8 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         SlotRoute::To(s) => dispatch_routed_call(dev, s, id, name, params, raw, req)
         SlotRoute::Wait => {
           dev.slots.waiting_calls.push(WaitingCall::{ id, name, params, raw, req })
-          let _ = drain_and_emit(dev)
+          // (the slot it waits for opens in the wake after this message, never in it)
+          drain_frame_alone(dev)
         }
         SlotRoute::NoAccess => dispatch_routed_call(dev, dev, id, name, params, raw, req)
       }
