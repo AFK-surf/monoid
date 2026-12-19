@@ -559,10 +559,10 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
   let cache = self.chats_windows.arc_tops
   let ck = base_codec::json_stringify(base_codec::json_arr(named))
   let hits = match cache.hit(self.db,ck) {
-    Some(h) => h
+    Some(h) => h.hits
     None => match store::query_arc_top_rows(self.db,keys) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(h) => { if cache.is_current(self.db) { cache.put(ck,h) }; h }
+      sql::SqlResult::Ok(h) => { if cache.is_current(self.db) { cache.put(ck,ArcTopCached::{ keys, hits: h }) }; h }
     }
   }
   let asked : Array[String] = []
@@ -643,4 +643,100 @@ fn arc_pin_parts(key : String) -> Option[(String, String)] {
   for i in 0..<key.length() { if key.code_unit_at(i) == 47 { cut = i } }
   if cut <= 4 { return None }
   Some((key.slice(4, cut), key.slice(cut + 1, key.length())))
+}
+
+/// Keep misses too: a later insert can satisfy a pin by id or session.
+struct ArcTopCached {
+  keys : Array[(String, String)]
+  hits : Array[store::ArcTopHit]
+}
+
+fn ArcTopCached::affected(self : ArcTopCached, st : String, all : Bool, touched : Map[String, Bool]) -> Bool {
+  for k in self.keys {
+    if k.0 == st && (all || touched.contains(k.1)) { return true }
+  }
+  for hit in self.hits {
+    if hit.row.station != st { continue }
+    if all || touched.contains(hit.rec.id) { return true }
+    if hit.row.session is Some(s) && touched.contains(s) { return true }
+  }
+  false
+}
+
+fn arc_folder_station(key : String, st : String) -> Bool {
+  let parts = key.split("\u{1}")
+  for i in 1..<parts.length() { if parts[i] == st { return true } }
+  false
+}
+
+/// SQLite indexes even the empty string. A deletion without a before image is unknown.
+fn arc_folder_changed(rows : Array[RowTold], missing : Map[String, Bool]) -> Bool {
+  for row in rows {
+    if row.before.is_none() && row.after.is_none() { return true }
+    if row.before.is_none() { missing.set(row.id, true) }
+    for image in [row.before, row.after] {
+      if image is Some(doc) && base_codec::json_get(doc, "pinFolder") is Some(base_codec::Json::Str(_)) { return true }
+    }
+  }
+  false
+}
+
+fn ClientCore::advance_arc_over_chat_writes(self : ClientCore, st : String, rows : Array[RowTold], archived : ArchivedTold, touched : Map[String, Bool], span : (Int64, Int64)) -> Unit {
+  let folders = self.chats_windows.arc_folders
+  let tops = self.chats_windows.arc_tops
+  if st == "" { folders.clear(); tops.clear(); return }
+  if folders.length() > 0 && folders.advance(self.db, [span.0], [span.1]) {
+    let missing : Map[String, Bool] = Map::new()
+    if archived.touched || arc_folder_changed(rows, missing) {
+      for key in folders.entries.keys() { if arc_folder_station(key, st) { folders.remove(key) } }
+    } else if missing.length() > 0 {
+      // A missing before image can also be an unreadable record that used to be filed.
+      for key in folders.entries.keys() {
+        if arc_folder_station(key, st) && folders.get(key) is Some(held) {
+          for r in held { if r.station == st && missing.contains(r.id) { folders.remove(key); break } }
+        }
+      }
+    }
+  }
+  if tops.length() > 0 && tops.advance(self.db, [span.0], [span.1]) {
+    for key in tops.entries.keys() {
+      if tops.get(key) is Some(top) && top.affected(st, archived.touched && archived.all, touched) { tops.remove(key) }
+    }
+  }
+}
+
+fn ClientCore::advance_arc_over_untracked(self : ClientCore, st : String, span : Option[(Int64, Int64)]) -> Unit {
+  if span is Some(pair) && st != "" {
+    self.advance_arc_over_chat_writes(st, [], ArchivedTold::{ touched: true, all: true, keys: [] }, Map::new(), pair)
+  } else {
+    self.chats_windows.arc_folders.clear()
+    self.chats_windows.arc_tops.clear()
+  }
+}
+
+fn ClientCore::advance_arc_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared, thread : Option[Int]) -> Unit {
+  let folders = self.chats_windows.arc_folders
+  let tops = self.chats_windows.arc_tops
+  if st != "" && c.changed == 0 && c.legacy == 0 {
+    if folders.length() > 0 { let _ = folders.advance(self.db, [c.gen_before], [c.gen_after]) }
+    if tops.length() > 0 { let _ = tops.advance(self.db, [c.gen_before], [c.gen_after]) }
+  } else if thread is Some(th) && c.legacy == 0 && st != "" {
+    let target = Some(th.to_int64())
+    if folders.length() > 0 && folders.advance(self.db, [c.gen_before], [c.gen_after]) {
+      for key in folders.entries.keys() {
+        if folders.get(key) is Some(rows) {
+          for r in rows { if r.station == st && r.thread == target { folders.remove(key); break } }
+        }
+      }
+    }
+    if tops.length() > 0 && tops.advance(self.db, [c.gen_before], [c.gen_after]) {
+      for key in tops.entries.keys() {
+        if tops.get(key) is Some(top) {
+          for h in top.hits { if h.row.station == st && h.row.thread == target { tops.remove(key); break } }
+        }
+      }
+    }
+  } else {
+    self.advance_arc_over_untracked(st, Some((c.gen_before, c.gen_after)))
+  }
 }

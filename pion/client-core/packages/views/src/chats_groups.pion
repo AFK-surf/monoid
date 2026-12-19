@@ -854,24 +854,8 @@ fn folder_ordered(rows : Array[DayRow], manual : Array[String], arc~ : Bool = fa
     let i = manual_at(r.row, at)
     if i < 0 { loose.push(r) } else { placed.push((r, i)) }
   }
-  for i in 1..<loose.length() {
-    let cur = loose[i]
-    let mut j = i - 1
-    while j >= 0 && folder_loose_before(cur, loose[j], arc) {
-      loose[j + 1] = loose[j]
-      j -= 1
-    }
-    loose[j + 1] = cur
-  }
-  for i in 1..<placed.length() {
-    let cur = placed[i]
-    let mut j = i - 1
-    while j >= 0 && cur.1 < placed[j].1 {
-      placed[j + 1] = placed[j]
-      j -= 1
-    }
-    placed[j + 1] = cur
-  }
+  sort_chat_rows(loose, fn(a : DayRow, b : DayRow) -> Bool { folder_loose_before(a, b, arc) })
+  sort_chat_rows(placed, fn(a : (DayRow, Int), b : (DayRow, Int)) -> Bool { a.1 < b.1 })
   let out : Array[DayRow] = []
   for p in placed { out.push(DayRow::{ ..p.0, label: "" }) }
   for r in loose { out.push(DayRow::{ ..r, label: "" }) }
@@ -1422,4 +1406,51 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     more += cap - take
   }
   (out, more, cut_key)
+}
+
+/// Keep a short run in place. Merge larger lists with one scratch array, taking the left row on ties.
+fn sort_chat_rows[T](items : Array[T], before : (T, T) -> Bool) -> Unit {
+  let n = items.length()
+  if n <= 32 {
+    for i in 1..<n {
+      let cur = items[i]
+      let mut j = i
+      while j > 0 && before(cur, items[j - 1]) {
+        items[j] = items[j - 1]
+        j -= 1
+      }
+      items[j] = cur
+    }
+    return
+  }
+  let mut first = 1
+  while first < n && !before(items[first], items[first - 1]) { first += 1 }
+  if first == n { return }
+  let mut src = items
+  let mut dst = items.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let end = if mid + width < n { mid + width } else { n }
+      let mut i = left
+      let mut j = mid
+      for k in left..<end {
+        if j < end && (i == mid || before(src[j], src[i])) {
+          dst[k] = src[j]
+          j += 1
+        } else {
+          dst[k] = src[i]
+          i += 1
+        }
+      }
+      left = end
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width *= 2
+  }
+  if !physical_equal(src, items) { for i in 0..<n { items[i] = src[i] } }
 }

@@ -1,0 +1,92 @@
+// Count the first projection's reads before pa_same clears the caches for its independent second projection.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn carry_check(core : ClientCore, shell : sqlite_shell::SqliteShell, id : Int, folders : Int, top : Bool, what : String) -> String {
+  let from = shell.ran.length()
+  let value = pa_value(core, id, 30)
+  let (_, _, _, reads) = pa_reads(shell, from)
+  let mut named = 0
+  for i in from..<shell.ran.length() {
+    let q = shell.ran[i]
+    if q == store::sql_arc_top_rows(false) || q == store::sql_arc_top_rows(true) { named += 1 }
+  }
+  gp_must(reads == folders && (named > 0) == top, what + ": folders " + reads.to_string() + ", top " + named.to_string())
+  gp_must(value == pa_same(core, id + 2, 30, what), what + ": changed on repeat")
+  value
+}
+
+fn carry_event(core : ClientCore, rt : effect::Runtime, row : base_codec::Json) -> Unit {
+  match core.station_events(pa_station(0)) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+}
+
+test "personal_arc carries folders and named pins over unrelated SSE and drops a missed pin on insertion" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  personal_top(core, [pa_station(0) + "/later", pa_station(1) + "/s1c0"])
+  let cold = carry_check(core, shell, 10, 1, true, "cold")
+  carry_event(core, rt, gp_chat("s0c1", 2, "", 1790000001000L, running=true))
+  let warm = carry_check(core, shell, 20, 0, false, "ordinary chat")
+  gp_must(cold != warm, "ordinary update visible")
+  carry_event(core, rt, gp_chat("later", 80, "", 1790000002000L, pinned=Some(1790000002000L)))
+  let added = carry_check(core, shell, 30, 0, true, "miss filled")
+  gp_must(added.contains("pin:" + pa_station(0) + "/later"), "new pin visible")
+  for i in 0..<4 {
+    let f = ["f1", "f1", "f2", ""]
+    carry_event(core, rt, personal_row(gp_chat("s0c1", 2, f[i], 1790000003000L + i.to_int64())))
+    let _ = carry_check(core, shell, 40 + i * 10, 1, false, "file, update, move, remove " + i.to_string())
+  }
+  gp_must(arc_folder_changed([RowTold::{ id: "empty", before: None, after: Some(gp_parse("{\"pinFolder\":\"\"}")), counts: None, opened: None }], Map::new()), "empty folder is indexed")
+}
+
+test "personal_arc unread spans, missing before images, archive and untracked station writes" {
+  let (core, shell) = pa_core(effect::Runtime::new(), false)
+  let st = pa_station(0)
+  let _ = carry_check(core, shell, 10, 1, true, "cold")
+  for th in [99, 3, 1] {
+    let span = ku_span(core, "UPDATE chat SET unread = 0 WHERE station = ? AND thread = ?", [base_codec::json_str(st), base_codec::json_int(th)])
+    let c = store::ChatUnreadCleared::{ changed: if th == 99 { 0 } else { 1 }, legacy: 0, writes: 1L, gen_before: span.0, gen_after: span.1 }
+    core.opened_over_unread(st, c, core.chat_gen_now(), thread=if th == 99 { None } else { Some(th) })
+    let _ = carry_check(core, shell, 20 + th * 10, if th == 1 { 1 } else { 0 }, false, "read " + th.to_string())
+  }
+  let span = ku_span(core, "UPDATE chat SET pin_folder = NULL WHERE station = ? AND id = 's0c0'", [base_codec::json_str(st)])
+  core.opened_chats_committed(st, [iki_row("s0c0", "s0c0", 1)], span.0, span.1, ArchivedTold::{ touched: false, all: false, keys: [] }, span)
+  let _ = carry_check(core, shell, 70, 1, false, "missing before")
+  let span = ku_span(core, "UPDATE chat SET archived = 1 WHERE station = ? AND id = 's0c5'", [base_codec::json_str(st)])
+  core.opened_chats_committed(st, [], span.0, span.1, ArchivedTold::{ touched: true, all: false, keys: ["s0c5"] }, span)
+  let _ = carry_check(core, shell, 80, 1, true, "archive")
+  for station in [pa_station(8), st] {
+    let span = ku_span(core, "UPDATE chat SET unread = 0 WHERE station = ?", [base_codec::json_str(station)])
+    (core.events.on_rows_untracked)(station, Some(span), None, None)
+    let _ = carry_check(core, shell, 90, if station == st { 1 } else { 0 }, station == st, station)
+  }
+  ikb_run(core, "UPDATE chat SET unread = 0 WHERE station = ?", [base_codec::json_str(st)])
+  let span = ku_span(core, "UPDATE chat SET unread = 0 WHERE station = ?", [base_codec::json_str(pa_station(8))])
+  (core.events.on_rows_untracked)(pa_station(8), Some(span), None, None)
+  let _ = carry_check(core, shell, 100, 1, true, "gap before known span")
+  (core.events.on_rows_untracked)(st, None, None, None)
+  let _ = carry_check(core, shell, 110, 1, true, "unknown span")
+}
+
+test "personal_arc tied folder rows stay in thread order across memo rotation" {
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<1051 {
+    rows.push(gp_chat("chat" + i.to_string(), i, "same", 1790000000000L, running=true))
+  }
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  let value = pa_same(core, 1, 60, "tied rows")
+  gp_must(core.rows_memo.cached_count() == 512, "bounded memo after two full turns")
+  let shape = arc_shape(gp_parse(value))
+  gp_must(shape.starts_with("folder:same=chat1050,chat1049,chat1048,"), shape)
+  gp_must(value == pa_same(core, 10, 60, "repeat"), "same apart rows after rotation")
+}

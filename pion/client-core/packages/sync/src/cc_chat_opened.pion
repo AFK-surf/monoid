@@ -384,6 +384,7 @@ fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::Cha
   if c.gen_after - c.gen_before != c.writes { return }
   self.rows_memo.advance_overlays_over_chat_writes(self.db, st, c.gen_before, c.gen_after, preserve_listed_sessions=true)
   self.carry_opened_texts("", true, c.gen_before, c.gen_after)
+  self.advance_arc_over_unread(st, c, thread)
   self.inbox_memo.advance_kept_over_unread(self.db, st, thread, c)
   let station = if c.legacy > 0 { st } else { "" }
   let keys : Map[String, Bool] = Map::new()
@@ -421,6 +422,7 @@ fn ClientCore::opened_chats_committed(
     }
   }
   let agent = self.db.table_generation("chat_agent")
+  self.advance_arc_over_chat_writes(station, rows, archived, touched_keys, span)
   self.job_chats_memo.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, agent, agent, rows=rows, drop_station_all=archived_all, archived=archived.touched, archived_keys=if archived.touched && !archived_all { archived.keys } else { [] })
   // (`chat_opened_named`'s fills held of `chat` as `span` began: carried where these rows name none of them)
   let (before, after, rewritten) = match opened_named { Some(w) => w; None => committed_opened(rows, archived) }
