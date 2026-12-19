@@ -30,77 +30,105 @@ test "远程: a bookmark let go before one gone from its folder writes nothing" 
 }
 
 ///|
-test "remote_drag_ghost_node hugs short titles and tracks the pointer horizontally inside the sidebar" {
+test "remote_drag_ghost_node places card beside the sidebar, draws seam on item hover, and keeps clear on narrow screens" {
   sf::presenters_reset()
   sfbase::reset()
   let short_item = core_bus::TypedRemoteItem::{ realm: "personal", id: "i-1", rank: "a", folder: "f-a", title: "sf-04s-mac-mini", station_name: "sf-04", kind: "screen", station: "st1", screen: "desktop", cwd: "" }
   let long_item = core_bus::TypedRemoteItem::{ ..short_item, id: "i-2", title: "a-very-long-machine-name-that-exceeds-the-sidebar-width-by-a-lot" }
+  let made = sfbase::made_source()
+  let target_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   rdrag.win.set(0)
-  let t = ui::Tester::tree(w=320.0, h=400.0, platform=0, dark=false, theme=fn() { sf::ui_theme() }, fn(root) {
-    root.width(.Is(Some(320.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
-    remote_drag_ghost_node(root)
+  rdrag.row_h.v = 28.0
+  let t = ui::Tester::tree(w=800.0, h=400.0, platform=0, dark=false, theme=fn() { sf::ui_theme() }, fn(root) {
+    root.width(.Is(Some(800.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
+    root.box(fn(side) {
+      side
+      .over(.Is(true), edges=(Some(48.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+      .width(.Is(Some(248.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+      .height(.Is(Some(400.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+      |> ignore
+      side.box(fn(row) {
+        row.width(.Is(Some(248.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(28.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
+        target_ref.v = Some(row)
+      }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+      |> ignore
+      remote_drag_ghost_node(side)
+    }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
   t.draw()
   rdrag.what.set(Some(RDragged::Item("ws1", short_item)))
-  rdrag.at.set((100.0, 120.0))
-  t.draw()
-  t.draw()
-  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g1) else {
-    panic("ghost glass chip not drawn")
-  }
-  let (x1, y1, w1, h1, _, _) = g1
-  if w1 >= 210.0 {
-    panic("short ghost chip stretched too wide: w=\{w1} (expected < 210)")
-  }
-  if x1 < 100.0 {
-    panic("short ghost chip stuck left of pointer: x=\{x1} for pointer x=100 (w=\{w1}, h=\{h1})")
-  }
-  if y1 < 120.0 {
-    panic("short ghost chip not offset below pointer: y=\{y1}")
-  }
-  // Move pointer right by 40pt: chip must follow horizontally rather than freezing at the right clamp.
   rdrag.at.set((140.0, 120.0))
   t.draw()
-  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g2) else {
-    panic("ghost glass chip missing after move")
-  }
-  if (g2.0 - x1 - 40.0).abs() > 2.0 {
-    panic("ghost chip did not track pointer horizontally: x1=\{x1} x2=\{g2.0}")
-  }
-  // Move pointer to right edge: chip must stay inside the sidebar margin.
-  rdrag.at.set((310.0, 120.0))
   t.draw()
-  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g3) else {
-    panic("ghost glass chip missing at right edge")
+  // Raised drag card sits beside the sidebar (x >= 296), hugging its title (w <= 240).
+  guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == sf::theme().p.raised && r.0 >= 296.0 }) is Some(card) else {
+    panic("drag card not placed beside sidebar")
   }
-  if g3.0 + g3.2 > 320.0 - rdrag_ghost_in + 0.5 {
-    panic("ghost chip overflowed sidebar right edge: x=\{g3.0} w=\{g3.2}")
+  if card.2 > 240.0 + 0.5 {
+    panic("drag card exceeded 240pt cap: w=\{card.2}")
   }
-  // Long title must cap at rdrag_ghost_w(320.0) and stay inside the sidebar.
+  if (card.1 + card.3 / 2.0 - 120.0).abs() > 2.0 {
+    panic("drag card not centered vertically on pointer y=120: y=\{card.1} h=\{card.3}")
+  }
+  // Hovering an item target draws the 2pt accent insertion seam.
+  guard target_ref.v is Some(row_node) else { panic("no target row") }
+  let item_key = "0|i/personal/i-1"
+  rdrag.targets.set(item_key, RTarget::{ node: row_node, key: item_key, kind: "item", realm: "personal", folder: "f-a", before: "i-1", src: made, ws: fn() { "ws1" }, win: 0 })
+  rdrag.over.set(item_key)
+  t.draw()
+  if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == fdrag_seam_w && r.2 > 100.0 })) {
+    panic("missing 2pt accent insertion seam on item hover")
+  }
+  // Hovering `today` shows the destination hint on the card.
+  let today_key = "0|today"
+  rdrag.targets.set(today_key, RTarget::{ node: row_node, key: today_key, kind: "today", realm: "", folder: "", before: "", src: made, ws: fn() { "ws1" }, win: 0 })
+  rdrag.over.set(today_key)
+  t.draw()
+  let want_hint = sf::t("web-main.folders.drop_to", args=[("name", sf::t("web-pages.remote.running"))])
+  if t.find(want_hint) is Option::None {
+    panic("missing destination hint on drag card: " + want_hint)
+  }
+  // Long title caps at 240pt and stays inside window.
   rdrag.what.set(Some(RDragged::Item("ws1", long_item)))
-  rdrag.at.set((200.0, 120.0))
   t.draw()
-  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g4) else {
-    panic("long ghost glass chip missing")
+  guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == sf::theme().p.raised && r.0 >= 296.0 }) is Some(long_card) else {
+    panic("long drag card missing")
   }
-  if g4.2 > rdrag_ghost_w(320.0) + 0.5 {
-    panic("long ghost chip exceeded max width: w=\{g4.2}")
-  }
-  if g4.0 + g4.2 > 320.0 - rdrag_ghost_in + 0.5 {
-    panic("long ghost chip overflowed sidebar: x=\{g4.0} w=\{g4.2}")
-  }
-  // Top and bottom edge clamps keep the chip inside the sidebar vertically.
-  rdrag.at.set((100.0, -20.0))
-  t.draw()
-  guard collections::arr_iter(t.drawn_glass()).find_first(fn(g) { g.4 == 6 }) is Some(g5) else {
-    panic("ghost glass chip missing at top edge")
-  }
-  if g5.1 < rdrag_ghost_in - 0.5 {
-    panic("ghost chip escaped sidebar top edge: y=\{g5.1}")
+  if long_card.2 > 240.0 + 0.5 {
+    panic("long drag card exceeded 240pt: w=\{long_card.2}")
   }
   if !(t.audit() == []) {
-    panic("ghost chip audit faults")
+    panic("drag card audit faults")
   }
+  rdrag.targets.remove(item_key)
+  rdrag.targets.remove(today_key)
+  rdrag.over.set("")
+  rdrag.held.set(Option::None)
+  rdrag.row_h.v = 0.0
+  rdrag.what.set(Option::None)
+  rdrag.at.set((0.0, 0.0))
+  // Narrow screen: no room beside sidebar, card clears the pointer vertically.
+  let t2 = ui::Tester::tree(w=320.0, h=400.0, platform=0, dark=false, theme=fn() { sf::ui_theme() }, fn(root) {
+    root.width(.Is(Some(320.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail") |> ignore
+    remote_drag_ghost_node(root)
+  }, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
+  t2.draw()
+  rdrag.row_h.v = 28.0
+  rdrag.what.set(Some(RDragged::Item("ws1", short_item)))
+  rdrag.at.set((140.0, 120.0))
+  t2.draw()
+  t2.draw()
+  guard collections::arr_iter(t2.drawn_rects()).find_first(fn(r) { r.4 == sf::theme().p.raised }) is Some(nc) else {
+    panic("narrow drag card missing")
+  }
+  if nc.1 < 120.0 + 28.0 {
+    panic("narrow drag card overlaps pointer row: y=\{nc.1}")
+  }
+  if nc.0 < 0.0 || nc.0 + nc.2 > 320.0 {
+    panic("narrow drag card escaped window: x=\{nc.0} w=\{nc.2}")
+  }
+  rdrag.row_h.v = 0.0
   rdrag.what.set(Option::None)
   rdrag.at.set((0.0, 0.0))
 }

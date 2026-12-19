@@ -802,7 +802,7 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
       // (over all of the list's room as the list is, so what changes in it is laid out within it alone)
       b.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
       if on {
-        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=arc_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page, ghost=false)
+        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=arc_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
       } else {
         sfpages::remote_list_node(b, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
       }
@@ -814,8 +814,6 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
     remote_band_node(o, src, tips, ws, at, ground?=ground)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
-  // (drawn above the top band so a dragged row never slides behind it)
-  sfpages::remote_drag_ghost_node(s)
 }
 
 ///|

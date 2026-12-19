@@ -255,7 +255,7 @@ fn remote_arc_machines(src : sfbase::Source, ws : () -> String) -> (RemoteMachin
 /// 远程's list in node `v` (a desktop's sidebar beside its canvas: sfdesk's remote_side_node's), standing `at`, of the
 /// workspace `ws` says: the room `top` keeps over it, `foot` under it; a row pressed, what it holds shown, then
 /// `on_pick` (the pane brought in).
-pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, top~ : () -> Double, foot~ : () -> Double, on_pick? : () -> Unit, ghost? : Bool) -> Unit {
+pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, top~ : () -> Double, foot~ : () -> Double, on_pick? : () -> Unit) -> Unit {
   let on_pick = match on_pick { Some(x) => x, None => fn() { } }
   let (m, runs) = remote_arc_machines(src, ws)
   let lines = signals::computed(fn(_) { arc_lines(src, ws(), runs.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_arc_node.pion@stillfail")
@@ -272,10 +272,8 @@ pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> Str
     |> ignore
   }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   |> ignore
-  // (what a mouse carries, over all of it; callers that draw a top band over this list mount it above the band)
-  if ghost.unwrap_or(true) {
-    remote_drag_ghost_node(v)
-  }
+  // (what a mouse carries, over all of it)
+  remote_drag_ghost_node(v)
 }
 
 ///|
