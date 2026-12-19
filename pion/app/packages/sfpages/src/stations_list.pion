@@ -26,6 +26,7 @@ import "view"
 /// was.
 pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, shown? : () -> Bool) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { true } }
+  let tl = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Some(v) }) }
 
   let topic = fn() { settings::stations_of(core, here()) }
   // (each list worked out once for each change of what it reads, read by the blocks and by each row)
@@ -205,7 +206,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
         let piece = sl_piece_of(group_keys, address)
         let prev_key = sl_prev_of(group_keys, address)
-        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key)
+        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key, tips=tl)
       }
       k if k.starts_with("rig/") => {
         let id = utf16::exact_view(k, start=4)
@@ -364,7 +365,7 @@ fn copy_item(label : String, words : String) -> Option[sf::MenuItem] {
 ///   right; offline rows show their summary full-width on line 2.
 /// - Optional extra lines: cross-workspace origin (`joined`), offline block reason (`blocked`), and `加入安全模式`
 ///   action row (`protect`).
-fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
+fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], tips? : sf::TipLayer) -> Unit {
   let menu_address = match menu_address { Some(v) => v, None => "" }
   let sample = match sample { Some(v) => v, None => false }
   let key = match key { Some(v) => v, None => "" }
@@ -436,9 +437,36 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
           |> ignore
-          // (本机, or one still.fail runs at the workspace's L4ES: workspace_l4es.pion; one pill, so a row makes no more)
-          n.show(fn() { settings::is_this_machine(s()) || (!sample && serverless_of(core, s())) }, fn(x) {
-            sf::pill_node(x, fn() { sf::t(if settings::is_this_machine(s()) { "web-pages.stations.thisMachine" } else { "web-pages.settings.serverless.mark" }) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          // (本机, one still.fail runs at the workspace's L4ES: workspace_l4es.pion, or a Monoid Console station; one pill, so a row makes no more)
+          n.show(fn() { settings::is_this_machine(s()) || (!sample && (serverless_of(core, s()) || settings::station_console_only(s()) || settings::station_console_managed(s()))) }, fn(x) {
+            x.pick(fn() {
+              if settings::is_this_machine(s()) {
+                0
+              } else if serverless_of(core, s()) {
+                1
+              } else if settings::station_console_only(s()) {
+                2
+              } else {
+                3
+              }
+            }, at_once=true, fn(k, kind) {
+              match kind {
+                0 => sf::pill_node(k, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+                1 => sf::pill_node(k, fn() { sf::t("web-pages.settings.serverless.mark") }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+                2 => {
+                  let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfpages/stations_list.pion@stillfail")
+                  if tips is Some(tl) {
+                    sf::tip_node(tl, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
+                  }
+                }
+                _ => {
+                  let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleMachine") }, icon="server", loc="src/sfpages/stations_list.pion@stillfail")
+                  if tips is Some(tl) {
+                    sf::tip_node(tl, pill, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
+                  }
+                }
+              }
+            }, loc="src/sfpages/stations_list.pion@stillfail")
           }, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore

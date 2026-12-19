@@ -13,6 +13,7 @@
 
 import { lstat, readFile, realpath, statfs } from "node:fs/promises";
 import { platform } from "../platform/index.ts";
+import { isMonoidStationVm } from "../platform/text.ts";
 import { inside } from "./paths.ts";
 
 export type MachineRole = "personal" | "dedicated";
@@ -100,6 +101,68 @@ export async function resolveMachineRole(
     monoidSystemRegularFile: true,
     realData,
   });
+}
+
+/// Pure detector for a Monoid Machine station VM (`monoid.vm=station` in `/proc/cmdline`,
+/// `/data/.monoid/system` regular non-symlink file, and `realData` inside `/data/` excluding
+/// `/data/station/sessions/` and `/data/station/remote/`).
+export function isMonoidConsoleVmPure(input: {
+  isLinux: boolean;
+  procCmdline: string | null;
+  monoidSystemRegularFile: boolean;
+  realData: string | null;
+}): boolean {
+  if (!input.isLinux || !input.monoidSystemRegularFile) return false;
+  if (input.procCmdline === null || !isMonoidStationVm(input.procCmdline)) return false;
+  const rd = input.realData;
+  if (rd === null || !rd.startsWith("/data/") || rd.length <= 6) return false;
+  if (
+    rd === "/data/station/sessions" ||
+    rd.startsWith("/data/station/sessions/") ||
+    rd === "/data/station/remote" ||
+    rd.startsWith("/data/station/remote/")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const consoleVmCache = new Map<string, boolean>();
+
+/// Detects whether `dataDir` belongs to a Monoid Machine station VM, caching default probes per `dataDir`.
+export async function isMonoidConsoleVm(
+  dataDir: string,
+  probes?: {
+    os?: string;
+    procCmdlinePath?: string;
+    monoidSystemPath?: string;
+  },
+): Promise<boolean> {
+  const defaultProbe = probes === undefined;
+  if (defaultProbe) {
+    const cached = consoleVmCache.get(dataDir);
+    if (cached !== undefined) return cached;
+  }
+  const osName = probes?.os ?? platform.os;
+  let result = false;
+  if (osName === "linux") {
+    const markerPath = probes?.monoidSystemPath ?? "/data/.monoid/system";
+    const markerSt = await lstat(markerPath).catch(() => null);
+    if (markerSt !== null && markerSt.isFile() && !markerSt.isSymbolicLink()) {
+      const [cmdline, realData] = await Promise.all([
+        readFile(probes?.procCmdlinePath ?? "/proc/cmdline", "utf8").catch(() => null),
+        realpath(dataDir).catch(() => null),
+      ]);
+      result = isMonoidConsoleVmPure({
+        isLinux: true,
+        procCmdline: cmdline,
+        monoidSystemRegularFile: true,
+        realData,
+      });
+    }
+  }
+  if (defaultProbe) consoleVmCache.set(dataDir, result);
+  return result;
 }
 
 /// The low mark's most: under it (or a tenth of the disk, where that is less) what can go goes.

@@ -2781,8 +2781,14 @@ pub fn fixture(mode : String) -> sfbase::Source {
     }
     new_fix.preset = "p-arch"
   }
-  if mode == "newchat-station-many" {
+  if mode == "newchat-station-console-only" {
+    new_fix.station_console_only = true
+  }
+  if mode == "newchat-station-many" || mode == "newchat-station-many-console-only" {
     new_fix.station_many = true
+    if mode == "newchat-station-many-console-only" {
+      new_fix.station_console_only = true
+    }
   }
   let f = made_fixture(mode)
   // (home-workspaces-kept: home-workspaces with two of them kept on the rail, as a person with two workspaces has them)

@@ -423,6 +423,7 @@ fn station_peek_node(
   close : () -> Unit,
   offline_note : () -> String,
 ) -> Unit {
+  let tips = match v.lent(sf::panel_tips_lent) { Some(tl) => tl, None => sf::TipLayer::new(fn() { Some(v) }) }
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
   let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   let s = fn() { peek_station_of(stations.get().value, address) }
@@ -445,6 +446,18 @@ fn station_peek_node(
     b.show(fn() { s() is Some(_) || stations_err() is Some(_) || offline_note() != "" }, fn(w) {
       // (its words as far in as its rows' words: a dialog's, a small panel's)
       sf::style_node(w, fn() { peek_words().then(sf::panel_words_in_node(w)) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+      w.show(fn() { station_console_only(s()) || station_console_managed(s()) }, at_once=true, fn(t) {
+        t.row(.Is(true), loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
+        t.pick(fn() { station_console_only(s()) }, at_once=true, fn(k, is_co) {
+          if is_co {
+            let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfapp/settings/station_peek.pion@stillfail")
+            sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
+          } else {
+            let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleMachine") }, icon="server", loc="src/sfapp/settings/station_peek.pion@stillfail")
+            sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
+          }
+        }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       // (online: compact <= 3 rows — optional busyness/alert + 3 used-% resource meters + unified network summary; offline/updating: concise reason line)
       w.pick(online, fn(x, is_online) {
         if is_online {

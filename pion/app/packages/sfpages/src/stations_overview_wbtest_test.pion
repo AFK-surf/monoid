@@ -418,7 +418,7 @@ test "stations overview cross-workspace groups: by other workspace's name and ow
     // (not this workspace's now: left out)
     so_obj([("id", codec::Json::String("gone")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
   ]
-  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", rig: false, home: false }) } }
+  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }) } }
   let gs = so_cross_groups(entries, name_of)
   if !(gs.length() == 2) { panic("groups \{gs.length()}") }
   if !(gs[0].name == "Lab" && gs[0].owners == "zhou (zhou@example.com)" && collections::arr_map(gs[0].rows, fn(r) { r.name }) == ["S1", "S2"]) { panic("lab zhou") }

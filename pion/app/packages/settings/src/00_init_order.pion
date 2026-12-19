@@ -338,6 +338,7 @@ let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)
 // origin: fixture.mbt:646:1:44:56
 let fx_station_many_profiles : signals::Ref[Bool] = signals::ref_new(false)
 let fx_station_console_only : signals::Ref[Bool] = signals::ref_new(false)
+let fx_station_console_tiers : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:650:1:44:56
 let fx_station_update_failed : signals::Ref[Bool] = signals::ref_new(false)
@@ -478,7 +479,7 @@ let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "pr
 let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText"]
 
 // origin: fixture_stations.mbt:12:1:34:34
-let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
+let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
 
 // origin: fixture_stations.mbt:19:1:39:39
 let row_host_fields : Array[String] = ["identity", "os", "meters", "egressText"]
@@ -3287,6 +3288,10 @@ let words_keys : String =
 "web-pages.stations.autoChats.label\u{1e}" +
 "web-pages.stations.autoChats.line\u{1e}" +
 "web-pages.stations.autoChats.what\u{1e}" +
+"web-pages.stations.consoleMachine\u{1e}" +
+"web-pages.stations.consoleMachineTip\u{1e}" +
+"web-pages.stations.consoleManaged\u{1e}" +
+"web-pages.stations.consoleManagedTip\u{1e}" +
 "web-pages.stations.context.afresh\u{1e}" +
 "web-pages.stations.context.afreshCostLine\u{1e}" +
 "web-pages.stations.context.afreshLineLegacy\u{1e}" +
@@ -5323,6 +5328,10 @@ let en_packed : String =
 "Join automatic assignment allowlist\u{1e}" +
 "Allow Auto station in new chats and presets to route here by load; off means manual selection only\u{1e}" +
 "change automatic assignment allowlist\u{1e}" +
+"Monoid Console\u{1e}" +
+"Provisioned or managed by Monoid Console; you can still add and manage accounts manually\u{1e}" +
+"Monoid Managed\u{1e}" +
+"Accounts are managed exclusively by Monoid Console; manual sign-in, adding, and moving are disabled\u{1e}" +
 "Start afresh when cache expires\u{1e}" +
 "When the cache expires and the estimated reread cost reaches {amount}, start afresh; a chat's choice takes precedence\u{1e}" +
 "Start afresh next time the cache expires; a chat's choice takes precedence\u{1e}" +
@@ -7347,6 +7356,10 @@ let ja_packed : String =
 "自動割り当ての許可リストに追加\u{1e}" +
 "新規チャットやプリセットの「自動割り当て」で負荷に応じてこの station に振り分けることを許可します。オフの場合は手動選択のみになります\u{1e}" +
 "自動割り当ての許可リストの変更\u{1e}" +
+"Monoid Console\u{1e}" +
+"Monoid Console で作成または管理されているマシンです。アカウントの手動追加や管理も可能です\u{1e}" +
+"Monoid 管理\u{1e}" +
+"アカウントは Monoid Console で一元管理されており、手動での追加・ログイン・移行はできません\u{1e}" +
 "キャッシュ期限切れ時に新しいコンテキストで開始\u{1e}" +
 "キャッシュが期限切れになり、再読み込みの推定費用が {amount} に達したときに新しいコンテキストへ切り替えます（チャットごとの設定が優先されます）\u{1e}" +
 "キャッシュ期限切れ後、次回起動時に新しいコンテキストへ切り替えます（チャットごとの設定が優先されます）\u{1e}" +
@@ -9371,6 +9384,10 @@ let ko_packed : String =
 "자동 배정 허용 목록에 추가\u{1e}" +
 "새 대화 및 프리셋의 '자동 배정'이 부하에 따라 이 station으로 라우팅하도록 허용합니다. 끄면 수동으로만 선택할 수 있습니다\u{1e}" +
 "자동 배정 허용 목록 변경\u{1e}" +
+"Monoid Console\u{1e}" +
+"Monoid Console에서 생성 또는 관리되는 머신이며 계정을 직접 추가하고 관리할 수 있습니다\u{1e}" +
+"Monoid 관리\u{1e}" +
+"계정은 Monoid Console에서 일괄 관리되며 수동 추가, 로그인 및 이동을 지원하지 않습니다\u{1e}" +
 "캐시 만료 시 새 컨텍스트로 시작\u{1e}" +
 "캐시가 만료되고 다시 읽기 예상 비용이 {amount} 이상일 때 새로 시작합니다. 대화별 설정이 우선합니다\u{1e}" +
 "캐시가 만료되면 다음 실행 시 새 컨텍스트로 시작합니다. 대화별 설정이 우선합니다\u{1e}" +
@@ -11395,6 +11412,10 @@ let zh_packed : String =
 "加入自动分配白名单\u{1e}" +
 "允许新对话和预设的「自动分配」按负载派到这台 station；关闭则仅手动指定\u{1e}" +
 "更改自动分配白名单\u{1e}" +
+"Monoid Console\u{1e}" +
+"由 Monoid Console 创建或托管的机器，仍支持自行添加与管理账号\u{1e}" +
+"Monoid 托管\u{1e}" +
+"由 Monoid Console 统一托管账号，不支持手动添加、登录或迁移账号\u{1e}" +
 "缓存过期后自动换新上下文\u{1e}" +
 "缓存过期且重读估算费用达到 {amount} 时换新；对话中的选择优先\u{1e}" +
 "缓存过期后，下次启动换新上下文；对话中的选择优先\u{1e}" +
@@ -13419,6 +13440,10 @@ let zh_tw_packed : String =
 "加入自動分配白名單\u{1e}" +
 "允許新對話和預設的「自動分配」依負載派到這台 station；關閉則僅手動指定\u{1e}" +
 "變更自動分配白名單\u{1e}" +
+"Monoid Console\u{1e}" +
+"由 Monoid Console 建立或託管的機器，仍支援自行新增與管理帳號\u{1e}" +
+"Monoid 託管\u{1e}" +
+"由 Monoid Console 統一託管帳號，不支援手動新增、登入或遷移帳號\u{1e}" +
 "快取過期後自動換新上下文\u{1e}" +
 "快取過期且重讀預估費用達到 {amount} 時換新；對話中的選擇優先\u{1e}" +
 "快取過期後，下次啟動換新上下文；對話中的選擇優先\u{1e}" +

@@ -51,6 +51,10 @@ export type OverviewDeps = {
   connectDirectory?: (ws: string) => unknown[];
   /// Current profile management mode ("standard" or "console_only").
   profileMode?: () => "standard" | "console_only";
+  /// Whether this station has applied a Console-pushed pool config (`revision > 0`).
+  hasConsolePoolConfig?: () => boolean;
+  /// Whether this station runs on a Monoid Machine station VM.
+  isConsoleVm?: () => Promise<boolean> | boolean;
 };
 
 /// This station's link to still.fail cloud, as the pages show it (server.rs MeshFile::status): in the viewer's workspace
@@ -262,8 +266,13 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
   const drive = roundCached(round, `drv:view:${driveScope ?? ""}\0${roScope}`, () => ({ roots: driveRoots, ...(readOnly(viewer) ? {} : { anywhere: true, home: homedir() }) }));
   const permScope = `${roScope}\0${viewer.role}\0${wsScope}`;
   const consoleOnly = d.profileMode?.() === "console_only" || d.accounts?.isConsoleOnly?.() === true;
+  const consoleManaged =
+    consoleOnly ||
+    d.hasConsolePoolConfig?.() === true ||
+    (await d.isConsoleVm?.()) === true;
   return {
     ...(consoleOnly ? { profileMode: "console_only" as const } : {}),
+    ...(consoleManaged ? { consoleManaged: true as const } : {}),
     ...(typeof built === "number" && Number.isSafeInteger(built) && built > 0 ? { builtAt: built } : {}),
     ...(interrupted && interrupted.count > 0 ? { interrupted } : {}),
     archiving: roundCached(round, `mgr:archiving:${mgrScope}`, () => archivingView(raw, viewer)),

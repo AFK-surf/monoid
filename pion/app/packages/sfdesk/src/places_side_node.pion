@@ -64,7 +64,15 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         _ => ()
       }
       for st in listed {
-        let prefix = if settings::is_this_machine_of(Some(st), here_id) { "m/" } else { "s/" }
+        let prefix = if settings::is_this_machine_of(Some(st), here_id) {
+          "m/"
+        } else if settings::station_console_only(Some(st)) {
+          "c/"
+        } else if settings::station_console_managed(Some(st)) {
+          "k/"
+        } else {
+          "s/"
+        }
         out.push(PlaceLine::{ key: prefix + settings::text(Some(st), "station"), data: Some(st) })
       }
       if rigs.length() > 0 {
@@ -140,13 +148,25 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 4 {
         sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 1 || made_as == 5 {
+      } else if made_as == 1 || made_as == 5 || made_as == 9 || made_as == 10 {
         let online = fn() { settings::flag(data(), "online") }
         let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
         let is_local = made_as == 5
+        let is_console_only = made_as == 9
+        let is_console_machine = made_as == 10
         sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
           if is_local {
             sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          } else if is_console_only {
+            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
+              sf::row_tag_node(a, fn() { sf::t("web-pages.stations.consoleManaged") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+              sf::tip_node(tips, a, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
+            }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          } else if is_console_machine {
+            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
+              sf::row_tag_node(a, fn() { sf::t("web-pages.stations.consoleMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+              sf::tip_node(tips, a, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
+            }, loc="src/sfdesk/places_side_node.pion@stillfail")
           } else {
             sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
           }
@@ -677,6 +697,10 @@ fn stations_line_shape(key : String) -> Int {
     1
   } else if key.starts_with("m/") {
     5
+  } else if key.starts_with("c/") {
+    9
+  } else if key.starts_with("k/") {
+    10
   } else if key.starts_with("r/") {
     2
   } else {

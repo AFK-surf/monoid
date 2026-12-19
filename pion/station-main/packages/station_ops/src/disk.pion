@@ -266,3 +266,34 @@ pub fn resolve_machine_role_pure(
   }
   MachineRoleResolution::{ role: MachineRole::Personal, source: "default" }
 }
+
+/// Pure detector for a Monoid Machine station VM (`monoid.vm=station` in `/proc/cmdline`,
+/// `/data/.monoid/system` regular non-symlink file, and `real_data` inside `/data/` excluding
+/// `/data/station/sessions/` and `/data/station/remote/` so agent/test workspaces on Monoid Machines never false-positive).
+pub fn is_monoid_console_vm_pure(
+  is_linux : Bool,
+  proc_cmdline : Option[String],
+  monoid_system_regular_file : Bool,
+  real_data : Option[String],
+) -> Bool {
+  if !is_linux || !monoid_system_regular_file {
+    return false
+  }
+  let cmd_ok = match proc_cmdline {
+    Some(cmd) => is_monoid_station_vm(cmd)
+    None => false
+  }
+  if !cmd_ok {
+    return false
+  }
+  match real_data {
+    Some(rd) =>
+    rd.starts_with("/data/") &&
+    rd.length() > 6 &&
+    rd != "/data/station/sessions" &&
+    !rd.starts_with("/data/station/sessions/") &&
+    rd != "/data/station/remote" &&
+    !rd.starts_with("/data/station/remote/")
+    None => false
+  }
+}

@@ -138,10 +138,11 @@ test "profile_mode console_only: member routes refuse with 403 consoleManaged wh
       None => panic("expected noneForRuntime refusal for local-only runtime in console_only")
     }
 
-    // Overview emits profileMode: "console_only", machineLogins: [], and filters overview.profiles to pool-p1 only
+    // Overview emits profileMode: "console_only", consoleManaged: true, machineLogins: [], and filters overview.profiles to pool-p1 only
     match build_overview_fields(w, db, dir, None, None, owner, viewer=Some(pmco_viewer())) {
       OverviewBuild::Ready(ovj) => {
         debug_assert(field(ovj, "profileMode") == "console_only", "overview emits profileMode: console_only")
+        debug_assert(prop(ovj, "consoleManaged") is Bool(true), "console_only overview emits consoleManaged: true")
         match prop(ovj, "machineLogins") {
           Arr(xs) => debug_assert(xs.length() == 0, "overview emits machineLogins: []")
           _ => panic("machineLogins missing")
@@ -154,10 +155,25 @@ test "profile_mode console_only: member routes refuse with 403 consoleManaged wh
       _ => panic("expected Ready overview")
     }
 
-    // Standard mode (no console_only): overview omits profileMode and shows both profiles
+    // Standard mode with Console-pushed pool config (revision >= 1, profile_mode: "standard"):
+    // overview omits profileMode and emits consoleManaged: true
+    pmco_write_pool(dir, false)
+    let sh_std = host_upkeep::ShareHandle::start(w, s, dir, host_mesh::PlaneInbox::new())
+    let std_pool_owner = TurnOwner::{ ..base_owner, borrow: Borrowing::{ ..base_owner.borrow, share: Some(sh_std) } }
+    match build_overview_fields(w, db, dir, None, None, std_pool_owner, viewer=Some(pmco_viewer())) {
+      OverviewBuild::Ready(ovj) => {
+        debug_assert(base_codec::json_get(ovj, "profileMode").is_none(), "standard console pool overview omits profileMode")
+        debug_assert(prop(ovj, "consoleManaged") is Bool(true), "standard console pool overview emits consoleManaged: true")
+      }
+      _ => panic("expected Ready standard console pool overview")
+    }
+    sh_std.stop()
+
+    // Standard mode (no console_only, no console pool config): overview omits profileMode and consoleManaged, and shows both profiles
     match build_overview_fields(w, db, dir, None, None, base_owner, viewer=Some(pmco_viewer())) {
       OverviewBuild::Ready(ovj) => {
         debug_assert(base_codec::json_get(ovj, "profileMode").is_none(), "standard overview omits profileMode")
+        debug_assert(base_codec::json_get(ovj, "consoleManaged").is_none(), "standard overview omits consoleManaged")
         match prop(ovj, "profiles") {
           Arr(ps) => debug_assert(ps.length() == 2, "standard overview.profiles includes both profiles")
           _ => panic("profiles missing")
