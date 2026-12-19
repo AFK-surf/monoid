@@ -280,7 +280,7 @@ pub fn active_list_query(src : Source, ws : String) -> ListQuery {
 ///|
 /// Single source of truth for the sidebar chat list key (`shown_days`, `list_scroll`, `held_order`, `sfdesk/keys.mbt` neighbour).
 pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
-  "chats/" + chats_query_cache_key(ws, pane_list_query(src, ws, filter))
+  "chats/" + chats_query_cache_key(ws, pane_list_query(src, ws, filter)) + (if list_compact(src) { "|compact" } else { "" })
 }
 
 ///|

@@ -198,7 +198,11 @@ pub fn close_page(p : Page) -> Bool {
   let pages = app.nav.pages()
   let mut at = -1
   for let mut k = pages.length() - 1; k >= 1; k = k - 1 {
-    if pages[k] == p {
+    let matches = match (pages[k], p) {
+      (.Chat(a), .Chat(b)) => a.station == b.station && a.session == b.session
+      _ => pages[k] == p
+    }
+    if matches {
       at = k
       break
     }

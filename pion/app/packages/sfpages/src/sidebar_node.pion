@@ -171,7 +171,7 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
       collections::arr_makei(all, fn(i) {
         let k = if i < list_filters.length() {
           // (its rows a line each or two: a list of its own, made again as that changes)
-          sfbase::pane_scroll_key(src, id, list_filters[i]) + (if sfbase::list_compact(src) { "|compact" } else { "" })
+          sfbase::pane_scroll_key(src, id, list_filters[i])
         } else {
           "other/" + i.to_string()
         }
