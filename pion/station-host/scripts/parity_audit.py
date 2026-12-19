@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -51,12 +52,16 @@ from parity_audit_lib.stubs import audit_stubs  # noqa: E402
 
 
 def run_audit(repo: Path, blackbox_results: list[str] | None = None, binary: str | None = None) -> dict:
-    b = audit_station_tests(repo)
-    b["evidence"] = evidence_report(repo, b, blackbox_results, binary)
-    c = audit_http_routes(repo)
-    d = audit_rpcs(repo)
-    e = audit_mcp_tools(repo)
-    f = audit_stubs(repo)
+    # Keep the test-name, RPC and MCP indexes here for the self-test's mutations.
+    # One worker scans routes and stubs while we scan tests, RPCs and tools. A needs both results.
+    with ProcessPoolExecutor(max_workers=1) as pool:
+        routes = pool.submit(audit_http_routes, repo)
+        stubs = pool.submit(audit_stubs, repo)
+        b = audit_station_tests(repo)
+        b["evidence"] = evidence_report(repo, b, blackbox_results, binary)
+        d = audit_rpcs(repo)
+        e = audit_mcp_tools(repo)
+        c, f = routes.result(), stubs.result()
     a = audit_station_src(repo, c, d, e, f)
     return {
         "part_a_station_src": a,

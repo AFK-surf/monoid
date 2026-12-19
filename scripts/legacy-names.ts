@@ -29,7 +29,9 @@ export type Rules = {
 };
 
 export const LIST = "scripts/legacy-names.allow";
-const NAME = /[mM][bB][uU][iI]/;
+// Keep the name out of this file's own matches. Git can search for a literal instead of four character classes.
+const word = ["m", "b", "u", "i"].join("");
+const NAME = new RegExp(word, "i");
 // (a lowercase letter, then m and a capital B: two words joined, not the name)
 const JOINED = /[a-z]m[B]ui/g;
 
@@ -126,7 +128,9 @@ function main() {
   const found: string[] = [];
   let out = "";
   try {
-    out = execFileSync("git", ["grep", "-z", "-n", "-I", "-i", "--full-name", "-e", NAME.source], { encoding: "utf8", maxBuffer: 1 << 28 });
+    out = execFileSync("git", ["grep", "-z", "-n", "-I", "-F", "-i", "--full-name", "-e", word], {
+      env: { ...process.env, LC_ALL: "C" }, encoding: "utf8", maxBuffer: 1 << 28,
+    });
   } catch (e: any) {
     if (e.status !== 1) throw e;
   }
