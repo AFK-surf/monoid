@@ -101,6 +101,8 @@ fn som_reopen(s : SqliteShell, db : sql::Sql, name : String, asked : SomAsked) -
 /// What every open checks by its statement, kept as this core makes it.
 let SOM_MATCHED : Array[String] = [
   "session_job", "session_job_jid", "session_job_drop", "session_job_legacy_upd", "session_job_legacy_ins",
+  "session_detail_meta", "session_detail_meta_sess_ins", "session_detail_meta_sess_upd", "session_detail_meta_sess_del",
+  "session_detail_meta_det_ins", "session_detail_meta_det_upd", "session_detail_meta_det_del",
   "entry_thing", "entry_thing_put", "entry_thing_set", "entry_thing_drop", "entry_span", "entry_span_was",
   "entry_span_put", "entry_span_set", "entry_span_drop", "station_part_put", "station_part_profiles_put",
   "station_part_set", "station_part_profiles_set", "station_part_drop", "station_part_profiles_drop", "chat_row",

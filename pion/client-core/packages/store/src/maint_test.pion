@@ -112,7 +112,7 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "chat.derive", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "chat.derive", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "session.detailMeta", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
   for name in ["session.connect", "session.connect.active"] {
     let connect = spec_or_panic(name)
     maint_must(!connect.whole && connect.never && !connect.recurring && connect.after == [] && connect.n == 256 && connect.least == 1, "independent bounded connect pages")

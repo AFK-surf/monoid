@@ -339,10 +339,15 @@ pub fn session_listed_owners_valid(db : sql::Sql, st : String, cached_gen : Int6
   projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st) == Some("")
 }
 
-pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64, st : Option[String], invalidate_st : Bool) -> Unit {
-  if db.is_closed() || !row_cache_trusted(db) { return }
+// (`session`'s generation where one write moved it from `before` on a trusted handle, else none)
+fn session_moved_once(db : sql::Sql, before : Int64) -> Option[Int64] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
   let after = db.table_generation("session")
-  if after != before_session_gen + 1L { return }
+  if after == before + 1L { Some(after) } else { None }
+}
+
+pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64, st : Option[String], invalidate_st : Bool) -> Unit {
+  let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
   match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
     Some((gen, rows)) if gen == before_session_gen => {
       if invalidate_st && st is Some(key) { rows.remove(key) }
@@ -350,6 +355,30 @@ pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64
     }
     _ => ()
   }
+}
+
+/// After one `DELETE FROM session` of `(st, key)` alone (`session-removed`): its triggers drop that session's detail, its
+/// jobs and its kept rows and nothing else's, without moving their tables' generations, so every other session's card,
+/// surface, jobs and detail marks stay; only this key's are let go of. Where anything else wrote `session` meanwhile
+/// (its generation moved by more than the one delete) nothing is kept, as before.
+pub fn session_removed_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, key : String) -> Unit {
+  let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
+  let entry = open_reads_key(st, key)
+  for name in [CACHE_SESSION_AGENT_CARD, CACHE_ELSEWHERE_BASE, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_DETAIL_NO_JOBS] {
+    match db.row_caches.get(name) {
+      Some((gen, rows)) if gen == before_session_gen => {
+        rows.remove(entry)
+        db.row_caches.set(name, (after, rows))
+      }
+      _ => ()
+    }
+  }
+  // (kept by `session_detail`'s generation, which the delete's triggers do not move)
+  match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
+    Some((_, rows)) => rows.remove(entry)
+    None => ()
+  }
+  session_listed_owners_preserved(db, before_session_gen, Some(st), true)
 }
 
 fn session_summary_try_update_one(
