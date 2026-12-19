@@ -910,7 +910,7 @@ def _code_of(block: str) -> str:
     out = []
     in_sparse = False
     for line in block.split("\n"):
-        if re.match(r"^\s*sparse-checkout:\s*\|", line):
+        if re.match(r"^\s*sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|", line):
             in_sparse, indent = True, len(line) - len(line.lstrip())
             continue
         if in_sparse:
@@ -1611,8 +1611,9 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertEqual(set(got), set(self.blocks) - {"pion-ui-gate"})
         for name, entries in got.items():
             block = self.blocks[name]
-            self.assertEqual(block.count("sparse-checkout: |"), 1, name)
-            listed = block.split("sparse-checkout: |", 1)[1].split("\n")
+            sparse_pat = r"sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|"
+            self.assertEqual(len(re.findall(sparse_pat, block)), 1, name)
+            listed = re.split(sparse_pat, block, maxsplit=1)[1].split("\n")
             body = []
             for line in listed[1:]:
                 if line.strip() and not line.startswith("            "):

@@ -122,7 +122,7 @@ jobs:
       # below, which read the whole tree, fetch it first.
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-plan-paths |
             /.github/
             /scripts/
             /.node-version
@@ -132,6 +132,18 @@ jobs:
             /pion/base/packages/base_codec/
             /pion/station/TOOLCHAIN
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-plan-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       # (commits, trees, origin/main without unretried promisor checkout; keep the old tag for the transition)
       - run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
       - uses: ./.github/actions/node
@@ -918,7 +930,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-natives-readers-linux-paths |
             .github
             scripts
             client
@@ -936,6 +948,17 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-natives-readers-linux-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
@@ -1533,11 +1556,22 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-launcher-windows-paths |
             .github/actions/node
             station/native/launcher
             station/native/screen
             station/src/ops
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-launcher-windows-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       # Key by rustc -vV + test profile + both crates' Cargo.toml and Cargo.lock (single 32-hex id -> cache-prune kind
       # `launcher-windows`): omitting rustc left an exact hit on an older image's target/ that recompiled every crate from
@@ -1630,7 +1664,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-ui-windows-paths |
             .github
             scripts
             station
@@ -1644,6 +1678,17 @@ jobs:
             pion/station-host/host_runtime/native
             pion/station-host/host_main/native
             pion/station-host/tests
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-ui-windows-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1728,7 +1773,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-station-win-arm64-paths |
             .github
             scripts
             station
@@ -1738,6 +1783,17 @@ jobs:
             bin
             pion/rules/js
             pion/station-host/tests
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-station-win-arm64-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       - uses: ./.github/actions/natives
@@ -1836,7 +1892,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-station-win-arm64-tests-paths |
             .github
             scripts
             station
@@ -1844,6 +1900,17 @@ jobs:
             client/i18n
             bin
             pion/rules/js
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-station-win-arm64-tests-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       - uses: ./.github/actions/natives
@@ -1867,11 +1934,22 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-station-win-arm64-installer-paths |
             .github/actions/node
             cloud
             client/i18n
             bin
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-station-win-arm64-installer-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: The installer's architecture on Windows on ARM64
         run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses|handover reason|its own is not out|RescueTakesOver|RollbackRestart' cloud/test/install-windows.test.ts
@@ -1892,9 +1970,20 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-natives-store-paths |
             .github/actions/node
             scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-natives-store-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Copy what the store lacks from the release
         env:
@@ -2033,7 +2122,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-rust-check-paths |
             .github/actions/node
             scripts
             station/native
@@ -2042,6 +2131,17 @@ jobs:
             libs/mesh-transport
             client
             vendor
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-rust-check-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
@@ -2305,6 +2405,17 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *check-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
@@ -2334,6 +2445,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *check-station-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *check-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
@@ -2373,7 +2495,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-pion-scale-gate-paths |
             .github
             scripts
             shared
@@ -2387,6 +2509,17 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/app/scripts
             pion/ui
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-pion-scale-gate-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       # (the path scale-corpus.yml saves it at: a cache is found by its path as well as its key)
@@ -2448,6 +2581,17 @@ jobs:
             client
             shared
             pion/rules/js
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-static-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       # (the browser's iroh, the bundle's only native part, for the web app alone; a run naming no part, as one that
@@ -2493,6 +2637,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *check-station-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *check-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
@@ -2530,7 +2685,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-check-cold-start-paths |
             .github
             scripts
             shared
@@ -2544,6 +2699,17 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-check-cold-start-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       - id: pin
@@ -2623,7 +2789,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-check-side-core-paths |
             .github
             scripts
             e2e
@@ -2649,6 +2815,17 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-check-side-core-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       # (chk's logwait, which scripts/e2e-local.sh waits with)
@@ -2716,6 +2893,17 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-host-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -2793,10 +2981,21 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - if: runner.environment != 'self-hosted'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: *station-host-paths
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-host-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -2895,10 +3094,21 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - if: runner.environment != 'self-hosted'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: *station-host-paths
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-host-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -2989,10 +3199,21 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - if: runner.environment != 'self-hosted'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: *station-host-paths
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-host-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -3264,11 +3485,23 @@ jobs:
       # (a runner that never came, a checkout, a 504), never a check that failed or ran its time out: those are found and
       # fixed in a new commit, never rerun green (the root AGENTS.md; scripts/gate-rerun-check.mjs says what is which).
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - if: fromJSON(github.run_attempt) > 1
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts
           persist-credentials: false
+        if: fromJSON(github.run_attempt) > 1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: fromJSON(github.run_attempt) > 1 && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+        if: fromJSON(github.run_attempt) > 1 && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: fromJSON(github.run_attempt) > 1
         env:
           GH_TOKEN: ${{ github.token }}
@@ -3292,6 +3525,17 @@ jobs:
             client
             shared
             pion/rules/js
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-api-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       - name: Deploy api
@@ -3331,7 +3575,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 20
-          sparse-checkout: |
+          sparse-checkout: &pipeline-app-web-paths |
             .github/actions/node
             .github/actions/natives
             .github/workflows
@@ -3351,6 +3595,18 @@ jobs:
             web/vendor
             client/collate.ts
             client/host-sql.ts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
+          sparse-checkout: *pipeline-app-web-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
         with: { targets: wasm32, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -3552,12 +3808,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-org-web-paths |
             .github/actions
             pion/app
             pion/ui
             pion/org-console
             website/assets/fonts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-org-web-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/pion-ui
         with: { slot: org-web, seed: pion-ui-cas-web-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
@@ -3608,6 +3875,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *cloud-static-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-static-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
@@ -3678,6 +3956,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *cloud-api-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-api-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
       - name: Deploy api to monoid
@@ -3719,10 +4008,21 @@ jobs:
           parts=$(printf '%s\n' ${{ needs.plan.outputs.parts }} | { grep -vE '^(site|status)$' || true; } | tr '\n' ' ')
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - if: steps.parts.outputs.parts != ''
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: *cloud-static-paths
+        if: steps.parts.outputs.parts != ''
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.parts.outputs.parts != '' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-static-paths
+        if: steps.parts.outputs.parts != '' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: steps.parts.outputs.parts != ''
         run: bash scripts/git-history.sh main
       - if: steps.parts.outputs.parts != ''
@@ -3790,6 +4090,17 @@ jobs:
             pion/station/scripts
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *tui-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: 'shell-station:linux-x64 shell-station:linux-arm64' }
@@ -3866,6 +4177,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *tui-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *tui-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - id: pion-ui
         uses: ./.github/actions/pion-ui
@@ -3914,10 +4236,21 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-tui-put-paths |
             .github/actions/node
             scripts
             shared
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-tui-put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with: { name: 'tui-meta-linux-${{ github.sha }}', path: '${{ runner.temp }}/tui-meta/linux' }
@@ -4073,7 +4406,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-monoid-android-paths |
             /scripts/
             /shared/delta.ts
             /.node-version
@@ -4081,6 +4414,18 @@ jobs:
             /pion/app/android/delta/
             /pion/app/android/jzlib/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-monoid-android-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Put it in monoid's bucket (its deltas, then its feed)
         env:
@@ -4105,12 +4450,24 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-monoid-desktop-put-paths |
             /scripts/
             /shared/delta.ts
             /.node-version
             /.github/actions/node/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-monoid-desktop-put-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - name: Make monoid Mac deltas and put its feed
         env:
@@ -4139,10 +4496,21 @@ jobs:
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-desktop-updater-mac-paths |
             pion/updater
             pion/base
             pion/station/scripts
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-desktop-updater-mac-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - id: updater-cache
         uses: actions/cache/restore@v6
         with:
@@ -4445,7 +4813,7 @@ jobs:
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-desktop-paths |
             /.github/actions/node/
             /.github/release-desktop.sh
             /.github/release-desktop-both.sh
@@ -4456,6 +4824,18 @@ jobs:
             /pion/app/variants.json
             /pion/app/scripts/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-desktop-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
       - uses: ./.github/actions/node
       - name: Fetch unsigned beta Mac bundle from R2 handoff
@@ -4565,11 +4945,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-desktop-updater-win-paths |
             pion/updater
             pion/base
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-desktop-updater-win-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - id: updater-cache
         uses: actions/cache@v6
         with:
@@ -4699,6 +5090,18 @@ jobs:
             shared
             client/i18n
             web/public/avatars
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
+          sparse-checkout: *pion-app-win-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
       - id: node-keep
         run: |
@@ -4990,6 +5393,18 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
+          sparse-checkout: *pion-app-win-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
       - name: The Windows natives' keys
@@ -5171,12 +5586,24 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-monoid-desktop-win-arm64-paths |
             /scripts/
             /shared/delta.ts
             /.node-version
             /.github/actions/node/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-monoid-desktop-win-arm64-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid" }
@@ -5199,12 +5626,24 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-monoid-desktop-win-paths |
             /scripts/
             /shared/delta.ts
             /.node-version
             /.github/actions/node/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-monoid-desktop-win-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid" }
@@ -5240,7 +5679,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-deltas-android-paths |
             /scripts/
             /shared/delta.ts
             /.node-version
@@ -5248,6 +5687,18 @@ jobs:
             /pion/app/android/delta/
             /pion/app/android/jzlib/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-deltas-android-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - if: startsWith(env.PART, 'desktop-win')
         uses: actions/download-artifact@v8
@@ -5311,7 +5762,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: |
+          sparse-checkout: &pipeline-deltas-web-paths |
             /scripts/
             /shared/brotli-cache.ts
             /shared/delta.ts
@@ -5320,6 +5771,18 @@ jobs:
             /.node-version
             /.github/actions/node/
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-deltas-web-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with: { name: "app-web-${{ github.sha }}", path: "${{ runner.temp }}/app" }
@@ -5379,6 +5842,17 @@ jobs:
             .github/actions/node
             scripts
             docs
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # the changelog's entries are numbered by the commits up to them
       # (Node alone: release-put.sh and changelog-put.sh go through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node
@@ -5488,6 +5962,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *put-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # each entry's version is the commits up to it
       # (Node alone: changelog-put.sh puts through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node
@@ -5519,6 +6004,20 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/deployed-marker.py
           sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - name: Record the published revision
         env:
           GH_TOKEN: ${{ github.token }}
