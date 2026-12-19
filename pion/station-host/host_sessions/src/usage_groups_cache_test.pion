@@ -406,18 +406,18 @@ test "usage_groups_cache: nothing read or kept within a write, a hand-begun or o
   }
   // More days than are kept with empty days before the oldest quarter: clamped to oldest_quarter and hits cache.
   for _ in 0..<2 {
-    let (f, d, h, past) = ugc_agrees(db, ugc_midnight(-150L, 0L), top, 0L, None, past_q, "clamped empty past")
+    let (f, d, h, past) = ugc_agrees(db, ugc_midnight(-400L, 0L), top, 0L, None, past_q, "clamped empty past")
     debug_assert(f == 0 && d == 0 && h == 1 && past == 0, "clamped to oldest quarter hits cache: " + f.to_string() + " " + d.to_string() + " " + h.to_string())
   }
-  // Real data spanning more than USAGE_KEPT_MAX_DAYS (140+ days): falls back to whole without breaking existing cache.
+  // Real data spanning more than USAGE_KEPT_MAX_DAYS (400+ days): falls back to whole without breaking existing cache.
   let wide = ugc_store(w, "ugc-wide")
-  ugc_call(wide, "c-old-140", ugc_midnight(-115L, 0L) + 1000L, "sw", "claude-opus-5-5", 1)
+  ugc_call(wide, "c-old-400", ugc_midnight(-400L, 0L) + 1000L, "sw", "claude-opus-5-5", 1)
   readops_local::clear_usage_groups_cache()
   let (fw0, dw0, _, _) = ugc_agrees(wide, from, top, 0L, None, past_q, "wide warm 31d")
   debug_assert(fw0 == 1 && dw0 == UGC_TODAY.to_int(), "wide 31d cached")
   for _ in 0..<2 {
-    let (fw, dw, hw, _) = ugc_agrees(wide, ugc_midnight(-115L, 0L), top, 0L, None, past_q, "wide 146d over bound")
-    debug_assert(fw == 0 && dw == 0 && hw == 0, "over 128d real span falls back to whole: " + fw.to_string() + " " + dw.to_string() + " " + hw.to_string())
+    let (fw, dw, hw, _) = ugc_agrees(wide, ugc_midnight(-400L, 0L), top, 0L, None, past_q, "wide 431d over bound")
+    debug_assert(fw == 0 && dw == 0 && hw == 0, "over 366d real span falls back to whole: " + fw.to_string() + " " + dw.to_string() + " " + hw.to_string())
   }
   let (fw1, _, hw1, pw1) = ugc_agrees(wide, from, top, 0L, None, past_q, "wide 31d cache preserved")
   debug_assert(fw1 == 0 && hw1 == 1 && pw1 == 0, "over-bound fallback keeps existing 31d cache")
@@ -783,8 +783,8 @@ test "usage_groups_cache: today row cap and midnight crossing keep cache bounded
   let db = ugc_store(w, "ugc-today-cap")
   let day0_ms = ugc_midnight(UGC_TODAY, 0L)
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<4105 {
-      let at = day0_ms + (if i < 4100 { 900000L } else { 1800000L }) + 1000L
+    for i in 0..<8205 {
+      let at = day0_ms + (if i < 8200 { 900000L } else { 1800000L }) + 1000L
       ugc_call(t, "cap-" + i.to_string(), at, "sw", "m-" + i.to_string(), 1)
     }
     Ok(())
@@ -794,10 +794,10 @@ test "usage_groups_cache: today row cap and midnight crossing keep cache bounded
   readops_local::clear_usage_groups_cache()
   let (_, f0, _, _) = ugc_scans(db, from, top, 0L, None, "cap cold")
   debug_assert(f0 == 1, "past days filled")
-  // Over 4096 rows today: today is not retained, so 2nd read re-scans today while keeping past days.
+  // Over 8192 rows today: today is not retained, so 2nd read re-scans today while keeping past days.
   let (s1, f1, _, h1) = ugc_scans(db, from, top, 0L, None, "cap 2nd")
   debug_assert(f1 == 0 && h1 == 1 && s1.length() == 2, "over-cap today not cached, past days kept")
-  // Cross midnight: new today has 1 row (<= 4096) and caches cleanly.
+  // Cross midnight: new today has 1 row (<= 8192) and caches cleanly.
   ugc_record(db, ugc_write("cap-tmr", (ugc_midnight(UGC_TODAY + 1L, 0L) + 60000L).to_double(), 5.0, 0.0))
   let (_, f2, d2, _) = ugc_scans(db, from, top, 0L, None, "cap midnight")
   debug_assert(f2 == 1 && d2 == 1, "yesterday scanned once")

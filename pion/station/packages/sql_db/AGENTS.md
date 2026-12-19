@@ -37,7 +37,9 @@
   grown, a call's timing) goes through `Db::run_usage_monotonic`, and a session made goes through
   `Db::run_usage_session` (its key alone, `usage_15m_sessions_since`, moves `usage_15m_sess_gen` rather than
   `usage_15m_hist_gen`: the reader checks whether any of those keys has a past-day row in `usage_15m` before reusing
-  scoped days); every other write to `usage` or `sessions` goes through `Db::run`.
+  scoped days); every other write to `usage` or `sessions` goes through `Db::run`. A plain single-statement
+  `DELETE FROM sessions` (no comment, `WITH` or second statement) moves no `usage_15m_hist_gen`: no trigger on that
+  delete writes `usage_15m` and the groups never read `sessions`; add such a trigger or read and it must again.
 - What is kept of past quarters by `usage_range_touched` (host_sessions' pace read) is told every write to `usage`, the
   15-minute tables, the cache statistic's tables or a session's `key`/`ws`, with every quarter, but a call added, grown or
   timed through `Db::run_usage_monotonic_at` (its row's own `at`: never moved by these writes), a write of the

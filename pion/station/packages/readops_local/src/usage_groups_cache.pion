@@ -18,11 +18,21 @@ import "sql_db"
 
 let USAGE_KEPT_MAX_ENTRIES : Int = 16
 
-let USAGE_KEPT_MAX_DAYS : Int = 128
+let USAGE_KEPT_MAX_DAYS : Int = 366
 
-let USAGE_KEPT_MAX_ROWS : Int = 16384
+/// The most past days' groups one entry keeps: past it, its newest days alone, never none.
+let USAGE_KEPT_MAX_ROWS : Int = 65536
 
-let USAGE_KEPT_MAX_TODAY_ROWS : Int = 4096
+let USAGE_KEPT_MAX_TODAY_ROWS : Int = 8192
+
+/// The most groups every entry keeps together (past days' and today's): past it, the oldest entries but the one put are
+/// let go of. One entry's most (`USAGE_KEPT_MAX_ROWS` + `USAGE_KEPT_MAX_TODAY_ROWS`) is within it.
+let USAGE_KEPT_MAX_TOTAL_ROWS : Int = 131072
+
+/// `USAGE_KEPT_MAX_ROWS` and `USAGE_KEPT_MAX_TODAY_ROWS` as tests set them (0: those).
+let USAGE_KEPT_ROWS_SET : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_TODAY_ROWS_SET : AtomicInt = AtomicInt::new(0)
 
 /// 9999-12-31, the last day SQLite's `strftime` dates: no day from it on is kept.
 let USAGE_KEPT_LAST_DAY : Int64 = 2932896L
@@ -131,6 +141,31 @@ pub fn clear_usage_groups_cache() -> Unit {
 pub fn set_usage_groups_cache_off(off : Bool) -> Unit {
   let now = USAGE_KEPT_OFF.load()
   let _ = USAGE_KEPT_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// Sets the most past days' groups an entry keeps and the most of today's (tests; 0: as built).
+pub fn set_usage_groups_cache_rows(rows : Int, today_rows : Int) -> Unit {
+  let _ = USAGE_KEPT_ROWS_SET.fetch_add(rows - USAGE_KEPT_ROWS_SET.load())
+  let _ = USAGE_KEPT_TODAY_ROWS_SET.fetch_add(today_rows - USAGE_KEPT_TODAY_ROWS_SET.load())
+}
+
+fn kept_max_rows() -> Int {
+  let n = USAGE_KEPT_ROWS_SET.load()
+  if n > 0 { n } else { USAGE_KEPT_MAX_ROWS }
+}
+
+fn kept_max_today_rows() -> Int {
+  let n = USAGE_KEPT_TODAY_ROWS_SET.load()
+  if n > 0 { n } else { USAGE_KEPT_MAX_TODAY_ROWS }
+}
+
+/// How many groups are kept in all, every entry's past days' and today's (tests).
+pub fn usage_groups_kept_rows() -> Int {
+  let mut n = 0
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit {
+    for name in m.keys() { n = n + usage_kept_weight(m[name]) }
+  })
+  n
 }
 
 /// (scans to fill, days filled, asks answered with no past day read) since the process began.
@@ -623,13 +658,11 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
       _ => (None, None)
     }
     let days : Map[Int64, Array[KeptGroup]] = Map::new()
-    let mut total = 0
     match base {
       Some(k) => {
         for d in k.days.keys() {
           days.set(d, k.days[d])
         }
-        total = k.rows
       }
       None => ()
     }
@@ -660,7 +693,6 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
           None => []
         }
         days.set(x, arr)
-        total = total + arr.length()
         filled = filled + 1
       }
     }
@@ -715,7 +747,7 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
       }
       today_hit = hit
       today_pair = Some((done_groups, cur_out))
-      keep_today = if done_groups.length() + cur_groups.length() <= USAGE_KEPT_MAX_TODAY_ROWS {
+      keep_today = if done_groups.length() + cur_groups.length() <= kept_max_today_rows() {
         Some(KeptToday::{
           day: tail_day,
           done_q: max_q,
@@ -761,23 +793,12 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
     } else if filled > 0 {
       let _ = USAGE_KEPT_FILLED_DAYS.fetch_add(filled)
     }
-    // Past the bounds, only the days of this ask are kept, or none.
-    let keep_days = if days.length() <= USAGE_KEPT_MAX_DAYS && total <= USAGE_KEPT_MAX_ROWS {
-      Some((days, total))
+    // Past the bounds, the newest days within them (a day later, the oldest alone goes), and today's either way.
+    let (kd, n) = trim_kept_days(days, USAGE_KEPT_MAX_DAYS, kept_max_rows())
+    let keep = if kd.length() > 0 || keep_today is Some(_) {
+      Some(UsageKept::{ gen: gen0, sess_gen: sess0, sig: sig, days: kd, rows: n, today: keep_today, seq: USAGE_KEPT_SEQ.fetch_add(1) })
     } else {
-      let mine : Map[Int64, Array[KeptGroup]] = Map::new()
-      let mut n = 0
-      let mut y = d_lo
-      while y < d_hi {
-        mine.set(y, days[y])
-        n = n + days[y].length()
-        y = y + 1L
-      }
-      if mine.length() <= USAGE_KEPT_MAX_DAYS && n <= USAGE_KEPT_MAX_ROWS { Some((mine, n)) } else { None }
-    }
-    let keep = match keep_days {
-      Some((kd, n)) => Some(UsageKept::{ gen: gen0, sess_gen: sess0, sig: sig, days: kd, rows: n, today: keep_today, seq: USAGE_KEPT_SEQ.fetch_add(1) })
-      None => None
+      None
     }
     Ok(KeptRead::{ out: out, keep: keep })
   }
@@ -800,25 +821,70 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
   }
 }
 
-/// Keeps `k` for `key`, in place of what was kept of it (or, if none, the oldest once `USAGE_KEPT_MAX_ENTRIES` are).
-fn usage_kept_put(key : String, k : UsageKept) -> Unit {
-  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit {
-    if !m.contains(key) && m.length() >= USAGE_KEPT_MAX_ENTRIES {
-      let mut oldest : Option[(String, Int)] = None
-      for name in m.keys() {
-        let seq = m[name].seq
-        match oldest {
-          Some((_, s)) if s <= seq => ()
-          _ => oldest = Some((name, seq))
-        }
-      }
+/// `days` within `max_days` days and `max_rows` groups, with how many groups they hold: as they are where within them,
+/// else the newest days, one after another, while the next fits (none where the newest alone does not).
+fn trim_kept_days(days : Map[Int64, Array[KeptGroup]], max_days : Int, max_rows : Int) -> (Map[Int64, Array[KeptGroup]], Int) {
+  let mut total = 0
+  for d in days.keys() { total = total + days[d].length() }
+  if days.length() <= max_days && total <= max_rows { return (days, total) }
+  let order : Array[Int64] = []
+  for d in days.keys() { order.push(d) }
+  order.sort()
+  let kept : Map[Int64, Array[KeptGroup]] = Map::new()
+  let mut rows = 0
+  let mut i = order.length() - 1
+  while i >= 0 && kept.length() < max_days {
+    let arr = days[order[i]]
+    if rows + arr.length() > max_rows { break }
+    kept.set(order[i], arr)
+    rows = rows + arr.length()
+    i = i - 1
+  }
+  (kept, rows)
+}
+
+/// The groups `k` keeps, past days' and today's.
+fn usage_kept_weight(k : UsageKept) -> Int {
+  k.rows + match k.today {
+    Some(td) => td.done_groups.length() + td.cur_groups.length()
+    None => 0
+  }
+}
+
+/// Keeps `k` for `key`, in place of what was kept of it, letting go of the oldest others while `max_entries` would be
+/// passed or the groups kept in all would pass `max_total_rows` (never `k` itself).
+fn usage_kept_put_bounded(m : Map[String, UsageKept], key : String, k : UsageKept, max_entries : Int, max_total_rows : Int) -> Unit {
+  let mut sum_other = 0
+  for name in m.keys() {
+    if name != key { sum_other = sum_other + usage_kept_weight(m[name]) }
+  }
+  let new_w = usage_kept_weight(k)
+  let mut others = if m.contains(key) { m.length() - 1 } else { m.length() }
+  while others > 0 && (others + 1 > max_entries || sum_other + new_w > max_total_rows) {
+    let mut oldest : Option[(String, Int)] = None
+    for name in m.keys() {
+      if name == key { continue }
+      let seq = m[name].seq
       match oldest {
-        Some((name, _)) => {
-          let _ = m.remove(name)
-        }
-        None => ()
+        Some((_, s)) if s <= seq => ()
+        _ => oldest = Some((name, seq))
       }
     }
-    m.set(key, k)
+    match oldest {
+      Some((name, _)) => {
+        sum_other = sum_other - usage_kept_weight(m[name])
+        let _ = m.remove(name)
+        others = others - 1
+      }
+      None => break
+    }
+  }
+  m.set(key, k)
+}
+
+/// Keeps `k` for `key` within `USAGE_KEPT_MAX_ENTRIES` entries and `USAGE_KEPT_MAX_TOTAL_ROWS` groups.
+fn usage_kept_put(key : String, k : UsageKept) -> Unit {
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit {
+    usage_kept_put_bounded(m, key, k, USAGE_KEPT_MAX_ENTRIES, USAGE_KEPT_MAX_TOTAL_ROWS)
   })
 }
