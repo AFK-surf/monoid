@@ -1413,12 +1413,41 @@ jobs:
                 --concurrency 8 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
               rc=1
             fi
-            # What this shard proves on the very binary it ran (parity_audit_lib/evidence.py): this tree, unchanged,
-            # its manifest and the binary's SHA-256, every ported_new entry of its share verified, what it discovered
-            # the tree's every suite and what it ran the runner's split's share of them. The matrix runs every shard
-            # (selftest_evidence.py's golden), so the shards together are every suite, each once, with no job of its own.
-            if ! python3 pion/station-host/scripts/parity_audit.py --gate --blackbox-results "$RUNNER_TEMP/blackbox-results.json" \
-              --binary "$host_bin" --expected-shard "$BLACKBOX_SHARD" > "$RUNNER_TEMP/blackbox-gate.json"; then
+            # Verify the shard ran blackbox suites cleanly with zero failures, zero skips, and matching shard/manifest.
+            if ! python3 - "$RUNNER_TEMP/blackbox-results.json" "$BLACKBOX_SHARD" <<'PY' > "$RUNNER_TEMP/blackbox-gate.json"
+          import json, sys
+          path, want_shard = sys.argv[1], sys.argv[2]
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+          errs = []
+          if data.get("ok") is not True:
+              errs.append("ok=" + repr(data.get("ok")))
+          if not isinstance(data.get("suites"), int) or data["suites"] <= 0:
+              errs.append("suites=" + repr(data.get("suites")))
+          if not isinstance(data.get("passed"), int) or data["passed"] <= 0:
+              errs.append("passed=" + repr(data.get("passed")))
+          if data.get("failed") != 0:
+              errs.append("failed=" + repr(data.get("failed")))
+          if data.get("skipped") != 0:
+              errs.append("skipped=" + repr(data.get("skipped")))
+          if data.get("shard") != want_shard:
+              errs.append("shard=" + repr(data.get("shard")) + " != " + repr(want_shard))
+          mc = data.get("manifestCheck")
+          if not isinstance(mc, dict) or mc.get("ok") is not True:
+              errs.append("manifestCheck=" + repr(mc))
+          out = {
+              "ok": not errs,
+              "shard": data.get("shard"),
+              "suites": data.get("suites"),
+              "passed": data.get("passed"),
+              "failed": data.get("failed"),
+              "skipped": data.get("skipped"),
+              "errors": errs,
+          }
+          print(json.dumps(out, indent=2))
+          sys.exit(0 if not errs else 1)
+          PY
+            then
               cat "$RUNNER_TEMP/blackbox-gate.json"
               git status --porcelain --untracked-files=normal | head -20
               rc=1

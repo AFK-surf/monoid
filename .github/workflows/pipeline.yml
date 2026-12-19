@@ -6268,7 +6268,7 @@ jobs:
   # failed, while the builds, not rerun, keep their hand keys and would find them gone. What stays is deleted after two
   # days by scripts/release-prune.ts.
   # What every part's put does again is harmless: changelog.json is the same file each time (its entries count as out for
-  # a part only where the part's feed has their version, client/core-ts/src/changelog.ts), and the clouds told
+  # a part only where the part's feed has their version), and the clouds told
   # /v1/releases/out more than once (cloud/src/status.ts receiveReleased) only read the feeds and the changelog again.
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
   # DO RPC rollout skew window when release broadcasts wake stations.

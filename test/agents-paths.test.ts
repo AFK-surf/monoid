@@ -2,7 +2,7 @@
 // every CLAUDE.md an AGENTS.md beside it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { claudeIssues } from "../scripts/agents-paths.ts";
+import { AGENTS_MOST, claudeIssues, sizeIssue } from "../scripts/agents-paths.ts";
 
 const of = (files: Record<string, string>) => claudeIssues(Object.keys(files), (f) => files[f]!);
 
@@ -31,4 +31,14 @@ test("an AGENTS.md alone, or a CLAUDE.md alone, is refused", () => {
 
 test("a file only named like one is not one", () => {
   assert.deepEqual(of({ "docs/NOT-AGENTS.md": "x", "docs/MYCLAUDE.md": "y" }), []);
+});
+
+test("OVER files may shrink freely without failing CI, while exceeding the ceiling still fails", () => {
+  const over = { "legacy/AGENTS.md": 20_000 };
+  assert.equal(sizeIssue("legacy/AGENTS.md", 20_000, over), null);
+  assert.equal(sizeIssue("legacy/AGENTS.md", 18_000, over), null);
+  assert.equal(sizeIssue("legacy/AGENTS.md", 10_000, over), null);
+  assert.match(sizeIssue("legacy/AGENTS.md", 20_001, over) ?? "", /over its 20000/);
+  assert.equal(sizeIssue("normal/AGENTS.md", AGENTS_MOST, over), null);
+  assert.match(sizeIssue("normal/AGENTS.md", AGENTS_MOST + 1, over) ?? "", /over its 16384/);
 });

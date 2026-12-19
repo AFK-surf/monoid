@@ -1,13 +1,4 @@
-"""Every HTTP route the Node station answers, door by door, read from its sources.
-
-Member door (`stillfail/admin/1`, mesh/serve.ts): every `Route` object in `station/src/**` (scanned, never listed by
-hand): `{ method: "M", pattern: /re/ }`, `[...].map((method): Route => ({ method, pattern }))`, a `pattern` naming a
-regex constant, the `route("M", /re/, …)` helper and a path-templated `new RegExp` helper; plus what serve.ts answers
-itself before the routes (`/lock*`, `/ways`, `/station-marks`, the mesh leaf). A regex alternation is a route each; a
-route whose optional last segment its handler tells apart (`action === "timeline"`) is a route for each such action.
-
-Other doors: the files that open a listener and route on its path (`DOORS`), each listener file of `station/src`
-named there or in `NOT_ROUTED` with why (the self-test refuses one in neither)."""
+"""Extract Node station member/door routes for `member-route-matrix-parity.test.ts`."""
 
 from __future__ import annotations
 
@@ -15,9 +6,192 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import _regex_context, blank_comments, match_close, read_text, rel, ts_function_body, ts_prod_files, line_of
-from .regex_paths import PARAM, canonical, expand, regex_literal_at
+from route_scan_common import (
+    PARAM,
+    _regex_context,
+    blank_comments,
+    canonical,
+    line_of,
+    match_close,
+    read_text,
+    rel,
+    walk_files,
+)
 
+
+def ts_prod_files(repo: Path, base: str) -> list[Path]:
+    return [p for p in walk_files(repo / base, (".ts",)) if not p.name.endswith(".test.ts") and not p.name.endswith(".d.ts")]
+
+
+def ts_function_body(text: str, name: str) -> str | None:
+    """The body of the TypeScript function `name` (a declaration, `export`ed or not), comments blanked."""
+    clean = blank_comments(text, ts=True)
+    m = re.search(r"(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+" + re.escape(name) + r"\s*(?:<[^>]*>)?\s*\(", clean)
+    if not m:
+        return None
+    paren = m.end() - 1
+    after = match_close(clean, paren, ts=True)
+    brace = clean.find("{", after)
+    if brace < 0:
+        return None
+    return clean[brace + 1:match_close(clean, brace, ts=True) - 1]
+
+# --- regex_paths helpers ---
+
+MAX_VARIANTS = 256
+
+
+class _Parser:
+    def __init__(self, src: str) -> None:
+        self.s = src
+        self.i = 0
+
+    def peek(self) -> str:
+        return self.s[self.i] if self.i < len(self.s) else ""
+
+    def alternation(self) -> list[str]:
+        branches = [self.sequence()]
+        while self.peek() == "|":
+            self.i += 1
+            branches.append(self.sequence())
+        out: list[str] = []
+        for b in branches:
+            for v in b:
+                if v not in out:
+                    out.append(v)
+        return out[:MAX_VARIANTS]
+
+    def sequence(self) -> list[str]:
+        acc = [""]
+        while self.i < len(self.s) and self.peek() not in "|)":
+            atom = self.atom()
+            atom = self.quantified(atom)
+            acc = [a + b for a in acc for b in atom][:MAX_VARIANTS]
+        return acc
+
+    def atom(self) -> list[str]:
+        c = self.peek()
+        if c == "(":
+            self.i += 1
+            if self.s.startswith("?:", self.i):
+                self.i += 2
+                inner = self.alternation()
+            elif self.s.startswith("?!", self.i) or self.s.startswith("?=", self.i) or self.s.startswith("?<!", self.i) or self.s.startswith("?<=", self.i):
+                self.i += 2 if self.s[self.i + 1] in "!=" else 3
+                self.alternation()
+                inner = [""]
+            else:
+                inner = self.alternation()
+                # A capture of free text is a parameter; one of literals is a route each.
+                inner = [PARAM if (PARAM in v or v == "") and len(inner) == 1 else v for v in inner]
+            if self.peek() == ")":
+                self.i += 1
+            return inner
+        if c == "[":
+            j = self.i + 1
+            if j < len(self.s) and self.s[j] == "^":
+                j += 1
+            if j < len(self.s) and self.s[j] == "]":
+                j += 1
+            while j < len(self.s) and self.s[j] != "]":
+                if self.s[j] == "\\":
+                    j += 1
+                j += 1
+            self.i = j + 1
+            return [PARAM]
+        if c == "\\":
+            nxt = self.s[self.i + 1] if self.i + 1 < len(self.s) else ""
+            self.i += 2
+            if nxt in "dwsDWS":
+                return [PARAM]
+            return [nxt]
+        if c == ".":
+            self.i += 1
+            return ["\0ANY"]
+        if c in "^$":
+            self.i += 1
+            return [""]
+        self.i += 1
+        return [c]
+
+    def quantified(self, atom: list[str]) -> list[str]:
+        q = self.peek()
+        if q == "{":
+            j = self.s.find("}", self.i)
+            self.i = j + 1 if j > 0 else len(self.s)
+            return [PARAM if a != "/" else "/" for a in atom]
+        if q not in "?*+":
+            return atom
+        self.i += 1
+        if self.peek() == "?":  # lazy
+            self.i += 1
+        if atom == ["\0ANY"]:
+            return [""]
+        if q == "?":
+            return [*atom, ""] if "" not in atom else atom
+        if q == "*":
+            if atom == ["/"]:
+                return ["/"]
+            return ["", *atom]
+        return atom  # "+"
+
+
+def _clean(v: str) -> str | None:
+    if "\0ANY" in v:
+        v = v.split("\0ANY", 1)[0]
+    while "//" in v:
+        v = v.replace("//", "/")
+    while PARAM + PARAM in v:
+        v = v.replace(PARAM + PARAM, PARAM)
+    if not v.startswith("/"):
+        v = "/" + v
+    if len(v) > 1 and v.endswith("/"):
+        v = v[:-1]
+    for seg in v.split("/")[1:]:
+        if PARAM in seg and seg != PARAM:
+            return None
+    return v
+
+
+def regex_literal_at(text: str, at: int) -> tuple[str, int] | None:
+    """The JavaScript regex literal starting at `text[at] == "/"`: its source and the index past its flags."""
+    if at >= len(text) or text[at] != "/":
+        return None
+    i = at + 1
+    in_class = False
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "\n":
+            return None
+        if in_class:
+            if c == "]":
+                in_class = False
+        elif c == "[":
+            in_class = True
+        elif c == "/":
+            j = i + 1
+            while j < len(text) and text[j].isalpha():
+                j += 1
+            return text[at + 1:i], j
+        i += 1
+    return None
+
+
+def expand(source: str) -> list[str]:
+    """The paths the regex source `source` (no slashes, no flags) accepts, `:p` for a parameter, in a stable order."""
+    p = _Parser(source)
+    out: list[str] = []
+    for v in p.alternation():
+        c = _clean(v)
+        if c is not None and c not in out:
+            out.append(c)
+    return out
+
+
+# --- node_routes ---
 # Files whose listener routes requests by path: their door and the prefix their paths carry.
 DOORS: dict[str, tuple[str, str]] = {
     "station/src/mesh/serve.ts": ("member", "/admin/api"),
@@ -30,22 +204,6 @@ DOORS: dict[str, tuple[str, str]] = {
     "station/src/devices/android-tv/server.ts": ("device_bridge", ""),
 }
 
-# Files that open a listener but route nothing by path (a byte pipe, a proxy, a single-purpose socket), with why.
-NOT_ROUTED: dict[str, str] = {
-    "station/src/main.ts": "the loopback listener; its routing is ops/loopback.ts `answer`",
-    "station/src/adb/door.ts": "a TCP byte tunnel to a lent phone",
-    "station/src/adb/link.ts": "a TCP byte tunnel to a lent phone",
-    "station/src/adb/servers.ts": "adb's own server sockets",
-    "station/src/agents/model-servers.ts": "local model servers' ports, probed not routed",
-    "station/src/browser/chrome.ts": "Chrome's DevTools port forward",
-    "station/src/browser/pool-egress-proxy.ts": "the pool sign-in's AF_UNIX IP-pinning HTTP/CONNECT forward proxy",
-    "station/src/ops/pool-egress-tcp-proxy.ts": "the consumer CLI loopback TCP CONNECT egress-binding proxy",
-    "station/src/mesh/front.ts": "the mesh front's control socket (JSON lines)",
-    "station/src/mesh/peer-forward.ts": "a forwarded TCP port",
-    "station/src/secret-run/proxy.ts": "the vault's HTTP/CONNECT injecting proxy",
-    "station/src/platform/unix.ts": "a Unix-socket helper",
-    "station/src/devices/android-tv/adb-client.ts": "an adb client socket",
-}
 
 _METHOD_LIT = re.compile(r'\bmethod\s*:\s*"([A-Z]+)"')
 _MAP_METHODS = re.compile(r'\[([^\[\]]*)\]\s*\.map\(\s*\(\s*method\s*\)\s*(?::\s*\w+\s*)?=>\s*\(?\s*$')
@@ -352,19 +510,3 @@ def door_routes(repo: Path) -> list[dict[str, Any]]:
                     routes.append(_route(meth, path, source, line, door, "door_condition"))
     return routes
 
-
-def extract_node_routes(repo: Path) -> list[dict[str, Any]]:
-    seen: set[tuple[str, str]] = set()
-    out: list[dict[str, Any]] = []
-    for r in member_route_objects(repo) + door_routes(repo):
-        key = (r["door"], r["canonical"])
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(r)
-    out.sort(key=lambda r: (r["door"], r["canonical"], r["source"]))
-    return out
-
-
-def listener_files(repo: Path) -> list[str]:
-    return [rel(repo, p) for p in ts_prod_files(repo, "station/src") if "createServer(" in read_text(p)]

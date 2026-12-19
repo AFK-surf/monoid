@@ -1,22 +1,13 @@
-"""Shared helpers: deterministic file walks, comment/string-aware scanning, and function splitting."""
+"""Shared file, comment-blanking, brace-matching, and Pion function scanning helpers for e2e route parity scripts."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
 import re
 from pathlib import Path
 
 _TEXT_CACHE: dict[Path, tuple[int, int, str]] = {}
-
-
-def find_repo_root(explicit: str | None, here: Path) -> Path:
-    if explicit:
-        return Path(explicit).resolve()
-    for p in [here, *here.parents]:
-        if (p / "station" / "src").is_dir() and (p / "pion" / "station-host").is_dir():
-            return p
-    raise SystemExit("Cannot locate monoid repository root; pass --repo <path>")
-
 
 def read_text(path: Path) -> str:
     p = os.fspath(path)
@@ -90,9 +81,6 @@ def pion_prod_files(repo: Path, roots: tuple[str, ...] = PION_ROOTS) -> list[Pat
     return out
 
 
-def ts_prod_files(repo: Path, base: str) -> list[Path]:
-    return [p for p in walk_files(repo / base, (".ts",)) if not p.name.endswith(".test.ts") and not p.name.endswith(".d.ts")]
-
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Comment and string aware scanning
@@ -103,27 +91,6 @@ _PION_TOKENS = re.compile(r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"|#\|[^\n]*|//[^\n]*')
 _BLANK_CACHE: dict[tuple[str, bool], str] = {}
 
 
-_PION_STR_OR_RAW = re.compile(r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"|#\|[^\n]*')
-
-
-def blank_pion_multiline_strings(text: str) -> str:
-    """Replace Pion `#|...` raw string slices (at any column outside `"..."`) with spaces, preserving offsets and newlines."""
-    if "#|" not in text:
-        return text
-    return _PION_STR_OR_RAW.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else (" " * len(m.group(0))), text)
-
-
-def _blank_str_sub(m: re.Match[str]) -> str:
-    s = m.group(0)
-    return ('"' + " " * (len(s) - 2) + '"') if s[0] == '"' else (" " * len(s))
-
-
-def blank_strings(text: str) -> str:
-    """Replace Pion string literals (double-quoted and `#|...` raw strings at any column) with spaces, preserving
-    offsets and newlines."""
-    if '"' not in text and "#|" not in text:
-        return text
-    return _PION_STR_OR_RAW.sub(_blank_str_sub, text)
 
 
 def _pion_blank(m: re.Match[str]) -> str:
@@ -328,15 +295,10 @@ def pion_functions(file_rel: str, text: str) -> list[PionFn]:
     return out
 
 
-def ts_function_body(text: str, name: str) -> str | None:
-    """The body of the TypeScript function `name` (a declaration, `export`ed or not), comments blanked."""
-    clean = blank_comments(text, ts=True)
-    m = re.search(r"(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+" + re.escape(name) + r"\s*(?:<[^>]*>)?\s*\(", clean)
-    if not m:
-        return None
-    paren = m.end() - 1
-    after = match_close(clean, paren, ts=True)
-    brace = clean.find("{", after)
-    if brace < 0:
-        return None
-    return clean[brace + 1:match_close(clean, brace, ts=True) - 1]
+
+PARAM = ":p"
+
+
+def canonical(method: str, path: str) -> str:
+    segs = [(":p" if s.startswith(":") or s in ("*", "**") else s) for s in path.strip("/").split("/") if s]
+    return f"{method.upper()} /{'/'.join(segs)}"

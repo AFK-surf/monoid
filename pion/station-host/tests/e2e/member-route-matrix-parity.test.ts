@@ -405,18 +405,18 @@ const EXCLUDED_ROUTES: Record<string, string[]> = {
 };
 
 test("each Node member route has a paired request or an exclusion", () => {
-  // Use the station parity audit's parser for mapped methods, helper calls, action
+  // Use the local Node route parser for mapped methods, helper calls, action
   // switches and alternations. Include the batch handler before the route table.
   const found = execFileSync("python3", ["-c", `
 from pathlib import Path
-from parity_audit_lib.node_routes import member_route_objects, door_routes
+from node_routes import member_route_objects, door_routes
 repo = Path.cwd()
 routes = member_route_objects(repo) + [r for r in door_routes(repo) if r["source"] == "station/src/api/admin.ts"]
 for key in sorted({r["method"] + " " + r["path"] for r in routes}):
     print(key)
 `], {
     cwd: fileURLToPath(new URL("../../../../", import.meta.url)),
-    env: { ...process.env, PYTHONPATH: "pion/station-host/scripts" },
+    env: { ...process.env, PYTHONPATH: "pion/station-host/tests/e2e" },
     encoding: "utf8",
   });
   for (const reason of Object.keys(EXCLUDED_ROUTES)) assert.ok(reason.trim());

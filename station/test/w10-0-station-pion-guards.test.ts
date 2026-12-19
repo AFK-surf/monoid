@@ -377,7 +377,6 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   // and the retired-MoonBit gate on every change under pion/: the real one, over this fixture's pion/.
   copy("pion/app/scripts/check-hygiene.sh");
   putIn(baseDir, "scripts/agents-paths.ts", "process.exit(0);\n");
-  putIn(baseDir, "scripts/legacy-names.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/features-check.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/front-generation.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-hygiene.mjs", "process.exit(0);\n");

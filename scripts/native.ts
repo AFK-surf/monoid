@@ -248,7 +248,6 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
   ":(exclude,glob)pion/station-host/**/integration/**",
-  ":(exclude,glob)pion/station-host/scripts/parity_audit_lib/**",
   ":(exclude,glob)pion/station-host/**/AGENTS.md",
   ":(exclude,glob)pion/station-host/**/CLAUDE.md",
   ":(exclude,glob)pion/station-host/**/README.md",
@@ -1023,7 +1022,7 @@ const PARTS: Record<string, Part> = {
       rmSync(archive);
     },
   },
-  // iroh's relay in dev mode, for the core's mesh tests (client/core-ts/test/mesh.test.ts): n0's own build, the
+  // iroh's relay in dev mode, for mesh tests: n0's own build, the
   // version still.fail's relays run (cloud/Dockerfile).
   "iroh-relay": {
     files: () => ["iroh-relay"],
