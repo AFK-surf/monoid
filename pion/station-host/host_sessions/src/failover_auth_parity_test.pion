@@ -22,7 +22,7 @@ fn fo_temp(tag : String) -> String {
   let dir = station_sys::tmpdir() + "/fo-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir temp")
   debug_assert(
-    station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\"}".to_bytes(), 384),
+    station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\"}".to_bytes(), 384),
     "write cloud.json",
   )
   dir

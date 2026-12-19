@@ -47,7 +47,7 @@ fn lw_insert_session(db : sql_db::Db, key : String, rt : String, ws : String, cw
 fn lw_mk_room(dir : String, name : String) -> String {
   let ws = dir + "/sessions/chat/" + name + "/workspace"
   debug_assert(station_sys::mkdir_p(ws + "/nested"), "mkdir " + ws)
-  debug_assert(station_sys::write_file_atomic(ws + "/nested/file.txt", "hello".to_bytes()), "write " + ws)
+  debug_assert(station_sys::write_file_mode(ws + "/nested/file.txt", "hello".to_bytes()), "write " + ws)
   ws
 }
 

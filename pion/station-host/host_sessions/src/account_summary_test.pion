@@ -46,8 +46,8 @@ fn summary_enforced(db : sql_db::Db, epoch : Int64) -> Unit {
 fn summary_station(tag : String, cfg : base_codec::Json, joined : String = "") -> (sql_db::Db, TurnOwner) {
   let db = sched_db()
   let dir = sched_scratch(tag)
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", ("{\"station\":\"station-a\",\"workspace\":\"w1\"" + joined + "}").to_bytes(), 384), "cloud.json")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", ("{\"station\":\"station-a\",\"workspace\":\"w1\"" + joined + "}").to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
   (db, wt_test_owner(dir))
 }
 
@@ -130,8 +130,8 @@ test "the station counts its usable accounts for each workspace from config.json
   station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("summary")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}".to_bytes(), 384), "cloud.json")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(summary_cfg()).to_bytes(), 384), "config.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(summary_cfg()).to_bytes(), 384), "config.json")
   let owner = wt_test_owner(dir)
   // One account asks to be signed in again: not usable.
   sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('acct-login','{\"state\":\"login\"}',1)", []) is Ok(_), "a check kept")
@@ -184,13 +184,13 @@ test "two profiles of one subscription are one account in the summary: one cap, 
   station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("summary-one-account")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
   let cfg = sched_j("{\"profiles\":[" +
     "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}," +
     "{\"id\":\"acct-a-again\",\"runtime\":\"claude\",\"home\":\"homes/acct-a-again\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}," +
     "{\"id\":\"acct-other\",\"runtime\":\"claude\",\"home\":\"homes/acct-other\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}" +
     "]}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
   let owner = wt_test_owner(dir)
   // The first two are signed in to one subscription (what their checks said: failover.pion `resolve_account_key`).
   for id in ["acct-a", "acct-a-again"] {
@@ -519,8 +519,8 @@ test "usable_accounts resolves Codex auth.json account_key for spent check witho
   let (db, owner) = summary_station("summary-spent-codex", cfg)
   let now : Int64 = 1700000000000L
   // auth.json gives canonical identity ["acct-codex-1","user-1"] while check_json intentionally omits "account".
-  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx") && station_sys::write_file_atomic(owner.data + "/homes/cx/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-1\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.sig\"}}".to_bytes(), 384), "write cx auth.json")
-  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx2") && station_sys::write_file_atomic(owner.data + "/homes/cx2/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-2\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTIifQ.sig\"}}".to_bytes(), 384), "write cx2 auth.json")
+  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx") && station_sys::write_file_mode(owner.data + "/homes/cx/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-1\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.sig\"}}".to_bytes(), 384), "write cx auth.json")
+  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx2") && station_sys::write_file_mode(owner.data + "/homes/cx2/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-2\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTIifQ.sig\"}}".to_bytes(), 384), "write cx2 auth.json")
   let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('cx', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
   let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('cx2', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
   let codex_acc = "[\"acct-codex-1\",\"user-1\"]"
