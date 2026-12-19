@@ -20,7 +20,6 @@ fn ClientCore::read_shared_list(
   on_done : Option[() -> Unit] = None,
 ) -> Unit {
   let ev = sync.events
-  let ws = self.membership.station_workspace(sync.station, fallback_ws=self.workspace)
   let live_epoch = ev.live_epoch()
   ev.handoff.shared_retry_gen += 1L
   let retry_gen = ev.handoff.shared_retry_gen
@@ -49,7 +48,7 @@ fn ClientCore::read_shared_list(
             if ex is effect::Exit::Succeeded(_) && !ev.stopped && ev.live_epoch() == live_epoch &&
             ev.heard_epoch() == epoch && ev.handoff.shared_retry_gen == retry_gen &&
             ev.state is ConnectionState::Connected && (ev.shared_refetch || ev.heard_owes("chats") || ev.handoff.restored_shared_pending) &&
-            self.is_station_admitted_for_pending(sync.station) && !self.membership.has_pending_auth_confirm(ws) {
+            self.is_station_admitted_for_pending(sync.station) && self.can_read_station(sync.station) {
               self.read_shared_list(sync, epoch, attempt=attempt + 1)
             }
             rdone(ex)
@@ -61,12 +60,11 @@ fn ClientCore::read_shared_list(
   })
 }
 
-/// Whether station `st` may start a history catch-up round now (`station_read_open` and no
-/// workspace-level `PendingAuthConfirm` blocking `history_read_permitted`). When blocked, clears
+/// Whether station `st` may start a history catch-up round now (`station_read_open` and its permissions not waiting
+/// after a boundary, `station_confirm_pending`). When blocked, clears
 /// any stale catching/list barrier without paying owed `threads`/`sessions` cursor lists.
 fn ClientCore::history_can_start(self : ClientCore, st : String) -> Bool {
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if self.station_read_open(st) && !self.membership.has_pending_auth_confirm(ws) {
+  if self.station_read_open(st) && !self.station_confirm_pending(st) {
     return true
   }
   match self.station_events(st) {
@@ -218,7 +216,20 @@ fn ClientCore::recover_station_link(
     return
   }
   self.drain_confirmed_chats_rerun(station, target_ws, sync, events)
-  if self.membership.has_pending_auth_confirm(target_ws) {
+  self.recover_station_reads(station, sync, events, lists=true)
+}
+
+/// What a station's stream owes once its permissions stand (`station_confirm_pending` false): its marks, shared list,
+/// owed `threads`/`sessions` lists (`lists`; a caller reading them through `history_stream_opened` passes false) and
+/// its overview.
+fn ClientCore::recover_station_reads(
+  self : ClientCore,
+  station : String,
+  sync : SyncScheduler,
+  events : StationEvents,
+  lists~ : Bool,
+) -> Unit {
+  if self.station_confirm_pending(station) {
     return
   }
   if events.marks_pending && events.marks_retry.is_none() {
@@ -234,14 +245,14 @@ fn ClientCore::recover_station_link(
   if (events.shared_refetch || events.heard_owes("chats") || events.handoff.restored_shared_pending) && !events.shared_list_read {
     self.read_shared_list(sync, epoch)
   }
-  if events.heard_owes("threads") {
+  if lists && events.heard_owes("threads") {
     let link = self.history_link(station)
     let f = self.history_fence(station, link.sweep)
     if self.history_lists_stand(station, f) {
       self.read_threads_list(station, f, link.lists_turn, Some(epoch), 1, fn(_ : Bool) -> Unit {})
     }
   }
-  if events.heard_owes("sessions") {
+  if lists && events.heard_owes("sessions") {
     let link = self.history_link(station)
     let f = self.history_fence(station, link.sweep)
     let active_same = match events.handoff.sessions_active {

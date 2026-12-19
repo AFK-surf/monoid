@@ -505,7 +505,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
   let requested = self.station_get_k(st, "/projects/info", "projects-info", fn(got : StationGot) -> Unit {
     // Neither a stale snapshot nor a stale refusal is evidence about the station after a newer read or write.
     if !current() { return }
-    if !self.choose_ws_held(ws) || !self.projects_reached(st) || self.membership.has_pending_auth_confirm(ws) || self.projects_enabled(st) == Some(false) {
+    if !self.choose_ws_held(ws) || !self.projects_reached(st) || self.station_confirm_pending(st) || self.projects_enabled(st) == Some(false) {
       self.project_read_failed(ws, st)
       return
     }
@@ -534,7 +534,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
       }
       StationGot::NotAnswered(_) => self.project_read_failed(ws, st)
     }
-  }, on_drop=dropped, may=fn() { current() && self.projects_reached(st) && self.choose_ws_held(ws) && !self.membership.has_pending_auth_confirm(ws) })
+  }, on_drop=dropped, may=fn() { current() && self.projects_reached(st) && self.choose_ws_held(ws) && !self.station_confirm_pending(st) })
   if !requested { dropped() }
 }
 

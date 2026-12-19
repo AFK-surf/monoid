@@ -234,7 +234,7 @@ fn ClientCore::history_stands(self : ClientCore, st : String, f : HistoryFence) 
 }
 
 fn ClientCore::history_read_permitted(self : ClientCore, st : String, f : HistoryFence) -> Bool {
-  self.auth.workspace_auth_gen(f.ws) == f.gen && !self.membership.has_pending_auth_confirm(f.ws) && self.station_read_open(st)
+  self.auth.workspace_auth_gen(f.ws) == f.gen && !self.station_confirm_pending(st) && self.station_read_open(st)
 }
 
 fn ClientCore::history_link(self : ClientCore, st : String) -> HistoryLink {

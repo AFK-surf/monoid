@@ -231,7 +231,7 @@ fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_cod
     Some(h) => h
     None => return Err(invalid_params(i18n::tr(self.lang, "core-misc.presets.signedOut")))
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   if !self.ws_settings_manager(ws) {

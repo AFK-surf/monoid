@@ -123,7 +123,7 @@ fn cloud_event_rev(value : base_codec::Json) -> Option[Int64] {
 /// Only the account's confirmed base accepts a delta. None requests a full read. Some says whether the view changed.
 pub fn ClientCore::cloud_workspace_patch(self : ClientCore, sub : String, ws : String, event : base_codec::Json, now_ms : Int64) -> Option[Bool] {
   if self.membership.effective_sub() != sub || self.workspace_owner(ws) != Some(sub) ||
-  self.membership.has_pending_auth_confirm(ws) ||
+  self.workspace_cloud_confirm_pending(ws) ||
   self.membership.workspace_event_base.get(ws) != Some((sub, self.auth.workspace_auth_gen(ws))) ||
   !self.can_read_workspace(ws) {
     return None

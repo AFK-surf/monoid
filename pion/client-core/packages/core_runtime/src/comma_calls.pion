@@ -34,7 +34,7 @@ fn comma_cloud_op_k(sess : RuntimeSession, comma : CommaProvider, sub : String, 
   let gen = comma.generation
   let still = fn() -> Bool {
     !sess.stopped && !comma.identifying && comma.generation == gen && sess.core.db_account_sub == Some(sub) &&
-    sess.core.can_read_workspace(workspace) && !sess.core.membership.has_pending_auth_confirm(workspace) && may_send()
+    sess.core.can_read_workspace(workspace) && !sess.core.workspace_cloud_confirm_pending(workspace) && may_send()
   }
   let send_body = if method == "DELETE" { None } else if method == "POST" && body.is_none() { Some(base_codec::json_obj([])) } else { body }
   comma_fetch_k(sess, comma, method, target, send_body, still, fn(res : Result[base_codec::Json, (Int, protocol::CoreError)]) -> Unit {

@@ -134,7 +134,7 @@ fn ClientCore::vault_rec_fence(self : ClientCore, r : VaultRecovering, cap : Vau
   if !self.vault_cap_ok(cap, r.epoch) || self.membership.effective_sub() != r.sub || self.vault_person_root(r.ws, r.sub) != r.root {
     return Some(self.vault_stale())
   }
-  if self.membership.has_pending_auth_confirm(r.ws) {
+  if self.workspace_cloud_confirm_pending(r.ws) {
     return Some(ClientCore::pending_confirm_err())
   }
   None

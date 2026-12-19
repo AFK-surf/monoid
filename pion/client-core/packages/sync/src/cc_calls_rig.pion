@@ -61,7 +61,7 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
   if !self.choose_ws_held(f.ws) {
     return Some(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(f.ws) {
+  if self.workspace_cloud_confirm_pending(f.ws) {
     return Some(ClientCore::pending_confirm_err())
   }
   if self.auth.workspace_auth_gen(f.ws) != f.gen {
@@ -76,7 +76,7 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
       if !self.choose_ws_held(t) {
         return Some(self.gate_err())
       }
-      if self.membership.has_pending_auth_confirm(t) {
+      if self.workspace_cloud_confirm_pending(t) {
         return Some(ClientCore::pending_confirm_err())
       }
       if self.auth.workspace_auth_gen(t) != gen {

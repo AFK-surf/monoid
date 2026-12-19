@@ -126,7 +126,7 @@ pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
     Some(base_codec::Json::Arr(workspaces)) => {
       for row in workspaces {
         let ws = j_str(row, "id")
-        if ws == "" || !self.can_read_workspace(ws) || self.membership.has_pending_auth_confirm(ws) {
+        if ws == "" || !self.can_read_workspace(ws) || self.workspace_cloud_confirm_pending(ws) {
           continue
         }
         let view = match self.lock_workspace_view(ws) {
@@ -156,7 +156,7 @@ pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
 }
 
 pub fn ClientCore::hub_workspace_allowed(self : ClientCore, ws : String) -> Bool {
-  ws != "" && self.can_read_workspace(ws) && !self.membership.has_pending_auth_confirm(ws)
+  ws != "" && self.can_read_workspace(ws) && !self.workspace_cloud_confirm_pending(ws)
   && !self.vault_safe(ws) && !self.lock_head_unheld(ws)
 }
 

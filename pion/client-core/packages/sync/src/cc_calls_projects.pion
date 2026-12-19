@@ -145,7 +145,7 @@ fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[
   if !self.choose_ws_held(ws) {
     return Err(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   let role = match self.choose_workspace(ws) {
@@ -162,6 +162,11 @@ fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[
     let id = match projects_text(st, "id") { Some(id) => id; None => continue }
     let addr = ws + "/" + id
     if (named != "" && named != addr) || tried.contains(addr) { continue }
+    // (a station whose permissions still wait after a boundary is not written to: refused where named, else passed by)
+    if self.station_confirm_pending(addr) {
+      if named != "" { return Err(ClientCore::pending_confirm_err()) }
+      continue
+    }
     if !self.projects_reached(addr) { continue }
     let mode = projects_text(st, "mode").unwrap_or("")
     let supported = if personal { self.folders_enabled(addr) } else { self.projects_enabled(addr) == Some(true) }

@@ -372,7 +372,7 @@ fn ClientCore::gi_refused(self : ClientCore, ws : String, writes : Bool) -> Resu
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || !self.can_read_workspace(ws) {
     return Err(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   let sub = match self.gi_who(ws) {

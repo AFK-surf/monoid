@@ -651,8 +651,7 @@ fn ClientCore::call_outline_rows(self : ClientCore, id : Int64, params : base_co
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   // (as a station read waits: its workspace's permissions being confirmed again)
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let (_, of, _) = self.chat_held(st, th)
@@ -767,7 +766,7 @@ fn ClientCore::call_chat_bring(self : ClientCore, id : Int64, params : base_code
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), fn() -> Option[protocol::CoreEvent] { Some(self.bring_held(id, st, th)) })
@@ -779,7 +778,7 @@ fn ClientCore::bring_held(self : ClientCore, id : Int64, st : String, th : Int) 
 }
 
 fn ClientCore::bring_stands(self : ClientCore, st : String, epoch : Int64, ws : String, gen : Int) -> Bool {
-  self.account_epoch == epoch && self.can_read_station(st) && self.auth.workspace_auth_gen(ws) == gen && !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+  self.account_epoch == epoch && self.can_read_station(st) && self.auth.workspace_auth_gen(ws) == gen && !self.station_confirm_pending(st)
 }
 
 /// One page of `bring` read onto the device, then the next, till none is left or its station is down; then `done` says

@@ -259,7 +259,7 @@ fn ClientCore::call_ways_set(self : ClientCore, id : Int64, call_name : String, 
     }
   }
   // (its permissions confirmed again: refused, never sent to the cloud in a station's place)
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let body = if call_name == "workspace.setRelays" {
