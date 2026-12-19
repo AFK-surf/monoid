@@ -520,7 +520,8 @@ pub fn project_chat_peek_raw(
   base_codec::json_obj(extra)
 }
 
-pub fn project_chat_peek(
+/// Return the source along with the projection, as for a whole chat row.
+pub fn project_chat_peek_with_source(
   db : sql::Sql,
   station : String,
   session : String,
@@ -530,9 +531,9 @@ pub fn project_chat_peek(
   lang : String = "zh",
   allow_station : Option[(String) -> Bool] = None,
   fails_gone : Option[(String) -> Array[String]] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   match allow_station {
-    Some(pred) => if !pred(station) { return sql::SqlResult::Ok(base_codec::json_null()) }
+    Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::json_null(), base_codec::json_null())) }
     None => ()
   }
   let mut cur_st = station
@@ -547,7 +548,7 @@ pub fn project_chat_peek(
     _ => ()
   }
   match allow_station {
-    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok(base_codec::json_null()) }
+    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok((base_codec::json_null(), base_codec::json_null())) }
     None => ()
   }
   let mut rec_opt : Option[store::ChatRecord] = match store::get_chat_by_session_any(db, cur_st, cur_sess) {
@@ -576,12 +577,13 @@ pub fn project_chat_peek(
     }
   }
   let rec = match rec_opt {
-    None => return sql::SqlResult::Ok(base_codec::json_null())
+    None => return sql::SqlResult::Ok((base_codec::json_null(), base_codec::json_null()))
     Some(r) => r
   }
   let raw = parse_json_or_null(rec.json)
   let gone = match fails_gone { Some(of) => of(cur_st); None => [] }
-  sql::SqlResult::Ok(project_chat_peek_raw(cur_st, rec.id, NormalizedChatRow::kept(raw), briefs, marks, now_ms, lang=lang, rec_archived=rec.archived, fails_gone=gone))
+  let shown = project_chat_peek_raw(cur_st, rec.id, NormalizedChatRow::kept(raw), briefs, marks, now_ms, lang=lang, rec_archived=rec.archived, fails_gone=gone)
+  sql::SqlResult::Ok((shown, raw))
 }
 
 // ---------------------------------------------------------------------------

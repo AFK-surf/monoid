@@ -86,5 +86,7 @@ fn ClientCore::evaluate_preset_topic(self : ClientCore, id : Int64, topic : prot
   let binding = self.choose_preset_binding(ws, pid).unwrap_or(base_codec::json_null())
   let project = present::cj_string(binding, "project")
   let folder = present::cj_string(binding, "folder")
-  Some(protocol::CoreEvent::Value(id, present::preset_one_view(r, ws, own.is_some(), whose, names, project, self.lang, folder), None))
+  let home = present::cj_text(r, "home").unwrap_or("")
+  let title = self.preset_model_title(choose_address(ws, home), r)
+  Some(protocol::CoreEvent::Value(id, present::preset_one_view(r, ws, own.is_some(), whose, names, project, self.lang, folder, title~), None))
 }
