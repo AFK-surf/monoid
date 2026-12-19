@@ -63,7 +63,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
     let address = ws + "/" + id
     let (state, last, cause) = self.station_link_of(address)
     let online = match is_online {
-      Some(f) => f(address)
+      Some(f) => !self.station_link_shown(address, f(address)).down
       None => !present::link_down(state, last, cause)
     }
     if with_last_seen && !online { offline.push(address) }
