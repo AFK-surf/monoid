@@ -884,8 +884,8 @@ fn recap_native_skip_node(top_close : view::View, src : sfbase::Source, sides : 
       .height(.By(fn() { Some(skip_h()) }), loc=nr_loc)
       .padding(.Is((14.0, 0.0, 14.0, 0.0)), loc=nr_loc)
       .radius(.By(fn() { skip_h() / 2.0 }), loc=nr_loc)
-      .ground(.Is(recap_btn_ghost_bg), loc=nr_loc)
-      .border(recap_btn_ghost_border, 1.0, loc=nr_loc)
+      .ground(.Is(recap_btn_dark_bg), loc=nr_loc)
+      .border(recap_btn_dark_border, 1.0, loc=nr_loc)
       .lines_up(.Is(Some(.Middle)), loc=nr_loc)
       .lies_along(.Is(.Middle), loc=nr_loc)
       |> ignore

@@ -17,6 +17,9 @@ let recap_gold_ink : Int64 = 0xFFE6B3FFL
 let recap_ivory_ink : Int64 = 0xFFFAF0FFL
 let recap_btn_ghost_bg : Int64 = 0xFFFFFF14L
 let recap_btn_ghost_border : Int64 = 0xFFFFFF2EL
+let recap_btn_dark_bg : Int64 = 0x0A10226BL
+let recap_btn_dark_border : Int64 = 0xFFFFFF29L
+let recap_backdrop_blur_pt : Double = 10.0
 let recap_enter_ms : Double = 320.0
 
 ///|
@@ -55,6 +58,16 @@ let recap_src_slot : ui::WindowSlot[Option[sfbase::Source]] = ui::WindowSlot::ne
 /// Whether the 2026 Christmas Recap full-window overlay is open in the current window.
 pub fn recap_open() -> Bool {
   recap_session.get() is Some(_)
+}
+
+///|
+/// Gaussian blur radius (pt) applied to the underlying app while the see-through native 3D Christmas Recap is open,
+/// easing in with the scene's first frame and staying 0.0 when closed or showing the opaque fallback summary card.
+pub fn recap_backdrop_blur(v : view::View) -> Double {
+  match recap_session.get() {
+    Some(sess) if sess.native is Some(_) && sess.fallback_reason.get() == "" => recap_backdrop_blur_pt * sess.enter.shown_on(v)
+    _ => 0.0
+  }
 }
 
 ///|

@@ -1128,3 +1128,124 @@ test "recap: Skip aligns with and clears desktop window_keys_node across Windows
   }
   sf::set_comma_look(false)
 }
+
+test "recap: backdrop blur tracks native scene readiness, stays 0 on fallback card, and clears on close" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let prev_host = hostapi::host_ext()
+  let mode = [0]
+  let async_player = Recap3dPlayer::{
+    create: fn(_) { 9 },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { Option::None },
+    dispose: fn(_) { },
+    step: Some(fn(h, w, ht, _, _, f) {
+      if h != 9 || !f.embedded || w <= 0 || ht <= 0 {
+        return .Failed
+      }
+      if mode[0] == 0 {
+        .Pending
+      } else {
+        .Ready(2, 2, Bytes::new(16))
+      }
+    }),
+  }
+  let max_blur = fn(t : ui::Tester) -> Double {
+    let mut most = 0.0
+    for d in t.drawn() {
+      if d.blur > most {
+        most = d.blur
+      }
+    }
+    most
+  }
+  let has_dark_skip = fn(t : ui::Tester, r : (Double, Double, Double, Double)) -> Bool {
+    collections::arr_any(t.drawn(), fn(d) {
+      (d.x - r.0).abs() <= 0.5 &&
+      (d.y - r.1).abs() <= 0.5 &&
+      (d.w - r.2).abs() <= 0.5 &&
+      (d.h - r.3).abs() <= 0.5 &&
+      d.ground == recap_btn_dark_bg
+    })
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(bg) {
+        bg.grow(.Is(1.0), loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail").ground(.Is(0xFFFFFFFFL), loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail").blur(.By(fn() { recap_backdrop_blur(bg) }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail") |> ignore
+      }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail")
+      |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=3,
+    window_inset=true,
+    window_corner=8.0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail",
+  )
+  t.draw()
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur 0.0 before opening recap, got \{max_blur(t)}")
+  }
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.draw()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur 0.0 while async player is Pending, got \{max_blur(t)}")
+  }
+  mode[0] = 1
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let ready_blur = max_blur(t)
+  if ready_blur < 9.9 || ready_blur > 10.1 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur ~10.0 when native scene is Ready, got \{ready_blur}")
+  }
+  let skip_rect = match t.query(.Button, label=sf::t("web-main.recap.skip")) {
+    Some(s) => s.rect
+    Option::None => {
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("expected Skip button while native scene is open")
+    }
+  }
+  if !has_dark_skip(t, skip_rect) {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected Skip pill to draw dark translucent ground 0x0A10226B")
+  }
+  recap_close(mark_seen=false)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur 0.0 after closing recap, got \{max_blur(t)}")
+  }
+  recap_unregister_3d_player()
+  recap_open_manual(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_reset()
+    panic("expected backdrop blur 0.0 on opaque fallback summary card, got \{max_blur(t)}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_reset()
+}

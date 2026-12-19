@@ -502,6 +502,17 @@ test "real chat composer: recalling history edited to /noel shows refusal toast 
 }
 
 ///|
+fn recap_max_blur(t : ui::Tester) -> Double {
+  let mut most = 0.0
+  for d in t.drawn() {
+    if d.blur > most {
+      most = d.blur
+    }
+  }
+  most
+}
+
+///|
 test "christmasRecap: experimental switch, auto-onboarding once, Escape persists christmasRecapSeen, replay in settings and desktop rail" {
   sfnoel::recap_reset()
   let calls : Array[Made] = []
@@ -526,6 +537,9 @@ test "christmasRecap: experimental switch, auto-onboarding once, Escape persists
   t.run_for(ui::move_most_ms)
   if !sfnoel::recap_open() {
     panic("expected recap overlay to auto-open when christmasRecap is enabled and unseen")
+  }
+  if recap_max_blur(t) != 0.0 {
+    panic("expected backdrop blur 0.0 on opaque fallback summary card, got \{recap_max_blur(t)}")
   }
   // Escape closes overlay and persists christmasRecapSeen
   t.key(ui::key_escape)
@@ -599,6 +613,13 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       loc="src/sfapp/noel_wbtest_test.pion:597@stillfail",
     )
     t.run_for(ui::move_most_ms)
+    if recap_max_blur(t) != 0.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected backdrop blur 0.0 before opening recap, got \{recap_max_blur(t)}")
+    }
     hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
     let exp_pairs : Array[(String, codec::Json)] = if comma {
       [("christmasRecap", codec::Json::True), ("commaLook", codec::Json::True)]
@@ -614,6 +635,8 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       ),
       fn(_) { },
     )
+    t.draw()
+    t.draw()
     t.run_for(ui::move_most_ms)
     if !sfnoel::recap_open() {
       sf::set_comma_look(false)
@@ -621,6 +644,14 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       sfnoel::recap_unregister_3d_player()
       sfnoel::recap_reset()
       panic("\{name}: expected recap overlay to open")
+    }
+    let open_blur = recap_max_blur(t)
+    if open_blur < 9.9 || open_blur > 10.1 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected backdrop blur ~10.0 while native recap is open, got \{open_blur}")
     }
     let stage_hit = "[WINDOW_KEYS_K1] icon/shape at (0,0 \{w.to_int()}×800)"
     let wk_faults = collections::arr_filter(t.window_keys_faults(), fn(f) {
@@ -660,6 +691,20 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       sfnoel::recap_reset()
       panic("\{name}: Skip right=\{skip_rect.0 + skip_rect.2} overlaps minimize x=\{min_rect.0}")
     }
+    let dark_skip = collections::arr_any(t.drawn(), fn(d) {
+      (d.x - skip_rect.0).abs() <= 0.5 &&
+      (d.y - skip_rect.1).abs() <= 0.5 &&
+      (d.w - skip_rect.2).abs() <= 0.5 &&
+      (d.h - skip_rect.3).abs() <= 0.5 &&
+      d.ground == 0x0A10226BL
+    })
+    if !dark_skip {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected Skip pill ground 0x0A10226B")
+    }
     t.tap(skip_rect.0 + skip_rect.2 / 2.0, skip_rect.1 + skip_rect.3 / 2.0)
     t.run_for(ui::move_most_ms)
     if sfnoel::recap_open() {
@@ -668,6 +713,13 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       sfnoel::recap_unregister_3d_player()
       sfnoel::recap_reset()
       panic("\{name}: clicking Skip center must close recap")
+    }
+    if recap_max_blur(t) != 0.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected backdrop blur 0.0 after closing recap, got \{recap_max_blur(t)}")
     }
     sf::set_comma_look(false)
     hostapi::set_host_ext(prev_host)
