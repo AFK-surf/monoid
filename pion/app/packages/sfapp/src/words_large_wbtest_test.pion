@@ -60,3 +60,14 @@ test "words at 1.3: every screen in a phone's window fits and shows no words ove
 test "words at 1.3: every screen in a phone's window fits and shows no words over words, in English" {
   words_large_check("en")
 }
+
+///|
+test "phone history keeps the model name readable at large system text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("history", phone, "en", font_scale=1.6, loc="src/sfapp/words_large_wbtest_test.pion@stillfail")
+  let clipped = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("Opus 5.5") })
+  if !clipped.is_empty() { panic("history model name is clipped: " + clipped.join("\n")) }
+  for label in ["Opus 5.5", "Steps", "Details"] {
+    if t.find(label) is Option::None { panic("history heading is missing: " + label) }
+  }
+}
