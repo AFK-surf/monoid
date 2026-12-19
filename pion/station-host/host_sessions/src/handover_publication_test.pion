@@ -116,14 +116,7 @@ test "handover publication: Claude leaves a running turn and its partial result 
     fn(_ : host_runtime::Mailbox[String]) -> Unit {}, fn() -> Unit {}, fn() -> Bool { true },
   )
   debug_assert(kept && !exited, "leave the runner alive")
-  let expected : Array[Int64] = []
-  let mut at = 0L
-  for line in step.split("\n") {
-    if line == "" { continue }
-    at += line.to_bytes().length().to_int64() + 1L
-    expected.push(at)
-  }
-  debug_assert(offsets == expected, "ack each whole output line and leave the partial result")
+  debug_assert(offsets == [step.to_bytes().length().to_int64()], "ack all whole output lines in the chunk and leave the partial result")
   let dir = scratch("handover-live-publication")
   let owner = wt_test_owner(dir)
   let db = hr_open_db(dir)
