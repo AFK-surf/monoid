@@ -199,7 +199,12 @@ fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Jso
     let json = sql::SqlParam::Text(text)
     let ord = sql::SqlParam::Int(i)
     let wrote = if i < old.length() {
-      b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
+      // Naming pid in SET makes SQLite maintain station_profile_pid even when the key is unchanged.
+      if id == old[i].id {
+        b.run_typed("UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?", params=[json, address, ord])
+      } else {
+        b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
+      }
     } else {
       b.run_typed(STATION_PROFILE_PUT, params=[address, ord, pid, json])
     }

@@ -521,13 +521,10 @@ fn StationEvents::whole_edits(
 /// asked before the write, only where the pages' baselines are the row as it stands (`baselines_held`), its profiles'
 /// part is proved made of it (`was_proven`) and `station_fit` is proved unwritten since this stream last wrote it.
 /// Else all go.
-fn StationEvents::borrow_delta_trusted(self : StationEvents, db : sql::Sql, baselines_held : Bool, was_proven : Bool) -> Bool {
+fn StationEvents::borrow_delta_trusted(self : StationEvents, db : sql::Sql, baselines_held : Bool, was_proven : Bool, fit_kept : Option[Bool]) -> Bool {
   if !baselines_held || !was_proven { return false }
   if !db.verified_tables.contains("station_fit") { return true }
-  match self.last_fit_readable {
-    Some((id, ov_g, fit_g, _)) => id == db.id && ov_g == store::station_overview_row_gen_sync(db, self.station) && fit_g == store::station_fit_row_gen_sync(db, self.station)
-    None => false
-  }
+  fit_kept.is_some()
 }
 
 /// The pages' baselines as just made (`made`: each of the row as it now stands), else not known.
@@ -554,12 +551,12 @@ fn StationEvents::overview_tag_let_go(self : StationEvents, b : sql::Burst) -> s
   }
 }
 
-/// This station's `station_fit` readable as kept in the database: as last written here while its overview row and
-/// its `station_fit` row stand as they were then, else read.
-fn StationEvents::overview_fit_db_prior(self : StationEvents, db : sql::Sql) -> Option[Bool] {
+/// Our last write removed every other shape, either in the station trigger or in the companion update.
+/// A read of this shape alone cannot establish that.
+fn StationEvents::fit_row_kept(self : StationEvents, db : sql::Sql) -> Option[Bool] {
   match self.last_fit_readable {
     Some((id, at, fg, v)) if id == db.id && store::row_cache_trusted(db) && at == store::station_overview_row_gen_sync(db, self.station) && fg == store::station_fit_row_gen_sync(db, self.station) => Some(v)
-    _ => read_overview_fit_db(db, self.station)
+    _ => None
   }
 }
 

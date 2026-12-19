@@ -811,11 +811,13 @@ fn StationEvents::write_overview(
   // (written whole, it says its readings as they are now: none held over it after; else held over it, `profiles_patch_held`)
   if !hold_readings { self.readings_let_go(flushed=true) }
   let (before, chats_before) = self.read_part_revisions(b)
-  let db_fit_prior = if b.db.verified_tables.contains("station_fit") { self.overview_fit_db_prior(b.db) } else { None }
+  let has_fit = b.db.verified_tables.contains("station_fit")
+  let fit_kept = if has_fit { self.fit_row_kept(b.db) } else { None }
+  let db_fit_prior = if has_fit && fit_kept.is_none() { read_overview_fit_db(b.db, self.station) } else { fit_kept }
   let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
   let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
   let (was_proven, profiles_checked) : (Bool, Array[Bool]) = (self.profiles_part_proven(b.db, spp_gen_before), [])
-  let delta_trusted = self.borrow_delta_trusted(b.db, baselines_held, was_proven)
+  let delta_trusted = self.borrow_delta_trusted(b.db, baselines_held, was_proven, fit_kept)
   let cold_proven = was_proven && self.rd.cold_pair && store::row_cache_trusted(b.db) && before.contains("profiles") && before.contains("profiled")
   // The trigger also protects other writers. Only undo a mark created by this patch.
   let pc_edit = match moved_edits { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
@@ -849,7 +851,7 @@ fn StationEvents::write_overview(
   }
   let prev_profiles = match previous { Some(p) if self.rd.profiles_split_proven => p.profiles; _ => None }
   match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
-    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, fit_shapes_clean=fit_kept.is_some(), profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
@@ -907,7 +909,7 @@ fn StationEvents::write_overview(
       if b.db.verified_tables.contains("station_fit") {
         let profiled_unchanged = before.get("profiled").is_some() && before.get("profiled") == after.get("profiled")
         let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prior_fields, moved_edits)
-        match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior) {
+        match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior, kept_readable=if skip_primary { fit_kept } else { None }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((readable, fchg)) => {
             fit_known = true

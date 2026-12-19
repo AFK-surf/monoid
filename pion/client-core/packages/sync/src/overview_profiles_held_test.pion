@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -222,6 +223,7 @@ test "overview profiles held: a rollback or a row written by another writes the 
   // (after a rollback, the committed split row is re-proved on cold reload: only the patched slot is written)
   let at = sh.ran.length()
   oph_patch(core, Some(ps[9]), [])
+  oph_fit_writes(sh, at, 1, 1)
   oph_must(oph_station_writes(sh, at) == 0, "after a rollback the committed split row is re-proved")
   oph_must(oph_slot(core, 9) == base_codec::json_stringify(ps[9]), "the slot written after rollback")
   ps[10] = sab_profile(10, 11, "ok")
@@ -291,5 +293,81 @@ test "overview profiles held: readings moved after a profile patch in a batch ar
   oph_must(told.length() == n + 1, "told of its readings once: " + (told.length() - n).to_string())
   let agent = core.choose_agent_overview_or_null(OR_ST)
   oph_must(oph_text(base_codec::json_get(agent, "disk")) == oph_text(Some(moved[1].1)), "the agents' card says the disk held")
+  sh.dispose()
+}
+
+fn oph_fit_writes(sh : sqlite_shell::SqliteShell, at : Int, deletes : Int, puts : Int) -> Unit {
+  let end = sh.ran.length()
+  oph_must(pcs_asked(sh, at, end, "DELETE FROM station_fit ") == deletes, "other shapes removed " + deletes.to_string() + " times")
+  oph_must(pcs_asked(sh, at, end, "INSERT OR REPLACE INTO station_fit") == puts, "fit written " + puts.to_string() + " times")
+}
+
+fn oph_fit_patch(core : ClientCore, sh : sqlite_shell::SqliteShell, p : base_codec::Json, deletes : Int, puts : Int, readable : Bool = true) -> Unit {
+  let at = sh.ran.length()
+  oph_patch(core, Some(p), [])
+  oph_must(oph_station_writes(sh, at) == 0, "companion only")
+  oph_must(ocs_profile_updates(sh, at) == 1 && pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?") == 1, "only the slot JSON")
+  oph_fit_writes(sh, at, deletes, puts)
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a'") == 1, "one shape")
+  oph_must(read_overview_fit_db(core.db, OR_ST) == Some(readable) && core.events.fit_row_kept(core.db) == Some(readable), "stored and remembered fit")
+}
+
+test "overview profiles held: only a proved fit survives a companion write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (warm, _) = sab_station(rt, sh, "oph-fit")
+  oph_fit_patch(warm, sh, sab_profile(3, 31, "ok"), 0, 0)
+  let core = ocs_reopen(rt, sh, "oph-fit", warm)
+  oph_fit_patch(core, sh, sab_profile(3, 32, "ok"), 1, 1)
+  oph_fit_patch(core, sh, sab_profile(3, 33, "ok"), 0, 0)
+  mt_run(core.db, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/a','old',0)")
+  oph_fit_patch(core, sh, sab_profile(3, 34, "ok"), 1, 1)
+  mt_run(core.db, "DELETE FROM station_fit WHERE address='ws/a'")
+  oph_fit_patch(core, sh, sab_profile(3, 35, "ok"), 1, 1)
+  mt_run(core.db, "UPDATE station_fit SET readable=0 WHERE address='ws/a'")
+  oph_fit_patch(core, sh, sab_profile(3, 36, "ok"), 1, 1)
+  let at = sh.ran.length()
+  or_patch(core, [("builtAt", base_codec::json_int(42))])
+  oph_must(oph_station_writes(sh, at) == 1, "primary update")
+  oph_fit_writes(sh, at, 0, 1)
+  oph_must(sab_fits(core), "trigger removed the previous fit")
+  sh.dispose()
+}
+
+test "overview profiles held: a profile can break and restore readability" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = sab_station(rt, sh, "oph-flip")
+  let good = sab_profile(4, 42, "ok")
+  let bad = present::cj_with(good, "homeExists", base_codec::json_str("invalid"))
+  for readable in [false, true] {
+    let _ = core.take_station_overview_delta(OR_ST)
+    oph_fit_patch(core, sh, if readable { good } else { bad }, 0, 1, readable~)
+    match core.take_station_overview_delta(OR_ST) {
+      Some(d) => oph_must(d.fit_changed, "readability changed")
+      None => panic("missing profile delta")
+    }
+  }
+  sh.dispose()
+}
+
+test "overview profiles held: another station keeps the proof and a lost commit drops it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "oph-other-fit")
+  let other = StationEvents::new("ws", "ws/b", core.db, core.outbox, SimStation::new(rt).transport())
+  let data = base_codec::json_stringify(base_codec::json_obj(sab_fields(ps)))
+  let _ = pcb_ok(other.apply_sse_batch([wire::Event::{ id: None, name: "overview", data }]))
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address='ws/b'") == ps.length() && read_overview_fit_db(core.db, "ws/b") == Some(true), "other station written")
+  oph_fit_patch(core, sh, sab_profile(5, 55, "ok"), 0, 0)
+  let _ = pcb_ok(core.db.flush_soon())
+  core.events.set_mirror_commit_timer(mirror_commit_timer(rt))
+  let before = oph_slot(core, 5)
+  oph_fit_patch(core, sh, sab_profile(5, 56, "ok"), 0, 0)
+  sh.fail_commits = 1
+  oph_must(core.db.flush_soon() is sql::SqlResult::Err(_), "deferred commit lost")
+  oph_must(oph_slot(core, 5) == before && core.events.fit_row_kept(core.db).is_none(), "rolled back slot and proof")
+  oph_fit_patch(core, sh, sab_profile(5, 57, "ok"), 1, 1)
+  let _ = pcb_ok(core.db.flush_soon())
   sh.dispose()
 }
