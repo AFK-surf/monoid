@@ -268,7 +268,7 @@ fn handoff_handle_chat_prepare(
   let home = failover_home_ws(w_opt, data)
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~)?
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~,exact=field(request,"reason") == "model_change")?
 
   let title = field(sess, "title")
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
@@ -294,7 +294,7 @@ fn handoff_handle_chat_prepare(
   let origin_msg_count = handoff_json_i64(request, "originMessageCount", 0L)
   let reason = {
     let r = field(request, "reason")
-    if r == "manual" || r == "pre_turn_exhausted" { r } else { "rate_limit" }
+    if r == "manual" || r == "model_change" || r == "pre_turn_exhausted" { r } else { "rate_limit" }
   }
   let note = format_cross_station_handoff_note(
     origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
@@ -367,6 +367,7 @@ fn handoff_handle_chat_prepare(
         Err(e) => return Err(e.message)
       }
     }
+    if reason == "model_change" { handoff_prepare_flags(t,session_key,admit_rt,sess)? }
     let _ = t.run(
       "UPDATE threads SET title=COALESCE(?1,title), auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15 WHERE id=?16",
       [

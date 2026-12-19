@@ -595,11 +595,18 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   Ok(out)
 }
 
-fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64, by~ : String = "") -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
+fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64, by~ : String = "", prepared~ : Option[(String,String,base_codec::Json)] = None) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
   let k = base_codec::json_str(key)
-  let home = failover_home_ws(w_opt,owner.data).unwrap_or("")
-  let ws = match db.first("SELECT ws FROM sessions WHERE key=?",[k])? { Some(r) => optional(text_column(r,"ws")).unwrap_or(home); None => return Err(reject("unknown chat")) }
-  let change = parse_peer_change(args)?
+  // The settings door may already have read the workspace and parsed this
+  // change on this actor step. A later pool completion must read both again.
+  let (home,ws,change) = match prepared {
+    Some((home,ws,c)) => (home,ws,Some(c))
+    None => {
+      let home = failover_home_ws(w_opt,owner.data).unwrap_or("")
+      let ws = match db.first("SELECT ws FROM sessions WHERE key=?",[k])? { Some(r) => optional(text_column(r,"ws")).unwrap_or(home); None => return Err(reject("unknown chat")) }
+      (home,ws,parse_peer_change(args)?)
+    }
+  }
   let non_afresh = has_non_afresh_change(change)
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
