@@ -701,7 +701,8 @@ test "usage_groups_cache: today 60 quarters idle hit, hot-quarter 1-q scan, and 
 
 test "usage_groups_cache: external edit to earlier today quarter detected at 0ms" (w : World) {
   let db = ugc_store(w, "ugc-today-ext")
-  let _ = ugc_populate_60q(db)
+  let max_q = ugc_populate_60q(db)
+  let day_q0 = ugc_today_q(0L)
   let from = ugc_midnight(0L, 0L)
   let top = readops_local::i64_top()
   readops_local::clear_usage_groups_cache()
@@ -712,14 +713,14 @@ test "usage_groups_cache: external edit to earlier today quarter detected at 0ms
   debug_assert(raw.exec("UPDATE usage SET output = output + 77 WHERE id = 'q60-a-2'").is_ok(), "raw update")
   let _ = raw.close()
   let (se, fe, _, he) = ugc_scans(db, from, top, 0L, None, "after ext update")
-  debug_assert(fe == 0 && he == 1 && se.length() == 2, "past days kept, today rebuilt on done_tokens change")
+  debug_assert(fe == 0 && he == 1 && se.length() == 1 && se[0].0 == day_q0 && se[0].1 == max_q, "past days and the unchanged newest quarter kept, today's done quarters rebuilt on done_tokens change")
   debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) != before, "external edit visible immediately")
   // Delete an earlier quarter row from another connection.
   let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open 2") }
   debug_assert(raw2.exec("DELETE FROM usage WHERE id = 'q60-b-3'").is_ok(), "raw delete")
   let _ = raw2.close()
   let (sd, fd, _, _) = ugc_scans(db, from, top, 0L, None, "after ext delete")
-  debug_assert(fd == 0 && sd.length() == 2, "external delete on earlier today quarter detected immediately")
+  debug_assert(fd == 0 && sd.length() == 1 && sd[0].0 == day_q0 && sd[0].1 == max_q, "external delete on earlier today quarter detected immediately")
   db.close()
 }
 
