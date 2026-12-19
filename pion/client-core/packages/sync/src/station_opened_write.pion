@@ -75,3 +75,81 @@ fn committed_opened(rows : Array[RowTold], archived : ArchivedTold) -> (Int64, I
 fn opened_session(doc : Option[base_codec::Json]) -> Option[String] {
   match doc { Some(j) => j_opt_str(j, "session"); None => None }
 }
+
+/// Generation order belongs to SQLite writes, independent of the order of coalesced row notifications.
+struct OpenedNamedLog {
+  mut first : Int64
+  mut next : Int64
+  mut broken : Bool
+  live : Map[String, (String, store::ChatNamed)]
+}
+
+fn OpenedNamedLog::new() -> OpenedNamedLog {
+  OpenedNamedLog::{ first: -1L, next: -1L, broken: false, live: Map::new() }
+}
+
+fn OpenedNamedLog::clear(self : OpenedNamedLog) -> Unit {
+  self.first = -1L
+  self.next = -1L
+  self.broken = false
+  self.live.clear()
+}
+
+fn OpenedNamedLog::forget_owner(self : OpenedNamedLog, cid : String) -> Unit {
+  let gone : Array[String] = []
+  for k in self.live.keys() {
+    if self.live.get(k) is Some((owner, _)) && owner == cid { gone.push(k) }
+  }
+  for k in gone { let _ = self.live.remove(k) }
+}
+
+fn OpenedNamedLog::note_write(self : OpenedNamedLog, cid : String, w : OpenedWrites) -> Unit {
+  if self.first < 0L { self.first = w.before } else if self.next != w.before { self.broken = true }
+  self.next = w.before + w.statements.to_int64()
+  self.forget_owner(cid)
+  for pair in w.rows { self.live.set(pair.0, (cid, pair.1)) }
+}
+
+fn OpenedNamedLog::note_drop(self : OpenedNamedLog, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+  if self.live.length() == 0 { return }
+  self.forget_owner(id)
+  for key in [Some(id), opened_session(before), opened_session(after)] {
+    if key is Some(k) { let _ = self.live.remove(k) }
+  }
+}
+
+fn OpenedNamedLog::finish(self : OpenedNamedLog, rows : Array[RowTold], archived : ArchivedTold) -> (Int64, Int64, Array[(String, store::ChatNamed)]) {
+  if self.broken { return (-1L, -1L, []) }
+  if archived.all { self.live.clear() }
+  if self.live.length() == 0 { return (self.first, self.next, []) }
+  for k in archived.keys { let _ = self.live.remove(k) }
+  for row in rows {
+    if row.after.is_none() { self.note_drop(row.id, row.before, None); continue }
+    for key in [Some(row.id), opened_session(row.before), opened_session(row.after)] {
+      guard key is Some(k) else { continue }
+      if self.live.get(k) is Some((owner, _)) && owner != row.id { let _ = self.live.remove(k) }
+    }
+  }
+  let kept : Array[(String, store::ChatNamed)] = []
+  for key in self.live.keys() {
+    if self.live.get(key) is Some((_, named)) { kept.push((key, named)) }
+  }
+  (self.first, self.next, kept)
+}
+
+/// An archived row's key (its id or session) this burst wrote.
+fn StationEvents::note_archived_key(self : StationEvents, key : String) -> Unit {
+  if key.length() > 0 {
+    self.rows_told_archived.keys.push(key)
+  }
+}
+
+fn StationEvents::note_archived_session(self : StationEvents, doc : Option[base_codec::Json]) -> Unit {
+  match doc {
+    Some(d) => match base_codec::json_get(d, "session") {
+      Some(base_codec::Json::Str(s)) => self.note_archived_key(s)
+      _ => ()
+    }
+    None => ()
+  }
+}

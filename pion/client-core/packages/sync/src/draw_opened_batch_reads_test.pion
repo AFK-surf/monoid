@@ -111,7 +111,7 @@ fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -
         let detail = sql::col_text(row, 3)
         lines.push(detail)
         dob_must(!detail.contains("TEMP B-TREE") && !detail.contains("AUTOMATIC"), "no sort: " + detail)
-        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || dob_profile_scan(rows, row), "no table read whole: " + detail)
+        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || ((stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_named_many()) && detail.starts_with("SCAN s VIRTUAL TABLE")) || dob_profile_scan(rows, row), "no table read whole: " + detail)
       }
     }
     sql::SqlResult::Err(e) => panic("draw opened batch reads: plan: " + e.message)
@@ -130,8 +130,10 @@ test "draw opened batch reads: every statement new or changed searches its prima
   let linked = dob_plan_ok(db, store::sql_chat_linked_meta_bounded(), [base_codec::json_str("[\"ws/a\"]"), base_codec::json_str("[[\"ws/a\",\"x\"]]")])
   dob_must(linked.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "linked meta by station and key: " + linked)
   let one = dob_plan_ok(db, store::sql_chat_opened_named_station(), [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]"), base_codec::json_int(0)])
-  let many = dob_plan_ok(db, store::sql_chat_opened_named_many(), [base_codec::json_str("[[\"ws/a\",\"sub-0\"]]"), base_codec::json_int(1)])
+  let many = dob_plan_ok(db, store::sql_chat_opened_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}"), base_codec::json_int(1)])
   dob_must(one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") && many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "opened named by key: " + one + " | " + many)
+  let named = dob_plan_ok(db, store::sql_chat_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
+  dob_must(named.contains("SEARCH c USING COVERING INDEX chat_named_id") && named.contains("SEARCH c USING COVERING INDEX chat_session"), "named by id and session: " + named)
   let files = dob_plan_ok(db, FILE_KEPT_HAS_MANY, [base_codec::json_str("[[\"parent-0\",\"a.png\"]]"), base_codec::json_str(CO_ST)])
   dob_must(files.contains("SEARCH f USING "), "files by key: " + files)
   s.dispose()

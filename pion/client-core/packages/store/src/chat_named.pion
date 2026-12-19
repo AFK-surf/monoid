@@ -40,7 +40,7 @@ pub struct ChatNamed {
 /// again by the second: `namedBefore` keeps the same one (a candidate never comes before itself), so the winners are
 /// those of `namedPairsSql(false)` (`chat-reads.ts`), from about half the rows.
 pub fn sql_chat_named_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
+  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c WHERE c.station = s.key AND c.archived IN (0, 1) AND c.id = k.value UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c WHERE c.station = s.key AND c.session = k.value AND c.id <> c.session"
 }
 
 /// Keep the old read until the last page and both index replacements have committed.
@@ -73,10 +73,10 @@ pub fn sql_chat_records_many() -> String {
 /// `chat_opened_named`'s table and its name in `verified_tables`.
 pub let CHAT_OPENED_NAMED : String = "chat_opened_named"
 
-/// What `chat_opened_named` keeps of the targets `?1` (`[[station, req_id], …]` as JSON), by its key alone; an archived
+/// What `chat_opened_named` keeps of the targets `?1` (a JSON object mapping stations to arrays of requested IDs), by its key alone; an archived
 /// one's record only where `?2` is 1 (`opened_records_param`): one left unasked is never read off its overflow pages.
 pub fn sql_chat_opened_named_many() -> String {
-  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, CASE WHEN m.archived = 0 OR ?2 = 1 THEN m.json END FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, CASE WHEN m.archived = 0 OR ?2 = 1 THEN m.json END FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = s.key AND m.req_id = k.value"
 }
 
 /// One station and a flat list of sessions, both bound directly to the primary key; an archived one's record only where
@@ -675,6 +675,25 @@ struct NamedRead {
   record_rows : Int
 }
 
+pub fn grouped_station_keys_json(keys : Array[(String, String)]) -> String {
+  let groups : Map[String, Array[base_codec::Json]] = Map::new()
+  let fields : Array[(String, base_codec::Json)] = []
+  for pair in keys {
+    let (station, id) = pair
+    let ids = match groups.get(station) {
+      Some(ids) => ids
+      None => {
+        let ids : Array[base_codec::Json] = []
+        groups.set(station, ids)
+        fields.push((station, base_codec::json_arr(ids)))
+        ids
+      }
+    }
+    ids.push(base_codec::json_str(id))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
 fn named_read(
   db : sql::Sql,
   asked_pairs : Array[(String, String)],
@@ -686,10 +705,13 @@ fn named_read(
   archived_slim~ : Bool = false,
   need_record~ : Array[(String, String, ChatNamed)] = [],
 ) -> sql::SqlResult[NamedRead] {
-  let pairs : Array[base_codec::Json] = []
-  for t in asked_pairs {
-    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
-  }
+  let binding = if jobs {
+    let pairs : Array[base_codec::Json] = []
+    for t in asked_pairs {
+      pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+    }
+    base_codec::json_stringify(base_codec::json_arr(pairs))
+  } else { grouped_station_keys_json(asked_pairs) }
   let stmt = if jobs { job_creator_sql(db, sql_chat_job_fallback_many(), creator) } else { sql_chat_named_many() }
   let best : Map[String, NamedCandidate] = Map::new()
   let order : Array[String] = []
@@ -697,8 +719,8 @@ fn named_read(
   let listed : Map[String, Int] = Map::new()
   // (a chat found by both arms, its id its own session, is one candidate: `k \u{1} archived \u{1} id`)
   let cand_seen : Map[String, Bool] = Map::new()
-  if pairs.length() > 0 {
-    match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  if asked_pairs.length() > 0 {
+    match db.query_each(stmt, [sql::SqlParam::Text(binding)], fn(r : sql::SqlRow) -> Bool {
       let c = NamedCandidate::{
         marked: !jobs && r.col_int(7) != 0,
         station: r.col_text(0),
@@ -873,7 +895,10 @@ fn read_opened_named(
     pairs.push(t)
   }
   if pairs.length() > 0 {
-    let (single, params) = opened_key_params(pairs)
+    let station = pairs[0].0
+    let mut single = true
+    for t in pairs { if t.0 != station { single = false; break } }
+    let params = if single { opened_key_params(pairs).1 } else { [sql::SqlParam::Text(grouped_station_keys_json(pairs))] }
     let stmt = if single { sql_chat_opened_named_station() } else { sql_chat_opened_named_many() }
     // (an archived one's record read only where it is taken)
     params.push(opened_records_param(columns_only, archived_records))

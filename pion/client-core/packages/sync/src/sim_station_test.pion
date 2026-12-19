@@ -1142,63 +1142,71 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == store::sql_chat_named_many() || sim_job_stmt(stmt, store::sql_chat_job_listed_many()) || sim_job_stmt(stmt, store::sql_chat_job_fallback_many()) {
     let listed = sim_job_stmt(stmt, store::sql_chat_job_listed_many())
     let jobs = listed || sim_job_stmt(stmt, store::sql_chat_job_fallback_many())
-    match base_codec::json_parse(p_str(p, 0)) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
-        for pair in pairs {
-          match pair {
-            base_codec::Json::Arr(el) if el.length() >= 2 => {
-              let req_st = match el[0] { base_codec::Json::Str(s) => s; _ => "" }
-              let req_id = match el[1] { base_codec::Json::Str(s) => s; _ => "" }
-              for i in 0..<self.chat_order.length() {
-                match self.chats.get(self.chat_order[i]) {
-                  Some(c) if c.station == req_st => {
-                    let id_hit = c.id == req_id && (if listed { c.archived == 0 } else { c.archived == 1 || (!jobs && c.archived == 0) })
-                    let sess_hit = !listed && c.session == Some(req_id)
-                    if id_hit || sess_hit {
-                      let j = match base_codec::json_parse(c.json) {
-                        base_codec::JsonParseResult::Ok(v) => v
-                        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-                      }
-                      let title_j = match base_codec::json_get(j, "title") {
-                        Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
-                        _ => base_codec::json_null()
-                      }
-                      let th_j = match c.thread {
-                        Some(th) => base_codec::json_int(th)
-                        None => base_codec::json_null()
-                      }
-                      let mine_j = base_codec::json_int(if j_opt_bool(j, "mine") == Some(true) { 1 } else { 0 })
-                      if listed {
-                        rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_str(c.id), title_j, mine_j, sim_creator_col(j)]))
-                        continue
-                      }
-                      let cols = [
-                        base_codec::json_str(c.station),
-                        base_codec::json_int(c.archived),
-                        base_codec::json_str(c.id),
-                        base_codec::json_str(req_id),
-                        base_codec::json_num(c.ord),
-                        title_j,
-                      ]
-                      if !jobs {
-                        cols.push(th_j)
-                        cols.push(base_codec::json_int(0))
-                      }
-                      cols.push(mine_j)
-                      if jobs { cols.push(sim_creator_col(j)) }
-                      if id_hit { rows.push(base_codec::json_arr(cols)) }
-                      if sess_hit && (!jobs || c.id != req_id) { rows.push(base_codec::json_arr(cols)) }
-                    }
+    let pairs = match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if jobs => xs
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) if !jobs => {
+        let xs : Array[base_codec::Json] = []
+        for pair in fields {
+          let (station, keys) = pair
+          guard keys is base_codec::Json::Arr(ids) else { panic("expected chat ids") }
+          for id in ids { xs.push(base_codec::json_arr([base_codec::json_str(station), id])) }
+        }
+        xs
+      }
+      _ => panic("unexpected named chat parameters")
+    }
+    for pair in pairs {
+      match pair {
+        base_codec::Json::Arr(el) if el.length() >= 2 => {
+          let req_st = match el[0] { base_codec::Json::Str(s) => s; _ => "" }
+          let req_id = match el[1] { base_codec::Json::Str(s) => s; _ => "" }
+          for i in 0..<self.chat_order.length() {
+            match self.chats.get(self.chat_order[i]) {
+              Some(c) if c.station == req_st => {
+                let id_hit = c.id == req_id && (if listed { c.archived == 0 } else { c.archived == 1 || (!jobs && c.archived == 0) })
+                let sess_hit = !listed && c.session == Some(req_id)
+                if id_hit || sess_hit {
+                  let j = match base_codec::json_parse(c.json) {
+                    base_codec::JsonParseResult::Ok(v) => v
+                    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
                   }
-                  _ => ()
+                  let title_j = match base_codec::json_get(j, "title") {
+                    Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
+                    _ => base_codec::json_null()
+                  }
+                  let th_j = match c.thread {
+                    Some(th) => base_codec::json_int(th)
+                    None => base_codec::json_null()
+                  }
+                  let mine_j = base_codec::json_int(if j_opt_bool(j, "mine") == Some(true) { 1 } else { 0 })
+                  if listed {
+                    rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_str(c.id), title_j, mine_j, sim_creator_col(j)]))
+                    continue
+                  }
+                  let cols = [
+                    base_codec::json_str(c.station),
+                    base_codec::json_int(c.archived),
+                    base_codec::json_str(c.id),
+                    base_codec::json_str(req_id),
+                    base_codec::json_num(c.ord),
+                    title_j,
+                  ]
+                  if !jobs {
+                    cols.push(th_j)
+                    cols.push(base_codec::json_int(0))
+                  }
+                  cols.push(mine_j)
+                  if jobs { cols.push(sim_creator_col(j)) }
+                  if id_hit { rows.push(base_codec::json_arr(cols)) }
+                  if sess_hit && (!jobs || c.id != req_id) { rows.push(base_codec::json_arr(cols)) }
                 }
               }
+              _ => ()
             }
-            _ => ()
           }
         }
+        _ => ()
       }
-      _ => ()
     }
   } else if sim_job_stmt(stmt, store::sql_chat_agent_many()) {
     match base_codec::json_parse(p_str(p, 0)) {

@@ -55,10 +55,10 @@ fn cor_before(a : CorCand, b : CorCand, asked : String) -> Bool {
 }
 
 /// Each target's winner as `stmt` gives its candidates, by `station \u{1} asked`, and how many rows it gave.
-fn cor_winners(db : sql::Sql, stmt : String, targets : Array[(String, String)]) -> (Map[String, CorCand], Int) {
+fn cor_winners(db : sql::Sql, stmt : String, binding : String) -> (Map[String, CorCand], Int) {
   let best : Map[String, CorCand] = Map::new()
   let mut rows = 0
-  cor_ok(db.query_each(stmt, [sql::SqlParam::Text(cor_pairs(targets))], fn(r : sql::SqlRow) -> Bool {
+  cor_ok(db.query_each(stmt, [sql::SqlParam::Text(binding)], fn(r : sql::SqlRow) -> Bool {
     rows += 1
     let c = CorCand::{
       station: r.col_text(0),
@@ -82,8 +82,8 @@ fn cor_winners(db : sql::Sql, stmt : String, targets : Array[(String, String)]) 
 }
 
 fn cor_named_same(db : sql::Sql, targets : Array[(String, String)], what : String) -> (Int, Int) {
-  let (was, rows_was) = cor_winners(db, COR_NAMED_BEFORE, targets)
-  let (now, rows_now) = cor_winners(db, store::sql_chat_named_many(), targets)
+  let (was, rows_was) = cor_winners(db, COR_NAMED_BEFORE, cor_pairs(targets))
+  let (now, rows_now) = cor_winners(db, store::sql_chat_named_many(), store::grouped_station_keys_json(targets))
   cor_must(was.length() == now.length(), what + ": as many found, " + was.length().to_string() + " vs " + now.length().to_string())
   for k in was.keys() {
     let a = match was.get(k) { Some(a) => a; None => continue }
@@ -126,6 +126,11 @@ test "chat_named_many reads each chat that is its own session once and finds the
   // The same names on another station.
   cor_chat(db, "ws/b", "s1", "s1", 0, 1.0, "b one", 51)
   let targets = [("ws/a", "s1"), ("ws/a", "s2"), ("ws/a", "s3"), ("ws/a", "s4"), ("ws/a", "s9"), ("ws/a", "none"), ("ws/b", "s1"), ("ws/b", "s2"), ("ws/a", "s1")]
+  for station in ["", "ws/\"\\雪"] {
+    cor_chat(db, station, "quoted\"id", "session", 0, 1.0, "special", 52)
+    targets.push((station, "quoted\"id"))
+    targets.push((station, "session"))
+  }
   let (was, now) = cor_named_same(db, targets, "cases")
   cor_must(now < was, "fewer rows: " + now.to_string() + " vs " + was.to_string())
   let read = cor_ok(store::chat_named_many(db, [("ws/a", "s1")], false))
