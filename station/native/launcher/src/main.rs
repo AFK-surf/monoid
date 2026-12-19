@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
         let id = pion_id_of(&dir, &data);
         let record = data::EngineCircuitBreakerRecord {
             tripped_at_ms: 1_795_977_600_000,
-            reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)".into(),
+            reason: "stillfail-station-pion crashed 3 times within 900s (last: exited with 70)".into(),
             crashes: vec![
                 data::BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
                 data::BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },
@@ -1476,7 +1476,7 @@ pub(crate) mod tests {
         // Write a tripped breaker record matching the current binary.
         let record = data::EngineCircuitBreakerRecord {
             tripped_at_ms: 1_795_977_600_000,
-            reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)".into(),
+            reason: "stillfail-station-pion crashed 3 times within 900s (last: exited with 70)".into(),
             crashes: vec![
                 data::BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
                 data::BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },
