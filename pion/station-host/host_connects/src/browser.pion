@@ -70,7 +70,7 @@ pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : 
     card_sink: card_sink,
     stop,
     notices,views,
-    chrome: ChromeHost::new(data_dir,book,stop,app=app),
+    chrome: ChromeHost::new(data_dir,book,stop,views=views,app=app),
     tabs: Map::new(),
     sign_ins: Map::new(),
     vault_sign_ins: Map::new(),vault,

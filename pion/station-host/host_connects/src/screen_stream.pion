@@ -290,13 +290,17 @@ fn screen_view_ended(view : Option[ScreenView]) -> Bool {
 }
 
 fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[ScreenView]) -> String {
+  let (title, address) = match capture.meta {
+    Some(get) => get()
+    None => (capture.title, capture.address)
+  }
   let fields = views.people(capture.screen)
-  fields.push(("title",base_codec::json_str(capture.title)))
-  if capture.address != "" {
-    if let Some(site) = site_of_browser_url(capture.address) { fields.push(input_word("site",site)) }
+  fields.push(("title",base_codec::json_str(title)))
+  if address != "" {
+    if let Some(site) = site_of_browser_url(address) { fields.push(input_word("site",site)) }
     // The address belongs to the open view. A longer URL still has a site.
-    if js_json::utf16_len(capture.address) <= 2048 {
-      fields.push(("address",base_codec::json_str(capture.address)))
+    if js_json::utf16_len(address) <= 2048 {
+      fields.push(("address",base_codec::json_str(address)))
     }
     if capture.owner == "" {
       if browser_screen_key(capture.screen).is_some() {

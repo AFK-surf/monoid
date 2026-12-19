@@ -570,7 +570,7 @@ fn ChromeHost::account_tab_of(self : ChromeHost, w : World, key : String, worksp
 fn ChromeHost::account_view(self : ChromeHost, w : World, key : String) -> Option[BrowserViewOpen] {
   let (acct,target) = self.account_of(key)?
   let (_,_,row) = self.account_tab_of(w,key,acct.workspace)?
-  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),frame_port:0})
+  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),target_meta:None,frame_port:0})
 }
 
 fn ChromeHost::account_screens(self : ChromeHost, w : World, workspace : String, rows : Array[BrowserScreenInfo]) -> Unit {

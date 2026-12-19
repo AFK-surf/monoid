@@ -31,14 +31,16 @@ struct ChromeHost {
   mut last_use_kept : Int64
   mut user_idle : Map[String,Int64]
   users : UserBrowserScreens
+  views : ScreenViews
+  target_meta : Mutex[Map[String,(String,String)]]
   stopping : host_runtime::CancelToken
   /// Each local account's own Chrome for its sign-in, by its home (chrome_account.pion).
   accounts : Map[String,AccountChrome]
   mut account_seq : Int
 }
 
-fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, app : String = "") -> ChromeHost {
-  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
+fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "") -> ChromeHost {
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -73,6 +75,7 @@ fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
   self.process = None
   self.target_watch = None
   self.known_targets.clear()
+  self.target_meta.with_lock(fn(rows) { rows.clear() })
   self.user_idle.clear()
   self.contexts.clear()
   if let Some(auth) = self.site_auth { auth.cancel() }

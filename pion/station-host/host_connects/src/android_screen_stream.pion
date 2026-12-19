@@ -117,7 +117,7 @@ fn android_frames(w : World, video : SocketStream, control : SocketStream, devic
       for message in input.messages(doc,decoder.width,decoder.height) { control.write(w,message.to_string())? }
       Ok(())
     },volume:Some(fn(level : Option[Int]) -> Option[base_codec::Json] { device.media_volume(w,video.stop,level) }),
-    desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,
+    desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,meta:None,
   }
   use(capture)
 }
