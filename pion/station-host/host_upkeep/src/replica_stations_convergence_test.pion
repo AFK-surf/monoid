@@ -250,12 +250,12 @@ test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies:
   debug_assert(station_sys::mkdir_p(into + "/restore/copy/files"), "mkdir files")
   for bn in b_head_after.batches {
     let bytes = match kept_read(kept_root(data_b), ws, st_a, gen, bn) { Ok(Some(b)) => b; _ => panic("read batch " + bn) }
-    debug_assert(station_sys::write_file_atomic(into + "/restore/copy/" + gen + "/log/" + bn, bytes), "stage batch")
+    debug_assert(station_sys::write_file_mode(into + "/restore/copy/" + gen + "/log/" + bn, bytes), "stage batch")
   }
   let head_bytes = match kept_read(kept_root(data_b), ws, st_a, gen, "head.json") { Ok(Some(b)) => b; _ => panic("read head") }
-  debug_assert(station_sys::write_file_atomic(into + "/restore/copy/" + gen + "/head.json", head_bytes), "stage head")
+  debug_assert(station_sys::write_file_mode(into + "/restore/copy/" + gen + "/head.json", head_bytes), "stage head")
   let ready = "{\"origin\":\"" + st_a + "\",\"workspace\":\"" + ws + "\",\"gen\":\"" + gen + "\",\"name\":\"a\",\"from\":\"b\"}"
-  debug_assert(station_sys::write_file_atomic(into + "/restore/ready.json", ready.to_bytes()), "write ready")
+  debug_assert(station_sys::write_file_mode(into + "/restore/ready.json", ready.to_bytes()), "write ready")
   let db_to = rw3_open_db(into + "/stillfail.db")
   db_to.close()
   match builders_replica::take_back(shell, "/", into, into + "/stillfail.db", fake_now) {
@@ -536,7 +536,7 @@ test "parity(replica-stations): handover fails closed on corrupt/missing head, n
 
   // Corrupt head.json: kept_held_strict fails closed!
   let head_path = disp_root + "/" + ws + "/" + st_a + "/" + gen + "/head.json"
-  debug_assert(station_sys::write_file_atomic(head_path, "{not-json".to_bytes()), "write corrupt head")
+  debug_assert(station_sys::write_file_mode(head_path, "{not-json".to_bytes()), "write corrupt head")
   debug_assert(disp_cp.run_hand_over_on(ask, fn() -> Int64 { 100000L }), "corrupt head fails closed")
   debug_assert(station_sys::stat_raw(disp_root + "/" + ws + "/" + st_a).is_some(), "local copy preserved on corrupt head")
 
@@ -566,7 +566,7 @@ test "parity(replica-stations): handover fails closed on corrupt/missing head, n
   let manifest_head = station_replica::Head::{
     ..older, transcript_manifest: Some(encoded.root_hash), transcript_files: None,
   }
-  debug_assert(station_sys::write_file_atomic(head_path, station_replica::head_to_bytes(manifest_head)), "write manifest head")
+  debug_assert(station_sys::write_file_mode(head_path, station_replica::head_to_bytes(manifest_head)), "write manifest head")
   let mine_strict = match kept_held_strict(disp_root, ws, st_a) { Ok(h) => h; Err(e) => panic(e) }
   let mut sent_head_body = ""
   let wire_capture_ask = fn(request : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {

@@ -61,7 +61,7 @@ fn rw20_row_size(rep : String, path : String) -> Int {
 }
 
 fn rw20_write(path : String, body : String, secs : Double) -> Unit {
-  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
   debug_assert(builders_replica::c_utimes(path, secs) == 0, "utimes " + path)
 }
 

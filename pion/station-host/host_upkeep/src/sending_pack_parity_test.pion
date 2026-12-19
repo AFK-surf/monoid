@@ -12,7 +12,7 @@ fn sp_tmp(tag : String) -> String {
 }
 
 fn sp_write(path : String, data : Bytes) -> String {
-  debug_assert(station_sys::write_file_atomic(path, data), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, data), "write " + path)
   crypto::sha256_hex(data)
 }
 
@@ -360,7 +360,7 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
       sb.write_string(station_replica::KeptLog::new().set(m + "#dev", base_codec::json_stringify(base_codec::json_obj([("moved", job_json(m)), ("to", base_codec::json_str("B"))]))))
     }
     let log_path = mdir + "/jobs.log"
-    debug_assert(station_sys::write_file_atomic(log_path, sb.to_string().to_bytes()), "seed jobs.log")
+    debug_assert(station_sys::write_file_mode(log_path, sb.to_string().to_bytes()), "seed jobs.log")
     let sz0 = file_size(log_path)
     debug_assert(move_jobs_set_kept(base, "fresh#dev", job_json("fresh")).is_ok(), "set kept")
     let sz1 = file_size(log_path)
@@ -389,7 +389,7 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
       ("step", base_codec::json_str("done")),
       ("at", base_codec::json_int(100 + i)),
     ])
-    debug_assert(station_sys::write_file_atomic(odir + "/ho-" + i.to_string() + ".json", base_codec::json_stringify(rec).to_bytes()), "seed done record")
+    debug_assert(station_sys::write_file_mode(odir + "/ho-" + i.to_string() + ".json", base_codec::json_stringify(rec).to_bytes()), "seed done record")
   }
   let fail_old = base_codec::json_obj([
     ("id", base_codec::json_str("ho-target-1")),
@@ -422,10 +422,10 @@ test "parity(handover-bounded): move/jobs.log appends O(1) bytes across 30 vs 30
     ("error", base_codec::json_str("transient")),
     ("at", base_codec::json_int(400)),
   ])
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-target-1.json", base_codec::json_stringify(fail_old).to_bytes()), "fail_old")
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-target-2.json", base_codec::json_stringify(fail_new).to_bytes()), "fail_new")
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-ok-1.json", base_codec::json_stringify(recovered_fail).to_bytes()), "recovered_fail")
-  debug_assert(station_sys::write_file_atomic(odir + "/ho-ok-2.json", base_codec::json_stringify(recovered).to_bytes()), "recovered")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-target-1.json", base_codec::json_stringify(fail_old).to_bytes()), "fail_old")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-target-2.json", base_codec::json_stringify(fail_new).to_bytes()), "fail_new")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-ok-1.json", base_codec::json_stringify(recovered_fail).to_bytes()), "recovered_fail")
+  debug_assert(station_sys::write_file_mode(odir + "/ho-ok-2.json", base_codec::json_stringify(recovered).to_bytes()), "recovered")
   let idx = LazyFailedOuts::new(hbase, "B")
   debug_assert(idx.scans == 0, "0 directory scans when no failure is queried")
   debug_assert(idx.get("target") == Some("peer unreachable"), "newest failure wins")

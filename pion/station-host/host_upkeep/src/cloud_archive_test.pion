@@ -382,20 +382,26 @@ fn CaRig::add_archived(self : CaRig, key : String, tid : Int64, archived_at : In
   let ws_dir = self.root + "/sessions/thread/" + key + "/workspace"
   if !station_sys::mkdir_p(ws_dir + "/uploads") { panic("mkdir uploads") }
   let upload = ws_dir + "/uploads/shot.png"
-  if !station_sys::write_file_atomic(upload, "a picture".to_bytes()) { panic("write upload") }
+  if !station_sys::write_file_mode(upload, "a picture".to_bytes()) { panic("write upload") }
   let tr_path = self.home_dir + "/projects/x/" + rt_id + ".jsonl"
-  if !station_sys::write_file_atomic(tr_path, "{\"type\":\"user\",\"text\":\"history\"}\n".to_bytes()) { panic("write transcript") }
-  cb_run(
-    self.db,
-    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at, archived_at) VALUES ('" +
-    key + "', 'cl', 'thread', 'claude', 'cc', '" + ws_dir + "', 'tok-" + key + "', '" + rt_id + "', 1, 1, " + archived_at.to_string() + ")",
+  if !station_sys::write_file_mode(tr_path, "{\"type\":\"user\",\"text\":\"history\"}\n".to_bytes()) { panic("write transcript") }
+  debug_assert(
+    self.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at, archived_at) VALUES ('" +
+        key + "', 'cl', 'thread', 'claude', 'cc', '" + ws_dir + "', 'tok-" + key + "', '" + rt_id + "', 1, 1, " + archived_at.to_string() + ")",
+        [],
+      )?
+      let _ = t.run("INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (" + tid.to_string() + ", 'slack', 'C1', 't-" + key + "', 1)", [])?
+      let _ = t.run("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (" + tid.to_string() + ", '" + key + "', 'cl', 1)", [])?
+      let _ = t.run("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 1, 'message', 'm1-" + key + "', 'person', 'lin@example.com', 'hello', 1)", [])?
+      let _ = t.run("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 2, 'message', 'm2-" + key + "', 'agent', '" + key + "', 'an answer', 2)", [])?
+      let _ = t.run("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn1-" + key + "', '" + key + "', 'prompt', 1, 2, 'completed')", [])?
+      let _ = t.run("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn2-" + key + "', '" + key + "', 'prompt', 3, 4, 'completed')", [])?
+      Ok(())
+    }).is_ok(),
+    "add_archived tx",
   )
-  cb_run(self.db, "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (" + tid.to_string() + ", 'slack', 'C1', 't-" + key + "', 1)")
-  cb_run(self.db, "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (" + tid.to_string() + ", '" + key + "', 'cl', 1)")
-  cb_run(self.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 1, 'message', 'm1-" + key + "', 'person', 'lin@example.com', 'hello', 1)")
-  cb_run(self.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + tid.to_string() + ", 2, 'message', 'm2-" + key + "', 'agent', '" + key + "', 'an answer', 2)")
-  cb_run(self.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn1-" + key + "', '" + key + "', 'prompt', 1, 2, 'completed')")
-  cb_run(self.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('turn2-" + key + "', '" + key + "', 'prompt', 3, 4, 'completed')")
   (tr_path, upload, ws_dir)
 }
 

@@ -15,12 +15,17 @@ fn rgp_env(home : String) -> Array[String] {
 
 /// git in `dir`, its standard input `input` (through a file: the test runner gives none).
 fn rgp_run(home : String, dir : String, args : Array[String], input : String, no_lazy : Bool) -> (Int, String) {
-  let in_file = home + "/.in-" + clock_monotonic_us().to_string()
-  debug_assert(station_sys::write_file_atomic(in_file, input.to_bytes()), "git input")
-  let argv = ["-c", "f=\"$1\"; shift; exec git \"$@\" <\"$f\"", "_", in_file, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", dir]
-  for a in args { argv.push(a) }
   let env = rgp_env(home)
   if no_lazy { env.push("GIT_NO_LAZY_FETCH=1") }
+  if input == "" {
+    let argv = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsync=none", "-c", "pack.threads=1", "-C", dir]
+    for a in args { argv.push(a) }
+    return wqu_run_sync("git", argv, dir, Some(env))
+  }
+  let in_file = home + "/.in-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::write_file_mode(in_file, input.to_bytes()), "git input")
+  let argv = ["-c", "f=\"$1\"; shift; exec git \"$@\" <\"$f\"", "_", in_file, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsync=none", "-c", "pack.threads=1", "-C", dir]
+  for a in args { argv.push(a) }
   let res = wqu_run_sync("sh", argv, dir, Some(env))
   let _ = station_sys::unlink(in_file)
   res
@@ -69,7 +74,13 @@ fn rgp_sh(home : String, dir : String, script : String, args : Array[String]) ->
   let argv = ["-c", "set -e\n" + script, "_"]
   for a in args { argv.push(a) }
   let env = rgp_env(home)
-  for e in ["GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=gc.auto", "GIT_CONFIG_VALUE_0=0", "GIT_CONFIG_KEY_1=maintenance.auto", "GIT_CONFIG_VALUE_1=false"] { env.push(e) }
+  for e in [
+    "GIT_CONFIG_COUNT=4",
+    "GIT_CONFIG_KEY_0=gc.auto", "GIT_CONFIG_VALUE_0=0",
+    "GIT_CONFIG_KEY_1=maintenance.auto", "GIT_CONFIG_VALUE_1=false",
+    "GIT_CONFIG_KEY_2=core.fsync", "GIT_CONFIG_VALUE_2=none",
+    "GIT_CONFIG_KEY_3=pack.threads", "GIT_CONFIG_VALUE_3=1",
+  ] { env.push(e) }
   let (code, out) = wqu_run_sync("sh", argv, dir, Some(env))
   debug_assert(code == 0, "fixture: " + out)
 }
@@ -104,11 +115,16 @@ fn rgp_objects(home : String, repo : String) -> (Map[String, Bool], Map[String, 
   debug_assert(code == 0, "cat-file: " + out)
   for line in out.split("\n") { if line.trim() != "" { all.set(line.trim(), true) } }
   let promisor : Map[String, Bool] = Map::new()
+  let pidxs : Array[String] = []
   for b in rgp_packs(repo) {
-    if !rgp_has(repo, b + ".promisor") { continue }
+    if rgp_has(repo, b + ".promisor") { pidxs.push(rgp_pack_dir(repo) + "/" + b + ".idx") }
+  }
+  if pidxs.length() > 0 {
     let env = rgp_env(home)
     env.push("GIT_NO_LAZY_FETCH=1")
-    let (_, listed) = wqu_run_sync("sh", ["-c", "exec git -C \"$1\" show-index <\"$2\"", "_", repo, rgp_pack_dir(repo) + "/" + b + ".idx"], repo, Some(env))
+    let argv = ["-c", "repo=\"$1\"; shift; for idx in \"$@\"; do git -C \"$repo\" show-index <\"$idx\"; done", "_", repo]
+    for idx in pidxs { argv.push(idx) }
+    let (_, listed) = wqu_run_sync("sh", argv, repo, Some(env))
     for line in listed.split("\n") {
       let parts = line.split(" ")
       if parts.length() > 1 { promisor.set(parts[1], true) }
@@ -126,26 +142,35 @@ fn rgp_lost(before : Map[String, Bool], after : Map[String, Bool]) -> Array[Stri
 /// A partial clone of a remote (`promisor_packs` fetches kept as promisor packs) with `local_packs` packs of its own
 /// commits and a commit of its own whose new tree is gone (as one git's gc dropped).
 fn rgp_partial_clone(home : String, promisor_packs : Int, local_packs : Int) -> String {
-  let seed = home + "/seed"
   let remote = home + "/remote.git"
-  debug_assert(station_sys::mkdir_p(seed) && station_sys::mkdir_p(home + "/data/repos"), "dirs")
-  let _ = rgp_git(home, seed, ["init", "-q", "-b", "main"])
-  debug_assert(station_sys::write_file_atomic(seed + "/a.txt", "a\n".to_bytes()), "seed file")
-  let _ = rgp_git(home, seed, ["add", "."])
-  let _ = rgp_git(home, seed, ["commit", "-q", "-m", "base"])
-  let _ = rgp_git(home, home, ["clone", "-q", "--bare", seed, remote])
-  let _ = rgp_git(home, remote, ["config", "uploadpack.allowFilter", "true"])
   let repo = home + "/data/repos/demo"
-  let _ = rgp_git(home, home, ["clone", "-q", "--filter=blob:none", "--no-local", "file://" + remote, repo])
-  // (each a fetch of its own: a promisor pack each)
-  rgp_sh(
-    home,
-    seed,
-    "i=0\nwhile [ \"$i\" -lt \"$1\" ]; do\nprintf '%s\\n' \"$i\" > \"r$i.txt\"\ngit add .\ngit commit -q -m \"r$i\"\ngit push -q \"$2\" main\ngit -C \"$3\" -c fetch.unpackLimit=1 fetch -q origin\ni=$((i + 1))\ndone\n",
-    [promisor_packs.to_string(), remote, repo],
-  )
+  debug_assert(station_sys::mkdir_p(remote) && station_sys::mkdir_p(home + "/data/repos"), "dirs")
+  let setup =
+  "git -C \"$1\" init -q --bare -b main\n" +
+  "git -C \"$1\" config uploadpack.allowFilter true\n" +
+  "printf 'commit refs/heads/main\\ncommitter T <t@example.com> 1700000000 +0000\\ndata 4\\nbase\\nM 100644 inline a.txt\\ndata 2\\na\\n\\n' | git -C \"$1\" fast-import --quiet\n" +
+  "git clone -q --filter=blob:none --no-local \"file://$1\" \"$2\"\n" +
+  "if [ \"$3\" -gt 0 ]; then\n" +
+  "  base=$(git -C \"$1\" rev-parse refs/heads/main)\n" +
+  "  i=0\n" +
+  "  while [ \"$i\" -lt \"$3\" ]; do\n" +
+  "    m=\"r$i\"\n" +
+  "    printf 'commit refs/tmp/p%s\\ncommitter T <t@example.com> %s +0000\\ndata %s\\n%s\\n' \"$i\" \"$((1700000001 + i))\" \"${#m}\" \"$m\"\n" +
+  "    if [ \"$i\" -eq 0 ]; then printf 'from %s\\n' \"$base\"; else printf 'from refs/tmp/p%s\\n' \"$((i - 1))\"; fi\n" +
+  "    printf 'M 100644 inline r%s.txt\\ndata %s\\n%s\\n\\n' \"$i\" \"$((${#i} + 1))\" \"$i\"\n" +
+  "    i=$((i + 1))\n" +
+  "  done | git -C \"$1\" fast-import --quiet\n" +
+  "  i=0\n" +
+  "  while [ \"$i\" -lt \"$3\" ]; do\n" +
+  "    cat \"$1/refs/tmp/p$i\" > \"$1/refs/heads/main\"\n" +
+  "    git -C \"$2\" -c fetch.unpackLimit=1 fetch -q origin\n" +
+  "    i=$((i + 1))\n" +
+  "  done\n" +
+  "  rm -rf \"$1/refs/tmp\"\n" +
+  "fi\n"
+  rgp_sh(home, home, setup, [remote, repo, promisor_packs.to_string()])
   rgp_sh(home, repo, rgp_packed_commits_sh(), ["f", local_packs.to_string(), "c", "refs/heads/main^0"])
-  debug_assert(station_sys::mkdir_p(repo + "/lost") && station_sys::write_file_atomic(repo + "/lost/x.txt", "x\n".to_bytes()), "lost dir")
+  debug_assert(station_sys::mkdir_p(repo + "/lost") && station_sys::write_file_mode(repo + "/lost/x.txt", "x\n".to_bytes()), "lost dir")
   let _ = rgp_git(home, repo, ["add", "lost"])
   let _ = rgp_git(home, repo, ["commit", "-q", "-m", "lost"])
   let tree = rgp_git(home, repo, ["rev-parse", "HEAD:lost"])

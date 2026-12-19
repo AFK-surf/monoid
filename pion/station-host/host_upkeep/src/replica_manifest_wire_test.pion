@@ -45,16 +45,16 @@ fn rmw_own(data : String, tf : Map[String,Int64], to : Int) -> (station_replica:
   let enc = match station_replica::encode_transcript_manifest(tf) { Ok(e) => e; Err(e) => panic(e) }
   let mdir = data + "/replica/manifests"
   debug_assert(station_sys::mkdir_p(mdir), "mkdir manifests")
-  debug_assert(station_sys::write_file_atomic(mdir + "/" + enc.root_hash, enc.root_bytes), "write root")
+  debug_assert(station_sys::write_file_mode(mdir + "/" + enc.root_hash, enc.root_bytes), "write root")
   for lh in enc.leaves.keys() {
-    match enc.leaves.get(lh) { Some(l) => debug_assert(station_sys::write_file_atomic(mdir + "/" + lh, l.bytes), "write leaf"); None => () }
+    match enc.leaves.get(lh) { Some(l) => debug_assert(station_sys::write_file_mode(mdir + "/" + lh, l.bytes), "write leaf"); None => () }
   }
   let log = data + "/replica/own/" + RMW_WS + "/" + RMW_GEN + "/log"
   debug_assert(station_sys::mkdir_p(log), "mkdir log")
   let batches : Array[String] = []
   for i in 1..<(to + 1) {
     batches.push(rmw_batch(i))
-    debug_assert(station_sys::write_file_atomic(log + "/" + rmw_batch(i), "batch".to_bytes()), "write batch")
+    debug_assert(station_sys::write_file_mode(log + "/" + rmw_batch(i), "batch".to_bytes()), "write batch")
   }
   let head = station_replica::Head::{
     v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1000L + to.to_int64(), to: to.to_int64(),
@@ -197,9 +197,9 @@ test "replica manifest wire: kept_put takes a manifest whole without its chunks,
   debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", bytes).is_err(), "a missing leaf refuses the head")
   let first_bytes = match enc.leaves.get(first) { Some(l) => l.bytes; None => panic("no leaf") }
   let rel = root + "/" + RMW_WS + "/" + RMW_ORIGIN + "/files/" + first
-  debug_assert(station_sys::write_file_atomic(rel, (first_bytes.to_string() + " ").to_bytes()), "write other bytes")
+  debug_assert(station_sys::write_file_mode(rel, (first_bytes.to_string() + " ").to_bytes()), "write other bytes")
   debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", bytes).is_err(), "a leaf of other bytes refuses the head")
-  debug_assert(station_sys::write_file_atomic(rel, first_bytes), "write the leaf")
+  debug_assert(station_sys::write_file_mode(rel, first_bytes), "write the leaf")
   let before = kept_leaf_reads()
   debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", bytes).is_ok(), "whole manifest, no chunk: taken")
   // (each leaf read here at most once since: a later head naming them reads none of them again)
@@ -210,7 +210,7 @@ test "replica manifest wire: kept_put takes a manifest whole without its chunks,
   debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", station_replica::head_to_bytes(head2)).is_ok(), "head 2")
   debug_assert(kept_leaf_reads() == mid, "no leaf read again for a head naming the same manifest")
   // (one changed since in place, another length: read again and refused)
-  debug_assert(station_sys::write_file_atomic(rel, (first_bytes.to_string() + "  ").to_bytes()), "change the leaf")
+  debug_assert(station_sys::write_file_mode(rel, (first_bytes.to_string() + "  ").to_bytes()), "change the leaf")
   debug_assert(kept_drop(root, RMW_WS, RMW_ORIGIN, RMW_GEN, [], ["ff" + crypto::sha256_hex("x".to_bytes()).slice(2, 64)]).is_err(), "a changed leaf fails the drop closed")
   let _ = remove_tree_under_root(base, base)
 }
@@ -271,7 +271,7 @@ test "replica manifest wire: a leaf read once is taken again only from the same 
   let last = text.slice(text.length() - 3, text.length() - 2)
   let bad = (text.slice(0, text.length() - 3) + (if last == "1" { "2" } else { "1" }) + text.slice(text.length() - 2, text.length())).to_bytes()
   debug_assert(bad.length() == good.length(), "same length")
-  debug_assert(station_sys::write_file_atomic(root + "/" + RMW_WS + "/" + other + "/files/" + first, bad), "another copy's leaf")
+  debug_assert(station_sys::write_file_mode(root + "/" + RMW_WS + "/" + other + "/files/" + first, bad), "another copy's leaf")
   debug_assert(kept_put(root, RMW_WS, other, RMW_GEN, "head", "head.json", head_of(other, 1)).is_err(), "another copy's changed leaf is read and refused")
   debug_assert(station_sys::write_file_atomic(root + "/" + RMW_WS + "/" + RMW_ORIGIN + "/files/" + first, bad), "rewritten in place")
   debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", head_of(RMW_ORIGIN, 2)).is_err(), "a leaf rewritten in place is read and refused")
@@ -326,7 +326,7 @@ test "replica manifest wire: with transcripts, one root, another inline chunk be
   let put_src = fn(text : String) -> (String, Int64) {
     let b = text.to_bytes()
     let h = crypto::sha256_hex(b)
-    debug_assert(station_sys::write_file_atomic(src + "/" + h, b), "write chunk")
+    debug_assert(station_sys::write_file_mode(src + "/" + h, b), "write chunk")
     (h, b.length().to_int64())
   }
   let tf : Map[String,Int64] = Map::new()

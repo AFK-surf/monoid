@@ -115,7 +115,7 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
   for item in [(shared,"picture.png",png),(private_id,"private.txt","private".to_bytes())] {
     let (id,name,bytes) = item
     let path = uploads+"/"+name
-    debug_assert(station_sys::write_file_atomic(path,bytes),"write upload")
+    debug_assert(station_sys::write_file_mode(path,bytes),"write upload")
     cb_run(db,"UPDATE entries SET author_kind='agent',author='chat:a',text='"+name+"',attachments=json_array(json_object('path','"+path+"','name','"+name+"','size',"+bytes.length().to_string()+")) WHERE thread="+id)
   }
   let rep = src+"/replica"
@@ -153,7 +153,7 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
   }
   let file = dest+"/stillfail.db"
   rw3_open_db(file).close()
-  debug_assert(station_sys::write_file_atomic(dest+"/config.json",base_codec::json_stringify(replay_config()).to_bytes()),"save config")
+  debug_assert(station_sys::write_file_mode(dest+"/config.json",base_codec::json_stringify(replay_config()).to_bytes()),"save config")
   match stage_restore_copy(dest,ws,ORIGIN,gen,"s3:test",h.head,true,Map::new(),get,catalog=Some(view.cat)) {
     Ok(_) => ()
     Err((_,why)) => panic(why)
@@ -237,7 +237,7 @@ test "Replica export retires, republishes and removes a thread across workspaces
   let image = "picture from the home member"
   let uploads = replay_uploads(root,"chat:a",false)
   let picture = uploads+"/a.png"
-  debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_atomic(picture,image.to_bytes()),"write the managed attachment")
+  debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_mode(picture,image.to_bytes()),"write the managed attachment")
   let hash = crypto::sha256_hex(image.to_bytes())
   cb_run(db,"UPDATE entries SET attachments=json_array(json_object('path','"+picture+"')) WHERE thread="+tid+" AND n=1")
   let rep = root+"/replica"
@@ -328,7 +328,7 @@ test "Replica export limits shared-thread files to their workspace in both expor
       let (ws,key,external) = member
       let uploads = replay_uploads(root,key,external)
       let path = uploads+"/picture.png"
-      debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_atomic(path,key.to_bytes()),"create upload")
+      debug_assert(station_sys::mkdir_p(uploads) && station_sys::write_file_mode(path,key.to_bytes()),"create upload")
       paths.push(path)
       hashes.set(crypto::sha256_hex(key.to_bytes()),ws)
     }
@@ -392,7 +392,7 @@ fn replay_preview_log(files : builders_replica::Files, rep : String, ws : String
 fn replay_preview_upload(root : String, key : String, name : String, text : String) -> (String,String) {
   let dir = replay_uploads(root,key,false)
   let file = dir+"/"+name
-  debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(file,text.to_bytes()),"write preview attachment")
+  debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_mode(file,text.to_bytes()),"write preview attachment")
   (file,text)
 }
 
@@ -510,7 +510,7 @@ test "Replica replay drops only the departed workspace preview after cold evicti
   let a = (wa+"/uploads/a.html","source-from-a")
   let b = (wb+"/uploads/b.html","source-from-b")
   for item in [a,b] {
-    debug_assert(station_sys::write_file_atomic(item.0,item.1.to_bytes()),"write preview attachment")
+    debug_assert(station_sys::write_file_mode(item.0,item.1.to_bytes()),"write preview attachment")
   }
   cb_run(db,"INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES"+
     "(1,3,'m3','message','agent','sa','shared middle',"+replay_preview_attachments([a,b])+",3),"+
@@ -580,11 +580,11 @@ test "Replica replay retires a foreign file from the same old head" (w : World) 
   let tagged = tag_dir+"/private.txt"
   let old_duplicate = a_dir+"/duplicate.txt"
   debug_assert(station_sys::mkdir_p(a_dir) && station_sys::mkdir_p(b_dir) && station_sys::mkdir_p(tag_dir),"create uploads")
-  debug_assert(station_sys::write_file_atomic(a,"foreign".to_bytes()) && station_sys::write_file_atomic(b,"local".to_bytes()),"write attachments")
-  debug_assert(station_sys::write_file_atomic(shared,"shared".to_bytes()) &&
-    station_sys::write_file_atomic(named,"repository".to_bytes()) &&
-    station_sys::write_file_atomic(tagged,"tag".to_bytes()) &&
-    station_sys::write_file_atomic(old_duplicate,"local".to_bytes()),"write shared and duplicate attachments")
+  debug_assert(station_sys::write_file_mode(a,"foreign".to_bytes()) && station_sys::write_file_mode(b,"local".to_bytes()),"write attachments")
+  debug_assert(station_sys::write_file_mode(shared,"shared".to_bytes()) &&
+    station_sys::write_file_mode(named,"repository".to_bytes()) &&
+    station_sys::write_file_mode(tagged,"tag".to_bytes()) &&
+    station_sys::write_file_mode(old_duplicate,"local".to_bytes()),"write shared and duplicate attachments")
   let a_hash = crypto::sha256_hex("foreign".to_bytes())
   let b_hash = crypto::sha256_hex("local".to_bytes())
   let attached = fn(tid : String, paths : Array[String]) {
@@ -649,12 +649,12 @@ test "Live replay removes the last transcript after a failed delete and a restar
   let send = bucket.send(t.bucket)
   let now = fn() -> Int64 { 1700000000000L }
   let logs = root+"/replica/own/w1/"+GEN+"/log"
-  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"write batch")
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"write batch")
   let chunk = "last transcript".to_bytes()
   let hash = crypto::sha256_hex(chunk)
   let paths : Map[String,String] = Map::new()
   paths.set(hash,root+"/"+hash)
-  debug_assert(station_sys::write_file_atomic(paths[hash],chunk),"write transcript")
+  debug_assert(station_sys::write_file_mode(paths[hash],chunk),"write transcript")
   let tf : Map[String,Int64] = Map::new()
   tf.set(hash,chunk.length().to_int64())
   let first = station_replica::Head::{..test_head(2L,[S3_BATCH],Map::new()),transcript_files:Some(tf)}

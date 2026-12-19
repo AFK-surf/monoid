@@ -57,7 +57,7 @@ fn rcc_make(root : String, tag : String) -> (String, String, String, Array[Strin
   let files : Array[String] = []
   for i in 0..<3 {
     let f = dir + "/t" + i.to_string() + ".md"
-    debug_assert(station_sys::write_file_atomic(f, rcc_noise(i + 1, 3000).to_bytes()), "write " + f)
+    debug_assert(station_sys::write_file_mode(f, rcc_noise(i + 1, 3000).to_bytes()), "write " + f)
     files.push(f)
   }
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-cache','p1',1,'agy')", []).is_ok(), "ins rs")
@@ -188,7 +188,7 @@ test "chunk cache: evicts past the budget with rows kept, trims the store, remak
     // (d) A transcript appended to: its evicted leading chunk is named again without being written again.
     let first = rw7_chunks_of_row(rep, files[0])[0]
     let _ = station_sys::unlink(rep + "/chunks/" + first)
-    debug_assert(station_sys::write_file_atomic(files[0], (rcc_noise(1, 3000) + rcc_noise(9, 600)).to_bytes()), "append t0")
+    debug_assert(station_sys::write_file_mode(files[0], (rcc_noise(1, 3000) + rcc_noise(9, 600)).to_bytes()), "append t0")
     debug_assert(builders_replica::c_utimes(files[0], 1700000002.0) == 0, "utimes t0")
     now = 1700000002000.0
     let _ = rw7_drain_bounded(exp, told)
@@ -199,7 +199,7 @@ test "chunk cache: evicts past the budget with rows kept, trims the store, remak
     // A source changed under an evicted chunk: `sources` refuses it rather than give other bytes.
     let second = again[1]
     let _ = station_sys::unlink(rep + "/chunks/" + second)
-    debug_assert(station_sys::write_file_atomic(files[0], (rcc_noise(5, 3000) + rcc_noise(9, 600)).to_bytes()), "rewrite t0")
+    debug_assert(station_sys::write_file_mode(files[0], (rcc_noise(5, 3000) + rcc_noise(9, 600)).to_bytes()), "rewrite t0")
     debug_assert(rcc_source(rw7_ask_sources(exp, [second]), second).is_none(), "changed source gives no chunk")
 
     // (e) A deleted transcript's evicted chunks lose their rows at the next GC.
@@ -225,7 +225,7 @@ test "chunk cache: evicts past the budget with rows kept, trims the store, remak
     debug_assert(station_sys::mkdir_p(zdir), "mkdir transcripts")
     let zst = zdir + "/a.zst"
     let text = rcc_noise(42, 2500)
-    debug_assert(station_sys::write_file_atomic(zst, text.to_bytes()), "write zst")
+    debug_assert(station_sys::write_file_mode(zst, text.to_bytes()), "write zst")
     let parts = [text.slice(0, 1024).to_bytes(), text.slice(1024, 2048).to_bytes(), text.slice(2048, 2500).to_bytes()]
     let hs : Array[String] = []
     for b in parts { hs.push(crypto::sha256_hex(b)) }
@@ -242,7 +242,7 @@ test "chunk cache: evicts past the budget with rows kept, trims the store, remak
       }
     }
     let _ = station_sys::unlink(rep + "/chunks/" + hs[1])
-    debug_assert(station_sys::write_file_atomic(zst, rcc_noise(43, 2500).to_bytes()), "rewrite zst")
+    debug_assert(station_sys::write_file_mode(zst, rcc_noise(43, 2500).to_bytes()), "rewrite zst")
     debug_assert(rcc_source(rw7_ask_sources(exp, [hs[1]]), hs[1]).is_none(), "changed raw source gives no chunk")
     exp.close()
   }
@@ -330,7 +330,7 @@ test "chunk cache: a tail chunk evicted, of a transcript appended to since, is m
     debug_assert(before.length() == 3, "three chunks")
     let tail = before[2]
     let _ = station_sys::unlink(rep + "/chunks/" + tail)
-    debug_assert(station_sys::write_file_atomic(files[0], (rcc_noise(1, 3000) + rcc_noise(9, 600)).to_bytes()), "append t0")
+    debug_assert(station_sys::write_file_mode(files[0], (rcc_noise(1, 3000) + rcc_noise(9, 600)).to_bytes()), "append t0")
     debug_assert(builders_replica::c_utimes(files[0], 1700000001.0) == 0, "utimes t0")
     now = 1700000001000.0
     let _ = rw7_drain_bounded(exp, told)
@@ -404,7 +404,7 @@ test "chunk cache: a drifted chunk two transcripts share, in two workspaces, let
   let a = brain + "/cid-a/a.md"
   let b = brain + "/cid-b/b.md"
   debug_assert(station_sys::mkdir_p(brain + "/cid-a") && station_sys::mkdir_p(brain + "/cid-b"), "mkdir brains")
-  debug_assert(station_sys::write_file_atomic(a, body.to_bytes()) && station_sys::write_file_atomic(b, body.to_bytes()), "write a, b")
+  debug_assert(station_sys::write_file_mode(a, body.to_bytes()) && station_sys::write_file_mode(b, body.to_bytes()), "write a, b")
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-a','p1',1,'agy'),('chat:o','cid-b','p1',1,'agy')", []).is_ok(), "ins rs")
   db.close()
   let rep = sub + "/rep"
@@ -455,7 +455,7 @@ test "chunk cache: a chunk nine transcripts share is made again from the ninth o
   let files : Array[String] = []
   for i in 0..<9 {
     let f = dir + "/f" + i.to_string() + ".md"
-    debug_assert(station_sys::write_file_atomic(f, body.to_bytes()), "write " + f)
+    debug_assert(station_sys::write_file_mode(f, body.to_bytes()), "write " + f)
     files.push(f)
   }
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-nine','p1',1,'agy')", []).is_ok(), "ins rs")
@@ -502,7 +502,7 @@ test "chunk cache: a chunk found drifted while a sweep is cut short has its tran
   st.close()
   let _ = station_sys::unlink(rep + "/chunks/" + real)
   for i in 1..<3 {
-    debug_assert(station_sys::write_file_atomic(files[i], rcc_noise(20 + i, 3000).to_bytes()), "change " + files[i])
+    debug_assert(station_sys::write_file_mode(files[i], rcc_noise(20 + i, 3000).to_bytes()), "change " + files[i])
     debug_assert(builders_replica::c_utimes(files[i], 1700000001.0) == 0, "utimes")
   }
   now = 1700000001000.0
