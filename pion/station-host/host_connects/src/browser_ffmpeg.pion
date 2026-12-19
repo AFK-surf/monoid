@@ -3,6 +3,126 @@ import "host_runtime"
 import "proc"
 import "station_common"
 
+struct BrowserAnnexB {
+  mut buf : Bytes
+  mut au_nalus : Array[Bytes]
+  mut au_has_vcl : Bool
+  ready : Array[Array[Bytes]]
+}
+
+fn BrowserAnnexB::new() -> BrowserAnnexB {
+  BrowserAnnexB::{buf:Bytes::new(0),au_nalus:[],au_has_vcl:false,ready:[]}
+}
+
+fn BrowserAnnexB::reset(self : BrowserAnnexB) -> Unit {
+  self.buf = Bytes::new(0)
+  self.au_nalus = []
+  self.au_has_vcl = false
+  self.ready.clear()
+}
+
+fn annex_b_find_start_code(buf : Bytes, from : Int) -> Option[(Int,Int)] {
+  let mut i = from
+  let end = buf.length()-2
+  while i < end {
+    if buf[i].to_int() == 0 && buf[i+1].to_int() == 0 {
+      if buf[i+2].to_int() == 1 { return Some((i,3)) }
+      if i+3 < buf.length() && buf[i+2].to_int() == 0 && buf[i+3].to_int() == 1 { return Some((i,4)) }
+    }
+    i += 1
+  }
+  None
+}
+
+fn BrowserAnnexB::push_nalu(self : BrowserAnnexB, nalu : Bytes) -> Unit {
+  if nalu.length() == 0 { return }
+  let kind = avc_unit_kind(nalu)
+  // Start of a new Access Unit once the current AU already has a VCL slice.
+  if self.au_has_vcl && (kind == 9 || kind == 7 || kind == 8 || kind == 6 || kind == 1 || kind == 5) {
+    self.ready.push(self.au_nalus)
+    self.au_nalus = []
+    self.au_has_vcl = false
+  }
+  if kind == 1 || kind == 5 { self.au_has_vcl = true }
+  if self.au_nalus.length() < 4096 { self.au_nalus.push(nalu) }
+}
+
+fn BrowserAnnexB::has_vcl(self : BrowserAnnexB) -> Bool {
+  if self.ready.length() > 0 || self.au_has_vcl { return true }
+  match annex_b_find_start_code(self.buf,0) {
+    Some((idx,len)) => {
+      let start = idx+len
+      if start < self.buf.length() {
+        let kind = self.buf[start].to_int() & 31
+        kind == 1 || kind == 5
+      } else { false }
+    }
+    None => false
+  }
+}
+
+fn BrowserAnnexB::push(self : BrowserAnnexB, chunk : Bytes) -> Unit {
+  if chunk.length() == 0 { return }
+  if self.buf.length() == 0 {
+    self.buf = chunk
+  } else {
+    self.buf = station_common::bytes_concat_all([self.buf,chunk])
+  }
+  let first = match annex_b_find_start_code(self.buf,0) {
+    Some(sc) => sc
+    None => {
+      if self.buf.length() > 3 { self.buf = self.buf.slice(self.buf.length()-3,self.buf.length()) }
+      return
+    }
+  }
+  let mut cursor = first
+  while true {
+    let payload_start = cursor.0+cursor.1
+    match annex_b_find_start_code(self.buf,payload_start) {
+      Some(next) => {
+        if next.0 > payload_start { self.push_nalu(self.buf.slice(payload_start,next.0)) }
+        cursor = next
+      }
+      None => {
+        self.buf = self.buf.slice(cursor.0,self.buf.length())
+        if self.au_has_vcl && cursor.1 < self.buf.length() {
+          let next_kind = self.buf[cursor.1].to_int() & 31
+          if next_kind == 9 || next_kind == 7 || next_kind == 8 || next_kind == 6 || next_kind == 1 || next_kind == 5 {
+            self.ready.push(self.au_nalus)
+            self.au_nalus = []
+            self.au_has_vcl = false
+          }
+        }
+        break
+      }
+    }
+  }
+}
+
+fn BrowserAnnexB::take_ready(self : BrowserAnnexB) -> Option[Array[Bytes]] {
+  if self.ready.length() == 0 { return None }
+  let first = self.ready[0]
+  let rest : Array[Array[Bytes]] = []
+  for i in 1..<self.ready.length() { rest.push(self.ready[i]) }
+  self.ready.clear()
+  for item in rest { self.ready.push(item) }
+  Some(first)
+}
+
+fn BrowserAnnexB::flush(self : BrowserAnnexB) -> Option[Array[Bytes]] {
+  if let Some(sc) = annex_b_find_start_code(self.buf,0) {
+    let start = sc.0+sc.1
+    if start < self.buf.length() { self.push_nalu(self.buf.slice(start,self.buf.length())) }
+  }
+  self.buf = Bytes::new(0)
+  if self.au_has_vcl && self.au_nalus.length() > 0 {
+    self.ready.push(self.au_nalus)
+    self.au_nalus = []
+    self.au_has_vcl = false
+  }
+  self.take_ready()
+}
+
 struct BrowserFfmpeg {
   options : DesktopVideoOptions
   mut child : Option[proc::Child]
@@ -13,6 +133,7 @@ struct BrowserFfmpeg {
   mut config : String
   mut origin : Int64
   mut last : Int64
+  parser : BrowserAnnexB
 }
 
 fn BrowserFfmpeg::close(self : BrowserFfmpeg, w : World) -> Unit {
@@ -23,10 +144,11 @@ fn BrowserFfmpeg::close(self : BrowserFfmpeg, w : World) -> Unit {
   }
   self.child = None
   self.config = ""
+  self.parser.reset()
 }
 
 fn BrowserFfmpeg::new(options : DesktopVideoOptions, start_rate : Int) -> BrowserFfmpeg {
-  BrowserFfmpeg::{options,child:None,target_rate:start_rate,active_rate:0,width:0,height:0,config:"",origin:0L,last:0L}
+  BrowserFfmpeg::{options,child:None,target_rate:start_rate,active_rate:0,width:0,height:0,config:"",origin:0L,last:0L,parser:BrowserAnnexB::new()}
 }
 
 fn browser_target_rate(rate : Int) -> Int {
@@ -75,20 +197,30 @@ fn browser_write_encoder(w : World, child : proc::Child, bytes : String) -> Resu
   Ok(())
 }
 
-fn browser_read_annex_b(w : World, stop : host_runtime::CancelToken, child : proc::Child) -> Result[Bytes,String] {
-  let out : Array[Bytes] = []
+fn browser_read_annex_b(w : World, stop : host_runtime::CancelToken, child : proc::Child, parser : BrowserAnnexB) -> Result[Array[Bytes],String] {
+  if let Some(ready) = parser.take_ready() { return Ok(ready) }
   let mut size = 0
+  let mut last_chunk_len = 0
   let end = clock_monotonic_us()+3000000L
   while !host_runtime::cancelled(stop) && clock_monotonic_us() < end {
-    // timer: with one JPEG in flight, a short quiet period flushes the trailing Annex-B access unit.
-    match proc::child_read_stdout_timeout(w,child,65536,if size > 0 { 8 } else { 100 })? {
+    let has_vcl = parser.has_vcl()
+    // timer: with one JPEG in flight and no next-AU start code, 8 ms quiet period flushes the trailing Annex-B AU safely across >32 KB AVIOContext writes.
+    let wait_ms = if has_vcl { 8 } else { 100 }
+    match proc::child_read_stdout_timeout(w,child,65536,wait_ms)? {
       Data(chunk) => {
-        size += chunk.length()
+        last_chunk_len = chunk.length()
+        size += last_chunk_len
         if size > 16777216 { return Err("FFmpeg sent an oversized browser picture") }
-        out.push(chunk)
+        parser.push(chunk)
+        if let Some(ready) = parser.take_ready() { return Ok(ready) }
       }
-      Eof => return Err("FFmpeg could not encode the browser picture")
-      Timeout if size > 0 => return Ok(station_common::bytes_concat_all(out))
+      Eof => {
+        if let Some(ready) = parser.flush() { return Ok(ready) }
+        return Err("FFmpeg could not encode the browser picture")
+      }
+      Timeout if has_vcl => {
+        if let Some(ready) = parser.flush() { return Ok(ready) }
+      }
       Timeout => ()
     }
   }
@@ -110,7 +242,7 @@ fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::C
   let when = if elapsed > self.last { elapsed } else { self.last+1L }
   browser_write_encoder(w,child,mjpeg_frame(when,raw.to_string()))?
   self.last = when
-  let units = avc_annex_b(browser_read_annex_b(w,stop,child)?)?
+  let units = browser_read_annex_b(w,stop,child,self.parser)?
   let mut key = false
   let mut video = false
   for unit in units {
@@ -119,7 +251,9 @@ fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::C
     if kind == 1 || kind == 5 { video = true }
   }
   if !video { return Err("FFmpeg sent no H.264 browser picture") }
-  if key { self.config = screen_video_config("h264",self.width & -2,self.height & -2,avc_sample_description(units)?) }
+  if key {
+    self.config = screen_video_config("h264",self.width & -2,self.height & -2,avc_sample_description(units)?)
+  }
   if self.config == "" { return Err("FFmpeg sent browser video without H.264 parameters") }
   Ok(ScreenVideo::{config:self.config,payload:avc_screen_sample(units,at,key).to_string()})
 }

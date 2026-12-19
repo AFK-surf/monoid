@@ -1,3 +1,5 @@
+import "station_common"
+
 test "browser FFmpeg peak bitrate stays positive at 15, 20, and 25 Mbps" {
   debug_assert(browser_max_rate(15000000) == 17250000L,"15 Mbps")
   debug_assert(browser_max_rate(20000000) == 23000000L,"20 Mbps")
@@ -21,4 +23,61 @@ test "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and
   debug_assert(pkt.starts_with("\x1f\x43\xb6\x75"), "Cluster element ID")
   debug_assert(pkt.contains("\xa3"), "SimpleBlock element ID")
   debug_assert(pkt.contains(fake_jpeg), "complete JPEG payload preserved inside SimpleBlock")
+}
+
+test "BrowserAnnexB splits 3-byte and 4-byte start codes across chunks and emits complete AUs immediately" {
+  let parser = BrowserAnnexB::new()
+  // AU1: 4-byte SPS (0x67) + 3-byte PPS (0x68) + 4-byte IDR (0x65), followed by AU2 start: 4-byte P-slice (0x41)
+  let c1 = "\x00\x00\x00\x01\x67\x64\x00\x28\x00\x00".to_bytes()
+  let c2 = "\x01\x68\xee\x3c\x80\x00\x00\x00\x01\x65\x88\x01\x02".to_bytes()
+  let c3 = "\x00\x00\x00\x01\x41\x9a\x03\x04".to_bytes()
+
+  parser.push(c1)
+  debug_assert(!parser.has_vcl(), "no VCL NALU yet after SPS only")
+  debug_assert(parser.take_ready().is_none(), "no complete AU yet")
+
+  parser.push(c2)
+  debug_assert(parser.has_vcl(), "IDR VCL NALU present")
+  debug_assert(parser.take_ready().is_none(), "single trailing AU awaits boundary or flush")
+
+  // Pushing AU2 immediately completes AU1 without any timeout wait
+  parser.push(c3)
+  let au1 = match parser.take_ready() { Some(u) => u; None => { debug_assert(false, "AU1 must emit immediately on AU2 boundary"); [] } }
+  debug_assert(au1.length() == 3, "AU1 has SPS, PPS, IDR")
+  debug_assert(avc_unit_kind(au1[0]) == 7 && avc_unit_kind(au1[1]) == 8 && avc_unit_kind(au1[2]) == 5, "AU1 NALU kinds")
+
+  // Flushing emits trailing AU2 immediately
+  debug_assert(parser.has_vcl(), "AU2 P-slice buffered")
+  let au2 = match parser.flush() { Some(u) => u; None => { debug_assert(false, "AU2 must flush"); [] } }
+  debug_assert(au2.length() == 1 && avc_unit_kind(au2[0]) == 1, "AU2 has P-slice")
+  debug_assert(!parser.has_vcl(), "parser empty after flush")
+}
+
+test "BrowserAnnexB reassembles >40KB IDR split across 32768-byte AVIOContext chunks without truncation" {
+  let parser = BrowserAnnexB::new()
+  let head = "\x00\x00\x00\x01\x67\x64\x00\x28\x00\x00\x00\x01\x68\xee\x3c\x80\x00\x00\x00\x01\x65".to_bytes()
+  let first_fill = Bytes::new(32768 - head.length())
+  for i in 0..<first_fill.length() { first_fill[i] = 0xaa.to_byte() }
+  let chunk1 = station_common::bytes_concat_all([head, first_fill])
+  let chunk2 = Bytes::new(10000)
+  for i in 0..<chunk2.length() { chunk2[i] = 0xbb.to_byte() }
+  let p_frame = "\x00\x00\x00\x01\x41\x9a\x05\x06".to_bytes()
+
+  parser.push(chunk1)
+  debug_assert(parser.has_vcl(), "chunk1 carries IDR start")
+  debug_assert(parser.take_ready().is_none(), "chunk1 alone is not yet complete")
+
+  parser.push(chunk2)
+  debug_assert(parser.take_ready().is_none(), "chunk2 finishes IDR payload awaiting AU2 or flush")
+
+  // Pushing P-frame AU2 immediately emits complete 42748-byte IDR with zero truncation
+  parser.push(p_frame)
+  let au1 = match parser.take_ready() { Some(u) => u; None => { debug_assert(false, "AU1 must emit on AU2 boundary"); [] } }
+  debug_assert(au1.length() == 3, "AU1 has SPS, PPS, IDR")
+  let expected_idr_len = (32768 - 20) + 10000
+  debug_assert(au1[2].length() == expected_idr_len, "complete IDR length preserved across 32768-byte split")
+  debug_assert(au1[2][au1[2].length() - 1].to_int() == 0xbb, "IDR tail bytes intact")
+
+  let au2 = match parser.flush() { Some(u) => u; None => { debug_assert(false, "AU2 must flush cleanly"); [] } }
+  debug_assert(au2.length() == 1 && avc_unit_kind(au2[0]) == 1 && au2[0].length() == 4, "AU2 has zero residual garbage")
 }
