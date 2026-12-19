@@ -426,7 +426,7 @@ jobs:
             chmod +x "$exporter"
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
             # Cap host.tap at --test-concurrency=2 (matching live-peers) so Phase 3 does not launch 10 heavy
-            # station E2E workers on a 4-vCPU runner. (Both lifecycle.mjs and the 5-script smoke chain p_sm,
+            # station E2E workers on a 4-vCPU runner. (Both lifecycle.mjs and the 5 smoke scripts in p_sm,
             # which includes cards.mjs with a 5s startup cap, run once Phase 1's unit tests are done so they
             # do not contend with the 4-vCPU peak of pionc test.)
             # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
@@ -471,16 +471,26 @@ jobs:
           at "phase 1 done"
           if [ "$bin_ok" -eq 1 ]; then
             env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
-            # Run the 5 short smoke scripts as one sequential chain (~25s total, well inside rig_tunnel's ~55-70s)
-            # after Phase 1's unit tests finish (like lifecycle.mjs) so cards.mjs's 5s startup cap never contends
-            # with the 4-vCPU peak of pionc test.
+            # Keep cards' 5s startup window clear of pionc test and the other smoke scripts.
+            # Each script creates its own station directory and binds ephemeral ports.
             (
               rc_s=0
-              env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/events.mjs "$binary" || { echo "FAILED: events.mjs rc=$?"; rc_s=1; }
               env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_s=1; }
-              env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/uploads.mjs "$binary" || { echo "FAILED: uploads.mjs rc=$?"; rc_s=1; }
-              env ${unit_env[@]+"${unit_env[@]}"} timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" || { echo "FAILED: slack_cards.mjs rc=$?"; rc_s=1; }
-              env ${unit_env[@]+"${unit_env[@]}"} timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" || { echo "FAILED: plugin_mcp.mjs rc=$?"; rc_s=1; }
+              smoke=(events uploads slack_cards plugin_mcp)
+              pids=()
+              for name in "${smoke[@]}"; do
+                limit=()
+                case "$name" in
+                  slack_cards) limit=(timeout 30) ;;
+                  plugin_mcp) limit=(timeout 60) ;;
+                esac
+                env ${unit_env[@]+"${unit_env[@]}"} "${limit[@]}" node "pion/station-host/tests/$name.mjs" "$binary" > "$RUNNER_TEMP/$name.log" 2>&1 &
+                pids+=("$!")
+              done
+              for i in "${!smoke[@]}"; do
+                wait "${pids[i]}" || { echo "FAILED: ${smoke[i]}.mjs rc=$?"; rc_s=1; }
+                cat "$RUNNER_TEMP/${smoke[i]}.log"
+              done
               exit "$rc_s"
             ) & p_sm=$!
           fi
@@ -836,6 +846,56 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.pion-main-unit.outputs.portable_targets) }}
     name: station-host-portable (${{ matrix.target }})
+    # Only x64 builds the client driver and runs the Node and cloud E2E suites.
+    env:
+      HOST_BUILD_PATHS: &station-host-build-paths |
+        .github/actions
+        scripts
+        shared
+        libs
+        vendor
+        client/shell
+        client/iroh-wasm
+        client/i18n
+        pion/client-core/test
+        pion/station-host
+        pion/station
+        pion/station-main
+        pion/sched
+        pion/rules
+        pion/base
+        pion/plugin_registry
+        pion/plugin_sdk
+        pion/tools/codecgen
+      HOST_E2E_PATHS: &station-host-core-paths |
+        .github/actions
+        scripts
+        shared
+        station
+        libs
+        vendor
+        bin
+        cloud
+        e2e
+        client/shell
+        client/iroh-wasm
+        client/i18n
+        pion/app/native
+        pion/app/scripts
+        pion/client-core
+        pion/station-host
+        pion/station
+        pion/station-main
+        pion/station-test-harness
+        pion/cli
+        pion/runner
+        pion/launcher
+        pion/sched
+        pion/rules
+        pion/base
+        pion/plugin_registry
+        pion/plugin_sdk
+        pion/tools
     steps:
       - name: Record job start time
         run: |
@@ -846,35 +906,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: &station-host-core-paths |
-            .github/actions
-            scripts
-            shared
-            station
-            libs
-            vendor
-            bin
-            cloud
-            e2e
-            client/shell
-            client/iroh-wasm
-            client/i18n
-            pion/app/native
-            pion/app/scripts
-            pion/client-core
-            pion/station-host
-            pion/station
-            pion/station-main
-            pion/station-test-harness
-            pion/cli
-            pion/runner
-            pion/launcher
-            pion/sched
-            pion/rules
-            pion/base
-            pion/plugin_registry
-            pion/plugin_sdk
-            pion/tools
+          sparse-checkout: &portable-paths ${{ matrix.target == 'linux-arm64' && env.HOST_BUILD_PATHS || env.HOST_E2E_PATHS }}
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -884,7 +916,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-core-paths
+          sparse-checkout: *portable-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: matrix.target != 'linux-x64'
@@ -1077,7 +1109,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *station-host-build-paths
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1087,7 +1119,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *station-host-build-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
