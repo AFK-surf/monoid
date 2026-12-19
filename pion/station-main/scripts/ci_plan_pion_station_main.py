@@ -198,6 +198,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
 })
 
 HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
+    "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
@@ -458,6 +459,11 @@ def _is_host_portable_pr_direct(path: str) -> bool:
 def _is_host_rows_parity_pr_direct(path: str) -> bool:
     return (
         path in HOST_ROWS_PARITY_TESTS_EXACT
+        or path.startswith("station/src/api/routes/")
+        or path in ("station/src/api/admin.ts", "station/src/api/seen.ts", "station/src/terminals/module.ts",
+                    "pion/station-host/host_sessions/src/member_reads.pion",
+                    "pion/station-host/host_sessions/src/member_marks.pion",
+                    "pion/station-host/host_sessions/src/members.pion")
         or path.startswith("pion/station-main/packages/station_store/")
         or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
     )

@@ -1148,6 +1148,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
         self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
 
+    def test_member_routes_run_rows_parity_on_pr(self) -> None:
+        for path in (
+            "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+            "pion/station-host/host_sessions/src/member_reads.pion",
+            "pion/station-host/host_sessions/src/member_marks.pion",
+            "pion/station-host/host_sessions/src/members.pion",
+            "station/src/api/routes/new.ts",
+            "station/src/api/admin.ts",
+            "station/src/api/seen.ts",
+            "station/src/terminals/module.ts",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
+
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
         # Regular station-host / station-main edits defer upkeep/e2e/portable/token/engines/rows-parity/c-shims on PR,
         # while merge_group (pr=False) runs the full set (excluding host_upkeep for top-level host_main).

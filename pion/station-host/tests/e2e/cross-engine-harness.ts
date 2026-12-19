@@ -169,7 +169,7 @@ export const readJson = (p: string) => {
 /// The control plane of the test's, one for both: its HTTP (the model catalog at `/v1/models` under an ETag the test
 /// changes, every other request answered `{}`) and its presence socket, which tells each station its state and carries
 /// what the test pushes to one station's socket (`push`, by the station's id its upgrade was signed with).
-export async function controlPlane() {
+export async function controlPlane(joined: unknown[] = []) {
   const sockets: WebSocket[] = [];
   const of = new Map<string, WebSocket>();
   const asked: string[] = [];
@@ -196,7 +196,7 @@ export async function controlPlane() {
       ws.on("message", (m) => {
         if (String(m) === "ping") ws.send("pong");
       });
-      ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(String(req.headers["x-stillfail-station"] ?? "")) ?? "mac", peers, relay_urls: [] }));
+      ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(String(req.headers["x-stillfail-station"] ?? "")) ?? "mac", peers, ...(joined.length ? { workspaces: joined } : {}), relay_urls: [] }));
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -214,7 +214,7 @@ export async function controlPlane() {
   const push = (station: string, frame: unknown) => of.get(station)!.send(JSON.stringify(frame));
   const pushPeers = () => {
     for (const [id, ws] of of) {
-      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(id) ?? "mac", peers, relay_urls: [] }));
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "state", workspace: "w1", workspace_name: "团队", name: names.get(id) ?? "mac", peers, ...(joined.length ? { workspaces: joined } : {}), relay_urls: [] }));
     }
   };
   return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, peers, names, close, asked, catalog, connected, push, pushPeers };
@@ -362,8 +362,10 @@ export class Twins {
   /// What more each launcher of these stations runs with (handed on to every process it starts).
   env: Record<string, string> = {};
 
+  joined: { workspace: string; workspace_name: string; name: string; peers: unknown[]; revocations: unknown[] }[] = [];
+
   async start(kinds: ("node" | "pion")[] = ["node", "pion"]) {
-    this.plane = await controlPlane();
+    this.plane = await controlPlane(this.joined);
     this.client = await addon!.bind({ secretKey: randomBytes(32), alpns: [Buffer.from("client/1")], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
     closers.push(() => void this.client.close().catch(() => undefined));
     this.scripts = fresh("scripts");
@@ -432,7 +434,7 @@ await import(${JSON.stringify(pathToFileURL(mainTs).href)});
     const id = made.stdout.trim();
     assert.match(id, /^[0-9a-f]{64}$/, made.stderr);
     writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({
-      origin: this.plane.origin, station: id, workspace: "w1", workspace_name: "团队", name: "mac", relay_url: "", relay_urls: [], grant_keys: { keys: [this.grant.jwk] }, peers: [], revocations: [],
+      origin: this.plane.origin, station: id, workspace: "w1", workspace_name: "团队", name: "mac", relay_url: "", relay_urls: [], grant_keys: { keys: [this.grant.jwk] }, peers: [], revocations: [], ...(this.joined.length ? { joined: this.joined } : {}),
     }));
     mkdirSync(join(data, "homes", "cc"), { recursive: true });
     writeFileSync(join(data, "homes", "cc", ".credentials.json"), "{}");
@@ -504,9 +506,9 @@ await import(${JSON.stringify(pathToFileURL(mainTs).href)});
   }
 
   /// A member let in on the mesh, each try's handshake given up after 5 s (iroh's own wait is its idle timeout's).
-  async connect(s: Station) {
+  async connect(s: Station, role = "owner", ws = "w1") {
     const now = Math.floor(Date.now() / 1000);
-    const credential = this.grant.credential({ typ: "stillfail-member+jwt" }, { iss: "stillfail-cloud", sub: "u1", email: "ada@x.com", name: "Ada", ws: "w1", role: "owner", device: this.client.id(), sid: "s1", iat: now, exp: now + 3600 });
+    const credential = this.grant.credential({ typ: "stillfail-member+jwt" }, { iss: "stillfail-cloud", sub: "u1", email: "ada@x.com", name: "Ada", ws, role, device: this.client.id(), sid: "s1", iat: now, exp: now + 3600 });
     const old = s.conn as Connection | undefined;
     if (old) {
       try { old.close?.(0, "reconnecting"); } catch {}

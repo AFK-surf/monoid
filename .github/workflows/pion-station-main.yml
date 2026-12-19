@@ -185,7 +185,7 @@ env:
         engines:stall-3)
           suite_args=(--test-name-pattern='worker join hangs')
           files=($dir/cross-engine-front-stall.test.ts) ;;
-        rows-parity:side-by-side) files=($dir/rows-parity.test.ts) ;;
+        rows-parity:side-by-side) files=($dir/rows-parity.test.ts $dir/member-route-matrix-parity.test.ts) ;;
         rows-parity:handover) files=($dir/rows-parity-handover.test.ts) ;;
         *) echo "Unknown legacy suite $name" >&2; return 1 ;;
       esac
@@ -1915,9 +1915,8 @@ jobs:
 
   # Node and Pion stations given the same events side by side (rows-parity.test.ts) and handed over between the engines
   # (rows-parity-handover.test.ts), held to rows-parity-baseline.json. Downloads the shared host binary from
-  # station-host-linux-bin; rows-parity-compare.test.ts already runs in station-host-token. Follows this workflow's
-  # on.push.paths boundary (#10484, excluding station/src/** so Node-only PRs do not spin up Pion Linux VMs; Node-only
-  # behavioral drift is caught on the daily schedule or the next run that selects station-host-rows-parity (host_engines)). Removed with
+  # station-host-linux-bin; rows-parity-compare.test.ts already runs in station-host-token. PRs that change member routes
+  # or their gates also run member-route-matrix-parity.test.ts in the side-by-side suite. Removed with
   # check-station when the Node station is deleted (pion/station-host/tests/e2e/AGENTS.md).
   station-host-rows-parity:
     needs: [pion-main-unit, wait-shell, station-host-linux-bin]
@@ -2010,7 +2009,7 @@ jobs:
           wait "$p_hand" || { cat "$RUNNER_TEMP/handover.tap"; rc=1; }
           at "rows_parity ended"
           if [ "$rc" -ne 0 ]; then
-            echo "rows_parity failed: a red rows_parity belongs to the PR that turned it red. For existing events/scenarios the baseline only shrinks (never add an entry to turn a test green; only a PR adding new events/scenarios to rows_parity may add entries for those new scenarios, each with reason and tier, reviewed by the cutover owners). Note: Node-only PRs touching only station/src/** do not trigger this workflow (#10484) and are caught on the daily schedule or the next run that selects station-host-rows-parity (host_engines). If you believe the other engine's old behavior is the bug, take it to the Pion station's cutover owners — do not merge until they rule. See pion/station-host/tests/e2e/AGENTS.md."
+            echo "rows_parity failed: a red rows_parity belongs to the PR that turned it red. For existing events/scenarios the baseline only shrinks (never add an entry to turn a test green; only a PR adding new events/scenarios to rows_parity may add entries for those new scenarios, each with reason and tier, reviewed by the cutover owners). If you believe the other engine's old behavior is the bug, take it to the Pion station's cutover owners — do not merge until they rule. See pion/station-host/tests/e2e/AGENTS.md."
             exit "$rc"
           fi
           verify_suite rows-parity:side-by-side "$RUNNER_TEMP/side-by-side.tap"

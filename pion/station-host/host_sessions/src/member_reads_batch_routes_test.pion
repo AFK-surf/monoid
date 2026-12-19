@@ -16,7 +16,7 @@ test "member gate: batch-pin and batch-classify reach their routes, only as POST
   let db = events_db(data)
   let viewer = pft_viewer("owner","ws1")
   let moved = fn() -> String { "moved" }
-  for path in ["/sessions/batch-pin","/threads/batch-classify"] {
+  for path in ["/sessions/batch-pin","/threads/batch-classify","/sessions/future-action","/threads/future-action"] {
     debug_assert(unseen_path(db,viewer,"POST",path,moved).is_none(),"POST " + path + " is no id")
     debug_assert(batch_gate(w,data,db,"POST",path).is_none(),"member gate lets POST " + path + " through")
     for asked in [("GET",path),("DELETE",path),("POST",path + "/pin"),("POST",path + "/classification")] {
@@ -26,6 +26,9 @@ test "member gate: batch-pin and batch-classify reach their routes, only as POST
         None => panic(method + " " + p + " passed the gate")
       }
     }
+  }
+  for route in [("POST","/sessions/there"),("POST","/threads/999"),("PUT","/sessions/missing/pin")] {
+    guard batch_gate(w,data,db,route.0,route.1) is Some(r) && r.status == 404 else { panic(route.1) }
   }
   db.close()
 }
