@@ -668,6 +668,7 @@ pub fn cloud_bring_back(
       restored?
       src.check_read()?
       match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+      invalidate_archive_watermark()
       // (its copies told at once, before its files are read: a chat back whose files then fail is told all the same)
       on_back(evicted_threads, [])
     }
@@ -696,6 +697,7 @@ pub fn cloud_bring_back(
       }
       src.check_read()?
       match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+      invalidate_archive_watermark()
       on_back([], evicted_sessions)
     }
     // (wholly back once nothing of it is away any more, its chat and history read back apart)
