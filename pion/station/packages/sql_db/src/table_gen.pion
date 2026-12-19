@@ -383,8 +383,8 @@ fn is_job_insert_sql(sql : String) -> Bool {
 // moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
 // commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
 // Alongside the generation, `SHARED_OPENED_VIEW_RING` keeps the last `OPENED_VIEW_RING_MOST` touches so whitelisted
-// writers (`run_opened_view_child`, `run_opened_view_link`, `run_opened_view_session`, `run_usage_session`) invalidate
-// only the affected parents, children, and `waiting_led_all`.
+// writers (`run_opened_view_child`, `run_opened_view_parent`, `run_opened_view_link`, `run_opened_view_session`,
+// `all_opened_view_sessions`, `run_usage_session`) invalidate only the affected parents, children, and `waiting_led_all`.
 let SHARED_OPENED_VIEW_GEN : AtomicInt = AtomicInt::new(0)
 let SHARED_OPENED_VIEW_COMMITTING : AtomicInt = AtomicInt::new(0)
 
@@ -401,10 +401,11 @@ pub enum OpenedViewTouch {
   Link(String, String, Bool)
   Session(String, Bool)
   SessionInserted(String)
+  Parent(String, Bool)
 }
 
 struct OpenedViewTouchRing {
-  /// (commit seq, kind: 0 All / 1 Child / 2 Link / 3 Session / 4 SessionInserted, key1, key2, affects_waiting),
+  /// (commit seq, kind: 0 All / 1 Child / 2 Link / 3 Session / 4 SessionInserted / 5 Parent, key1, key2, affects_waiting),
   /// oldest first. Kept as plain values so the runtime freezes them as shared.
   told : Array[(Int, Int, String, String, Bool)]
   mut seq : Int
@@ -448,6 +449,8 @@ pub fn opened_view_touched_since(since_seq : Int) -> Option[Array[OpenedViewTouc
         touches.push(OpenedViewTouch::Session(schema_own_str(a), aw))
       } else if kind == 4 {
         touches.push(OpenedViewTouch::SessionInserted(schema_own_str(a)))
+      } else if kind == 5 {
+        touches.push(OpenedViewTouch::Parent(schema_own_str(a), aw))
       } else {
         return
       }
@@ -468,6 +471,7 @@ fn tell_opened_view(touches : Array[OpenedViewTouch], bump_gen : Bool) -> Unit {
         OpenedViewTouch::Link(p, c, aw) => r.told.push((r.seq, 2, schema_own_str(p), schema_own_str(c), aw))
         OpenedViewTouch::Session(k, aw) => r.told.push((r.seq, 3, schema_own_str(k), "", aw))
         OpenedViewTouch::SessionInserted(k) => r.told.push((r.seq, 4, schema_own_str(k), "", false))
+        OpenedViewTouch::Parent(p, aw) => r.told.push((r.seq, 5, schema_own_str(p), "", aw))
       }
     }
     while r.told.length() > OPENED_VIEW_RING_MOST {
@@ -1353,6 +1357,9 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
 
 /// Record an opened-view write on this connection: whitelisted touch if fewer than `OPENED_VIEW_TOUCHES_MOST`, else `All`.
 fn Db::note_opened_view_write(self : Db) -> Unit {
+  if self.opened_view_returning_sessions is Some(_) {
+    return
+  }
   self.pending_opened_view_write = true
   if self.pending_opened_view_all { return }
   match self.opened_view_touch {
@@ -1364,6 +1371,47 @@ fn Db::note_opened_view_write(self : Db) -> Unit {
     }
     None => ()
   }
+  self.pending_opened_view_all = true
+  self.pending_opened_view_touches.clear()
+}
+
+/// Record returned session keys from `Db::all_opened_view_sessions` after stepping finishes and before publish.
+fn Db::note_opened_view_returning_rows(
+  self : Db,
+  rows : Array[Map[String, base_codec::Json]],
+  affects_waiting : Bool,
+) -> Unit {
+  if rows.length() == 0 {
+    return
+  }
+  self.pending_opened_view_write = true
+  if self.pending_opened_view_all {
+    return
+  }
+  if self.pending_opened_view_touches.length() + rows.length() > OPENED_VIEW_TOUCHES_MOST {
+    self.pending_opened_view_all = true
+    self.pending_opened_view_touches.clear()
+    return
+  }
+  let keys : Array[String] = []
+  for row in rows {
+    match row.get("key") {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => keys.push(k)
+      _ => {
+        self.pending_opened_view_all = true
+        self.pending_opened_view_touches.clear()
+        return
+      }
+    }
+  }
+  for k in keys {
+    self.pending_opened_view_touches.push(OpenedViewTouch::Session(k, affects_waiting))
+  }
+}
+
+/// Conservative fallback when a `Db::all_opened_view_sessions` write fails mid-step.
+fn Db::note_opened_view_returning_failed(self : Db) -> Unit {
+  self.pending_opened_view_write = true
   self.pending_opened_view_all = true
   self.pending_opened_view_touches.clear()
 }

@@ -325,6 +325,20 @@ fn apply_opened_view_touches(
           inserted.push(k)
         }
       }
+      sql_db::OpenedViewTouch::Parent(p, aw) => {
+        total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+        match pruned.opener_parent_to_children.get(p) {
+          Some(chs) => {
+            let copy : Array[String] = []
+            for ch in chs { copy.push(ch) }
+            for ch in copy {
+              drop_child(pruned.by_child, pruned.opener_parent_to_children, ch)
+            }
+          }
+          None => ()
+        }
+        if aw { waiting_led_all = None }
+      }
     }
   }
   if inserted.length() > 0 {

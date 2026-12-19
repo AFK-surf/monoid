@@ -471,7 +471,7 @@ fn handle_group_inbound_message(
         if already.is_some() { return Ok(false) }
       }
       if self_archived_at {
-        let _ = t.run("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key=?1", [base_codec::json_str(target_key)])?
+        let _ = t.run_opened_view_session("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key=?1", [base_codec::json_str(target_key)], target_key, true)?
       }
       if thread_hidden_at && existing_tid > 0L {
         let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL WHERE id=?1", [sql_db::int64_to_json(existing_tid)])?

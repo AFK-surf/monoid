@@ -277,6 +277,7 @@ pub struct Db {
   mut pending_opened_view_all : Bool
   pending_opened_view_touches : Array[OpenedViewTouch]
   mut opened_view_touch : Option[OpenedViewTouch]
+  mut opened_view_returning_sessions : Option[Bool]
   /// A commit that may change the opened chats view is under way on this connection (table_gen.pion
   /// `begin_opened_view_commit`): the process's `opened_view_committing` held up till it ends.
   mut committing_opened_view : Bool
@@ -789,6 +790,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_opened_view_all: false,
     pending_opened_view_touches: [],
     opened_view_touch: None,
+    opened_view_returning_sessions: None,
     committing_opened_view: false,
     read_snap_opened_gen: None,
     pending_answers_all: false,
@@ -898,6 +900,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_opened_view_all: false,
     pending_opened_view_touches: [],
     opened_view_touch: None,
+    opened_view_returning_sessions: None,
     committing_opened_view: false,
     read_snap_opened_gen: None,
     pending_answers_all: false,
@@ -1717,6 +1720,25 @@ pub fn Db::run_opened_view_child(
   out
 }
 
+/// `Db::run` of a plain `UPDATE opened_chats SET ...` touching local parent `parent_key` alone
+/// (`is_opened_view_child_sql`). When `!affects_waiting`, the `SET` list must not touch `state`, `led`,
+/// parent/child keys, or rowid aliases. Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_parent(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  parent_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_child_sql(sql, affects_waiting) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Parent(parent_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
 /// `Db::run` of an `INSERT` into `opened_chats` linking `parent_key` and `child_key` (`is_opened_view_link_sql`).
 /// Any non-matching statement runs as `Db::run` (conservative `All`).
 pub fn Db::run_opened_view_link(
@@ -1752,6 +1774,25 @@ pub fn Db::run_opened_view_session(
   self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
   let out = self.run(sql, params)
   self.opened_view_touch = None
+  out
+}
+
+/// `Db::all` of a plain `UPDATE sessions SET ... RETURNING key, ...` (`is_opened_view_session_sql`).
+/// Records per-key `OpenedViewTouch::Session(k, affects_waiting)` for returned rows (0 rows = 0 touches;
+/// missing/empty `"key"` or > `OPENED_VIEW_TOUCHES_MOST` rows degrades conservatively to `All`).
+/// Any non-matching statement runs as `Db::all` (conservative `All`).
+pub fn Db::all_opened_view_sessions(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  affects_waiting : Bool,
+) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_opened_view_session_sql(sql, affects_waiting) {
+    return self.all(sql, params)
+  }
+  self.opened_view_returning_sessions = Some(affects_waiting)
+  let out = self.all(sql, params)
+  self.opened_view_returning_sessions = None
   out
 }
 
@@ -1941,6 +1982,9 @@ fn Db::all_timed(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      if !kept.reads_only && self.opened_view_returning_sessions is Some(_) {
+        self.note_opened_view_returning_failed()
+      }
       self.flush_shared_writes()
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
@@ -1949,6 +1993,10 @@ fn Db::all_timed(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
+  match self.opened_view_returning_sessions {
+    Some(aw) if !kept.reads_only => self.note_opened_view_returning_rows(rows, aw)
+    _ => ()
+  }
   self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)

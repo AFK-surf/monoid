@@ -679,7 +679,7 @@ fn search_corpus_standing(
                     can_inc = false
                     break
                   }
-                  sql_db::OpenedViewTouch::Child(_, _) | sql_db::OpenedViewTouch::Link(_, _, _) => ()
+                  sql_db::OpenedViewTouch::Child(_, _) | sql_db::OpenedViewTouch::Link(_, _, _) | sql_db::OpenedViewTouch::Parent(_, _) => ()
                   sql_db::OpenedViewTouch::Session(k, _) | sql_db::OpenedViewTouch::SessionInserted(k) => {
                     if !seen.contains(k) {
                       seen.set(k, true)
