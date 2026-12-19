@@ -48,7 +48,15 @@ function check(name: string, seen: string, ok: boolean) {
   results.push({ check: name, seen, ok });
   console.log(`${ok ? "PASS" : "FAIL"} ${name}\n     ${seen}`);
 }
-const native = (what: string) => execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", what], { encoding: "utf8" }).trim();
+// Both stations run the same build. Resolve each native once, including its Git inputs.
+const nativeFiles = new Map<string, string>();
+function native(what: string): string {
+  const cached = nativeFiles.get(what);
+  if (cached !== undefined) return cached;
+  const file = execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", what], { encoding: "utf8" }).trim();
+  nativeFiles.set(what, file);
+  return file;
+}
 process.env.STILLFAIL_MESH_NATIVE ??= native("mesh");
 const until = async <T>(what: () => Promise<T | null | undefined | false>, label: string, tries = 300): Promise<T> => {
   const maxTries = tries * 4;

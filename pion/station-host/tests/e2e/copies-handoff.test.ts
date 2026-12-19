@@ -88,12 +88,14 @@ test("a chat of a station gone on with on another from its copy, over the member
     assert.equal(again.status, 200);
     assert.deepEqual(json(again.body), opened);
     assert.equal((await texts(beta.door, opened.thread)).filter((t) => t.startsWith("This chat continues")).length, 1);
-    // (a chat the copy does not hold; a station whose copy no one keeps)
-    const noChat = await handoff({ origin: a.id, thread: 999999 });
+    // Both refusals need the same offline peer. Ask on separate streams once the successful retry is verified.
+    const [noChat, nobody] = await Promise.all([
+      handoff({ origin: a.id, thread: 999999 }),
+      handoff({ origin: "9".repeat(64), thread: 1 }),
+    ]);
     assert.equal(noChat.status, 404, noChat.body.toString());
     assert.equal(json(noChat.body).error, "alpha's backup does not hold this chat (it may have begun after the last backup): open it on alpha once it is back");
     // (a station whose copy may be on one that does not answer, alpha now: not taken for one that keeps none)
-    const nobody = await handoff({ origin: "9".repeat(64), thread: 1 });
     assert.equal(nobody.status, 503, nobody.body.toString());
     assert.equal(json(nobody.body).error, "The stations that keep 99999999's backup do not answer now, or are not updated yet: try again in a few minutes, or update them first");
   } finally {
