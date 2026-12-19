@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
@@ -163,6 +163,7 @@ test("an Antigravity CLI account signed in again: its sessions' processes start 
   }
 });
 
+describe("agy-lifecycle parallel 0a", { concurrency: 4 }, () => {
 test("a Google sign-in done in the station's browser: its code read off the page Google comes back to, its tab closed, nothing to paste; another sign-in's page left alone", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "in-station");
   const env = { ...process.env, PATH: fake, FAKE_AGY_LICENSES: "1" } as Record<string, string>;
@@ -246,6 +247,7 @@ test("a sign-in menu this station does not answer (`agy`'s unified one, or a pla
     }
   }));
 });
+});
 
 test("a Google account's tier, as people know its plan; a sign-in's file whole only with a company's licence or project; renewed and lent with what it holds", async () => {
   const plans = [
@@ -323,6 +325,7 @@ test("a Google account's sign-in: refused at once where there is no terminal; wi
   assert.equal(loginCommand("agy", "/h"), `AGY_UNIFIED_LOGIN=0 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=/h/agy agy`);
 });
 
+describe("agy-lifecycle parallel 0b", { concurrency: 4 }, () => {
 test("an Antigravity CLI account's Gemini and Claude / GPT windows weigh only on their own models in the pool", () => {
   const cfg = hubConfig(
     {
@@ -586,6 +589,7 @@ test("an Antigravity CLI account's used-up Claude / GPT five hours does not move
   assert.deepEqual(urgency(stale, now), urgency(refilled, now));
   const shortOnly = (used: number) => ({ state: "ok", windows: [{ label: "5 小时", usedPercent: used, resetsAt: now - 1, minutes: 300 }] });
   assert.deepEqual(urgency(shortOnly(90), now), urgency(shortOnly(0), now));
+});
 });
 
 test("macOS keychain: `agy` is kept to the profile's file, and a sign-in it had moved into the machine's one keychain item is taken back only by the profile whose account it is", async () => {
@@ -981,6 +985,7 @@ test("opening Antigravity sessions keeps --gemini-dir/config/hooks.json enabled 
   }
 });
 
+describe("agy-lifecycle parallel", { concurrency: 4 }, () => {
 test("Antigravity sessions materialize shared and symlinked preset skills into .agent/skills with non-symlink SKILL.md", async () => {
   const { options, driver } = setup();
   const ws = mkdtempSync(join(data, "agy-ws-"));
@@ -1900,6 +1905,7 @@ test("Accounts maps Antigravity signedOut quota and AgyNoCatalog auth/blocked pr
     store.close();
   }
 });
+});
 
 test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and AgyDriver upstreamProxy launch scoping", async () => {
   assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.ok" } })), true);
@@ -2454,6 +2460,7 @@ exec "$@"
   }
 });
 
+describe("agy-lifecycle parallel 2", { concurrency: 4 }, () => {
 test("agyRunnerIsProxied classifies proxied and direct runners", () => {
   assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--verified", "--", "agy"] }), true);
   assert.equal(agyRunnerIsProxied({ program: "node", args: ["/app/assets/agents/agy-upstream-proxy.mjs", "--", "agy"] }), true);
@@ -2909,4 +2916,5 @@ test("agy handover preserves elapsed silence budget, fatal notice hang ends in 1
     assert.equal(lentOutcome.message, "Antigravity CLI sign-in expired");
     assert.equal("silent" in lentOutcome, false);
   }
+});
 });

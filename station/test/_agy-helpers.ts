@@ -7,7 +7,9 @@ import { after } from "node:test";
 import { AgyDriver } from "../src/agents/agy.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 
-export const data = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "agy-") : "/tmp/agy-");
+// On Linux, use tmpdir() so run-files.mjs's /dev/shm tmpfs avoids ext4 fsync stalls;
+// keep /tmp on macOS where $TMPDIR (/var/folders/...) can exceed Unix socket path limits.
+export const data = mkdtempSync(process.platform === "darwin" ? "/tmp/agy-" : join(tmpdir(), "agy-"));
 export const drivers: AgyDriver[] = [];
 after(async () => {
   await Promise.all(drivers.map((d) => d.shutdown()));
@@ -40,9 +42,11 @@ export function setup(env: Record<string, string> = {}, extra: { agyFastReset?: 
 }
 export async function until(f: () => boolean | Promise<boolean>) {
   const end = Date.now() + 10_000;
+  let delay = 2;
   while (!(await f())) {
     if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, delay));
+    if (delay < 20) delay = Math.min(20, delay * 2);
   }
 }
 /// Settles once every process that opened `fifo` for writing has ended (its reader sees the end).
