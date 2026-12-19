@@ -1510,6 +1510,59 @@ pub fn preview_video_open() -> Bool {
 }
 
 ///|
+/// Opacity threshold at which the full-window video viewer's black cinema ground switches window caption buttons
+/// between light and dark polarity (midpoint over a light page).
+let preview_video_dark_from : Double = 0.5
+
+///|
+/// Whether a full-window video viewer's black cinema ground is opaque enough (`>= 0.5`) on node `on`'s current frame
+/// to wear dark window controls, sampling `fade` and `zoom` pull-down via `on.drawn_while` so the buttons flip in
+/// lockstep with the painted backdrop instead of snapping on open or staying dark until `pv_leaving` clears.
+pub fn preview_video_dark(on : view::View) -> Bool {
+  let leaving = match pv_leaving.get() {
+    Some(v) if v.shown_kind() == Some(KVideo) => Some(v)
+    _ => Option::None
+  }
+  let open = match viewer.get() {
+    Some(v) if v.shown_kind() == Some(KVideo) => Some(v)
+    _ => Option::None
+  }
+  match (leaving, open) {
+    (Option::None, Option::None) => false
+    _ => {
+      match leaving {
+        Some(v) => { v.fade.said(); v.zoom.told() }
+        Option::None => ()
+      }
+      match open {
+        Some(v) => { v.fade.said(); v.zoom.told() }
+        Option::None => ()
+      }
+      let t = on.drawn_while(fn(at) {
+        let lg = match leaving {
+          Some(v) => v.fade.goes_at(at) || v.zoom.goes_at(at)
+          Option::None => false
+        }
+        let og = match open {
+          Some(v) => v.fade.goes_at(at) || v.zoom.goes_at(at)
+          Option::None => false
+        }
+        lg || og
+      })
+      let la = match leaving {
+        Some(v) => v.ground_alpha_at(t)
+        Option::None => 0.0
+      }
+      let oa = match open {
+        Some(v) => v.ground_alpha_at(t)
+        Option::None => 0.0
+      }
+      sf::dmax(la, oa) >= preview_video_dark_from
+    }
+  }
+}
+
+///|
 /// The kind it shows as, once known.
 pub fn Viewer::shown_kind(self : Viewer) -> Option[PKind] {
   match self.kind {
