@@ -163,26 +163,29 @@ test "remote_jobs_ends surgical: a delete or a notice naming no job drops all ke
 test "remote_jobs_ends surgical: past the log's room every job deleted is still dropped, by dropping all" (w : World) {
   station_sys::set_world(w)
   let rig = rjc_rig("surg-overflow")
-  let ids = rjs_ids("j", 1000)
+  let cap = station_store::JOB_CACHE_LOG_CAP
+  let over = 88
+  let deleted = cap + over
+  let ids = rjs_ids("j", deleted + 400)
   rjs_fill(rig, ids, "s1", 1L)
   rjs_warm(rig, ids)
   let since = station_store::jobs_deleted_gen()
-  // (600 deleted one by one: the first 88 pushed out of the log)
-  for i in 0..<600 {
-    match rig.db.run("DELETE FROM jobs WHERE id = ?1", [base_codec::json_str(ids[i])]) {
-      Ok(_) => ()
-      Err(e) => panic("delete: " + e.message)
-    }
-    station_store::note_jobs_deleted_id(ids[i])
+  // (`cap + 88` deleted in one write, then said one by one: the first 88 pushed out of the log)
+  let gone : Array[base_codec::Json] = []
+  for i in 0..<deleted { gone.push(base_codec::json_str(ids[i])) }
+  match rig.db.run("DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(gone)))]) {
+    Ok(n) => if n != deleted { panic("deleted " + n.to_string()) }
+    Err(e) => panic("delete: " + e.message)
   }
-  debug_assert(rjs_ask(rig, ids, false, "after overflow") == 1000, "all read again")
-  for i in 0..<600 { debug_assert(!rig.desk.terminal_ends.contains(ids[i]), "a deleted one never kept") }
-  debug_assert(rjs_ask(rig, ids, true, "notices after overflow") == 400, "only the 400 remaining read for notices; 600 gone kept as absent")
-  debug_assert(rjs_ask(rig, ids, false, "kept again") == -1, "all 1000 answered from memory (400 terminal + 600 absent)")
+  for i in 0..<deleted { station_store::note_jobs_deleted_id(ids[i]) }
+  debug_assert(rjs_ask(rig, ids, false, "after overflow") == ids.length(), "all read again")
+  for i in 0..<deleted { debug_assert(!rig.desk.terminal_ends.contains(ids[i]), "a deleted one never kept") }
+  debug_assert(rjs_ask(rig, ids, true, "notices after overflow") == 400, "only the 400 remaining read for notices; those gone kept as absent")
+  debug_assert(rjs_ask(rig, ids, false, "kept again") == -1, "all answered from memory (400 terminal, the rest absent)")
   debug_assert(station_store::jobs_deleted_since(since).is_none(), "the log cannot name them all")
-  match station_store::jobs_deleted_since(station_store::jobs_deleted_gen() - station_store::JOB_CACHE_LOG_CAP) {
-    Some((_, named)) => debug_assert(named.length() == station_store::JOB_CACHE_LOG_CAP && named[0] == ids[88], "the newest 512 named")
-    None => panic("the newest 512 are in the log")
+  match station_store::jobs_deleted_since(station_store::jobs_deleted_gen() - cap) {
+    Some((_, named)) => debug_assert(named.length() == cap && named[0] == ids[over], "the newest cap named")
+    None => panic("the newest cap are in the log")
   }
   rig.done()
 }

@@ -3357,7 +3357,10 @@ pub fn RemoteCtx::expire_k(self : RemoteCtx, now : Double, k : (effect::Exit[Int
       }
       let incoming = self.rjoin([self.state.root, "incoming"])
       self.readdir_names_k(incoming, fn(irex : effect::Exit[Array[String]]) -> Unit {
-        bind_k(irex, k, fn(names) {
+        bind_k(irex, k, fn(listed) {
+          // (asked in `job_ends`' key order across the batches, as `remote_<name>` sorts as `name` does)
+          let names = listed.copy()
+          names.sort()
           let mut offset = 0
           sessions_core::iter_sync_k(
             fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {

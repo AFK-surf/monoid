@@ -160,6 +160,7 @@ test "remote_jobs_ends absent: in-flight insert_job or committing barrier never 
     del_gen: rig.desk.del_gen,
     notices_gen: rig.desk.notices_gen,
     added_gen: None,
+    del_committing: false,
     reply: fn(_r) { () },
   }
   rig.desk.keep_ended(rig.jobs, w_barrier, base_codec::json_obj([]))
@@ -235,6 +236,7 @@ test "remote_jobs_ends scale: 20000 ended jobs stay cached without clear cliff a
     del_gen: rig.desk.del_gen,
     notices_gen: rig.desk.notices_gen,
     added_gen: sql_db::capture_jobs_added_gen(),
+    del_committing: false,
     reply: fn(_r) { () },
   }
   rig.desk.keep_ended(rig.jobs, w_cap, base_codec::json_obj([]))

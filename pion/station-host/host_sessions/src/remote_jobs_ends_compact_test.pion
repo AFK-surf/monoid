@@ -15,6 +15,7 @@ fn rjx_waiter(desk : RemoteJobsEndsDesk, with_notices : Bool) -> JobsEndsWaiter 
     del_gen: desk.del_gen,
     notices_gen: desk.notices_gen,
     added_gen: sql_db::capture_jobs_added_gen(),
+    del_committing: false,
     reply: fn(_r) { () },
   }
 }

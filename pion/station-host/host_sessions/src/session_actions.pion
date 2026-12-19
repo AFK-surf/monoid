@@ -587,6 +587,8 @@ fn clear_ended_jobs_async(
   if !waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate: gate, paths: unlink_paths.to_imm(), to: to })) {
     return Some(reply(503, "{\"error\":\"station is busy\"}"))
   }
+  // (no cache answers or keeps an end it read till the ids gone are said)
+  station_store::begin_jobs_deleted_commit()
   let gone = db.tx(fn(t : sql_db::Db) -> Result[Array[(String,String)],sql_db::SqlError] {
     let rows = t.all("SELECT id, log FROM jobs WHERE session_key = ?1 AND (state IN ('stopped', 'failed') OR (state = 'exited' AND port IS NULL))",[k])?
     let out : Array[(String,String)] = []
@@ -602,6 +604,7 @@ fn clear_ended_jobs_async(
   let gone = match gone {
     Ok(g) => g
     Err(e) => {
+      station_store::end_jobs_deleted_commit()
       let _ = gate.send(Err((500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))))
       return None
     }
@@ -616,6 +619,7 @@ fn clear_ended_jobs_async(
     told.push(base_codec::json_obj([("type",base_codec::json_str("jobRemoved")),("id",base_codec::json_str(id)),("session",k)]))
   }
   station_store::note_jobs_deleted_ids(ids)
+  station_store::end_jobs_deleted_commit()
   jobs.forget(ids)
   if ids.length() > 0 {
     let all = [base_codec::json_obj([("type",base_codec::json_str("session")),("key",k)])]
@@ -631,6 +635,8 @@ fn clear_ended_jobs_async(
 fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : MemberEvents, key : String) -> Result[Array[String],(Int,String)] {
   if !session_here(db,key) { return Err((404,"unknown session " + key)) }
   let k = base_codec::json_str(key)
+  // (no cache answers or keeps an end it read till the ids gone are said)
+  station_store::begin_jobs_deleted_commit()
   let gone = db.tx(fn(t : sql_db::Db) -> Result[Array[(String,String)],sql_db::SqlError] {
     let rows = t.all("SELECT id, log FROM jobs WHERE session_key = ?1 AND (state IN ('stopped', 'failed') OR (state = 'exited' AND port IS NULL))",[k])?
     let out : Array[(String,String)] = []
@@ -643,16 +649,23 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
     }
     Ok(out)
   })
-  let gone = match gone { Ok(g) => g; Err(e) => return Err((500,e.message)) }
+  let gone = match gone {
+    Ok(g) => g
+    Err(e) => {
+      station_store::end_jobs_deleted_commit()
+      return Err((500,e.message))
+    }
+  }
   let ids : Array[String] = []
   let told : Array[base_codec::Json] = []
-  for p in clear_ended_unlink_paths(jobs, gone) { let _ = station_sys::unlink(p) }
   for g in gone {
     let (id, _) = g
     ids.push(id)
     told.push(base_codec::json_obj([("type",base_codec::json_str("jobRemoved")),("id",base_codec::json_str(id)),("session",k)]))
   }
   station_store::note_jobs_deleted_ids(ids)
+  station_store::end_jobs_deleted_commit()
+  for p in clear_ended_unlink_paths(jobs, gone) { let _ = station_sys::unlink(p) }
   jobs.forget(ids)
   // (as store.ts `clearEndedJobs` tells it: the session, each job gone and the workload, once any went)
   if ids.length() > 0 {
