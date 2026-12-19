@@ -1682,3 +1682,73 @@ test "jobs_added touches: committing barrier returns None from capture_jobs_adde
     None => panic("expected touch recorded")
   }
 }
+
+test "pending_cards_write_gen tracks card tables, threads.surface, exec/DDL alone with committing barrier" {
+  let db = Db::mock_for_test(43L)
+  for sql in [
+    "INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(1, 1, '1.1', 'message', 'agent', 's1', 'hi', 1)",
+    "UPDATE entries SET text='x' WHERE thread=1 AND n=1",
+    "DELETE FROM entries WHERE thread=1 AND n=1",
+    "INSERT INTO deliveries(thread, n, session, delivered_at) VALUES(1, 1, 's1', 2)",
+    "DELETE FROM deliveries WHERE thread=1",
+    "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(1, 1, 'alice', 3)",
+    "DELETE FROM closed_cards WHERE thread=1",
+    "INSERT OR REPLACE INTO pending_cards(thread, n) VALUES(1, 1)",
+    "DELETE FROM pending_cards WHERE thread=1",
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.0', 1)",
+    "DELETE FROM threads WHERE id=1",
+    "REPLACE INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.0', 1)",
+    "UPDATE threads SET surface='telegram:t1' WHERE id=1",
+    "UPDATE threads SET id=2 WHERE id=1",
+    "UPDATE threads SET rowid=2 WHERE id=1",
+    "CREATE TABLE IF NOT EXISTS pending_cards(thread INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
+    "DROP TABLE IF EXISTS pending_cards",
+    "INSERT INTO main.entries(thread, n) VALUES(1, 1)",
+    "INSERT INTO entries(thread, n) VALUES(1, 1); UPDATE sessions SET title='x'",
+  ] {
+    let before = pending_cards_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(pending_cards_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET last_active_at=2 WHERE key='s1'",
+    "INSERT INTO turns(id, session_key, started_at) VALUES(1, 's1', 1)",
+    "UPDATE jobs SET state='done' WHERE id='j1'",
+    "INSERT OR REPLACE INTO reads(thread, viewer, n) VALUES(1, 'alice', 5)",
+    "INSERT INTO usage(id, session_key, at) VALUES('u1', 's1', 1)",
+    "INSERT INTO usage_15m(bucket, session_key) VALUES(1, 's1')",
+    "INSERT INTO active_runs(session_key) VALUES('s1')",
+    "INSERT INTO once_sends(key) VALUES('k1')",
+    "UPDATE profile_status SET quota_json='{}' WHERE profile='p1'",
+    "INSERT INTO stats_index(k, v) VALUES('a', 'b')",
+    "INSERT INTO rig_adds(ws, rig, body, pin) VALUES('w', 'r', '{}', NULL)",
+    "INSERT INTO mesh_announcements(ws, station, body) VALUES('w', 's', '{}')",
+    "INSERT INTO card_posts(thread, n) VALUES(1, 1)",
+    "UPDATE threads SET title='new title' WHERE id=1",
+    "UPDATE threads SET tags='[\"a\"]' WHERE id=1",
+    "UPDATE threads SET hidden_at=10 WHERE id=1",
+    "UPDATE threads SET project='p1' WHERE id=1",
+  ] {
+    let before = pending_cards_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(pending_cards_write_gen() == before, "stays: " + sql)
+  }
+  // Uncommitted write does not advance before publish; committing barrier is idempotent and releases cleanly.
+  let b_uncommitted = pending_cards_write_gen()
+  db.note_table_write("INSERT INTO entries(thread, n) VALUES(1, 2)", false)
+  expect(pending_cards_write_gen() == b_uncommitted, "uncommitted write does not advance before publish")
+  db.begin_pending_cards_commit()
+  db.begin_pending_cards_commit()
+  expect(pending_cards_committing() && pending_cards_write_gen() == b_uncommitted + 1, "held while committing")
+  db.publish_shared_writes()
+  expect(pending_cards_committing() && pending_cards_write_gen() == b_uncommitted + 1, "publish does not double-bump while committing")
+  db.end_pending_cards_commit()
+  db.end_pending_cards_commit()
+  expect(!pending_cards_committing() && pending_cards_write_gen() == b_uncommitted + 2, "released after commit")
+  // bump_all_shared_writes advances pending_cards_write_gen too.
+  let b_all = pending_cards_write_gen()
+  bump_all_shared_writes()
+  expect(pending_cards_write_gen() == b_all + 1, "bump_all_shared_writes advances pending_cards_write_gen")
+}

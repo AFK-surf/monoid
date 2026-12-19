@@ -109,7 +109,7 @@ test "telegram cards looked at move past entries of other platforms" (w : World)
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram-shown-fastpath: 100 idle calls within 200ms run 0 SQL and trailing check clears delay to -1L" (w : World) {
+test "telegram-shown-fastpath: 100 idle calls within 15s run 0 SQL with no idle timer" (w : World) {
   station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-fp-idle")
   let db = store.db
@@ -128,20 +128,20 @@ test "telegram-shown-fastpath: 100 idle calls within 200ms run 0 SQL and trailin
   for i in 1..=100 {
     shown.look(db, dir, pool, waits, transport_seq=7L, now_ms=1000L + i.to_int64())
   }
-  debug_assert(sqls.length() == 0, "100 idle calls within 200ms must run 0 SQL, got " + sqls.length().to_string())
-  debug_assert(shown.delay(1100L) == 100L, "trailing debounce armed for remaining 100ms")
+  debug_assert(sqls.length() == 0, "100 idle calls within 15s must run 0 SQL, got " + sqls.length().to_string())
+  debug_assert(shown.delay(1100L) == -1L, "no idle timer when 0 open cards")
 
-  // At +200ms: single O(1) PRAGMA main.data_version runs, unchanged -> clears dv_deferred so delay == -1L.
-  shown.look(db, dir, pool, waits, transport_seq=7L, now_ms=1200L)
-  debug_assert(sqls.length() == 1 && sqls[0].contains("data_version"), "trailing check runs exactly 1 PRAGMA data_version query, got " + sqls.length().to_string())
-  debug_assert(shown.delay(1200L) == -1L, "settled idle state clears trailing timer to -1L")
+  // At +15s: single O(1) PRAGMA main.data_version runs, unchanged -> delay stays -1L.
+  shown.look(db, dir, pool, waits, transport_seq=7L, now_ms=1000L + CARDS_EXT_DV_POLL_MS)
+  debug_assert(sqls.length() == 1 && sqls[0].contains("data_version"), "external window runs exactly 1 PRAGMA data_version query, got " + sqls.length().to_string())
+  debug_assert(shown.delay(1000L + CARDS_EXT_DV_POLL_MS) == -1L, "settled idle state keeps delay at -1L")
 
   db.set_query_observer(None)
   store.close()
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram-shown-fastpath: cross-connection write without transport_seq detected via PRAGMA data_version after 200ms debounce" (w : World) {
+test "telegram-shown-fastpath: same-process cross-connection write without transport_seq detected at 0ms with 0 PRAGMA data_version" (w : World) {
   station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-fp-xconn")
   let db1 = store.db
@@ -160,7 +160,7 @@ test "telegram-shown-fastpath: cross-connection write without transport_seq dete
   shown.look(db1, dir, pool, waits, transport_seq=3L, now_ms=1000L)
   debug_assert(shown.open.length() == 1, "tracks open telegram card")
 
-  // Independent second SQLite connection closes the card without bumping db1.total_changes() or transport_seq.
+  // Independent second SQLite connection in same process closes the card without bumping db1.total_changes() or transport_seq.
   let db2 = match sql_db::Db::attach(path, wait_ms=5000) {
     Ok(d) => d
     Err(e) => panic("attach db2: " + e.message)
@@ -172,15 +172,17 @@ test "telegram-shown-fastpath: cross-connection write without transport_seq dete
   })
   debug_assert(tx2.is_ok(), "db2 closed card")
 
-  // Wakeup at +50ms (<200ms) skips SQL and arms one-shot trailing timer for remaining 150ms.
-  shown.look(db1, dir, pool, waits, transport_seq=3L, now_ms=1050L)
-  debug_assert(shown.open.length() == 1 && shown.delay(1050L) == 150L, "throttled wakeup arms 150ms trailing check")
-
-  // Trailing wakeup at +200ms detects data_version bump, closes card, submits job once, and settles delay to -1L.
-  shown.look(db1, dir, pool, waits, transport_seq=3L, now_ms=1200L)
-  debug_assert(shown.open.length() == 0, "external close detected via PRAGMA main.data_version")
+  // Immediate wakeup at +10ms detects pending_cards_write_gen bump with 0 PRAGMA main.data_version, closes card, and settles delay to -1L.
+  let mut dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _us : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
+  }))
+  shown.look(db1, dir, pool, waits, transport_seq=3L, now_ms=1010L)
+  db1.set_query_observer(None)
+  debug_assert(dv_calls == 0, "in-process close uses 0 PRAGMA data_version, got " + dv_calls.to_string())
+  debug_assert(shown.open.length() == 0, "same-process close detected immediately")
   debug_assert(pool.held.load() + waits.held.load() == 1, "telegram card-ended job dispatched once")
-  debug_assert(shown.delay(1200L) == -1L, "delay settles to -1L after catchup")
+  debug_assert(shown.delay(1010L) == -1L, "delay settles to -1L after catchup")
 
   db2.close()
   store.close()
@@ -219,7 +221,7 @@ test "telegram-shown-fastpath: transport_seq triggers 0ms scan and has_more drai
   shown.look_with_limit(db1, dir, pool, waits, transport_seq=2L, now_ms=1011L, limit=2)
   debug_assert(shown.open.length() == 4 && shown.has_more && shown.delay(1011L) == 0L, "batch 2: 4 cards, has_more=true, delay=0L")
   shown.look_with_limit(db1, dir, pool, waits, transport_seq=2L, now_ms=1012L, limit=2)
-  debug_assert(shown.open.length() == 5 && !shown.has_more && shown.delay(1012L) == -1L, "batch 3: all 5 cards drained, delay=-1L")
+  debug_assert(shown.open.length() == 5 && !shown.has_more && shown.delay(1012L) == CARDS_EXT_DV_POLL_MS - 2L, "batch 3: all 5 cards drained, open cards arm 15s tail check")
 
   db2.close()
   store.close()
@@ -301,10 +303,7 @@ test "telegram cards skip the page after unrelated writes but still detect a pen
   debug_assert(other.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES('j','a','j','true','/','tok','running',1,'/dev/null',0)").is_ok(), "external write")
   shown.look(db, dir, pool, waits, transport_seq=1L, now_ms=1210L)
   db.set_query_observer(None)
-  debug_assert(queries.length() == 4, queries.join(" | "))
-  for i in [0, 2] {
-    debug_assert(queries[i] == "PRAGMA main.data_version" && queries[i + 1] == "SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", "only the version and tip")
-  }
+  debug_assert(queries.length() == 0, "unrelated writes run 0 SQL within 15s window: " + queries.join(" | "))
 
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(60,'telegram:tgc','tg_7','tg_7',1)").is_ok(), "thread")
   debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(60,'a','tgc',1)").is_ok(), "join")
