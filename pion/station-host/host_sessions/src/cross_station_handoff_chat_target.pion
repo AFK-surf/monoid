@@ -673,6 +673,7 @@ fn handoff_chat_self_activate(
       r.events.invalidate_session_ws(session_key)
       let evs : Array[base_codec::Json] = [base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))])]
       if tid > 0L { evs.push(shared_thread_event(tid)) }
+      for pin in handoff_pin_events(db, session_key) { evs.push(pin) }
       r.events.changed(evs)
       r.notified = true
     }
