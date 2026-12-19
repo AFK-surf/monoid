@@ -18,6 +18,23 @@ fn qoder_profile_edition(profile : base_codec::Json) -> Option[String] {
   }
 }
 
+// A single raw ID can be offered by both Qoder editions. Keep it as the key and
+// use the advertised names only for display and search.
+fn acp_model_name(model : String, profiles : Array[base_codec::Json]) -> String {
+  let names : Array[String] = []
+  let suffix = " (default)"
+  for p in profiles {
+    let edition = match qoder_profile_edition(p) { Some(id) => id; None => continue }
+    let name = match cj_text(cj_at(cj_at(p, "check"), "acpModelNames"), model) { Some(n) => n; None => continue }
+    let title = if name.length() > suffix.length() && name.ends_with(suffix) {
+      name.slice(0, name.length() - suffix.length())
+    } else { name }
+    let label = title + " · " + runtime_label(edition)
+    if !names.contains(label) { names.push(label) }
+  }
+  if names.is_empty() { model } else { names.join(" / ") }
+}
+
 /// Match an option by exact `model` or `ids` filtered to `runtime` first (disambiguates ACP vs built-in model IDs).
 pub fn option_of_by_runtime(options : Array[base_codec::Json], id : String, runtime : Option[String]) -> Option[base_codec::Json] {
   match runtime {

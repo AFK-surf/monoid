@@ -432,7 +432,8 @@ fn check_profile_with_quota_person(
       }
     },
     fn() -> (base_codec::Json, Option[base_codec::Json]) {
-      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
+      let refresh = recheck || (by_person && field(prof, "runtime") == "acp")
+      check_profile_with_quota(w, stop, data, prof, refresh, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
     },
   )
 }

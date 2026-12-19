@@ -24,6 +24,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ProfileCheck: struct([
     ["decision", opt("DecisionCapability")],
     ["plan", opt("String"), { doc: "The subscription tier reported by its login; absent when unknown or on older stations." }],
+    ["acpModelNames", opt(map("String")), { doc: "Display names by exact ACP model ID, when the agent lists them." }],
     ["modelEfforts", opt(map(map(vec("String")))), { doc: "Runtime → model → supported reasoning levels; absent on older stations." }],
     ["modelEffortDefaults", opt(map(map("String"))), { doc: "Runtime → model → its own reasoning level, where the runtime says one (Codex); absent on older stations." }],
     ["state", "String", { doc: "ok | login | failed | unknown" }],

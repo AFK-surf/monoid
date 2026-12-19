@@ -544,6 +544,7 @@ fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec
     id
   }
   let found = match cj_get(models, id) {
+    None if runtime == "acp" => None
     Some(base_codec::Json::Null) | None =>
     match cj_get(models, base) {
       Some(base_codec::Json::Null) | None => {
@@ -659,12 +660,12 @@ fn model_same(a : String, b : String) -> Bool {
   a == b || model_key(a) == model_key(b)
 }
 
-let AGY_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let REASONING_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 /// `model-key.ts` `splitAgyTier`: an Antigravity tiered id as its model and thinking level.
 pub fn split_agy_tier(id : String) -> Option[(String, String)] {
   let trimmed = id.trim()
-  match mn_trailing_level(trimmed, AGY_LEVELS) {
+  match mn_trailing_level(trimmed, REASONING_LEVELS) {
     Some(e) => Some((trimmed.slice(0, trimmed.length() - e.length() - 1), e))
     None => None
   }

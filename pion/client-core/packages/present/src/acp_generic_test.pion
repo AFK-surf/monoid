@@ -265,3 +265,31 @@ test "Qoder editions install separately and bind a new chat to the selected acco
     acp_must(cj_string(option, "name") == Some(name) && cj_string(option, "acpProfile") == Some(edition), "preserve the edition even with overlapping model catalogs")
   }
 }
+
+test "Qoder labels and reasoning follow the model and account in both pickers" {
+  let cn = unknown_json("{\"id\":\"cn\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"enabled\":true,\"acp\":{\"builtin\":\"qodercn\"},\"models\":[\"dfmodel\",\"qmodel_latest\",\"raw\"],\"check\":{\"acpModelNames\":{\"dfmodel\":\"DeepSeek-Flash\",\"qmodel_latest\":\"Qwen4-Max (default)\"},\"modelEfforts\":{\"acp\":{\"dfmodel\":[\"high\",\"max\",\"low\",\"none\"],\"qmodel_latest\":[\"xhigh\",\"high\",\"low\",\"none\"]}},\"modelEffortDefaults\":{\"acp\":{\"dfmodel\":\"high\",\"qmodel_latest\":\"xhigh\"}}}}")
+  let global = unknown_json("{\"id\":\"global\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"enabled\":true,\"acp\":{\"builtin\":\"qoder\"},\"models\":[\"dfmodel\"],\"check\":{\"acpModelNames\":{\"dfmodel\":\"DeepSeek-Flash\"},\"modelEfforts\":{\"acp\":{\"dfmodel\":[\"low\",\"medium\"]}},\"modelEffortDefaults\":{\"acp\":{\"dfmodel\":\"medium\"}}}}")
+  let session = unknown_json("{\"runtime\":\"acp\",\"profile\":\"cn\",\"model\":\"dfmodel\"}")
+  let only = base_codec::json_obj([("profiles",base_codec::json_arr([cn]))])
+  let both = base_codec::json_obj([("profiles",base_codec::json_arr([cn,global]))])
+  let now = 1700000000000L
+  for options in [station_models(only,now,"en"),session_choices(only,session,now,"en")] {
+    let selected = resolve_choice(options,session,"en")
+    acp_must(selected.efforts == ["none","low","high","max"],"increasing effort across the slider")
+    for pair in [("dfmodel","DeepSeek-Flash · Qoder CN"),("qmodel_latest","Qwen4-Max · Qoder CN"),("raw","raw")] {
+      let row = option_of_by_runtime(options,pair.0,Some("acp")).unwrap_or(base_codec::json_null())
+      acp_must(cj_string(row,"name") == Some(pair.1) && ch_strings(cj_arr(row,"ids")).contains(pair.0),"display name and raw ID")
+    }
+  }
+  for options in [station_models(both,now,"en"),session_choices(both,session,now,"en")] {
+    for pair in [("cn","dfmodel","max"),("cn","dfmodel","none"),("cn","qmodel_latest","xhigh"),("global","dfmodel","medium")] {
+      let (profile,model,level) = pair
+      let choice = cj_with(cj_with(cj_with(session,"profile",base_codec::json_str(profile)),"model",base_codec::json_str(model)),"effort",base_codec::json_str(level))
+      let picked = picked_value(resolve_choice(options,choice,"en"))
+      acp_must(cj_string(picked,"model") == Some(model) && cj_string(picked,"profile") == Some(profile) && cj_string(picked,"effort") == Some(level),"send the exact profile, model and level")
+    }
+    let wrong = resolve_choice(options,cj_with(session,"effort",base_codec::json_str("medium")),"en")
+    acp_must(!wrong.efforts.contains("medium"),"no levels borrowed from the other region")
+  }
+  acp_must(effort_default(both,"acp",Some("dfmodel"),Some(["global"])) == Some("medium"),"profile default")
+}

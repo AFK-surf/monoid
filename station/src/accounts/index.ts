@@ -332,7 +332,7 @@ export type AccountsDeps = {
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
   kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
   /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
-  acp?: () => { probe(profile: RuntimeProfile): Promise<AcpProbe> } | undefined;
+  acp?: () => { probe(profile: RuntimeProfile, previous?: ProfileCheck, refresh?: boolean): Promise<AcpProbe> } | undefined;
   fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Mistral Vibe says the models it offers and each model's thinking levels in ACP session/new (no model turn).
   vibe?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
@@ -2632,6 +2632,7 @@ export class Accounts {
       before !== undefined &&
       (
         !sameModels(before.models, check.models) ||
+        JSON.stringify(before.acpModelNames ?? null) !== JSON.stringify(check.acpModelNames ?? null) ||
         JSON.stringify(before.modelEfforts ?? null) !== JSON.stringify(check.modelEfforts ?? null) ||
         JSON.stringify(before.modelEffortDefaults ?? null) !== JSON.stringify(check.modelEffortDefaults ?? null)
       ) &&
@@ -2861,13 +2862,17 @@ export class Accounts {
     }
   }
 
-  private async probeAcp(profile: RuntimeProfile, lang: Lang): Promise<{ name: string; check: ProfileCheck }> {
+  private async probeAcp(profile: RuntimeProfile, lang: Lang, previous?: ProfileCheck, refresh = false): Promise<{ name: string; check: ProfileCheck }> {
     const checkedAt = this.background.now();
     try {
       const driver = this.deps.acp?.();
       if (driver === undefined) throw new Error("ACP unavailable");
-      const { name, models, efforts } = await driver.probe(profile);
-      return { name, check: { state: "ok", detail: tr(lang, "station.profile.works", { n: models.length }), models, modelEfforts: { acp: efforts }, checkedAt } };
+      const { name, models, efforts, names, defaults } = await driver.probe(profile, previous, refresh);
+      return { name, check: {
+        state: "ok", detail: tr(lang, "station.profile.works", { n: models.length }), models, modelEfforts: { acp: efforts }, checkedAt,
+        ...(names && { acpModelNames: names }),
+        ...(defaults && { modelEffortDefaults: { acp: defaults } }),
+      } };
     } catch {
       // A harness may echo its environment on startup. A check never sends those bytes to the overview.
       return { name: "ACP", check: { state: "failed", detail: tr(lang, "station.profile.acpInvalidCommand"), models: null, checkedAt } };
@@ -2908,7 +2913,7 @@ export class Accounts {
     // does not (profiles.ts `servedCold`): a check never starts it. The models it listed while it ran are kept.
     const served = servedBy(profile);
     const servedAddress = served === undefined ? undefined : this.deps.modelServers?.running(served);
-    const check = profile.runtime === "acp" ? (await this.probeAcp(profile, lang)).check : await this.checkFn(
+    const check = profile.runtime === "acp" ? (await this.probeAcp(profile, lang, this.checks.get(id), anew || recheck)).check : await this.checkFn(
       { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: served === undefined ? profileVia(profile) : { ...profileVia(profile), endpoint: servedAddress }, service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
       lang,
     );

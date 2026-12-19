@@ -524,7 +524,7 @@ fn check_profile_into(
   prev_check~ : Option[base_codec::Json] = None,
   keep_models_on_codex_err~ : Bool = true,
 ) -> base_codec::Json {
-  let mut check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models)
+  let mut check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models, prev_check=prev_check)
   // Codex capabilities kept for each account, including providers whose model ids came from their API
   // (`station/src/accounts/index.ts:2615-2641`, `codex_catalog.pion`).
   let state = field(check, "state")
@@ -611,13 +611,14 @@ fn check_profile_checked(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let access = prop(profile, "access")
   let kind = { let k = field(access, "kind"); if k == "" { "env" } else { k } }
   let runtime = field(profile, "runtime")
   if runtime == "acp" {
-    return match generic_probe(w,stop,data,profile) {
+    return match generic_probe(w,stop,data,profile,prev_check=prev_check,refresh=recheck) {
       Ok((_,check)) => check
       Err(detail) => check_result(w,"failed",detail,None,None)
     }
