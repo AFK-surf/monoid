@@ -533,7 +533,10 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   }
   if stations.length() > 1 && !db.indexes_later.contains(index) {
     let stmt = visible_prefix(q.mine, apart)
-    let args = [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(n.to_int64()+1L)]
+    // (rows kept apart lead the index, pinned and foldered: the first prefix reads past them, never twice)
+    let apart_n = if apart { q.apart_threads.length() + q.apart_sessions.length() } else { 0 }
+    let first_limit = window_prefix_first_limit(n, apart_n)
+    let args = [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(first_limit.to_int64())]
     if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
     let rows : Array[ChatWindowRow] = []
     match read_window(db, stmt, args, rows) {
@@ -547,8 +550,8 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     if !all && rows.length() * 4 < n + 1 { mark_sparse(density) }
     // A prefix thinned by sub-chats, hidden, kept apart or other workspaces' rows is read once more, as long as its
     // density says (bounded); one that found none of these stations reads none.
-    let cap = window_prefix_cap(n, rows.length())
-    if !all && rows.length() > 0 && rows.length() <= n && cap > n + 1 {
+    let cap = window_prefix_cap(n, rows.length(), sampled=first_limit)
+    if !all && rows.length() > 0 && rows.length() <= n && cap > first_limit {
       rows.clear()
       args[1] = sql::SqlParam::Int64(cap.to_int64())
       match read_window(db, stmt, args, rows) {
