@@ -66,12 +66,14 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
       }, loc="src/controls/opened_head_node.pion@ui")
       |> ignore
     } else {
-      nav_bar_node(h, back, name, went, sub=meta, top=top, trailing_pad=4.0, trailing=fn(e) {
-        icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
+      let end_pad = if touch_input() { 4.0 } else { bar_group_pad }
+      let end_side = if touch_input() { icon_button_side } else { bar_key_side() }
+      nav_bar_node(h, back, name, went, sub=meta, top=top, trailing_pad=end_pad, trailing=fn(e) {
+        icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, end_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
         match back_to_main {
           Some(f) =>
           e.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(b) {
-            icon_button_by(b, "window-dock", dock_label, fn(_) { f() }, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
+            icon_button_by(b, "window-dock", dock_label, fn(_) { f() }, Option::None, end_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
           }, loc="src/controls/opened_head_node.pion@ui")
           Option::None => ()
         }

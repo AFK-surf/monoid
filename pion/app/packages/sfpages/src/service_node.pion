@@ -964,9 +964,29 @@ fn station_label(src : sfbase::Source, station : String) -> String {
 /// A page's compact bar in `parent` (the phone's service_bar): 对话 back in the accent (`on_back`), the page's name and
 /// its station on one line, from `top` above it down (the status bar's height as it is).
 fn service_page_top_node(parent : view::View, src : sfbase::Source, station : String, name : () -> String, on_back : () -> Unit, top : () -> Double, back_label : Option[() -> String], window : Option[() -> Option[() -> Unit]], back_to_main : Option[() -> Unit]) -> Unit {
-  // (in a window of its own beside the app's: no way back at its start, 移回主窗口 at its end; none where the window's own
-  // buttons are the app's: it is among them, sf's window_keys_node's `dock`)
-  let back_label = if back_to_main is Some(_) { Some(fn() { "" }) } else { back_label }
+  // (in a window of its own beside the app's: use the desktop viewer bar with 移回主窗口 at its end; none where the
+  // window's own buttons are the app's: it is among them, sf's window_keys_node's `dock`)
+  match back_to_main {
+    Some(dock) => {
+      parent.box(fn(p) {
+        p.height(.By(fn() { Some(top() + sf::viewer_bar_h_now()) }), loc="src/sfpages/service_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+        let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+        let tips = sf::TipLayer::new(fn() { tips_at.v })
+        let ink = fn() { sf::ViewerInk::{ ..sf::page_viewer_ink(), ground: sf::theme().p.bg } }
+        sf::viewer_bar_node(p, fn() { "" }, name, fn() { station_label(src, station) }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, top, fn() { p.window_w() }, ink, fn(row, corner) {
+          row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(k) {
+            sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, dock, tip=tips, loc="src/sfpages/service_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/service_node.pion@stillfail")
+        }, on_back, tips, loc="src/sfpages/service_node.pion@stillfail")
+        |> ignore
+        tips_at.v = Some(p.box(fn(l) { l.over(.Is(true), loc="src/sfpages/service_node.pion@stillfail") |> ignore }, loc="src/sfpages/service_node.pion@stillfail"))
+      }, loc="src/sfpages/service_node.pion@stillfail")
+      |> ignore
+      return
+    }
+    Option::None => ()
+  }
   let back_label = match back_label { Some(l) => l, None => fn() { sfbase::svc("android-chat.preview.back") } }
   let window = match window { Some(w) => w, None => fn() { Option::None } }
   sf::nav_bar_node(parent, back_label, fn() {
@@ -976,21 +996,14 @@ fn service_page_top_node(parent : view::View, src : sfbase::Source, station : St
     } else {
       name() + " · " + s
     }
-  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) || (back_to_main is Some(_) && !ui::window_keys_own_now()) }, trailing=fn(e) {
-    match back_to_main {
-      Some(f) => {
-        sf::round_key_node(e, "window-dock", fn() { sf::t("web-pages.window.backToMain") }, f, icon_size=18.0)
-        return
-      }
-      Option::None => ()
-    }
+  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) }, trailing=fn(e) {
     // 在新窗口打开, where a window of its own takes it (its page and its site view handed over as they are)
     sf::round_key_node(e, "external", fn() { sf::t("web-pages.screen.window") }, fn() {
       match signals::untracked(window) {
         Some(f) => f()
         Option::None => ()
       }
-    }, icon_size=18.0)
+    }, icon_size=sf::nav_icon_size(touch_size=18.0))
   }, loc="src/sfpages/service_node.pion@stillfail")
 }
 

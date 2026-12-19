@@ -29,7 +29,7 @@ import "view"
 /// Where the chat's bar ends, from the list's top (the list runs on under it), and what the list keeps over its first
 /// row: 14 under the bar.
 fn bar_foot_at(width : Double) -> Double {
-  status_top_now(width) + chat_bar_h
+  status_top_now(width) + bar_h_now()
 }
 
 ///|

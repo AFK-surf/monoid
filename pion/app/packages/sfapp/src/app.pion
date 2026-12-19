@@ -2050,7 +2050,7 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
         let w = collections::opt_unwrap(signals::untracked(workspace))
         p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
-        let clear = fn() { status_top_now(p.window_w()) + bar_h }
+        let clear = fn() { status_top_now(p.window_w()) + bar_h_now() }
         let here = fn() { settings::here_of(core, w.id, w.name) }
         if gate == .NoStation {
           sfpages::first_station_gate_node(p, core, here, clear=clear, foot=nav_foot) |> ignore

@@ -1165,7 +1165,7 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
   col.gap(.Is(if wide { 2.0 } else { 0.0 }), loc="src/sfpages/board_node.pion@stillfail").grow(.Is(if wide { 0.0 } else { 1.0 }), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
   if wide {
     col.box(fn(h) {
-      h.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(44.0)), loc="src/sfpages/board_node.pion@stillfail").padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/board_node.pion@stillfail")
+      h.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/board_node.pion@stillfail").padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/board_node.pion@stillfail")
       |> ignore
       sf::words_node(h, name, fn() { lane_title_look }, loc="src/sfpages/board_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")

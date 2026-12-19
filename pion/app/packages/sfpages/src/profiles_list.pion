@@ -642,7 +642,7 @@ fn pl_manual_head_node(b : view::View, count : () -> Int, open : () -> Bool, tog
   let label = fn() { sf::t("web-pages.profiles.manualDisabledCount", args=[("n", count().to_string())]) }
   sf::action_box_node(b, label, expanded=open, fn(_) { toggle() }, fn(x) {
     sf::style_node(x, fn() { ui::style(radius=.Lg) }, loc="src/sfpages/profiles_list.pion@stillfail")
-    x.min_height(.Is(Some(44.0)), loc="src/sfpages/profiles_list.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    x.min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/profiles_list.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     sf::hover_ground_node(x)
     sf::section_heading_with_ends_node(x, fn() { sf::t("web-pages.profiles.manualDisabledSection") }, fn(e) {
       sf::words_node(e, fn() { count().to_string() }, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false) }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore

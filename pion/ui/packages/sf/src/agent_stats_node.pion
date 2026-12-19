@@ -92,7 +92,14 @@ pub fn quiet_row_node(parent : view::View, label : () -> String, body : (view::V
 
   parent.box(made_for=loc, fn(b) {
     let corner = quiet_row_corner_of(b)
-    style_node(b, fn() { look }, loc="src/controls/agent_stats_node.pion@ui")
+    let min_h = fn() {
+      if in_small_panel_node(b) && !touch_input() && comma_look_now() {
+        32.0
+      } else {
+        theme().items.least
+      }
+    }
+    style_node(b, fn() { look.then(ui::style(min_h=.Fixed(min_h()))) }, loc="src/controls/agent_stats_node.pion@ui")
     b.radius(.Is(corner), loc="src/controls/agent_stats_node.pion@ui") |> ignore
     match press {
       Some(f) => rippled_node(loc=loc, b, f, corner, label)

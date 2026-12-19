@@ -89,7 +89,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   let on_overlay = parent.lent(panel_field_lent) is Some(_) || parent.lent(floating_host_lent) is Some(_)
   let glass_pill = in_back_bar && !solid && !on_night && !glass::in_liquid_pill(parent)
   let height = if in_back_bar {
-    pg_back_pill_h
+    nav_pill_h()
   } else if wrap && !comma_look_set.untracked() {
     2.0 * row_corner
   } else if compact {

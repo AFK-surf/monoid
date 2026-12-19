@@ -1024,12 +1024,12 @@ fn info_rule_box() -> ui::Style {
 
 // origin: sheets.mbt:575:1:33:33
 fn info_flat_row() -> ui::Style {
-  css_kept("row w=Full min_h=S11 py=S1 px=S1 gap=S3 align=ACenter")
+  css_kept("row w=Full py=S1 px=S1 gap=S3 align=ACenter")
 }
 
 // origin: sheets.mbt:579:1:39:39
 fn info_flat_agent_row() -> ui::Style {
-  css_kept("row w=Full min_h=S11 p=S2 gap=S3 align=AStart")
+  css_kept("row w=Full p=S2 gap=S3 align=AStart")
 }
 
 // origin: sheets.mbt:635:1:34:34
@@ -1364,11 +1364,11 @@ let info_pull_title : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=f
 
 // origin: sheets.mbt:2954:1:31:31
 fn info_opener() -> ui::Style {
-  css_kept("row w=Full min_h=S11 gap=S1_5 align=ACenter")
+  css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
 // origin: sheets.mbt:2958:1:41:41
-let info_opener_words : ui::TextStyle = ui::text_style(size=.Body, color=.AccentText, wrap=false, w=.Cut)
+let info_opener_words : ui::TextStyle = ui::text_style(size=.Ui, color=.AccentText, wrap=false, w=.Cut)
 
 // origin: sheets.mbt:2963:1:41:41
 let info_opened_title : ui::TextStyle = ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Full)
