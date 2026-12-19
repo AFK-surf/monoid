@@ -186,7 +186,7 @@ fn MarksMemo::preload_cold(
       if let Some(kept) = snapshot {
         // (kept as counts while nothing it was read of moved and every chat the inbox names by id was read with it)
         let holds = match want {
-          Some(w) => kept.holds(db, w)
+          Some(w) => kept.holds(db, st, w)
           None => false
         }
         if holds { continue }

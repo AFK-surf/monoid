@@ -245,18 +245,17 @@ struct MarksSumWant {
 struct MarksSumSnapshot {
   mut chat_gen : Int64
   losses : Int64
-  waits_gen : Option[(Int64, Int64)]
+  waits_gens : Array[(Int, Int64, Int64)]
   ids : Map[String, Bool]
   fails_ok : Bool
 }
 
 /// Whether what was kept still stands for `want`: nothing it was read or settled of moved, and every row `want` names
 /// was read with it.
-fn MarksSumSnapshot::holds(self : MarksSumSnapshot, db : sql::Sql, want : MarksSumWant) -> Bool {
+fn MarksSumSnapshot::holds(self : MarksSumSnapshot, db : sql::Sql, station : String, want : MarksSumWant) -> Bool {
   if self.chat_gen != db.table_generation("chat") || self.losses != db.soon_rollback_count() { return false }
-  match self.waits_gen {
-    Some((e, t)) => if e != db.table_generation("entry") || t != db.table_generation("thread") { return false }
-    None => ()
+  for g in self.waits_gens {
+    if !answer_stands(db, station, g.0, self.losses, g.1, g.2) { return false }
   }
   if want.fails && !self.fails_ok { return false }
   for id in want.ids {
@@ -291,12 +290,12 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   }
   let gen = db.table_generation("chat")
   let losses = db.soon_rollback_count()
-  // (what the waiting rows are settled against, taken before they are)
-  let waits_gen = (db.table_generation("entry"), db.table_generation("thread"))
+  let waits_gens : Array[Array[(Int, Int64, Int64)]] = []
   let ok : Array[Bool] = []
   let points : Array[MarksSumPoint] = []
   let keys : Array[base_codec::Json] = []
   for i, hit in hits {
+    waits_gens.push([])
     let (address, base, waits) = hit
     let want = wants.get(address).unwrap_or(MarksSumWant::{ ids: [], fails: false })
     // (a failure named finds its rows by the failure alone: only where none of the rows not read alerts)
@@ -349,6 +348,8 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   }
   let rows : Array[(MarksSumPoint, MarkedRow, ColdMarkRow, Bool)] = []
   let asked : Array[(String, Int, Int)] = []
+  // Points are grouped by hit. Only conversational asks depend on the thread.
+  let seen_threads : Map[Int, Int] = Map::new()
   for k, p in points {
     if !ok[p.hit] { continue }
     match read[k] {
@@ -357,7 +358,14 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
         Some(row) if row.waits == p.waits => {
           rows.push((p, row, r, missed))
           if p.waits {
-            match marked_asks(row) { Some((th, seq)) => asked.push((r.station, th, seq)); None => () }
+            if marked_asks(row) is Some((th, seq)) {
+              asked.push((r.station, th, seq))
+              if seen_threads.get(th) != Some(p.hit) {
+                seen_threads.set(th, p.hit)
+                let (e, t) = answer_gens(db, r.station, th)
+                waits_gens[p.hit].push((th, e, t))
+              }
+            }
           }
         }
         Some(_) => { ok[p.hit] = false }
@@ -382,11 +390,11 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   let made : Map[Int, MarksStation] = Map::new()
   for i, hit in hits {
     if !ok[i] { continue }
-    let (_, base, waits) = hit
+    let (_, base, _) = hit
     let kept = MarksSumSnapshot::{
       chat_gen: gen,
       losses,
-      waits_gen: if waits.length() > 0 { Some(waits_gen) } else { None },
+      waits_gens: waits_gens[i],
       ids: ids.get(i).unwrap_or(Map::new()),
       fails_ok: base.alert == 0,
     }
