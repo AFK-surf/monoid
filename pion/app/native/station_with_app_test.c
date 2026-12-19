@@ -14,6 +14,12 @@ static int failed;
     }                                                                 \
   } while (0)
 
+// station_is_installed_uninstaller with ENV's length (a function, not a macro: GCC's -Wnonnull sees a literal NULL
+// reach strlen even in a branch it never takes)
+static int check_installed_uninstaller(const char *path, const char *env, int flag) {
+  return station_is_installed_uninstaller(path, env, env ? strlen(env) : 0, flag);
+}
+
 int main(void) {
   // 1. Directory equality & trailing slashes / case / slash direction
   CHECK(station_dirs_equal("C:\\Users\\pengx\\AppData\\Local\\Programs\\monoid", "c:/users/pengx/appdata/local/programs/monoid\\"));
@@ -80,7 +86,7 @@ int main(void) {
   // 9. The installed uninstaller opened without --uninstall (double-click, /S) is told from a damaged installer
   {
 #define ENV(name) "APP_ID=x\r\nAPP_NAME=" name "\r\nEXE=x\r\nDIR=x\r\n"
-#define IS(path, env, flag) station_is_installed_uninstaller(path, env, (env) ? strlen(env) : 0, flag)
+#define IS check_installed_uninstaller
     const char *sf = ENV("still.fail"), *mo = ENV("monoid"), *yd = ENV("youdid.wtf"), *mz = ENV("monoid.zone");
     CHECK(IS("C:\\Users\\lin\\AppData\\Local\\Programs\\stillfail\\Uninstall still.fail.exe", sf, 0));
     CHECK(IS("C:\\Users\\lin\\AppData\\Local\\Programs\\monoid\\Uninstall monoid.exe", mo, 0));
