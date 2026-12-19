@@ -294,6 +294,7 @@ test "下方栏, at each width on either screen: removing Station takes it off t
     // (its row leaves the list card as a row goes: gone once that is done)
     t.run_for(ui::move_most_ms)
     if !(t.query(.Button, label="从此栏移除Station") is Option::None) { panic("assertion failed at appearance_wbtest.mbt:291: " + at) }
+    t.dispose(keep_glyph_atlas=true)
   }
 }
 
