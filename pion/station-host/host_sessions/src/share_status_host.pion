@@ -110,6 +110,11 @@ fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) ->
     let prof_opt = profile_from_config(None, self.data, req.id)
     self.notify_restricted_once(None, req.id, prof_opt, host_shim::wall_ms())
   }
+  if req.recheck {
+    if self.box.send(Request::Profiled(ProfileDone::HostSaid(req.req_id, req.id, req.as_check, "", "the station is busy; ask again shortly", true))) {
+      wake()
+    }
+  }
   answer_refused(req.ask, 503, "the station is busy; ask again shortly")
 }
 

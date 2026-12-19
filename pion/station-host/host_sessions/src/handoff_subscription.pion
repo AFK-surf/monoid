@@ -10,6 +10,7 @@ struct HandoffParkedRun {
   token : Int64
   run : Running
   leaving_id : String
+  tried : Array[String]
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
 }
 
@@ -118,6 +119,79 @@ fn rate_limit_handoff_failed_settle(
   if retain_in_flight { return false }
   match parked {
     Some(p) => rate_limit_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.leaving_id, error_msg, now_ms, p.on_start)
+    None => false
+  }
+}
+
+/// The auth-failed turn of session `key` goes on here on any account left (including a billed-per-use key)
+/// once no other station took it for a subscription. False: none is left (the turn ends as auth-failed).
+fn auth_paid_fallback(
+  w_opt : Option[World],
+  group_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  next_tried : Array[String],
+  now_ms : Int64,
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+) -> Bool {
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
+  if pinned { return false }
+  let rt = text_column(row, "runtime")
+  let model = optional(text_column(row, "model"))
+  let ws = optional(text_column(row, "ws"))
+  let listed = parse_session_profiles(row)
+  let tried = if next_tried.length() > 0 {
+    next_tried
+  } else {
+    let ts : Array[String] = []
+    for t in run.tried { ts.push(t) }
+    if !has_name(ts, run.profile) { ts.push(run.profile) }
+    ts
+  }
+  if tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, only_paid=false) {
+    Ok(p) => p
+    Err(_) => return false
+  }
+  let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
+    Some(pair) => pair
+    None => return false
+  }
+  begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, tried, on_start), now_ms)
+}
+
+/// A failed auth handoff that asked for subscriptions alone: a turn a person stopped meanwhile ends as stopped;
+/// otherwise it goes on here on a billed-per-use key if one is left. False: it ends as auth-failed.
+fn auth_handoff_failed_settle(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  key : String,
+  turn : String,
+  parked : Option[HandoffParkedRun],
+  stopped : Bool,
+  subscription_only : Bool,
+  retain_in_flight : Bool,
+  now_ms : Int64,
+) -> Bool {
+  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
+  if stopped {
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    return true
+  }
+  if !subscription_only || retain_in_flight { return false }
+  match parked {
+    Some(p) => auth_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.tried, now_ms, p.on_start)
     None => false
   }
 }

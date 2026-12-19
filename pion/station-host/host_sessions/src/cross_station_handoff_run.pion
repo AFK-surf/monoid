@@ -715,15 +715,34 @@ fn handle_cross_station_handoff_done(
       let _ = done.send(reply(409, body))
     }
     None => {
-      if outcome.reason == "rate_limit" && outcome.turn != "" {
+      if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
         // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
-        if rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, outcome.error_msg, now_ms) { return }
+        let settled = if outcome.reason == "auth" {
+          auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, now_ms)
+        } else {
+          rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, outcome.error_msg, now_ms)
+        }
+        if settled {
+          if outcome.reason == "auth" && stopped && !outcome.retain_in_flight {
+            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
+          }
+          return
+        }
+        if outcome.reason == "auth" {
+          match parked {
+            Some(p) => match p.run.pending { Some(pend) => owner.failed_input.set(outcome.key, pend.newest); None => () }
+            None => ()
+          }
+        }
         let _ = finish_with(
           Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
           ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
           data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
           fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner),
         )
+        if outcome.reason == "auth" && !outcome.retain_in_flight {
+          match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
+        }
       } else if outcome.reason == "pre_turn_exhausted" {
         owner.failover.handoff_failed_at.set(outcome.key, now_ms)
         owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
