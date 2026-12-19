@@ -26,12 +26,14 @@ pub struct TimelineScan {
   mut tasks : HistNames
   mut by_call : Map[String, String]
   mut last_label : String
+  mut threads_ref : Option[Array[base_codec::Json]]
+  mut threads_agents : Option[HistNames]
   mut timeline_agents : HistNames
   pub mut entries_scanned : Int
 }
 
 pub fn TimelineScan::new() -> TimelineScan {
-  TimelineScan::{ entries: [], segment: None, carried: 0, lang: "", tasks: HistNames::new(), by_call: Map::new(), last_label: "", timeline_agents: HistNames::new(), entries_scanned: 0 }
+  TimelineScan::{ entries: [], segment: None, carried: 0, lang: "", tasks: HistNames::new(), by_call: Map::new(), last_label: "", threads_ref: None, threads_agents: None, timeline_agents: HistNames::new(), entries_scanned: 0 }
 }
 
 pub fn TimelineScan::advance(self : TimelineScan, timeline : Array[base_codec::Json]) -> Unit {
@@ -52,6 +54,8 @@ pub fn TimelineScan::advance(self : TimelineScan, timeline : Array[base_codec::J
 }
 
 fn TimelineScan::reset(self : TimelineScan) -> Unit {
+  self.threads_ref = None
+  self.threads_agents = None
   self.segment = None
   self.carried = 0
   self.entries = []
@@ -134,11 +138,27 @@ fn history_known(
 
 fn TimelineScan::known(self : TimelineScan, stations : Array[(String, String)], threads : Array[base_codec::Json],
   chat_title : Option[(String) -> Option[String]]) -> ActKnown {
-  let fallback = if threads.length() == 0 { None } else { Some(agents_of_threads(threads)) }
+  let fallback = if threads.length() == 0 { None } else {
+    if !(self.threads_ref is Some(old) && physical_equal(old, threads)) {
+      self.threads_ref = Some(threads)
+      self.threads_agents = Some(agents_of_threads(threads))
+    }
+    self.threads_agents
+  }
   ActKnown::{ stations: hw_names(stations), tasks: self.tasks, agents: self.timeline_agents, fallback, agents_known: true, name_reads: None, chat_title }
 }
 
+pub fn HistoryMemo::set_raw_md(self : HistoryMemo, raw : Bool) -> Unit {
+  if self.raw_md == raw { return }
+  self.prefix = None
+  self.shaped = None
+  self.items.clear()
+  self.page = None
+  self.raw_md = raw
+}
+
 pub struct HistoryMemo {
+  mut raw_md : Bool
   mut prefix : Option[HistoryPrefix]
   mut shaped : Option[HistoryShape]
   mut signature : base_codec::Json
@@ -155,7 +175,7 @@ pub struct HistoryMemo {
 
 pub fn HistoryMemo::new(fixed_markdown : Bool = false) -> HistoryMemo {
   HistoryMemo::{
-    prefix: None, shaped: None,
+    raw_md: false, prefix: None, shaped: None,
     signature: base_codec::Json::Null,
     items: Map::new(),
     held: None,
