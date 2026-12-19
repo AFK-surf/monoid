@@ -137,7 +137,7 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
   let named = field(p,"model")
   // (the profile as config.ts normalizes it: the models it runs and its own default without the disabled ones, so one
   // whose every model is disabled serves no connect bound to none)
-  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(p)}
+  let base = station_drivers::Profile::{..driver_profile_of_json(p),disabled_models:string_items(prop(p,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(p)}
   let runs : Array[String] = []
   for m in string_items(base_codec::json_arr(models)) { if !station_drivers::profile_model_disabled_for(base,runtime,m) { runs.push(m) } }
   let own = if named == "" || station_drivers::profile_model_disabled_for(base,runtime,named) { None } else { Some(named) }

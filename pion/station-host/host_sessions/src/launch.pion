@@ -258,15 +258,31 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
   Err("unknown session profile")
 }
 
+// The profile's own primary runtime (station/src/sessions/config.ts `hubConfig`: `allRuntimes[0]`), never the
+// execution-only target `"mar"`, so `profile_runtimes`, `live_catalog_of`, `profile_codex_account`, and
+// `mar_provider` see the underlying account rather than treating it as a standalone MAR profile.
+fn profile_own_runtime(j : base_codec::Json, fallback : String) -> Option[station_drivers::RuntimeKind] {
+  let derived = station_drivers::profile_runtimes(driver_profile_of_json(j))
+  if derived.length() > 0 { return Some(derived[0]) }
+  if fallback != "" && fallback != "mar" { station_drivers::runtime_kind_from_str(fallback) } else { None }
+}
+
 fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
-  if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
+  let raw_rt = field(j,"runtime")
+  if raw_rt == "mar" { return Err("session profile has a different runtime") }
+  let runs_rt = if runtime == "mar" {
+    resolved_profile_runtimes(j).contains("mar")
+  } else {
+    raw_rt == runtime || has_name(string_items(prop(j,"runtimes")),runtime) || resolved_profile_runtimes(j).contains(runtime)
+  }
+  if !runs_rt { return Err("session profile has a different runtime") }
   if !allow_disabled { match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () } }
   // (a borrowed copy runs on the login its host lends each process: borrow.pion)
   let access = prop(j,"access")
   let home = field(j,"home")
   if home == "" { return Err("session profile has no home") }
   let dir = if home.starts_with("/") { home } else { data + "/" + home }
-  let base = station_drivers::Profile::default(id,station_drivers::runtime_kind_from_str(runtime),dir)
+  let base = station_drivers::Profile::default(id,profile_own_runtime(j,runtime),dir)
   let env : Array[(String,String)] = []
   match prop(j,"env") {
     Obj(entries) => { for pair in entries { let (key,value) = pair; match value { Str(s) => env.push((key,s)); _ => return Err("invalid profile environment") } } }
@@ -585,11 +601,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
       None => "profile \"" + name + "\" has all models disabled; enable a model first"
     })
   }
-  let resolved = resolve_served_profile(live_profile, served_endpoint)
+  let profile = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
-  let profile = if runtime == "mar" {
-    station_drivers::Profile::{ ..resolved, runtime: station_drivers::runtime_kind_from_str(field(raw_profile,"runtime")) }
-  } else { resolved }
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
   if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home,console_only~) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
