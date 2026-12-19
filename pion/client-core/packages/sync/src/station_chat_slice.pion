@@ -226,11 +226,13 @@ fn ocs_skip_strict_json_value(t : String, start : Int, depth : Int) -> Int {
     i = ocs_digits(t, i + 1)
     if i < 0 { return -1 }
   }
-  if i < n && (t.code_unit_at(i) == 69 || t.code_unit_at(i) == 101) {
+  let has_exp = i < n && (t.code_unit_at(i) == 69 || t.code_unit_at(i) == 101)
+  if has_exp {
     i += 1
     if i < n && (t.code_unit_at(i) == 43 || t.code_unit_at(i) == 45) { i += 1 }
     i = ocs_digits(t, i)
   }
+  if i >= 0 && (has_exp || i - start > 300) && t.slice(start, i).to_double().is_none() { return -1 }
   i
 }
 
@@ -728,4 +730,165 @@ fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : bas
   let args = [sql::SqlParam::Text(base_codec::json_stringify(slim))]
   for arg in params { args.push(arg) }
   b.run_typed(stmt, params=args)
+}
+
+struct RawSharedRow {
+  id : String
+  start : Int
+  end : Int
+}
+
+struct RawSharedDelta {
+  raw : String
+  order : Array[String]
+  rows : Array[RawSharedRow]
+}
+
+// The root and each row only need plain field names. An escape may spell a
+// known name, so let the ordinary decoder resolve it and any duplicates.
+fn delta_field(t : String, i : Int) -> (Int, Int) {
+  if i >= t.length() || t.code_unit_at(i) != 34 { return (-1, -1) }
+  let end = ocs_quoted(t, i, true)
+  if end < 0 { return (-1, -1) }
+  let colon = ocs_skip(t, end)
+  if colon == t.length() || t.code_unit_at(colon) != 58 { return (-1, -1) }
+  (end - 1, ocs_skip(t, colon + 1))
+}
+
+fn delta_row(t : String, start : Int, rows : Array[RawSharedRow]) -> Int {
+  let n = t.length()
+  if t.code_unit_at(start) != 123 { return -1 }
+  let mut i = ocs_skip(t, start + 1)
+  if i < n && t.code_unit_at(i) == 125 { return i + 1 }
+  let mut id = ""
+  while i < n {
+    let (key_end, v) = delta_field(t, i)
+    if v < 0 || v == n { return -1 }
+    let is_id = t.view(i + 1, key_end).eq_str("id")
+    if is_id && t.code_unit_at(v) == 34 {
+      i = ocs_quoted(t, v, true)
+      if i < 0 { return -1 }
+      id = t.slice(v + 1, i - 1)
+    } else {
+      if is_id { id = "" }
+      i = ocs_skip_strict_json_value(t, v, 3)
+      if i < 0 { return -1 }
+    }
+    i = ocs_skip(t, i)
+    if i == n { return -1 }
+    if t.code_unit_at(i) == 125 {
+      if id != "" { rows.push(RawSharedRow::{ id, start, end: i + 1 }) }
+      return i + 1
+    }
+    if t.code_unit_at(i) != 44 { return -1 }
+    i = ocs_skip(t, i + 1)
+  }
+  -1
+}
+
+fn delta_array(d : RawSharedDelta, start : Int, order : Bool) -> Int {
+  let t = d.raw
+  let n = t.length()
+  if t.code_unit_at(start) != 91 { return -1 }
+  let mut i = ocs_skip(t, start + 1)
+  if i < n && t.code_unit_at(i) == 93 { return i + 1 }
+  while i < n {
+    if !order {
+      i = delta_row(t, i, d.rows)
+      if i < 0 { return -1 }
+    } else if t.code_unit_at(i) == 34 {
+      let stop = ocs_quoted(t, i, true)
+      if stop <= i + 2 { return -1 }
+      d.order.push(t.slice(i + 1, stop - 1))
+      i = stop
+    } else {
+      let digits = if t.code_unit_at(i) == 45 { i + 1 } else { i }
+      if digits == n { return -1 }
+      let stop = if t.code_unit_at(digits) == 48 { digits + 1 } else { ocs_digits(t, digits) }
+      if stop < 0 { return -1 }
+      match t.slice(i, stop).to_double() {
+        Some(num) => d.order.push(num.to_int64().to_string())
+        None => return -1
+      }
+      i = stop
+    }
+    i = ocs_skip(t, i)
+    if i == n { return -1 }
+    if t.code_unit_at(i) == 93 { return i + 1 }
+    if t.code_unit_at(i) != 44 { return -1 }
+    i = ocs_skip(t, i + 1)
+  }
+  -1
+}
+
+// Validate the entire reply before the first savepoint. Depth includes the
+// outer object, rows array and row even when the row is decoded on a later turn.
+fn chat_shared_delta_scan(raw : String) -> Option[RawSharedDelta] {
+  let n = raw.length()
+  let mut i = ocs_skip(raw, 0)
+  if i == n || raw.code_unit_at(i) != 123 { return None }
+  let d = RawSharedDelta::{ raw, order: [], rows: [] }
+  let mut order = false
+  let mut rows = false
+  i = ocs_skip(raw, i + 1)
+  while i < n {
+    let (key_end, v) = delta_field(raw, i)
+    if v < 0 || v == n { return None }
+    let key = raw.view(i + 1, key_end)
+    if key.eq_str("order") {
+      if order { return None }
+      order = true
+      i = delta_array(d, v, true)
+    } else if key.eq_str("rows") {
+      if rows { return None }
+      rows = true
+      i = delta_array(d, v, false)
+    } else {
+      i = ocs_skip_strict_json_value(raw, v, 1)
+    }
+    if i < 0 { return None }
+    i = ocs_skip(raw, i)
+    if i == n { return None }
+    if raw.code_unit_at(i) == 125 {
+      return if order && rows && ocs_skip(raw, i + 1) == n { Some(d) } else { None }
+    }
+    if raw.code_unit_at(i) != 44 { return None }
+    i = ocs_skip(raw, i + 1)
+  }
+  None
+}
+
+fn RawSharedDelta::gone(self : RawSharedDelta, held : Map[String, Bool]) -> Option[Array[String]] {
+  let changed : Map[String, Bool] = Map::new()
+  for row in self.rows { changed.set(row.id, true) }
+  let listed : Map[String, Bool] = Map::new()
+  for id in self.order {
+    if changed.get(id).is_none() && held.get(id).is_none() { return None }
+    listed.set(id, true)
+  }
+  let gone : Array[String] = []
+  for id in held.keys() {
+    if listed.get(id).is_none() { gone.push(id) }
+  }
+  Some(gone)
+}
+
+fn parse_raw_shared_row(texts : OpenedTexts, raw : String, span : RawSharedRow) -> Option[base_codec::Json] {
+  let sub = raw.slice(span.start, span.end)
+  if let Some(j) = chat_shared_read(texts, sub) { return Some(j) }
+  match base_codec::json_parse(sub) {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    _ => None
+  }
+}
+
+fn parse_raw_shared_rows(texts : OpenedTexts, raw : String, spans : Array[RawSharedRow]) -> Option[Array[base_codec::Json]] {
+  let rows : Array[base_codec::Json] = []
+  for span in spans {
+    match parse_raw_shared_row(texts, raw, span) {
+      Some(j) => rows.push(j)
+      None => return None
+    }
+  }
+  Some(rows)
 }

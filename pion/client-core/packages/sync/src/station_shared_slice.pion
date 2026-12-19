@@ -8,6 +8,7 @@ let SHARED_DELTA_SLICE_ROWS : Int = 16
 
 struct SharedDeltaSlice {
   rows : Array[base_codec::Json]
+  raw_rows : Option[(String, Array[RawSharedRow])]
   gone : Array[String]
   viewer : SharedViewer
   key : String
@@ -37,6 +38,7 @@ struct SharedDeltaSlice {
 /// What a whole marks answer left staged for `start_shared_slice`, as `apply_marks_to_db` would have written it in one.
 struct StagedSharedSlice {
   rows : Array[base_codec::Json]
+  raw_rows : Option[(String, Array[RawSharedRow])]
   gone : Array[String]
   listing : Option[SharedListing]
   viewer : SharedViewer
@@ -184,12 +186,24 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { rows.push(row) }
     }
   }
-  let total = s.gone.length() + s.rows.length()
+  let row_total = match s.raw_rows { Some((_, rs)) => rs.length(); None => s.rows.length() }
+  let total = s.gone.length() + row_total
   let mut end = start
   while end < total && gone.length() + rows.length() < SHARED_DELTA_SLICE_ROWS {
     if end < s.gone.length() {
       let id = s.gone[end]
       if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { gone.push(id) }
+    } else if s.raw_rows is Some((raw, rs)) {
+      let span = rs[end - s.gone.length()]
+      if s.touched.get(span.id).is_none() && ev.shared_events.get(span.id).is_none() {
+        match parse_raw_shared_row(ev.rd.hot_chats.texts, raw, span) {
+          Some(row) => rows.push(row)
+          None => {
+            ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom("malformed_chats_snapshot")))
+            return
+          }
+        }
+      }
     } else {
       let at = end - s.gone.length()
       let row = s.rows[at]
