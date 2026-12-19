@@ -799,11 +799,15 @@ fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::J
   leave_chat_at(db, session, args, clock_now_ms(w), on_rows~)
 }
 
+// The session's threads left by their address: each of its threads looked up by id, never every thread listed whole
+// under the write lock (`write_lock_exists_parity_test.pion`).
+let LEAVE_THREAD_SQL : String = "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND EXISTS (SELECT 1 FROM threads t WHERE t.id=thread_sessions.thread AND t.channel||'/'||t.thread_ts=?3) RETURNING thread"
+
 fn leave_chat_at(db : sql_db::Db, session : String, args : base_codec::Json, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,sql_db::SqlError] {
   let to = field(args, "to").trim()
   if to == "" { return Err(reject("give the thread to leave (CHANNEL/THREAD_TS)")) }
   let left = db.all(
-    "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND thread IN (SELECT id FROM threads WHERE channel||'/'||thread_ts=?3) RETURNING thread",
+    LEAVE_THREAD_SQL,
     [sql_db::int64_to_json(now), base_codec::json_str(session), base_codec::json_str(to)],
   )?
   if left.length() == 0 { return Err(reject("not following thread " + to)) }
