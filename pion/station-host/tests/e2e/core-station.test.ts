@@ -62,7 +62,7 @@ test("the core makes a new chat on a station whose one account failed its check,
   assert.ok(row, JSON.stringify(w.core.view(11)));
   w.core.send({ id: 12, subscribe: { topic: "chat", station: w.st, session: row![1] } });
   // (on its agent, where the person reads the chat: its turn failed, its account the reason)
-  await w.core.until(12, (v) => v?.agents?.[0]?.status === "failed" && (v.agents[0].attention ?? []).some((a: any) => a.kind === "account" && /key/i.test(a.text)), "the chat says why its turn did not run");
+  await w.core.until(12, (v) => v?.agents?.[0]?.status === "failed" && (v.agents[0].attention ?? []).some((a: any) => a.kind === "account" && /检查失败|check failed/i.test(a.text) && /Anthropic refused this key \(401\)/.test(a.more ?? "")), "the chat says why its turn did not run");
   const listed = await ask(w.door, "GET", "/chats");
   assert.ok(listed.text.includes("the first words"), `the station has the chat: ${listed.text.slice(0, 500)}`);
 });

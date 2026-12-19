@@ -978,3 +978,36 @@ test "hover card row alignment matches the agent card content in Comma" {
   sf::set_comma_look(saved)
   if faults != [] { panic(faults.join("\n")) }
 }
+
+///|
+test "agent card account note shows check detail under its title, while quota notes omit more" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let acct_title = "「lin@example.com」检查失败"
+  let acct_more = "登录该账号的 station account-pool-1 无响应，暂时无法使用"
+  let quota_more = "5 小时后刷新"
+  let src = agent_src(same, same, agent_card_as([
+    ("attention", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("kind", codec::Json::String("account")),
+        ("level", codec::Json::String("red")),
+        ("text", codec::Json::String(acct_title)),
+        ("more", codec::Json::String(acct_more)),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("kind", codec::Json::String("quota")),
+        ("level", codec::Json::String("amber")),
+        ("text", codec::Json::String("5 小时剩余 10%")),
+        ("more", codec::Json::String(quota_more)),
+      ])),
+    ])),
+  ]))
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if t.find(acct_title) is Option::None { panic("missing account note title") }
+  if t.find(acct_more) is Option::None { panic("missing account note detail") }
+  if t.find(quota_more) is Some(_) { panic("quota note must not render more in agent card") }
+  let (_, _, audit) = agent_line_starts_known(t.audit(), settings::field(Some(codec::Json::Null), ""))
+  let rest = collections::arr_filter(audit, fn(f) { f.contains("agent_card_node.pion") })
+  if rest != [] { panic("audit: " + rest.join("\n")) }
+  sf::presenters_reset()
+}
