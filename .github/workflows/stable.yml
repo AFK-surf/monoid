@@ -29,6 +29,7 @@ jobs:
       build: ${{ steps.plan.outputs.version }}
       tui: ${{ steps.tui.outputs.made }}
       web: ${{ steps.plan.outputs.web }}
+      pipeline_run: ${{ steps.plan.outputs.pipeline_run }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -1205,6 +1206,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: >-
         pion-reader:linux-x64 station-pion:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 screen-linux:linux-x64 launcher:win32-x64
@@ -1241,17 +1243,93 @@ jobs:
             else echo "$name: in neither, built here"; missing="$missing $want"; fi
           done
           echo "list=$missing" >> "$GITHUB_OUTPUT"
-      - if: steps.missing.outputs.list != ''
+      - &station-natives-staged
+        id: staged
+        name: Restore staged native archives from the pipeline run
+        if: steps.missing.outputs.list != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+          MISSING: ${{ steps.missing.outputs.list }}
+        run: |
+          read -ra missing_parts <<< "$MISSING"
+          if [ -z "${PIPELINE_RUN:-}" ]; then
+            echo "need_build=${missing_parts[*]}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          inbox="$RUNNER_TEMP/native-inbox"
+          mkdir -p "$inbox"
+          if ! git cat-file -e "$GITHUB_SHA:scripts/native-handoff.mjs" 2>/dev/null; then
+            git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA" \
+              || echo "::warning::staged natives: failed to fetch workflow revision $GITHUB_SHA"
+          fi
+          if git show "$GITHUB_SHA:scripts/native-handoff.mjs" > "$RUNNER_TEMP/native-handoff.mjs" 2>/dev/null; then
+            manifest_re="^natives(?:-mac(?:-reader|-shell-station|-station-pion)?|-win-reader|-(?:linux-x64|linux-arm64|win32-x64|win32-arm64|android-arm64|wasm32)(?:-(?:shell|mesh|rescue|other|readers))?)?-${RELEASE_SHA}$"
+            artifacts=""
+            if raw=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>&1); then
+              artifacts=$(printf '%s\n' "$raw" | node -e '
+                const re = new RegExp(process.argv[1]);
+                const fs = require("node:fs");
+                const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+                for (const line of lines) if (re.test(line)) console.log(line);
+              ' "$manifest_re" | sort -u) || artifacts=""
+            else
+              echo "::warning::staged natives: failed to list artifacts for pipeline run ${PIPELINE_RUN}: ${raw}"
+            fi
+            downloaded=0
+            if [ -n "$artifacts" ]; then
+              while IFS= read -r art; do
+                [ -n "$art" ] || continue
+                if gh run download "$PIPELINE_RUN" -R "$GITHUB_REPOSITORY" -n "$art" -D "$inbox"; then
+                  downloaded=1
+                else
+                  echo "::warning::staged natives: failed to download artifact $art from run $PIPELINE_RUN"
+                fi
+              done <<< "$artifacts"
+            else
+              echo "staged natives: no matching native manifests in pipeline run $PIPELINE_RUN"
+            fi
+            if [ "$downloaded" = 1 ]; then
+              targets=$(for want in "${missing_parts[@]}"; do printf '%s\n' "${want#*:}"; done | sort -u | paste -sd, -)
+              if [ -n "$targets" ]; then
+                STILLFAIL_NATIVE_CACHE="" node "$RUNNER_TEMP/native-handoff.mjs" get "$inbox" "$RELEASE_SHA" --targets "$targets" \
+                  || echo "::warning::staged natives: native-handoff.mjs get failed for targets=$targets"
+              fi
+            fi
+          else
+            echo "::warning::staged natives: could not extract scripts/native-handoff.mjs from $GITHUB_SHA"
+          fi
+          restored=0
+          still_missing=""
+          for want in "${missing_parts[@]}"; do
+            part="${want%%:*}"
+            target="${want#*:}"
+            k=$(node scripts/native.ts key "$part" "$target")
+            name="${part}-${target}-${k}.tar.gz"
+            if [ -f "$inbox/$name" ]; then
+              echo "$name: restored from pipeline run $PIPELINE_RUN"
+              restored=1
+            else
+              echo "$name: not staged in pipeline run $PIPELINE_RUN, will build"
+              still_missing="$still_missing $want"
+            fi
+          done
+          if [ "$restored" = 1 ]; then
+            echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          fi
+          echo "need_build=${still_missing# }" >> "$GITHUB_OUTPUT"
+      - if: steps.staged.outputs.need_build != ''
         uses: actions/checkout@v7
         with:
           ref: "${{ github.sha }}"
           path: .ci-workflow
           sparse-checkout: .github/actions/setup-native-linux
           persist-credentials: false
-      - if: steps.missing.outputs.list != ''
+      - if: steps.staged.outputs.need_build != ''
         uses: ./.ci-workflow/.github/actions/setup-native-linux
-        with: { parts: "${{ steps.missing.outputs.list }}" }
-      - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:') || contains(steps.missing.outputs.list, 'runner:') || contains(steps.missing.outputs.list, 'launcher:')
+        with: { parts: "${{ steps.staged.outputs.need_build }}" }
+      - if: steps.staged.outputs.need_build != '' && (contains(steps.staged.outputs.need_build, 'pion-reader:') || contains(steps.staged.outputs.need_build, 'station-pion:') || contains(steps.staged.outputs.need_build, 'cli:') || contains(steps.staged.outputs.need_build, 'runner:') || contains(steps.staged.outputs.need_build, 'launcher:'))
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -1286,6 +1364,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64 cli:linux-arm64
     steps: *station-natives-linux-steps
@@ -1297,6 +1376,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: pion-reader:win32-x64 station-pion:win32-x64
     steps: *station-natives-linux-steps
@@ -1309,6 +1389,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: pion-reader:win32-arm64 station-pion:win32-arm64 launcher:win32-arm64 mesh:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 cli:win32-arm64
     steps: *station-natives-linux-steps
@@ -1320,6 +1401,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
+      actions: read # branch pipeline R2 native manifests
     env:
       WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64
     steps:
@@ -1328,12 +1410,13 @@ jobs:
           ref: '${{ needs.plan.outputs.sha }}'
       - uses: ./.github/actions/node
       - *station-natives-missing
-      - if: steps.missing.outputs.list != ''
+      - *station-natives-staged
+      - if: steps.staged.outputs.need_build != ''
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: steps.missing.outputs.list != ''
+      - if: steps.staged.outputs.need_build != ''
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -1342,7 +1425,7 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
           restore-keys: native-cargo-reg-v3-client-mac-
-      - if: steps.missing.outputs.list != ''
+      - if: steps.staged.outputs.need_build != ''
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
