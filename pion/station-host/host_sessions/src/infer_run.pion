@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 import "parse_claude"
 import "parse_codex"
@@ -78,7 +79,7 @@ fn ended(heard : Heard, outcome : Result[Unit,String], timed_out : Bool) -> Resu
 
 // A Claude Code or ACP (Antigravity CLI) process run as a turn's is (runner.pion `run_child`), its reports kept here: the
 // live steps heard, the rest let go. `deadline_us`: when the whole request's time is spent.
-fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : String, data : String, key : String, model : String, effort : String, instructions : String, text : String, heard : Heard, deadline_us : Int64, station : host_runtime::CancelToken, agy : Bool = false) -> Result[String,Attempt] {
+fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : String, data : String, key : String, model : String, effort : String, instructions : String, text : String, heard : Heard, deadline_us : Int64, station : host_runtime::CancelToken, agy : Bool = false, ws~ : String = "", share~ : Option[host_upkeep::ShareHandle] = None) -> Result[String,Attempt] {
   let opened_s : Result[host_runtime::Mailbox[Request],String] = host_runtime::Mailbox::new(256)
   let opened_e : Result[host_runtime::Mailbox[host_http::Publication],String] = host_runtime::Mailbox::new(256)
   let opened_i : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(1)
@@ -93,7 +94,7 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
     }
   }
   let stop = host_runtime::CancelToken::new()
-  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
+  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,ws:ws,share:share,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
   let finished = AtomicInt::new(0)
   let timed = AtomicInt::new(0)
   let told : Channel[(String,String,Bool,String)] = Channel::new(1)
