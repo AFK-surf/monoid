@@ -28,8 +28,8 @@ fn kept_declarations() -> Array[KeptDecl] {
     // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
     // slim saying none of its profiles)
     KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "12", items: "station_profile"},
-    // (each of a slim part's profiles as prepared, one a slot (`ord`): a slot written drops its own alone, the part's
-    // `profiled` moving (its meta, its count) all of them; `profile_row.rows` then '', the rows read of these)
+    // A slot write drops only its prepared row. Drop all slots if the profiles column changes or the count
+    // changes or is invalid. Other station metadata affects only profile_row.
     KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
@@ -88,7 +88,14 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     ("put", "AFTER INSERT ON " + self.source + only("new") + " BEGIN " + drop("new") + " END"),
     ("drop", "AFTER DELETE ON " + self.source + only("old") + " BEGIN " + drop("old") + " END"),
   ]
-  let update = if self.changed == "" {
+  let update = if self.table == "profile_item" {
+    let count = fn(row : String) -> String {
+      "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
+    }
+    "AFTER UPDATE OF profiles, profiled ON " + self.source +
+    " WHEN old.profiles IS NOT new.profiles OR " + count("new") + " IS NULL OR " + count("old") + " IS NOT " + count("new") +
+    " BEGIN " + drop("new") + " END"
+  } else if self.changed == "" {
     "AFTER UPDATE ON " + self.source + " BEGIN " + drop("old") + " " + drop("new") + " END"
   } else {
     let when = if only("new") == "" { " WHEN " } else { only("new") + " AND " }

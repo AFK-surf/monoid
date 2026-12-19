@@ -610,6 +610,7 @@ fn kept_stations_for_profiles(
   read : Map[String, Bool] = Map::new(),
   memo : Option[ProfilePartsMemo] = None,
   said : Option[StringBuilder] = None,
+  in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[Array[store::StationDocRow]] {
   if !db.is_read_only() { store::kept_for_language(db, lang) }
   let key = profile_rows_key(lang)
@@ -871,11 +872,16 @@ fn kept_stations_for_profiles(
       }
       profile_items_put(run, key, puts)
     }
+    // A plain run_typed would commit a pending deferred batch after its first write.
     let flushed = match db.in_transaction() {
-      sql::SqlResult::Ok(true) => run_writes(fn(s, p) { db.run_typed(s, params=p) })
-      _ => sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        run_writes(fn(s, p) { b.run_typed(s, params=p) })
-      })
+      sql::SqlResult::Ok(true) if !db.has_soon_open() || in_soon.is_none() => run_writes(fn(s, p) { db.run_typed(s, params=p) })
+      _ => {
+        let write = fn(b : sql::Burst) -> sql::SqlResult[Unit] { run_writes(fn(s, p) { b.run_typed(s, params=p) }) }
+        match in_soon {
+          Some(defer_write) => defer_write(write)
+          None => sql::Burst::new(db).in_tx(write)
+        }
+      }
     }
     match (flushed, memo) {
       (sql::SqlResult::Ok(_), Some(m)) => {
@@ -1063,6 +1069,7 @@ pub fn profile_station_parts(
   shown : Option[(String, base_codec::Json) -> base_codec::Json] = None,
   keep_rows : Bool = false,
   memo : Option[ProfilePartsMemo] = None,
+  in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[Array[(String, base_codec::Json, Array[base_codec::Json])]] {
   let prepared : Map[String, Array[base_codec::Json]] = Map::new()
   // (the stations whose overview is read: the roster names others too, none of whose part is held)
@@ -1081,7 +1088,7 @@ pub fn profile_station_parts(
   }
   let source = match decorate {
     Some(d) if keep_rows && db.verified_tables.contains("profile_row") =>
-    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, read=read, memo=if said.is_some() { memo } else { None }, said=said)
+    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, read=read, memo=if said.is_some() { memo } else { None }, said=said, in_soon~)
     _ =>
     match store::station_page_documents(db, ws_scope, "profiles") {
       sql::SqlResult::Ok(overviews) => {

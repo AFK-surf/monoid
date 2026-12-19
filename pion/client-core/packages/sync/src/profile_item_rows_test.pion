@@ -1,6 +1,6 @@
 // A slim station's accounts' rows kept a slot a row (`profile_item`, `profile_row.rows` ''), on real SQLite
 // (`sqlite_shell`): a profile written drops its own row alone and is the one prepared and written again, the station's
-// meta or count moving drops them all, a row lost or spoiled is made again, another language's let go of, and a read-only
+// count moving drops them all, a row lost or spoiled is made again, another language's let go of, and a read-only
 // handle writes none; every read byte for byte what the station's part prepared whole says, its digest
 // `views::profile_rows_digest`'s.
 
@@ -120,7 +120,7 @@ test "profile item rows: a profile of 50 written drops and writes its own row al
   sh.dispose()
 }
 
-test "profile item rows: the station's meta or count moving drops every slot's row, made again" {
+test "profile item rows: sharing keeps each slot, count changes drop all slots" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, ps) = pir_station(rt, sh, "pir-all", 50)
@@ -128,7 +128,7 @@ test "profile item rows: the station's meta or count moving drops every slot's r
   let memo = views::ProfilePartsMemo::new()
   let _ = pir_same(db, Some(memo), 50, "first")
   or_patch(core, [("sharing", base_codec::json_bool(false))])
-  pir_must(pir_items(db) == 0, "meta moved: every slot's row dropped")
+  pir_must(pir_items(db) == 50, "sharing keeps every slot")
   let _ = pir_same(db, Some(memo), 50, "meta")
   let fewer = ps.copy()
   let _ = fewer.pop()
@@ -260,4 +260,48 @@ test "profile item rows: of two stations made cold, one whose rows are refused w
   pir_must(pir_count(core.db, "SELECT count(*) FROM profile_row WHERE address='ws/b'") == 0, "nor its rows")
   mt_run(core.db, "DROP TRIGGER pir_moved")
   sh.dispose()
+}
+
+test "profile item rows: profiles subscription defers writes and rebuilds after rollback" {
+  let d = B6aDb::new("pir-soon")
+  let _ = d.open()
+  d.put_me(["ws"], named=true)
+  d.put_workspace("ws", b6a_q("{'id':'ws','name':'Workspace','role':'owner','stations':[{'id':'a','name':'A'}]}"))
+  let c = B6aCore::new(d, "ws", OR_ST)
+  owf_whole(c.core, sab_fields([sab_profile(0, 10, "ok"), sab_profile(1, 20, "ok")]))
+  let db = c.db
+  let _ = pcb_ok(db.flush_soon())
+  let ask = fn(id : Int) -> String {
+    d.ran.clear()
+    let v = c.value(id, b6a_q("{'topic':'profiles','scope':'ws'}"))
+    pir_must(present::cj_arr(v, "items").length() == 2, "both profiles shown")
+    pir_must(!d.texts().contains("COMMIT") && db.has_soon_open() && d.raw.in_tx(), "no foreground commit")
+    pir_must(b6p_count(d, OR_ST) == 1 && pir_items(db) == 2, "pending rows visible")
+    c.unsub(id)
+    b6a_json(v)
+  }
+  let losses = db.soon_rollback_count()
+  let first = ask(1)
+  d.sq.fail_commits = 1
+  pir_must(db.flush_soon() is sql::SqlResult::Err(_), "commit refused")
+  pir_must(db.soon_rollback_count() > losses && !d.raw.in_tx(), "rolled back")
+  pir_must(b6p_count(d, OR_ST) == 0 && pir_items(db) == 0, "no pending rows remain")
+  let _ = pcb_ok(c.core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("DELETE FROM chat WHERE 0")
+  }))
+  let batch = db.soon_batch()
+  pir_must(ask(2) == first && db.soon_batch() == batch, "rebuild in existing batch")
+  let _ = pcb_ok(db.flush_soon())
+  pir_must(!d.raw.in_tx() && b6p_count(d, OR_ST) == 1 && pir_items(db) == 2, "rows committed")
+  // Read a different profile inside the batch. After rollback the held value must disappear too.
+  let _ = pcb_ok(c.core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE station_profile SET json=? WHERE address='ws/a' AND ord=0", params=[b6a_s(b6a_json(present::cj_with(sab_profile(0, 90, "ok"), "name", b6a_s("Pending"))))])
+  }))
+  pir_must(ask(3) != first, "pending profile visible")
+  d.sq.fail_commits = 1
+  pir_must(db.flush_soon() is sql::SqlResult::Err(_), "changed profile rolled back")
+  let restored = c.value(4, b6a_q("{'topic':'profiles','scope':'ws'}"))
+  pir_must(b6a_json(restored) == first, "discard rolled-back profile from both memos")
+  c.stop()
+  d.dispose()
 }
