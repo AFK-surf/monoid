@@ -19,7 +19,11 @@ fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let d = u.logs
   v.box(fn(b) {
     sf::style_node(b, fn() { debug_body() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
-    b.box(fn(k) { sf::segmented_node(k, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+    b.box(fn(line) {
+      line.row(.Is(true), loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+      line.box(fn(k) { sf::segmented_node(k, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    |> ignore
     b.pick(fn() { d.tab.get() }, fn(t, tab) {
       sf::style_node(t, fn() { debug_tab_box() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       if tab == debug_tab_logs {
