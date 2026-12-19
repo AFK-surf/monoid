@@ -12,7 +12,9 @@
 //                                                          as it is anyway without /S)
 //   setup.exe --uninstall [/S]                             what it put there taken away (the person's data left): from
 //                                                          a copy of itself in the temporary folder, `--uninstall-from
-//                                                          <dir> [--after <pid>]`, once this one has ended
+//                                                          <dir> [--after <pid>]`, once this one has ended; the
+//                                                          `Uninstall <APP_NAME>.exe` it puts there, opened without
+//                                                          --uninstall (double-clicked), does so too
 //   setup.exe --pack [--stub PROGRAM] OUT ENV FILE…        (the build's) this program (or PROGRAM, this one built for
 //                                                          another machine: ARM64's, packed on x64) with ENV and FILEs
 //                                                          packed after it
@@ -1406,6 +1408,27 @@ static int uninstall(int silent, int from_copy) {
   return 0;
 }
 
+// Whether this program is `<dir>\Uninstall <APP_NAME>.exe` beside the `<dir>\setup.env` naming it (what install put
+// there), given no installing argument: station_is_installed_uninstaller on its own path and that file.
+static int is_installed_uninstaller(int has_install_flag) {
+  if (has_install_flag) return 0;
+  wchar_t self[MAX_PATH * 2], envp[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (n == 0 || n >= MAX_PATH * 2) return 0;
+  lstrcpynW(envp, self, MAX_PATH * 2);
+  wchar_t *slash = wcsrchr(envp, L'\\');
+  if (!slash || (size_t)(slash - envp) + 11 >= MAX_PATH * 2) return 0;
+  lstrcpynW(slash + 1, L"setup.env", 10);
+  size_t en = 0;
+  unsigned char *eb = read_all(envp, &en);
+  if (!eb) return 0;
+  char self8[MAX_PATH * 6];
+  int ok = WideCharToMultiByte(CP_UTF8, 0, self, -1, self8, sizeof self8, NULL, NULL) > 0 &&
+           station_is_installed_uninstaller(self8, (const char *)eb, en, 0);
+  free(eb);
+  return ok;
+}
+
 static void drain_pipe(HANDLE rd, char *buf, size_t cap, size_t *used) {
   if (!rd || rd == INVALID_HANDLE_VALUE) return;
   for (;;) {
@@ -1797,22 +1820,28 @@ int wmain(int argc, wchar_t **argv) {
   }
   if (argc >= 2 && !wcscmp(argv[1], L"--pack")) return pack(argc, argv);
   if (argc >= 3 && !wcscmp(argv[1], L"--raw")) return raw(argv[2]);
-  int silent = 0, run_after = 0, remove = 0;
+  int silent = 0, run_after = 0, remove = 0, has_install_flag = 0;
   const wchar_t *dir_given = NULL, *from = NULL;
   DWORD after = 0, wait_pid = 0;
   for (int i = 1; i < argc; i++) {
     if (!_wcsicmp(argv[i], L"/S")) silent = 1;
-    else if (!wcscmp(argv[i], L"--force-run")) run_after = 1;
+    else if (!wcscmp(argv[i], L"--force-run")) run_after = 1, has_install_flag = 1;
+    else if (!wcscmp(argv[i], L"--updated")) has_install_flag = 1;
     else if (!wcscmp(argv[i], L"--uninstall")) remove = 1;
     else if (!wcscmp(argv[i], L"--uninstall-from") && i + 1 < argc) from = argv[++i];
     else if (!wcscmp(argv[i], L"--after") && i + 1 < argc) after = (DWORD)wcstoul(argv[++i], NULL, 10);
-    else if (!wcscmp(argv[i], L"--wait-pid") && i + 1 < argc) wait_pid = (DWORD)wcstoul(argv[++i], NULL, 10);
-    else if (!_wcsnicmp(argv[i], L"/D=", 3)) dir_given = argv[i] + 3;
+    else if (!wcscmp(argv[i], L"--wait-pid")) {
+      has_install_flag = 1;
+      if (i + 1 < argc) wait_pid = (DWORD)wcstoul(argv[++i], NULL, 10);
+    } else if (!_wcsnicmp(argv[i], L"/D=", 3)) dir_given = argv[i] + 3, has_install_flag = 1;
+    else if (!wcscmp(argv[i], L"--pack") || !wcscmp(argv[i], L"--raw")) has_install_flag = 1;
   }
   if (from) return uninstall_from(from, silent, after);
   if (remove) return uninstall(silent, 0);
   size_t stub = 0;
   if (!payload_read(&stub)) {
+    // the uninstaller the install put beside setup.env, opened without --uninstall (double-clicked, or with /S alone)
+    if (is_installed_uninstaller(has_install_flag)) return uninstall(silent, 0);
     MessageBoxW(NULL, setup_text(ui_lang(), SETUP_DAMAGED), setup_text(ui_lang(), SETUP_TITLE), MB_OK | MB_ICONERROR);
     return 1;
   }
