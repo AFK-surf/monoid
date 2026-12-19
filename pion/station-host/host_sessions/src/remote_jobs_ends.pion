@@ -59,6 +59,8 @@ struct JobsEndsWaiter {
   del_gen : Int
   notices_gen : Int
   added_gen : Option[Int]
+  // (a delete of `jobs` was under way as it was asked: what it reads is not kept)
+  del_committing : Bool
   reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
 }
 
@@ -470,6 +472,8 @@ fn RemoteJobsEndsDesk::keep_ended(
       None => notices_fresh = false
     }
   }
+  // (a delete of `jobs` under way as it was asked or now: a row it read may be gone with its id not yet said)
+  let can_keep_present = !w.del_committing && !station_store::jobs_deleted_committing()
   let seen_in_db : Map[String, Bool] = Map::new()
   for pair in pairs {
     let (id, entry) = pair
@@ -481,6 +485,7 @@ fn RemoteJobsEndsDesk::keep_ended(
       self.forget_kept(id)
       continue
     }
+    if !can_keep_present { continue }
     let live_ended = match jobs.get(id) {
       Some(j) => job_state_ended(j.state) && j.ended_at.is_some()
       None => true
@@ -594,10 +599,14 @@ fn RemoteJobsEndsDesk::start(
   match self.waits {
     Some(waits) => {
       self.settle_gens()
+      // (while a delete of `jobs` is under way an ended job kept may be gone with its id not yet said: the store is
+      // asked, but of a job `JobManager` holds, whose end it tells without notices, or of one kept as absent)
+      let del_committing = station_store::jobs_deleted_committing()
       let hits : Map[String, base_codec::Json] = Map::new()
       let missing : Array[String] = []
       for id in ids {
-        match self.kept(jobs, id, with_notices) {
+        let from_memory = if del_committing && (with_notices || jobs.get(id).is_none()) { None } else { self.kept(jobs, id, with_notices) }
+        match from_memory {
           Some(e) => hits.set(id, e)
           None => if jobs.get(id).is_none() && self.absent_ends.contains(id) {
             ()
@@ -622,6 +631,7 @@ fn RemoteJobsEndsDesk::start(
         del_gen: self.del_gen,
         notices_gen: self.notices_gen,
         added_gen: req_added_gen,
+        del_committing: del_committing,
         reply: reply,
       })
       let job = RemoteJobsEndsJob::{ id: req_id, db_path: data + "/stillfail.db", ids: missing.to_imm(), with_notices: with_notices, box: box }

@@ -10,7 +10,9 @@
 
 import "sql_db"
 
-pub let JOB_CACHE_LOG_CAP : Int = 512
+// (a `#remote` poll reads its thousands of ended tasks once between deletes: a ring this deep names every job a prune
+// pass or a removed chat deletes meanwhile, so the poll drops those alone)
+pub let JOB_CACHE_LOG_CAP : Int = 8192
 
 // What changed, newest `JOB_CACHE_LOG_CAP` named jobs: each with the generation it was said at. Every change at or
 // below `wipe_gen` may be missing (said without a job, or pushed out of the ring), so asking since an older one
@@ -88,13 +90,36 @@ pub fn note_jobs_deleted_id(id : String) -> Unit {
   note_jobs_deleted_ids([id])
 }
 
-/// Said after the rows of `jobs` with these ids are deleted (prune, a person removing ended jobs).
+/// Said after the rows of `jobs` with these ids are deleted (prune, a person removing ended jobs, a chat deleted).
+/// More than the log holds is said as a wipe at once, not pushed through the ring.
 pub fn note_jobs_deleted_ids(ids : Array[String]) -> Unit {
   if ids.length() == 0 { return }
   JOBS_DELETED_LOG.with_lock(fn(l : JobCacheLog) -> Unit {
+    if ids.length() > JOB_CACHE_LOG_CAP {
+      JOBS_DELETED_GEN.store(l.wipe())
+      return
+    }
     for id in ids { l.add(id) }
     JOBS_DELETED_GEN.store(l.gen)
   })
+}
+
+// Deletes of `jobs` begun and not yet said (`begin_jobs_deleted_commit` .. `end_jobs_deleted_commit`, around the
+// write and the note after its commit): while any is under way, a cache neither answers nor keeps an end it read, as
+// a row it holds may be gone with its id not yet in the log (sql_db's `jobs_added_committing`, the other way).
+let JOBS_DELETED_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// Said before a write deleting rows of `jobs`; `end_jobs_deleted_commit` once it is said (or failed), always.
+pub fn begin_jobs_deleted_commit() -> Unit {
+  let _ = JOBS_DELETED_COMMITTING.fetch_add(1)
+}
+
+pub fn end_jobs_deleted_commit() -> Unit {
+  let _ = JOBS_DELETED_COMMITTING.fetch_add(-1)
+}
+
+pub fn jobs_deleted_committing() -> Bool {
+  JOBS_DELETED_COMMITTING.load() > 0
 }
 
 pub fn jobs_deleted_gen() -> Int {

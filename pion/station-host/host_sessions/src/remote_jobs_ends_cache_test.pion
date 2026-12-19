@@ -609,7 +609,7 @@ fn rjc_ended(text : String) -> base_codec::Json {
 // (an entry with one notice whose text is `n` bytes counts 32 + 16 + n)
 fn rjc_keep(desk : RemoteJobsEndsDesk, jobs : station_jobs::JobManager, id : String, text : String) -> Unit {
   desk.settle_gens()
-  let w = JobsEndsWaiter::{ ids: [id], asked: [id], hits: Map::new(), with_notices: true, del_gen: desk.del_gen, notices_gen: desk.notices_gen, added_gen: sql_db::capture_jobs_added_gen(), reply: fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () } }
+  let w = JobsEndsWaiter::{ ids: [id], asked: [id], hits: Map::new(), with_notices: true, del_gen: desk.del_gen, notices_gen: desk.notices_gen, added_gen: sql_db::capture_jobs_added_gen(), del_committing: false, reply: fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () } }
   desk.keep_ended(jobs, w, base_codec::json_obj([(id, rjc_ended(text))]))
 }
 

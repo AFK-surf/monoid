@@ -1154,9 +1154,10 @@ pub fn prune_expired_jobs_step(
   if candidates.length() == 0 {
     return Ok(0)
   }
-  // (said as each row goes and again once committed: a cache's read begun before the commit, on another thread, is
-  // never kept)
+  // (said once committed, one entry a job; a cache's read begun before the commit, on another thread, is never kept
+  // while the delete is under way: `begin_jobs_deleted_commit`)
   let deleted_ids : Array[String] = []
+  begin_jobs_deleted_commit()
   let pruned = with_write_tx(db, "st_prune_expired_jobs", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     deleted_ids.clear()
     let mut deleted = 0
@@ -1172,7 +1173,6 @@ pub fn prune_expired_jobs_step(
       if n > 0 {
         let _ = t.run(JOBS_PRUNE_DELETE_NOTICES_SQL, [base_codec::json_str(id)])?
         let _ = t.run(JOBS_PRUNE_DELETE_RUNS_SQL, [base_codec::json_str(id)])?
-        note_jobs_deleted_id(id)
         deleted_ids.push(id)
         deleted = deleted + 1
       }
@@ -1180,5 +1180,6 @@ pub fn prune_expired_jobs_step(
     Ok(deleted)
   })
   if pruned is Ok(n) && n > 0 { note_jobs_deleted_ids(deleted_ids) }
+  end_jobs_deleted_commit()
   pruned
 }

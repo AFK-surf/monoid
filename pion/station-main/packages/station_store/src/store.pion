@@ -516,6 +516,36 @@ fn delete_orphan_thread_in_tx(t : sql_db::Db, tid : Int64, attachments : Option[
   delete_tables_for_arg(t, thread_stmts, tid_j)
 }
 
+// A session's rows of `jobs` deleted (after its `job_notices` and `job_runs`). With `deleted_jobs` their ids are
+// handed out for the caller to say once committed, a row with no id marking `saw_nameless` (said as a wipe); without
+// it (a handover rolled back inside a write of its own) every cache drops all it kept.
+fn delete_session_jobs_in_tx(
+  t : sql_db::Db,
+  key_j : base_codec::Json,
+  deleted_jobs : Option[Array[String]],
+  saw_nameless : Option[Array[Bool]],
+) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "jobs")? { return Ok(()) }
+  match deleted_jobs {
+    Some(out) => {
+      let rows = t.all("DELETE FROM jobs WHERE session_key = ?1 RETURNING id", [key_j])?
+      for r in rows {
+        let id = row_str(r, "id", "")
+        if id != "" {
+          out.push(id)
+        } else if saw_nameless is Some(m) && m.length() > 0 {
+          m[0] = true
+        }
+      }
+    }
+    None => {
+      let n = t.run("DELETE FROM jobs WHERE session_key = ?1", [key_j])?
+      if n > 0 { note_jobs_deleted() }
+    }
+  }
+  Ok(())
+}
+
 fn delete_session_in_tx(
   t : sql_db::Db,
   key : String,
@@ -525,6 +555,8 @@ fn delete_session_in_tx(
   transfers : Array[UploadTransfer] = [],
   rollback : Bool = false,
   now : Int64 = host_shim::wall_ms(),
+  deleted_jobs : Option[Array[String]] = None,
+  saw_nameless : Option[Array[Bool]] = None,
 ) -> Result[Bool, sql_db::SqlError] {
   let key_j = base_codec::json_str(key)
   let anchor = match t.first("SELECT conv FROM sessions WHERE key = ?1", [key_j])? {
@@ -580,7 +612,6 @@ fn delete_session_in_tx(
     ("runtime_sessions", "DELETE FROM runtime_sessions WHERE session_key = ?1"),
     ("job_notices", "DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
     ("job_runs", "DELETE FROM job_runs WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
-    ("jobs", "DELETE FROM jobs WHERE session_key = ?1"),
     ("session_up_job_scopes", "DELETE FROM session_up_job_scopes WHERE session = ?1"),
     ("widget_states", "DELETE FROM widget_states WHERE session = ?1"),
     ("transcript_lengths", "DELETE FROM transcript_lengths WHERE session = ?1"),
@@ -598,6 +629,7 @@ fn delete_session_in_tx(
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?
   delete_tables_for_arg(t, sess_stmts, key_j)?
+  delete_session_jobs_in_tx(t, key_j, deleted_jobs, saw_nameless)?
   // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
   let _ = t.run_opened_view_parent("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0", [key_j], key, true)?
   let deleted = match t.run("DELETE FROM sessions WHERE key = ?1", [key_j]) {
@@ -629,13 +661,19 @@ pub fn Store::delete_session(
   apply_uploads : Option[(sql_db::Db) -> Result[Unit,sql_db::SqlError]] = None,
   tails : Option[Array[base_codec::Json]] = None,
 ) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(self.db, "st_delete_session", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  // (the ids of the jobs it deletes are said once committed; till then no cache answers or keeps an end it read)
+  let deleted_job_ids : Array[String] = []
+  let saw_nameless = [false]
+  begin_jobs_deleted_commit()
+  let res = with_write_tx(self.db, "st_delete_session", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    deleted_job_ids.clear()
+    saw_nameless[0] = false
     if let Some(check) = may_delete { if !check(t) { return Ok(false) } }
     if let Some(r) = replay {
       if r.key != key || !cloud_replay_matches(t, r)? { return Ok(false) }
     }
     if let Some(apply) = apply_uploads { apply(t)? }
-    let deleted = delete_session_in_tx(t, key, attachments=attachments, routes=routes, replay=replay, transfers=transfers, rollback=rollback, now=now)?
+    let deleted = delete_session_in_tx(t, key, attachments=attachments, routes=routes, replay=replay, transfers=transfers, rollback=rollback, now=now, deleted_jobs=Some(deleted_job_ids), saw_nameless=Some(saw_nameless))?
     // Capture the log tails while this transaction still excludes later appends.
     if deleted && tails is Some(out) {
       if let Some(r) = t.first("SELECT (SELECT COALESCE(MAX(rowid),0) FROM entries) AS entries, (SELECT COALESCE(MAX(rowid),0) FROM letters) AS letters",[])? {
@@ -644,6 +682,15 @@ pub fn Store::delete_session(
     }
     Ok(deleted)
   })
+  if res is Ok(_) {
+    if saw_nameless[0] {
+      note_jobs_deleted()
+    } else if deleted_job_ids.length() > 0 {
+      note_jobs_deleted_ids(deleted_job_ids)
+    }
+  }
+  end_jobs_deleted_commit()
+  res
 }
 
 pub fn cloud_replay_matches(db : sql_db::Db, r : CloudReplay) -> Result[Bool, sql_db::SqlError] {
