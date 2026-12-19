@@ -260,12 +260,25 @@ test "registry: fitted budget, PRIORITY ordering, HIDDEN omission, and station_t
       n += tool_weight(fit.declared[i])
     }
     if fit.indirect.length() > 0 {
-      n += tool_weight(indirect_tool(fit.indirect))
+      n += tool_weight(indirect_tool(fit.indirect, room=fit.room))
     }
     n
   }
   assert_true(declared_bytes <= AGY_TOOL_BUDGET, "fitted stays within AGY_TOOL_BUDGET")
   assert_true(fit.indirect.length() > 0, "some tools overflow to station_tool")
+
+  // Under AGY_TOOL_BUDGET, trading station_tool per-tool sentences for `named` keeps chat_create & session_send declared.
+  let must_declare = ["search", "chat_list", "chat_create", "session_send"]
+  for i in 0..<must_declare.length() {
+    let mut found = false
+    for j in 0..<fit.declared.length() {
+      if fit.declared[j].name == must_declare[i] {
+        found = true
+        break
+      }
+    }
+    assert_true(found, "priority tool declared under AGY_TOOL_BUDGET: " + must_declare[i])
+  }
 
   // Every CORE tool is declared directly; no HIDDEN tool in declared or indirect
   let cores = core_tools()
@@ -1582,6 +1595,110 @@ fn naive_fitted_ref(tools : Array[ToolDecl], budget : Int) -> FittedResult {
   }
   let final_ind_w = if indirect.length() == 0 { 0 } else { tool_weight(indirect_tool(indirect)) }
   if out_weight + final_ind_w <= budget {
+    let mut full_prio_count = 0
+    for i in 0..<prio_names.length() {
+      let pn = prio_names[i]
+      if !is_core(pn) {
+        for j in 0..<out.length() {
+          if out[j].name == pn {
+            full_prio_count += 1
+            break
+          }
+        }
+      }
+    }
+    let mut total_prio = 0
+    for i in 0..<prio_names.length() {
+      let pn = prio_names[i]
+      if !is_core(pn) {
+        for j in 0..<visible.length() {
+          if visible[j].name == pn {
+            total_prio += 1
+            break
+          }
+        }
+      }
+    }
+    if full_prio_count < total_prio {
+      let kept_prio : Array[ToolDecl] = []
+      let mut kept_prio_w = 0
+      for i in 0..<core_names.length() {
+        let cn = core_names[i]
+        for j in 0..<visible.length() {
+          if visible[j].name == cn {
+            kept_prio.push(visible[j])
+            kept_prio_w += tool_weight(visible[j])
+          }
+        }
+      }
+      let mut named_prio_count = 0
+      for i in 0..<prio_names.length() {
+        let pn = prio_names[i]
+        if !is_core(pn) {
+          for j in 0..<queue.length() {
+            let t = queue[j]
+            if t.name == pn {
+              let cand_left : Array[ToolDecl] = []
+              for k in 0..<queue.length() {
+                let q = queue[k]
+                let mut already = q.name == t.name
+                if !already {
+                  for m in 0..<kept_prio.length() {
+                    if kept_prio[m].name == q.name {
+                      already = true
+                      break
+                    }
+                  }
+                }
+                if !already {
+                  cand_left.push(q)
+                }
+              }
+              let ind_w = if cand_left.length() == 0 { 0 } else { tool_weight(indirect_tool_named(cand_left)) }
+              if kept_prio_w + tool_weight(t) + ind_w <= budget {
+                kept_prio.push(t)
+                kept_prio_w += tool_weight(t)
+                named_prio_count += 1
+              }
+              break
+            }
+          }
+        }
+      }
+      if named_prio_count > full_prio_count {
+        let left : Array[ToolDecl] = []
+        for k in 0..<queue.length() {
+          let q = queue[k]
+          let mut already = false
+          for m in 0..<kept_prio.length() {
+            if kept_prio[m].name == q.name {
+              already = true
+              break
+            }
+          }
+          if !already {
+            left.push(q)
+          }
+        }
+        let final_named_w = if left.length() == 0 { 0 } else { tool_weight(indirect_tool_named(left)) }
+        if kept_prio_w + final_named_w <= budget {
+          let declared : Array[ToolDecl] = []
+          for i in 0..<visible.length() {
+            let mut found = false
+            for j in 0..<kept_prio.length() {
+              if kept_prio[j].name == visible[i].name {
+                found = true
+                break
+              }
+            }
+            if found {
+              declared.push(visible[i])
+            }
+          }
+          return FittedResult::{ declared: declared, indirect: left, room: budget - kept_prio_w }
+        }
+      }
+    }
     let declared : Array[ToolDecl] = []
     for i in 0..<visible.length() {
       let mut found = false

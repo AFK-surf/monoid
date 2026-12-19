@@ -136,6 +136,29 @@ fn groups_of(rest : Array[ToolDecl]) -> String {
   sb.to_string()
 }
 
+fn indirect_tool_named(rest : Array[ToolDecl]) -> ToolDecl {
+  let comma_names = StringBuilder::new()
+  let names : Array[base_codec::Json] = []
+  for i in 0..<rest.length() {
+    if i > 0 { comma_names.write_string(", ") }
+    comma_names.write_string(rest[i].name)
+    names.push(base_codec::json_str(rest[i].name))
+  }
+  let args_prop = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("description", base_codec::json_str("The tool's arguments, as its parameters say.")),
+  ])
+  let named_desc = "Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: " + comma_names.to_string()
+  let named_schema = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("properties", base_codec::json_obj([
+      ("name", base_codec::json_obj([("type", base_codec::json_str("string")), ("enum", base_codec::json_arr(names))])),
+      ("arguments", args_prop),
+    ])),
+  ])
+  make_tool_decl(INDIRECT_TOOL, named_desc, named_schema)
+}
+
 pub fn indirect_tool(rest : Array[ToolDecl], room : Int = 2147483647) -> ToolDecl {
   let args_prop = base_codec::json_obj([
     ("type", base_codec::json_str("object")),
@@ -181,15 +204,7 @@ pub fn indirect_tool(rest : Array[ToolDecl], room : Int = 2147483647) -> ToolDec
   if room == 2147483647 || tool_weight(full) <= room {
     return full
   }
-  let named_desc = "Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: " + comma_names.to_string()
-  let named_schema = base_codec::json_obj([
-    ("type", base_codec::json_str("object")),
-    ("properties", base_codec::json_obj([
-      ("name", base_codec::json_obj([("type", base_codec::json_str("string")), ("enum", base_codec::json_arr(names))])),
-      ("arguments", args_prop),
-    ])),
-  ])
-  let named = make_tool_decl(INDIRECT_TOOL, named_desc, named_schema)
+  let named = indirect_tool_named(rest)
   if tool_weight(named) <= room {
     return named
   }
@@ -365,6 +380,55 @@ pub fn fitted(tools : Array[ToolDecl], budget : Int) -> FittedResult {
   }
   let final_ind_w = if left_count == 0 { 0 } else { base_empty + left_entry_sum + (left_count - 1) * 3 }
   if out_weight + final_ind_w <= budget {
+    // If `full` left any PRIORITY tool behind station_tool (e.g. chat_create/session_send under agy's 22 KB budget),
+    // try trading per-tool sentences for `named` (every undeclared name + enum kept) when that declares more PRIORITY tools.
+    let mut full_prio_count = 0
+    for i in 0..<prio_entries.length() {
+      if out_names.get(prio_entries[i].tool.name).unwrap_or(false) {
+        full_prio_count += 1
+      }
+    }
+    if full_prio_count < prio_entries.length() {
+      let kept_prio : Map[String, Bool] = Map::new()
+      for i in 0..<core_names.length() { kept_prio.set(core_names[i], true) }
+      let mut kept_prio_w = core_weight
+      let mut named_prio_count = 0
+      for i in 0..<prio_entries.length() {
+        let pe = prio_entries[i]
+        let cand_left : Array[ToolDecl] = []
+        for j in 0..<queue.length() {
+          let q = queue[j].tool
+          if q.name != pe.tool.name && !kept_prio.get(q.name).unwrap_or(false) {
+            cand_left.push(q)
+          }
+        }
+        let ind_w = if cand_left.length() == 0 { 0 } else { tool_weight(indirect_tool_named(cand_left)) }
+        if kept_prio_w + pe.weight + ind_w <= budget {
+          kept_prio.set(pe.tool.name, true)
+          kept_prio_w += pe.weight
+          named_prio_count += 1
+        }
+      }
+      if named_prio_count > full_prio_count {
+        let left : Array[ToolDecl] = []
+        for j in 0..<queue.length() {
+          let q = queue[j].tool
+          if !kept_prio.get(q.name).unwrap_or(false) {
+            left.push(q)
+          }
+        }
+        let final_named_w = if left.length() == 0 { 0 } else { tool_weight(indirect_tool_named(left)) }
+        if kept_prio_w + final_named_w <= budget {
+          let declared : Array[ToolDecl] = []
+          for i in 0..<visible.length() {
+            if kept_prio.get(visible[i].name).unwrap_or(false) {
+              declared.push(visible[i])
+            }
+          }
+          return FittedResult::{ declared: declared, indirect: left, room: budget - kept_prio_w }
+        }
+      }
+    }
     // Preserve original visible order in `declared` (matches `visible.filter(t => out.includes(t))`).
     let declared : Array[ToolDecl] = []
     for i in 0..<visible.length() {
