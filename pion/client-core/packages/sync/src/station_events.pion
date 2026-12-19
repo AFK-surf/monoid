@@ -671,6 +671,7 @@ pub struct StationEvents {
   mut on_rows_untracked : (String, Option[(Int64, Int64)], Option[UnreadTold], Option[(Int64, Int64)]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
   mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, ArchivedTold, (Int64, Int64)) -> Unit
+  mut on_opened_table_written : (String, Array[String], Int64, Int64) -> Unit
   mut count_read : Option[(String) -> views::CountRead]
   mut rows_told_counts : Option[views::CountRead]
   mut chat_gen_of : Option[() -> Int64]
@@ -684,6 +685,8 @@ pub struct StationEvents {
   mut rows_told_db_gen : Int64
   mut rows_told_chat_gen : Int64
   mut rows_told_chat_writes : Int64
+  // `chat_opened`'s generation as the rows a burst tells began, as its puts' writes leave it, and their split lists' keys
+  mut rows_told_opened : (Int64, Int64, Array[String])
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
@@ -864,6 +867,7 @@ pub fn StationEvents::new(
     on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
     on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit {},
+    on_opened_table_written: fn(_st : String, _keys : Array[String], _before : Int64, _after : Int64) -> Unit {},
     count_read: None,
     rows_told_counts: None,
     chat_gen_of: None,
@@ -877,6 +881,7 @@ pub fn StationEvents::new(
     rows_told_db_gen: -1L,
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
+    rows_told_opened: (-1L, -1L, []),
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
     admitted_gate: None,
@@ -1443,4 +1448,18 @@ fn StationEvents::set_state(self : StationEvents, next : ConnectionState) -> Uni
   self.outbox.tell(CoreEvent::ConnectionChanged(self.station, next))
   let cb = self.on_state_changed
   cb(next)
+}
+
+/// A put's `chat_opened` write (`settle_opened`): both of its keys, as a split list is read of either archive.
+fn StationEvents::note_opened_put(self : StationEvents, put : ChatPut) -> Unit {
+  let (before, after, keys) = self.rows_told_opened
+  if put.opened_table_writes <= 0L { return }
+  for arch in [0, 1] { keys.push(opened_raw_key(self.station, put.id, arch)) }
+  self.rows_told_opened = (before, after + put.opened_table_writes, keys)
+}
+
+/// The puts' `chat_opened` writes handed on where they alone moved it, before the rows' advance reads it as it stands.
+fn StationEvents::tell_opened_written(self : StationEvents, told : (Int64, Int64, Array[String])) -> Unit {
+  let (before, after, keys) = told
+  if before >= 0L && after > before && self.rows_told_opened.0 == after { (self.on_opened_table_written)(self.station, keys, before, after) }
 }

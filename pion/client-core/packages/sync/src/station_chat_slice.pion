@@ -276,7 +276,8 @@ fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload :
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(count) => count
   }
-  match texts { Some(t) if opened_table_gen(b.db) == og_before + 1L => t.carry(b.db.id, false, id, og_before, og_before + 1L, losses); _ => () }
+  let og_after = opened_table_gen(b.db)
+  match texts { Some(t) if og_after == og_before + 1L => t.carry(b.db.id, false, id, og_before, og_before + 1L, losses); _ => () }
   match (texts, base_codec::json_get(payload, "opened")) {
     (Some(t), Some(v)) => match t.by_id.get(id) {
       Some(h) if !b.db.is_read_only() && physical_equal(h.slice, v) => h.written = Some(opened_version(b.db, arch))
@@ -284,9 +285,10 @@ fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload :
     }
     _ => ()
   }
-  if n == 0 || put.changed { return sql::SqlResult::Ok(put) }
+  let opened_table_writes = if og_after > og_before { og_after - og_before } else { 0L }
+  if n == 0 || put.changed { return sql::SqlResult::Ok(ChatPut::{ ..put, opened_table_writes }) }
   let before = match existing { Some(r) => r.held(); None => None }
-  sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before })
+  sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before, opened_table_writes })
 }
 
 // Local edits change a field of the stored row. Preserve the compact marker, splitting old rows on first edit.
