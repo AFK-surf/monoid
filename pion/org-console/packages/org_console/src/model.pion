@@ -941,6 +941,8 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "teamMove" => a.option = str(item, "parent_id")
     // (the department the roster shows, where the caller may make a workspace under it)
     "create" => if a.team_filter != "" && can_team(a, "workspaces.manage", a.team_filter) { a.option = a.team_filter }
+    // (an adoption from a department's roster goes under it, as a workspace made there does)
+    "adopt" => if a.team_filter != "" && can_team(a, "workspaces.manage", a.team_filter) { a.reach = a.team_filter }
     // (an invitation from a department's roster goes into it, where the caller manages it)
     "add" => if a.team_filter != "" && team_can_add(a, a.team_filter) { a.selected = [a.team_filter] }
     "poolNew" => a.mode = "sandboxed"

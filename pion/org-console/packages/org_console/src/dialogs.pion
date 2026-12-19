@@ -68,15 +68,24 @@ fn pick_option(n : view::View, a : App, id : String, name : String, sub : String
       selected.set(state.0)
       busy.set(state.1)
     }, at_start=false)
-    let radio=comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { busy.get() })
-    radio.fill().row(true).lines_up(if sub == "" { view::Along::Middle } else { view::Along::Start }).gap(8.0).min_height(if a.narrow {44.0}else{36.0})
-    if sub != "" { radio.pad_xy(0.0, 8.0) }
+    let radio=comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { busy.get() },
+      // (on in the neutral ink of the view's one primary action, never the brand's blue; its ring round the circle)
+      checked_ground=fn() { ink_of(a.dark, false) }, checked_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() }, ring_on_circle=true)
+    // (its circle on the name's first line however many lines the name wraps on, as `option_row`'s box is)
+    radio.fill().row(true).lines_up(view::Along::Start).pad_xy(0.0, 8.0).gap(8.0).min_height(if a.narrow {44.0}else{36.0})
+    radio_on_first_line(radio)
     radio.box(fn(label){
       label.fill().min_width(0.0)
       text(label, name, page_colors().text_primary)
       if sub != "" { text(label, sub, page_colors().text_tertiary, role=small_type) }
     })
   })
+}
+
+// (a 16pt circle on the middle of the label's first 20pt line, as `option_row`'s box is: 2pt down)
+fn radio_on_first_line(radio : view::View) -> Unit {
+  let kids = radio.kids()
+  if kids.length() > 0 { kids[0].margin((0.0, 2.0, 0.0, 0.0)) }
 }
 
 fn mono(n : view::View, a : App, s : String) -> Unit {
@@ -456,15 +465,23 @@ fn form(n : view::View, a : App) -> Unit {
       option_row(n, a, tr(a, "verify"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
     }
     "teamNew" => {
-      entry(n, a, a.fields[0], tr(a, "teamName"))
-      label_head(n, a, "teamParent")
-      let parents : Array[codec::Json] = []
-      for t in managed_teams(a) { if depth_of(t) < 10 { parents.push(t) } }
-      choice_list(n, a, team_choices(a, parents, none_for(a, "topLevel")))
+      // (a department's own sub-department: the parent said above, not chosen again)
+      let parent = str(it, "parent")
+      // (every way through falls to the form's foot, where a refusal is said)
+      if parent != "" {
+        subject(n, a, team_name(a, parent), lineage_of(a, parent), plain=true)
+        entry(n, a, a.fields[0], tr(a, "teamName"))
+      } else {
+        entry(n, a, a.fields[0], tr(a, "teamName"))
+        label_head(n, a, "teamParent")
+        let parents : Array[codec::Json] = []
+        for t in managed_teams(a) { if depth_of(t) < 10 { parents.push(t) } }
+        choice_list(n, a, team_choices(a, parents, none_for(a, "topLevel")))
+      }
     }
     "teamEdit" => entry(n, a, a.fields[0], tr(a, "teamName"))
     "teamMove" => {
-      subject(n, a, str(it, "name"), lineage_of(a, str(it, "id")))
+      subject(n, a, str(it, "name"), lineage_of(a, str(it, "id")), plain=true)
       text(n, tr(a, "teamMoveHint"), c.text_secondary)
       let ok = team_destinations(a, it)
       let under : Array[codec::Json] = []
@@ -483,7 +500,7 @@ fn form(n : view::View, a : App) -> Unit {
     }
     "teamAddMembers" => {
       let id = str(it, "id")
-      subject(n, a, str(it, "name"), lineage_of(a, id))
+      subject(n, a, str(it, "name"), lineage_of(a, id), plain=true)
       text(n, tr(a, "teamJoinHint"), c.text_secondary)
       let pool = team_candidates(a, id)
       if pool.length() == 0 {
@@ -502,7 +519,8 @@ fn form(n : view::View, a : App) -> Unit {
             for m in hits {
               let sub = str(m, "sub")
               let name = str(m, "name")
-              option_row(list, a, if name == "" { str(m, "email") } else { name + " · " + str(m, "email") }, fn() { has(a.selected, sub) }, fn() { a.selected = toggle(a.selected, sub); draw(a) })
+              // (the name, the email beneath it as a hint: never one line set apart by a dot)
+              option_row(list, a, if name == "" { str(m, "email") } else { name }, fn() { has(a.selected, sub) }, fn() { a.selected = toggle(a.selected, sub); draw(a) }, hint=if name != "" { str(m, "email") } else { "" })
             }
           })
         })
@@ -565,6 +583,14 @@ fn form(n : view::View, a : App) -> Unit {
     }
     "bind" => {
       let from_pool = str(it, "pool") != ""
+      // (what it binds from: the pool or the workspace whose page opened it)
+      if from_pool {
+        let p = pool(a, str(it, "pool"))
+        subject(n, a, str(p, "name"), tr(a, "iso." + str(p, "isolation_mode")), plain=true)
+      } else {
+        let w = space(a, str(it, "workspace"))
+        subject(n, a, str(w, "name"), value_of_team(a, w), plain=true)
+      }
       text(n, tr(a, "bindHint"), c.text_secondary)
       if from_pool { choice_list(n, a, space_choices(a, unbound_spaces(a, pool(a, str(it, "pool"))))) }
       else { choice_list(n, a, pool_choices(a, unbound_pools(a, space(a, str(it, "workspace"))), "")) }
@@ -585,26 +611,42 @@ fn form(n : view::View, a : App) -> Unit {
       choice_list(n, a, team_choices(a, managed_teams(a), none_for(a, "noTeam")))
     }
     "enroll" | "newKey" => {
+      // (opened from a workspace's or a pool's own page: that one is what it enrolls into, said once at the top, and
+      // neither the mode nor another target is offered)
+      let (lock_ws, lock_pool, lock_mode) = enroll_locks(a)
+      if lock_ws {
+        let w = space(a, str(it, "workspace"))
+        subject(n, a, str(w, "name"), value_of_team(a, w), plain=true)
+      }
+      if lock_pool {
+        let p = pool(a, str(it, "pool"))
+        subject(n, a, str(p, "name"), tr(a, "iso." + str(p, "isolation_mode")), plain=true)
+      }
       entry(n, a, a.fields[0], tr(a, if key == "enroll" { "stationName" } else { "keyName" }))
       if key == "newKey" {
         entry(n, a, a.fields[1], tr(a, "days"))
         n.pick(fn() { valid_days(a.fields[1].text().trim()) }, fn(slot, ok) { if !ok { caution(slot, tr(a, "dayRange")) } })
       }
-      // (the choice of mode where the caller may enroll both; else the one it may, said by the hint beneath)
-      if enrolls_agents(a) && can_any(a, "infra.manage") {
-        label_head(n, a, "stationMode")
-        dialog_segments(n, a, "stationMode", ["agent", "compute"], "mode.", fn() { a.mode }, fn(m) { a.mode = m; a.option = "" })
-      }
-      n.pick(fn() { let _ = a.form_tick.get(); a.mode }, fn(box, m) {
-        box.gap(comma_tokens::space_lg)
-        text(box, tr(a, if m == "agent" { "modeAgentHint" } else { "modeComputeHint" }), c.text_tertiary, role=small_type)
-        if m == "agent" {
-          let spaces = agent_space_choices(a, "", none_for(a, "unassigned"))
-          if spaces.length() == 0 { caution(box, tr(a, "noAgentSpaces")) } else { choice_list(box, a, spaces) }
+      // (every way through falls to the form's foot, where a refusal is said)
+      if lock_ws || lock_pool {
+        text(n, tr(a, if lock_pool { "modeComputeHint" } else { "modeAgentHint" }), c.text_tertiary, role=small_type)
+      } else {
+        // (the choice of mode where the caller may enroll both; else the one it may, said by the hint beneath)
+        if !lock_mode && enrolls_agents(a) && can_any(a, "infra.manage") {
+          label_head(n, a, "stationMode")
+          dialog_segments(n, a, "stationMode", ["agent", "compute"], "mode.", fn() { a.mode }, fn(m) { a.mode = m; a.option = "" })
         }
-        else if pool_choices(a, a.pools, "").length() == 0 { caution(box, tr(a, "noPoolsYet")) }
-        else { choice_list(box, a, pool_choices(a, a.pools, "")) }
-      })
+        n.pick(fn() { let _ = a.form_tick.get(); a.mode }, fn(box, m) {
+          box.gap(comma_tokens::space_lg)
+          text(box, tr(a, if m == "agent" { "modeAgentHint" } else { "modeComputeHint" }), c.text_tertiary, role=small_type)
+          if m == "agent" {
+            let spaces = agent_space_choices(a, "", none_for(a, "unassigned"))
+            if spaces.length() == 0 { caution(box, tr(a, "noAgentSpaces")) } else { choice_list(box, a, spaces) }
+          }
+          else if pool_choices(a, a.pools, "").length() == 0 { caution(box, tr(a, "noPoolsYet")) }
+          else { choice_list(box, a, pool_choices(a, a.pools, "")) }
+        })
+      }
     }
     "once" => {
       caution(n, tr(a, "once"))
@@ -668,9 +710,10 @@ fn scope_option(n : view::View, a : App, id : String, name : String, sub : Strin
     let pick = fn() { if !a.busy { a.reach = id; draw(a) } }
     let selected = signals::signal(a.reach == id)
     row.reacts(fn() { let _ = a.form_tick.get(); a.reach == id }, fn(on) { selected.set(on) }, at_start=false)
-    let radio = comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { a.busy })
-    radio.fill().row(true).lines_up(if sub == "" || sub == name { view::Along::Middle } else { view::Along::Start }).gap(8.0).min_height(if a.narrow { 44.0 } else { 36.0 })
-    if sub != "" && sub != name { radio.pad_xy(0.0, 8.0) }
+    let radio = comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { a.busy },
+      checked_ground=fn() { ink_of(a.dark, false) }, checked_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() }, ring_on_circle=true)
+    radio.fill().row(true).lines_up(view::Along::Start).pad_xy(0.0, 8.0).gap(8.0).min_height(if a.narrow { 44.0 } else { 36.0 })
+    radio_on_first_line(radio)
     radio.box(fn(label) {
       label.fill().min_width(0.0)
       text(label, name, page_colors().text_primary)
@@ -679,12 +722,34 @@ fn scope_option(n : view::View, a : App, id : String, name : String, sub : Strin
   })
 }
 
-// The dialog's title and its one action's words.
-fn dialog_title(key : String) -> String {
-  match key { "menu" => "title", "once" => "copy", "add" => "invite", "adoptConfirm" => "adoptConfirm", k => k }
+// What an enrollment opened from a page is held to: a workspace (`lock_ws`), a pool (`lock_pool`), and so its mode
+// (`lock_mode`, or the page's own mode alone: the agents' tab).
+fn enroll_locks(a : App) -> (Bool, Bool, Bool) {
+  if a.dialog != "enroll" { return (false, false, false) }
+  let it = a.item
+  let lock_ws = str(it, "workspace") != ""
+  let lock_pool = str(it, "pool") != ""
+  (lock_ws, lock_pool, lock_ws || lock_pool || str(it, "lock_mode") == "true")
 }
 
-fn action_words(a : App, key : String, risky : Bool) -> String {
+// The dialog's title and its one action's words: what it does where it was opened from (a sub-department, a pool's
+// workspace, a node into this pool), never the general one.
+fn dialog_title(a : App, key : String) -> String {
+  match key {
+    "menu" => "title"
+    "once" => "copy"
+    "add" => "invite"
+    "enroll" => {
+      let (lock_ws, lock_pool, lock_mode) = enroll_locks(a)
+      if lock_pool { "enrollNode" } else if lock_ws { "enrollAgent" } else if lock_mode { if a.mode == "compute" { "enrollNode" } else { "enrollAgent" } } else { "enroll" }
+    }
+    "bind" => if str(a.item, "pool") != "" { "bindSpace" } else { "bindPool" }
+    "teamNew" => if str(a.item, "parent") != "" { "teamSub" } else { "teamNew" }
+    k => k
+  }
+}
+
+fn action_words(a : App, key : String, item : codec::Json, risky : Bool) -> String {
   if a.writing { return "saving" }
   if a.busy { return "loading" }
   match key {
@@ -696,7 +761,8 @@ fn action_words(a : App, key : String, risky : Bool) -> String {
     "add" => "send"
     "clientReset" => "client.reset"
     "teamAddMembers" => "addMembers"
-    "teamNew" | "poolNew" | "create" | "accessAdd" | "bindingAdd" | "intervene" | "teamJoin" | "bind" | "adoptConfirm" | "restore" => key
+    "bind" => if str(item, "pool") != "" { "bindSpace" } else { "bindPool" }
+    "teamNew" | "poolNew" | "create" | "accessAdd" | "bindingAdd" | "intervene" | "teamJoin" | "adoptConfirm" | "restore" => key
     "roleNew" => "create.role"
     k => if risky { k } else { "save" }
   }
@@ -704,6 +770,9 @@ fn action_words(a : App, key : String, risky : Bool) -> String {
 
 fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::Layer) -> Unit {
   let key=a.dialog
+  // (what it was opened about and its title, kept as it opened: closing clears the app's own before it has gone)
+  let item=a.item
+  let title_key=dialog_title(a,key)
   let read_only=has(["menu","events","once"],key)
   let risky=danger(key)
   let opened=signals::signal(true)
@@ -720,7 +789,7 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
   }
   n.reacts(fn(){opened.get()},fn(on){ if !on { dismiss() } },at_start=false)
   picker_layer.v = Some(menus)
-  comma_ui::dialog_node(layer,opened,fn(){tr(a,dialog_title(key))},owner=n,
+  comma_ui::dialog_node(layer,opened,fn(){tr(a,title_key)},owner=n,
     width=if a.narrow {460.0} else if key=="once" {524.0} else if key=="roleNew" || key=="roleEdit" {680.0} else if key=="clientAudience" {640.0} else {460.0},
     dismiss_while=fn(){ !a.writing },
     body=fn(group){
@@ -740,7 +809,7 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
         comma_ui::dialog_action_node(row,fn(){tr(a,"close")},dismiss,shortcut=None,disabled=fn() { let _ = a.form_tick.get(); locked(a) }).min_height(if a.narrow {44.0}else{32.0})
       } else {
         comma_ui::dialog_action_node(row,fn(){tr(a,"cancel")},dismiss,shortcut=None,disabled=fn(){let _=a.form_tick.get(); locked(a)}).min_height(if a.narrow {44.0}else{32.0})
-        let label=fn(){ let _=a.form_tick.get(); tr(a,action_words(a,key,risky)) }
+        let label=fn(){ let _=a.form_tick.get(); tr(a,action_words(a,key,item,risky)) }
         if risky {
           comma_ui::dialog_action_node(row,label,fn(){ if allowed(a) {submit(a)} },shortcut=None,disabled=fn(){let _=a.form_tick.get(); !allowed(a)},hierarchy=comma_ui::Hierarchy::Destructive).min_height(if a.narrow {44.0}else{32.0}) |> ignore
         } else {
@@ -822,49 +891,77 @@ fn picker(n : view::View, a : App, title : String, none : String, current : () -
 // the organization, to a person, for always), for a while or always. Each a picker, so the dialog stays one screen.
 fn binding_form(n : view::View, a : App) -> Unit {
   let c = page_colors()
-  text(n, tr(a, "bindingAddHint"), c.text_secondary)
-  label_head(n, a, "principal")
-  dialog_segments(n, a, "principal", ["user", "team"], "principal.", fn() { a.mode }, fn(m) {
-    a.mode = m
-    a.option = ""
-    if m == "team" && a.role == "owner" { a.role = ""; a.reach = "" }
-  })
-  n.pick(fn() { let _ = a.form_tick.get(); a.mode }, fn(box, mode) {
-    box.gap(comma_tokens::space_lg)
-    picker(box, a, tr(a, "principal"), tr(a, "pick." + mode), fn() { a.option }, fn() {
-      if mode == "team" { team_choices(a, a.teams, "") } else { member_choices(a) }
-    }, fn(v) { a.option = v })
-  })
-  label_head(n, a, "col.role")
-  picker(n, a, tr(a, "col.role"), tr(a, "pick.role"), fn() { a.role }, fn() {
-    let out : Array[(String, String, String)] = []
-    for r in bindable_roles(a, a.mode) { out.push((str(r, "id"), role_name(a, str(r, "id")), role_hint(a, r))) }
-    out
-  }, fn(v) {
-    a.role = v
-    let scopes = bind_scopes(a, role_of(a, v))
-    a.reach = if has(scopes, "org") { "org" } else if scopes.length() == 1 { scopes[0] } else { "" }
-    if v == "owner" { a.span = "" }
-    fit_span(a)
-  })
+  let it = a.item
+  // (each way in holds what it was opened about: a member's drawer the member, a department's menu the department, a
+  // role's drawer the role, said in a card at the top and not chosen again; an owner's role is a person's alone)
+  let sub = str(it, "sub")
+  let held_team = str(it, "team")
+  let held_role = str(it, "role")
+  if sub != "" {
+    let m = person(a, sub)
+    subject(n, a, person_name(a, sub), str(m, "email"), plain=true)
+  } else if held_team != "" {
+    subject(n, a, team_name(a, held_team), lineage_of(a, held_team), plain=true)
+  }
+  if held_role != "" {
+    subject(n, a, role_name(a, held_role), role_hint(a, role_of(a, held_role)), plain=true)
+  }
+  // (what is left to choose, said once: nothing where both who and the role are held)
+  let who_held = sub != "" || held_team != ""
+  let hint = if !who_held && held_role == "" { "bindingAddHint" } else if held_role == "" { "bindingAddHintFor" } else if who_held { "" } else if held_role == "owner" { "bindingAddHintOwner" } else { "bindingAddHintRole" }
+  if hint != "" { text(n, tr(a, hint), c.text_secondary) }
+  if !who_held {
+    // (an owner's role is a person's alone: its one field says so, never a choice of member or department)
+    label_head(n, a, if held_role == "owner" { "principal.user" } else { "principal" })
+    if held_role != "owner" {
+      dialog_segments(n, a, "principal", ["user", "team"], "principal.", fn() { a.mode }, fn(m) {
+        a.mode = m
+        a.option = ""
+        if m == "team" && a.role == "owner" { a.role = ""; a.reach = "" }
+      })
+    }
+    n.pick(fn() { let _ = a.form_tick.get(); a.mode }, fn(box, mode) {
+      box.gap(comma_tokens::space_lg)
+      picker(box, a, tr(a, if held_role == "owner" { "principal.user" } else { "principal" }), tr(a, "pick." + mode), fn() { a.option }, fn() {
+        if mode == "team" { team_choices(a, a.teams, "") } else { member_choices(a) }
+      }, fn(v) { a.option = v })
+    })
+  }
+  if held_role == "" {
+    label_head(n, a, "col.role")
+    picker(n, a, tr(a, "col.role"), tr(a, "pick.role"), fn() { a.role }, fn() {
+      let out : Array[(String, String, String)] = []
+      for r in bindable_roles(a, a.mode) { out.push((str(r, "id"), role_name(a, str(r, "id")), role_hint(a, r))) }
+      out
+    }, fn(v) {
+      a.role = v
+      let scopes = bind_scopes(a, role_of(a, v))
+      // (as `open_dialog` chooses it: the department given the role, where it may be given over it)
+      a.reach = if a.mode == "team" && has(scopes, a.option) { a.option } else if has(scopes, "org") { "org" } else if scopes.length() == 1 { scopes[0] } else { "" }
+      if v == "owner" { a.span = "" }
+      fit_span(a)
+    })
+  }
   n.pick(fn() { let _ = a.form_tick.get(); a.role }, fn(box, role) {
     box.gap(comma_tokens::space_lg)
     if role == "" { return }
     let r = role_of(a, role)
-    text(box, role_hint(a, r), c.text_tertiary, role=small_type)
-    label_head(box, a, "col.scope")
-    picker(box, a, tr(a, "col.scope"), tr(a, "pick.scope"), fn() { a.reach }, fn() {
-      let out : Array[(String, String, String)] = []
-      for s in bind_scopes(a, r) {
-        if s == "org" { out.push(("org", tr(a, "wholeOrg"), "")) } else {
-          let chain = lineage_of(a, s)
-          out.push((s, team_name(a, s), if chain == team_name(a, s) { "" } else { chain }))
-        }
-      }
-      out
-    }, fn(v) { a.reach = v; fit_span(a) })
-    // (an owner's role is for always: the cloud refuses one that ends)
+    // (a role held from the drawer says what it is for in its card above)
+    if held_role == "" { text(box, role_hint(a, r), c.text_tertiary, role=small_type) }
+    // (an owner's role holds over the whole organization for always: the cloud refuses any other scope or an end, so
+    // neither is offered; `open_dialog` and the role's picker set them)
     if role != "owner" {
+      label_head(box, a, "col.scope")
+      picker(box, a, tr(a, "col.scope"), tr(a, "pick.scope"), fn() { a.reach }, fn() {
+        let out : Array[(String, String, String)] = []
+        for s in bind_scopes(a, r) {
+          if s == "org" { out.push(("org", tr(a, "wholeOrg"), "")) } else {
+            let chain = lineage_of(a, s)
+            out.push((s, team_name(a, s), if chain == team_name(a, s) { "" } else { chain }))
+          }
+        }
+        out
+      }, fn(v) { a.reach = v; fit_span(a) })
       label_head(box, a, "lasts")
       span_segments(box, a)
     }

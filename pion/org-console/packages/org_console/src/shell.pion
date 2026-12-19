@@ -40,7 +40,7 @@ fn identity(n : view::View, a : App, id : String) -> Unit {
   if id != "" {
     compact(n,fn(r){
       mono(r,a,short_id(id))
-      comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)})
+      compact_icon_button(r,a,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},side=24.0,icon_side=14.0,corner=4.0,disabled=fn(){locked(a)}).margin((0.0,-2.0,0.0,-2.0)) |> ignore
     })
   }
 }
@@ -114,8 +114,8 @@ fn nav_item(n : view::View, a : App, key : String) -> Unit {
     if count != "" { b.box(fn(k){ k.rigid(); text(k,count,c.text_tertiary,role=small_type) }) }
   },disabled=fn(){locked(a)},hover_ground=false)
   row.ground(fn(){
-    if chosen { if a.dark {c.bg_secondary} else {c.sidebar_bg_selection} }
-    else if !a.writing && (hovering(row) || row.pressed()) { c.sidebar_bg_item }
+    if chosen { sidebar_selected_ground(a) }
+    else if !a.writing && (hovering(row) || row.pressed()) { sidebar_hover_ground(a) }
     else { 0L }
   })
 }
@@ -132,7 +132,7 @@ fn org_switch(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     r.box(fn(l){ l.fill().min_width(0.0); single(l,if name=="" {a.product} else {name},c.text_primary,strong=true) })
     if many { comma_ui::icon_node(r,comma_icons::outlined_chevron_down_small,16.0,fn(){c.text_tertiary}) |> ignore }
   },disabled=fn(){locked(a)},hover_ground=false)
-  b.ground(fn(){ if many && !a.writing && (hovering(b) || b.pressed() || open.get()) { c.sidebar_bg_item } else { 0L } })
+  b.ground(fn(){ if many && !a.writing && (b.pressed() || open.get()) { sidebar_selected_ground(a) } else if many && !a.writing && hovering(b) { sidebar_hover_ground(a) } else { 0L } })
   if !many { b.cursor(view::Live::Is(None)) }
   comma_ui::menu_node(layer,b,open,fn(){
     let items : Array[comma_ui::MenuRow]=[]
@@ -168,7 +168,7 @@ fn me_card(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     })
     comma_ui::icon_node(r,comma_icons::outlined_chevron_grabber_vertical,16.0,fn(){c.text_tertiary}).margin((0.0,2.0,0.0,0.0)) |> ignore
   },hover_ground=false)
-  b.ground(fn(){ if hovering(b) || b.pressed() || open.get() { c.sidebar_bg_item } else { 0L } })
+  b.ground(fn(){ if b.pressed() || open.get() { sidebar_selected_ground(a) } else if hovering(b) { sidebar_hover_ground(a) } else { 0L } })
   comma_ui::menu_node(layer,b,open,fn(){
     let items : Array[comma_ui::MenuRow]=[]
     for code in org_langs {
@@ -218,7 +218,8 @@ fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       items
     },width=168.0,label=name)
     r.box(fn(space){space.fill()})
-    comma_ui::icon_button_node(r,if a.dark { comma_icons::outlined_sun } else { comma_icons::outlined_moon },fn(){tr(a,if a.dark {"light"} else {"dark"})},fn(){ set_dark(a) },size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Sm},disabled=fn(){locked(a)})
+    // (as tall as the language's `Xs` button beside it)
+    compact_icon_button(r,a,if a.dark { comma_icons::outlined_sun } else { comma_icons::outlined_moon },fn(){tr(a,if a.dark {"light"} else {"dark"})},fn(){ set_dark(a) },side=if a.narrow {44.0}else{32.0},corner=comma_tokens::radius_md,disabled=fn(){locked(a)}) |> ignore
   })
 }
 
@@ -245,8 +246,12 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       compact(p,fn(b){
         b.lies_along(view::Lies::Middle)
         mark(b, a.dark, 24.0)
-        text(b,a.product,c.text_primary,role=heading_type,weight=500)
-        text(b,tr(a,"title"),c.text_secondary)
+        // (the product 16/24 and what this is 14/20 on one baseline, not each in the middle of the mark)
+        b.box(fn(words){
+          words.row(true).lines_up_baseline(true).gap(comma_tokens::space_sm).min_width(0.0)
+          text(words,a.product,c.text_primary,role=heading_type,weight=500)
+          text(words,tr(a,"title"),c.text_secondary)
+        })
       })
       if a.page=="login" {
         if a.dialog=="password" {
@@ -269,9 +274,10 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
           }
         }
       } else {
-        text(p,tr(a,a.page),c.text_secondary)
+        // (under the brand, each line in the middle as the brand is)
+        text(p,tr(a,a.page),c.text_secondary,centered=true)
         if a.page=="none" {
-          text(p,tr(a,"noOrgHint"),c.text_tertiary)
+          text(p,tr(a,"noOrgHint"),c.text_tertiary,centered=true)
           // (an organization given since: read again by hand too, as its event would)
           command(p,a,tr(a,"reload"),fn(){ if !a.busy && !a.writing {enter_first_org(a)} },primary=true)
           command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)
@@ -401,8 +407,8 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       if a.narrow {comma_ui::icon_button_node(r,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){let _=a.redraw.get();a.writing}) |> ignore}
       else {
         // (the sidebar's fold, in the same place folded or not: its glyph's left edge on the title's)
-        let fold=comma_ui::icon_button_node(r,comma_icons::outlined_layout_align_left,fn(){tr(a,if a.nav_collapsed {"expandSidebar"} else {"collapseSidebar"})},fn(){ if !a.writing {a.nav_collapsed=!a.nav_collapsed;draw(a)} },size=comma_ui::Size::Xs,disabled=fn(){locked(a)})
-        fold.width(28.0).height(28.0).margin((-8.0,0.0,0.0,0.0))
+        let fold=compact_icon_button(r,a,comma_icons::outlined_layout_align_left,fn(){tr(a,if a.nav_collapsed {"expandSidebar"} else {"collapseSidebar"})},fn(){ if !a.writing {a.nav_collapsed=!a.nav_collapsed;draw(a)} },side=28.0,disabled=fn(){locked(a)})
+        fold.margin((-8.0,0.0,0.0,0.0))
       }
       if a.subview == "ws" { crumb(r,a,str(current_space(a),"name")) }
       else if a.subview == "pool" { crumb(r,a,str(current_pool(a),"name")) }
@@ -452,7 +458,8 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       if infra_tab(a) == "pools" {
         if w && can_any(a,"infra.manage") { command(r,a,tr(a,"poolNew"),fn(){ if !a.busy { open_dialog(a,"poolNew",a.info) } },primary=true,leading?=plus(a)) }
       } else if enrolls_agents(a) {
-        command(r,a,tr(a,"enrollAgent"),fn(){ if !a.busy { open_dialog(a,"enroll",json(obj([("mode",q("agent"))]))) } },primary=true,leading?=plus(a))
+        // (the agents' tab enrolls agent stations alone: no choice of mode)
+        command(r,a,tr(a,"enrollAgent"),fn(){ if !a.busy { open_dialog(a,"enroll",json(obj([("mode",q("agent")),("lock_mode","true")]))) } },primary=true,leading?=plus(a))
       }
     }
     // (a role made by who holds `roles.manage`; given by who holds `bindings.manage` somewhere: `#mayBind` says what)

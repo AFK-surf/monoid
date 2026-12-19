@@ -295,7 +295,39 @@ fn stage(a : App, page : String) -> Unit {
       a.reach = "t_rd"
       a.span = "604800"
     }
+    // (the sign-in's first moments and an account with no organization: the landing alone, as `body` shows it)
+    "loading" | "none" => a.page = page
+    // (enrolling from a pool's own page, a workspace's (one with no agent station yet), the agents' tab, the overview)
     "enroll" => { a.page = "infra"; open_dialog(a, "enroll", json(obj([("mode", q("compute")), ("pool", q("p_build"))]))) }
+    "enroll_ws" => {
+      a.page = "workspaces"
+      a.subview = "ws"
+      a.sub_id = "ws3"
+      a.sub_tab = "infra"
+      a.edit.set("值班响应")
+      open_dialog(a, "enroll", json(obj([("mode", q("agent")), ("workspace", q("ws3"))])))
+    }
+    "enroll_agents" => { a.page = "infra"; a.tab = "agents"; open_dialog(a, "enroll", json(obj([("mode", q("agent")), ("lock_mode", "true")]))) }
+    "enroll_any" => { a.page = "overview"; open_dialog(a, "enroll", json(obj([("mode", q("agent"))]))) }
+    // (a workspace bound from a pool's page, a pool from a workspace's)
+    "bind_pool" => { a.page = "infra"; a.subview = "pool"; a.sub_id = "p_build"; a.edit.set("构建沙箱池"); open_dialog(a, "bind", json(obj([("pool", q("p_build"))]))) }
+    "bind_ws" => {
+      a.page = "workspaces"
+      a.subview = "ws"
+      a.sub_id = "ws3"
+      a.sub_tab = "infra"
+      a.edit.set("值班响应")
+      open_dialog(a, "bind", json(obj([("workspace", q("ws3"))])))
+    }
+    // (a sub-department made from its parent's menu)
+    "team_sub" => { a.page = "teams"; a.team_filter = "t_rd"; open_dialog(a, "teamNew", json(obj([("parent", q("t_rd"))]))) }
+    // (a role given from a member's drawer, a department's menu, a role's drawer, the owner's)
+    "binding_member" => { a.page = "policies"; a.tab = "bindings"; open_dialog(a, "bindingAdd", json(obj([("sub", q("maya"))]))) }
+    "binding_team" => { a.page = "teams"; a.team_filter = "t_rd"; open_dialog(a, "bindingAdd", json(obj([("team", q("t_rd"))]))) }
+    "binding_role" => { a.page = "policies"; open_dialog(a, "bindingAdd", json(obj([("role", q("people_admin"))]))) }
+    "binding_owner" => { a.page = "policies"; open_dialog(a, "bindingAdd", json(obj([("role", q("owner"))]))) }
+    // (a workspace brought in from a department's roster)
+    "adopt_team" => { a.page = "workspaces"; a.team_filter = "t_client"; open_dialog(a, "adopt", a.info) }
     "newKey" => { a.page = "settings"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
     "readOnly" => a.page = "policies"
     "settings" => a.edit.set("Acme Robotics")
