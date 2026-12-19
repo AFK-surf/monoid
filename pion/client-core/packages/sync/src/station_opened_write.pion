@@ -81,33 +81,42 @@ struct OpenedNamedLog {
   mut first : Int64
   mut next : Int64
   mut broken : Bool
+  // A later writer can take a key, so live remains authoritative.
+  owners : Map[String, Array[String]]
   live : Map[String, (String, store::ChatNamed)]
 }
 
 fn OpenedNamedLog::new() -> OpenedNamedLog {
-  OpenedNamedLog::{ first: -1L, next: -1L, broken: false, live: Map::new() }
+  OpenedNamedLog::{ first: -1L, next: -1L, broken: false, owners: Map::new(), live: Map::new() }
 }
 
 fn OpenedNamedLog::clear(self : OpenedNamedLog) -> Unit {
   self.first = -1L
   self.next = -1L
   self.broken = false
+  self.owners.clear()
   self.live.clear()
 }
 
 fn OpenedNamedLog::forget_owner(self : OpenedNamedLog, cid : String) -> Unit {
-  let gone : Array[String] = []
-  for k in self.live.keys() {
-    if self.live.get(k) is Some((owner, _)) && owner == cid { gone.push(k) }
+  guard self.owners.get(cid) is Some(keys) else { return }
+  for k in keys {
+    if self.live.get(k) is Some((owner, _)) && owner == cid { let _ = self.live.remove(k) }
   }
-  for k in gone { let _ = self.live.remove(k) }
+  let _ = self.owners.remove(cid)
 }
 
 fn OpenedNamedLog::note_write(self : OpenedNamedLog, cid : String, w : OpenedWrites) -> Unit {
   if self.first < 0L { self.first = w.before } else if self.next != w.before { self.broken = true }
   self.next = w.before + w.statements.to_int64()
   self.forget_owner(cid)
-  for pair in w.rows { self.live.set(pair.0, (cid, pair.1)) }
+  if w.rows.length() == 0 { return }
+  let keys : Array[String] = []
+  for pair in w.rows {
+    self.live.set(pair.0, (cid, pair.1))
+    keys.push(pair.0)
+  }
+  self.owners.set(cid, keys)
 }
 
 fn OpenedNamedLog::note_drop(self : OpenedNamedLog, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
@@ -120,7 +129,7 @@ fn OpenedNamedLog::note_drop(self : OpenedNamedLog, id : String, before : Option
 
 fn OpenedNamedLog::finish(self : OpenedNamedLog, rows : Array[RowTold], archived : ArchivedTold) -> (Int64, Int64, Array[(String, store::ChatNamed)]) {
   if self.broken { return (-1L, -1L, []) }
-  if archived.all { self.live.clear() }
+  if archived.all { self.owners.clear(); self.live.clear() }
   if self.live.length() == 0 { return (self.first, self.next, []) }
   for k in archived.keys { let _ = self.live.remove(k) }
   for row in rows {
