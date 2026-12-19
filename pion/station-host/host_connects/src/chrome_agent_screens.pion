@@ -98,7 +98,9 @@ fn public_browser_title(title : String, address : String) -> String {
 
 pub fn BrowserScreenInfo::shape(self : BrowserScreenInfo, views : ScreenViews) -> base_codec::Json {
   let title = public_browser_title(self.title,self.url)
-  let fields = [input_word("id",self.id),input_word("kind","browser"),input_word("title",title)]
+  let fields = [input_word("id",self.id),input_word("kind","browser"),input_word("title",title),
+    ("clipboard",base_codec::json_arr([base_codec::json_str("text")])),
+    ("peek",base_codec::json_bool(true))]
   if self.owner != "" { fields.push(input_word("openedBy",self.owner)) }
   if self.closable { fields.push(("closable",base_codec::json_bool(true))) }
   if self.farview { fields.push(("farview",base_codec::json_bool(true))) }

@@ -237,6 +237,7 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
     address: "https://example.com",
     owner: "",
     farview: false,
+    meta: None,
   }
   let wrapped = wrap_browser_h264_queue(raw_cap, fn() { wrap_key_asks += 1 })
   match (wrapped.next)(true, false) {
@@ -291,7 +292,7 @@ test "parity(browser-view): screencast_base, BrowserJpegQuality 5s congestion / 
     }
     Ok(base_codec::json_obj([]))
   }
-  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, frame_port: 0 }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
   let clip = chrome_clipboard(BrowserClipboard::new(), req)
   let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
   let login = chrome_screen_login(ChromeScreenLogin::new(), req)
@@ -427,7 +428,7 @@ test "parity(browser): screencast_base quality/fit matrix, TabView.rate JPEG fal
     }
     Ok(base_codec::json_obj([]))
   }
-  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, frame_port: 0 }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
   let clip = chrome_clipboard(BrowserClipboard::new(), req)
   let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
   let login = chrome_screen_login(ChromeScreenLogin::new(), req)

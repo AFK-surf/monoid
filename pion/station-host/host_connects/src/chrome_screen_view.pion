@@ -15,6 +15,7 @@ struct BrowserViewOpen {
   owner : String
   login_workspace : Option[String]
   passkeys : Option[Mutex[Map[String,String]]]
+  target_meta : Option[Mutex[Map[String,(String,String)]]]
   frame_port : Int
 }
 
@@ -30,7 +31,7 @@ fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String
           for source in sources {
             if source.id == "browser:"+id {
               let passkeys = match self.contexts.get(source.owner) { Some(context) => context_passkeys(self.site_passkeys,context); None => None }
-              return Ok(BrowserViewOpen::{ws:process.ws,stop:process.stop,target:id,title:source.title,url:source.url,owner:source.owner,login_workspace:None,passkeys,frame_port:0})
+              return Ok(BrowserViewOpen::{ws:process.ws,stop:process.stop,target:id,title:source.title,url:source.url,owner:source.owner,login_workspace:None,passkeys,target_meta:Some(self.target_meta),frame_port:0})
             }
           }
         }
@@ -48,7 +49,7 @@ fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String
   match self.wake_user(w,s,tab) {
     Ok((p,live)) => {
       if !peek { self.user_idle.set(id,clock_monotonic_us()/1000L+USER_CHROME_IDLE_MS) }
-      Ok(BrowserViewOpen::{ws:p.ws,stop:p.stop,target:live.target,title:if live.title != "" { live.title } else { site_of_browser_url(live.url).unwrap_or("") },url:live.url,owner:"",login_workspace:None,passkeys:None,frame_port:0})
+      Ok(BrowserViewOpen::{ws:p.ws,stop:p.stop,target:live.target,title:public_browser_title(live.title,live.url),url:live.url,owner:"",login_workspace:None,passkeys:None,target_meta:None,frame_port:0})
     }
     Err(e) => Err((503,"The screen could not be opened: "+e))
   }
@@ -190,7 +191,7 @@ fn BrowserJpegQuality::rate(self : BrowserJpegQuality, bps : Int, now_ms : Int64
   false
 }
 
-fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false, views : Option[ScreenViews] = None, controls : Bool = false) -> Result[Unit,String] {
+fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false, views : Option[ScreenViews] = None, controls : Bool = false, meta : Option[() -> (String,String)] = None) -> Result[Unit,String] {
   with_chrome_tab(w,source.ws,source.stop,source.target,fn(conn : Int64,wake : Int,sid : String) -> Result[Unit,String] {
     let mut call = 1
     let clipboard = BrowserClipboard::new()
@@ -226,7 +227,7 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
       false
     }
     let signer = chrome_screen_passkeys(passkeys,device,owns,request)
-    let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use)
+    let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use,meta=meta)
     if fit.is_some() {
       let should_clear = match views { Some(v) => v.release_browser_fit(source.target,fit_token); None => true }
       if should_clear { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
@@ -235,7 +236,7 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
   })
 }
 
-fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String], meta : Option[() -> (String,String)] = None) -> Result[Unit,String] {
   let metrics = request("Page.getLayoutMetrics",[])?
   let viewport = base_codec::json_get(metrics,"cssVisualViewport").unwrap_or(base_codec::json_null())
   let width = match fit { Some(size) => size.width; None => screen_view_bound(viewport,"clientWidth",1280) }
@@ -290,7 +291,7 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
     Ok(())
   }
   let rate : Option[(Int) -> Unit] = if h264 || peek || original { None } else { Some(fn(bps : Int) -> Unit { let _ = jpeg_q.rate(bps,clock_monotonic_us()/1000L) }) }
-  let res = use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false})
+  let res = use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false,meta})
   jpeg_q.close()
   res
 }
@@ -528,7 +529,28 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   }
   let controls = screen_control(viewer)
   let fit = browser_view_fit(doc,controls)
-  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls) } else { farview_capture(w,source,id,doc,fit,use,h264=h264) }
+  let meta : Option[() -> (String,String)] = if valid_user_screen(key) {
+    let users = connects.user_screens
+    let init_title = source.title
+    let init_url = source.url
+    Some(fn() -> (String,String) {
+      match users.get(key) {
+        Some(tab) => (public_browser_title(tab.title,tab.url),tab.url)
+        None => (init_title,init_url)
+      }
+    })
+  } else if let Some(tm) = source.target_meta {
+    let tid = source.target
+    let init_title = source.title
+    let init_url = source.url
+    Some(fn() -> (String,String) {
+      match tm.with_lock(fn(rows) { rows.get(tid) }) {
+        Some((t,u)) => (public_browser_title(t,u),u)
+        None => (init_title,init_url)
+      }
+    })
+  } else { None }
+  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,source,id,doc,fit,use,h264=h264) }
   if let Some(view) = viewer {
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }

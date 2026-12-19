@@ -99,7 +99,12 @@ pub fn UserBrowserScreens::listed(self : UserBrowserScreens, views : ScreenViews
       let screen = "browser:"+id
       let title = public_browser_title(tab.title,tab.url)
       let fields = [input_word("id",screen),input_word("kind","browser"),input_word("title",title),
-        ("userTab",base_codec::json_bool(true)),("sleeping",base_codec::json_bool(tab.target == "")),("openUrl",base_codec::json_bool(true))]
+        ("clipboard",base_codec::json_arr([base_codec::json_str("text")])),
+        ("closable",base_codec::json_bool(true)),
+        ("userTab",base_codec::json_bool(true)),
+        ("openUrl",base_codec::json_bool(true))]
+      if tab.target != "" { fields.push(("peek",base_codec::json_bool(true))) }
+      else { fields.push(("sleeping",base_codec::json_bool(true))) }
       if let Some(site) = site_of_browser_url(tab.url) { fields.push(input_word("site",site)) }
       for pair in views.people(screen) { fields.push(pair) }
       rows.push(base_codec::json_obj(fields))
