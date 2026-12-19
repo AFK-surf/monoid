@@ -2771,6 +2771,37 @@ test("a Google account: signed in in its terminal interface (the way chosen, Goo
   await s.dispose();
 });
 
+test("older agy querying DA2 before DA1: DA2 is answered alone first, then DA1 once asked", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  const home = join(data, "google-da2-first");
+  const dump = join(data, "google-da2-first-dump");
+  const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, FAKE_AGY_DA2_FIRST: "1" } as Record<string, string>;
+  const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
+  const wait = (state: LoginState) =>
+    new Promise<void>((resolve, reject) => {
+      const check = () => {
+        const cur = logins.get("g-da2");
+        if (cur?.state === state) { off(); resolve(); }
+        else if (cur?.state === "failed" && state !== "failed") { off(); reject(new Error(cur.error ?? "login failed")); }
+      };
+      const off = logins.changes(() => check());
+      check();
+    });
+  try {
+    await logins.start({ id: "g-da2", runtime: "agy", home }, "en");
+    await wait("needs_code");
+    const replies = readFileSync(dump + ".terminal", "utf8").trim().split("\n").map((l) => JSON.parse(l) as string);
+    assert.equal(replies.length, 2);
+    assert.ok(replies[0].includes("\u001b[>0;276;0c"), `expected DA2 answer in first reply: ${JSON.stringify(replies[0])}`);
+    assert.ok(!replies[0].includes("\u001b[?1;2c"), `DA1 must not be sent before asked: ${JSON.stringify(replies[0])}`);
+    assert.ok(replies[1].includes("\u001b[?1;2c"), `expected DA1 answer in second reply: ${JSON.stringify(replies[1])}`);
+    await logins.submitCode("g-da2", "4/0Ab-da2", "en");
+    await wait("done");
+    assert.equal(JSON.parse(readFileSync(agyToken(home), "utf8")).token.access_token, "ya29.4/0Ab-da2");
+  } finally {
+    await logins.close();
+  }
+});
+
 test("a company's Google account: signed in by Google Cloud's way, its licence chosen, not done on its first file with only a token", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const home = join(data, "company");
   const dump = join(data, "company-dump");

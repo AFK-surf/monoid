@@ -103,18 +103,45 @@ async function signIn() {
   if (!process.stdin.isTTY) { process.stderr.write('not a terminal\n'); process.exit(1); }
   process.stdin.setRawMode(true);
   if (process.env.SSH_CLIENT) {
-    process.stdout.write('\u001b[>q\u001b[c\u001b[>c');
-    let heard = '';
-    await new Promise((resolve) => {
-      const take = (chunk) => {
-        heard += chunk.toString('utf8');
-        if (!heard.includes('\u001b[?1;2c')) return;
-        process.stdin.off('data', take);
-        resolve();
-      };
-      process.stdin.on('data', take);
-    });
-    if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard) + '\n');
+    if (process.env.FAKE_AGY_DA2_FIRST) {
+      process.stdout.write('\u001b[>c');
+      let heard1 = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard1 += chunk.toString('utf8');
+          if (!heard1.includes('\u001b[>0;276;0c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard1) + '\n');
+      process.stdout.write('\u001b[>q\u001b[c');
+      let heard2 = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard2 += chunk.toString('utf8');
+          if (!heard2.includes('\u001b[?1;2c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard2) + '\n');
+    } else {
+      process.stdout.write('\u001b[>q\u001b[c\u001b[>c');
+      let heard = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard += chunk.toString('utf8');
+          if (!heard.includes('\u001b[?1;2c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard) + '\n');
+    }
   }
   if (existsSync(join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))) {
     process.stdout.write('\u001b[2J Welcome to Antigravity CLI!\n');
