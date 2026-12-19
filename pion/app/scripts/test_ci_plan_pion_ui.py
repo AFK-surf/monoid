@@ -849,7 +849,7 @@ class PlanPionUiTest(unittest.TestCase):
             re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
         )
         routed = {
-            "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
+            "plan", "pion-ui-cold-cas", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
             "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
             "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
             "pion-client-core-contract",
@@ -1008,7 +1008,7 @@ def _plan_gates(expr: str) -> set[str]:
         "",
         expr,
     )
-    return set(re.findall(r"needs\.plan\.outputs\.(\w+)", stripped))
+    return set(re.findall(r"needs\.plan\.outputs\.(\w+)", stripped)) & set(ALL_KEYS)
 
 
 def job_inputs(text: str) -> dict[str, list[tuple[set[str], set[str]]]]:
@@ -1530,22 +1530,23 @@ class WorkflowTableTest(unittest.TestCase):
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
         self.assertNotIn("ci_run_replay_motion.sh", pages)
-        self.assertIn('if [ "$left" -ge 10 ]; then', pages)
+        replay_step = pages[pages.index("Run sfreplay_flows suite (4/4)"):]
+        self.assertIn("if: github.event_name != 'schedule'", replay_step)
+        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
+        self.assertIn('--shard "4/4"', replay_step)
+        self.assertEqual(self.text.count('--shard "4/4"'), 1)
+        self.assertNotIn('--shard "3,4/4"', self.text)
+        self.assertLess(pages.index("uses: actions/cache/save@"), pages.index(replay_step))
+        self.assertIn("min_left=45", pages)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
         fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
-        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
-        self.assertIn("if: github.event_name != 'schedule'", replay_step)
-        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
-        self.assertIn('--shard "4/4"', replay_step)
-        self.assertEqual(self.text.count('--shard "4/4"'), 1)
-        self.assertNotIn('--shard "3,4/4"', self.text)
-        self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
-        self.assertIn("min_left=45", pages_test)
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
+        self.assertNotIn("sfreplay_flows", pages_test)
+        self.assertIn("min_left=15", pages_test)
         realsize = self.blocks["pion-app-realsize"]
         second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
@@ -1579,7 +1580,7 @@ class WorkflowTableTest(unittest.TestCase):
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}
         for name, block in self.blocks.items():
-            if name == "pion-ui-gate":
+            if name in ("pion-ui-gate", "pion-ui-cold-cas"):
                 continue
             gates = _plan_gates(re.search(r"^    if: (.+)$", block, re.M).group(1))
             if name == "plan":
@@ -2054,6 +2055,10 @@ class WorkflowConditionsTest(unittest.TestCase):
             cond = re.search(r"^    if: (.+)$", block, re.M).group(1)
             self.assertTrue(cond.startswith("${{ !cancelled() && "), name)
             self.assertIn(guard, cond, name)
+            if name == "pion-ui-cold-cas":
+                # (conditional cold-pin prewarm skips on warm runs, schedule, or plan failure/skip so ui_suites fall back directly)
+                self.assertIn("needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true' && needs.plan.outputs.cold_ui_pin == 'true' && github.event_name != 'schedule'", cond)
+                continue
             self.assertIn(fallback, cond, name)
             for line in re.findall(r"^        if: (.*needs\.plan\.outputs.*)$", block, re.M):
                 self.assertTrue(line.startswith("needs.plan.result != 'success' || "), f"{name}: {line}")
