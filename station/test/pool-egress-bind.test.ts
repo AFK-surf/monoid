@@ -1,13 +1,27 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AccountBrowsers } from "../src/browser/account-browsers.ts";
+import { agyHasCustomUpstreamEnv } from "../src/agents/agy.ts";
+import { profileEnv } from "../src/agents/profiles.ts";
+import { closeAllPoolEgressTcpProxies, ensurePoolEgressTcpProxy, PoolEgressTcpProxy } from "../src/ops/pool-egress-tcp-proxy.ts";
 import { x11PoolChromiumArgs, x11PoolLaunchArgs } from "../src/browser/pool-x11-browser.ts";
 import { LoginPages } from "../src/logins/pages.ts";
-import { profileFetch, readPoolEgressFrom, sameIpAddress, withProfileEgress } from "../src/ops/agent-env.ts";
+import {
+  profileFetch,
+  readAgentEnvFrom,
+  readPoolEgressFrom,
+  resolvePoolEgress,
+  sameIpAddress,
+  setPoolEgressTcpProxyEnsurer,
+  startEnv,
+  withPoolEgressProfile,
+  withProfileEgress,
+} from "../src/ops/agent-env.ts";
 import { poolMeet } from "../src/share/index.ts";
 import { parsePoolLoginDirective, parsePoolLoginStart, PoolLoginRefused } from "../src/share/pool-login.ts";
 import { emptyPool, isPoolIpLiteral, parsePoolConfig, POOL_ACCOUNT_EGRESS_MOST, PoolConfigError, readPoolKept } from "../src/share/pool.ts";
@@ -83,7 +97,16 @@ describe("pool account_egress, egress_strict, and login egress validation", () =
 
   it("rejects invalid account_egress, egress_strict, and login egress fields", () => {
     assert.throws(() => parsePoolConfig({ revision: 1, role: "pool", egress_strict: "yes" }), PoolConfigError);
-    assert.throws(() => parsePoolConfig({ revision: 1, role: "consumer", account_egress: { p1: { source_ip: "127.0.0.1" } } }), PoolConfigError);
+    const consumerCfg = parsePoolConfig({
+      revision: 1,
+      role: "consumer",
+      egress_strict: false,
+      account_egress: { "sh-abc1234567890": { source_ip: "127.0.0.1", hosts: ["api.example.test", "api.example.test"] } },
+    });
+    assert.deepEqual(consumerCfg.account_egress, { "sh-abc1234567890": { source_ip: "127.0.0.1", hosts: ["api.example.test"] } });
+    assert.throws(() => parsePoolConfig({ revision: 1, role: "none", account_egress: { p1: { source_ip: "127.0.0.1", hosts: ["UPPER.example.test"] } } }), PoolConfigError);
+    assert.throws(() => parsePoolConfig({ revision: 1, role: "none", account_egress: { p1: { source_ip: "127.0.0.1", hosts: ["https://api.example.test"] } } }), PoolConfigError);
+    assert.throws(() => parsePoolConfig({ revision: 1, role: "none", account_egress: { p1: { source_ip: "127.0.0.1", hosts: ["a..b.test"] } } }), PoolConfigError);
     assert.throws(() => parsePoolConfig({ revision: 1, role: "pool", account_egress: { p1: { source_ip: "127.0.0.1; rm -rf /" } } }), PoolConfigError);
     assert.throws(() => parsePoolConfig({ revision: 1, role: "pool", account_egress: { p1: { source_ip: "127.0.0.1", dns_server: "8.8.8.8 --bad" } } }), PoolConfigError);
     assert.throws(() => parsePoolConfig({ revision: 1, role: "pool", account_egress: { p1: { source_ip: "127.0.0.1", extra: 1 } } }), PoolConfigError);
@@ -326,5 +349,182 @@ describe("x11PoolLaunchArgs transparent pool-netns mode", () => {
     assert.equal(sameIpAddress("127.0.0.1", "127.0.0.1"), true);
     assert.equal(sameIpAddress("2001:db8::1", "2001:db8::2"), false);
     assert.equal(sameIpAddress("127.0.0.1", "::1"), false);
+  });
+});
+
+function sendProxyRequest(port: number, req: string, payload?: string): Promise<{ head: string; body: string }> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host: "127.0.0.1", port });
+    let buf = "";
+    let head = "";
+    let body = "";
+    let sentPayload = false;
+    sock.on("error", reject);
+    sock.on("connect", () => sock.write(req));
+    sock.on("data", (chunk) => {
+      const s = chunk.toString("latin1");
+      if (head === "") {
+        buf += s;
+        const idx = buf.indexOf("\r\n\r\n");
+        if (idx >= 0) {
+          head = buf.slice(0, idx);
+          const rest = buf.slice(idx + 4);
+          if (payload !== undefined && head.startsWith("HTTP/1.1 200")) {
+            body += rest;
+            if (!sentPayload) {
+              sentPayload = true;
+              sock.write(payload);
+            }
+            if (body.length >= payload.length + 5) {
+              sock.end();
+            }
+          } else {
+            sock.end();
+          }
+        }
+      } else {
+        body += s;
+        if (payload !== undefined && body.length >= payload.length + 5) {
+          sock.end();
+        }
+      }
+    });
+    sock.on("close", () => resolve({ head, body }));
+  });
+}
+
+describe("consumer role egress resolution, loopback TCP CONNECT proxy, and CLI env injection", () => {
+  it("resolves share_id fallback on role=none and injects proxy env into CLI launch profile", async () => {
+    readAgentEnvFrom(() => ({
+      agentEnv: { NO_PROXY: "*,corp.internal,.example.test", ALL_PROXY: "socks5://global.invalid:1080", all_proxy: "socks5://global-lower.invalid:1080" },
+      profiles: [
+        { id: "pool-sh-abc1234567890", share: { id: "sh-abc1234567890", borrowed: true } },
+        { id: "local-own" },
+      ],
+    }));
+    readPoolEgressFrom(() => ({
+      role: "none",
+      egress_strict: false,
+      account_egress: {
+        "sh-abc1234567890": { source_ip: "127.0.0.1", hosts: ["api.example.test"] },
+      },
+    }));
+    setPoolEgressTcpProxyEnsurer((ip, hosts) => ensurePoolEgressTcpProxy(ip, hosts));
+    try {
+      const route = resolvePoolEgress("pool-sh-abc1234567890");
+      assert.deepEqual(route, { kind: "bind", sourceIp: "127.0.0.1", hosts: ["api.example.test"] });
+      assert.deepEqual(resolvePoolEgress("local-own"), { kind: "default" });
+
+      const borrowed = await withPoolEgressProfile({
+        id: "pool-sh-abc1234567890",
+        runtime: "claude" as const,
+        home: "/tmp/p1",
+        share: { id: "sh-abc1234567890", borrowed: true },
+        env: { HTTPS_PROXY: "http://old.invalid:8080", ALL_PROXY: "socks5://old.invalid:1080" },
+      });
+      const env = borrowed.env as Record<string, string>;
+      assert.match(env.HTTPS_PROXY!, /^http:\/\/u:[0-9a-f]+@127\.0\.0\.1:\d+$/);
+      assert.equal(env.https_proxy, env.HTTPS_PROXY);
+      assert.equal(env.HTTP_PROXY, undefined, "HTTP_PROXY must not be injected");
+      assert.equal(env.http_proxy, undefined, "http_proxy must not be injected");
+      assert.equal(env.ALL_PROXY, "");
+      assert.equal(env.all_proxy, "");
+      // P0-1: profileEnv() must preserve the consumer egress proxy on borrowed profiles despite customEnv() stripping host proxies.
+      const resolvedClaudeEnv = profileEnv(borrowed, "claude");
+      assert.equal(resolvedClaudeEnv.HTTPS_PROXY, env.HTTPS_PROXY);
+      assert.equal(resolvedClaudeEnv.https_proxy, env.HTTPS_PROXY);
+      assert.equal(resolvedClaudeEnv.HTTP_PROXY, undefined);
+      assert.equal(resolvedClaudeEnv.ALL_PROXY, "");
+      const mergedChild = { ...startEnv(), ...resolvedClaudeEnv };
+      assert.equal(mergedChild.ALL_PROXY, "");
+      assert.equal(mergedChild.all_proxy, "");
+      assert.ok(!resolvedClaudeEnv.NO_PROXY!.includes("*"));
+      assert.ok(!resolvedClaudeEnv.NO_PROXY!.includes(".example.test"), "NO_PROXY entry covering bound host must be stripped");
+      assert.ok(resolvedClaudeEnv.NO_PROXY!.includes("corp.internal"));
+      assert.ok(resolvedClaudeEnv.NO_PROXY!.includes("127.0.0.1"));
+      assert.ok(resolvedClaudeEnv.NO_PROXY!.includes("localhost"));
+      assert.ok(resolvedClaudeEnv.NO_PROXY!.includes("::1"));
+      assert.equal(resolvedClaudeEnv.no_proxy, resolvedClaudeEnv.NO_PROXY);
+
+      // agyHasCustomUpstreamEnv must detect the injected HTTPS_PROXY on a borrowed agy profile.
+      const borrowedAgy = await withPoolEgressProfile({
+        id: "pool-sh-abc1234567890",
+        runtime: "agy" as const,
+        home: "/tmp/p-agy",
+        share: { id: "sh-abc1234567890", borrowed: true },
+      });
+      assert.equal(agyHasCustomUpstreamEnv(profileEnv(borrowedAgy, "agy")), true);
+
+      const localProfile = { id: "local-own", env: { HTTPS_PROXY: "http://old.invalid:8080" } };
+      const unchanged = await withPoolEgressProfile(localProfile);
+      assert.equal(unchanged, localProfile);
+
+      readPoolEgressFrom(() => ({ role: "none", egress_strict: true, account_egress: {} }));
+      await assert.rejects(() => withPoolEgressProfile(localProfile), /egress_strict/);
+    } finally {
+      readPoolEgressFrom(() => null);
+      readAgentEnvFrom(() => null);
+      setPoolEgressTcpProxyEnsurer(null);
+      await closeAllPoolEgressTcpProxies();
+    }
+  });
+
+  it("PoolEgressTcpProxy enforces Basic auth, anti-SSRF, bind(source_ip), fail-closed 502, and hosts filter", async () => {
+    const echo = net.createServer((sock) => {
+      sock.on("data", (d) => sock.write(`ECHO:${d.toString("latin1")}`));
+    });
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    const echoPort = (echo.address() as net.AddressInfo).port;
+    const resolveLoopback = async () => [{ address: "127.0.0.1" }];
+
+    const okProxy = new PoolEgressTcpProxy({ sourceIp: "127.0.0.1", resolve: resolveLoopback, allowTestLoopback: true });
+    const badProxy = new PoolEgressTcpProxy({ sourceIp: "192.0.2.1", resolve: resolveLoopback, allowTestLoopback: true });
+    const filtProxy = new PoolEgressTcpProxy({ sourceIp: "192.0.2.1", hosts: ["api.example.test"], resolve: resolveLoopback, allowTestLoopback: true });
+    try {
+      await okProxy.listen();
+      await badProxy.listen();
+      await filtProxy.listen();
+      const okAuth = `Basic ${Buffer.from(`u:${okProxy.token}`, "utf8").toString("base64")}`;
+      const badAuth = `Basic ${Buffer.from(`u:${badProxy.token}`, "utf8").toString("base64")}`;
+      const filtAuth = `Basic ${Buffer.from(`u:${filtProxy.token}`, "utf8").toString("base64")}`;
+
+      const r407 = await sendProxyRequest(okProxy.port, `CONNECT api.example.test:${echoPort} HTTP/1.1\r\n\r\n`);
+      assert.ok(r407.head.startsWith("HTTP/1.1 407"), `expected 407, got ${r407.head}`);
+
+      const r403Plain = await sendProxyRequest(okProxy.port, `GET http://api.example.test/ HTTP/1.1\r\nProxy-Authorization: ${okAuth}\r\n\r\n`);
+      assert.ok(r403Plain.head.startsWith("HTTP/1.1 403"), `expected 403 on plaintext, got ${r403Plain.head}`);
+
+      // With hosts=[] (default), non-public loopback/private targets pass through via default route (200, no 403).
+      const r200LoopDefault = await sendProxyRequest(okProxy.port, `CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${okAuth}\r\n\r\n`, "loop-ok");
+      assert.ok(r200LoopDefault.head.startsWith("HTTP/1.1 200"), `expected 200 on hosts=[] loopback passthrough, got ${r200LoopDefault.head}`);
+      assert.equal(r200LoopDefault.body, "ECHO:loop-ok");
+
+      const r200 = await sendProxyRequest(okProxy.port, `CONNECT api.example.test:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${okAuth}\r\n\r\n`, "hi-node");
+      assert.ok(r200.head.startsWith("HTTP/1.1 200"), `expected 200, got ${r200.head}`);
+      assert.equal(r200.body, "ECHO:hi-node");
+
+      const r502 = await sendProxyRequest(badProxy.port, `CONNECT api.example.test:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${badAuth}\r\n\r\n`);
+      assert.ok(r502.head.startsWith("HTTP/1.1 502"), `expected 502 on bad source_ip, got ${r502.head}`);
+
+      const r502Exact = await sendProxyRequest(filtProxy.port, `CONNECT api.example.test:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${filtAuth}\r\n\r\n`);
+      assert.ok(r502Exact.head.startsWith("HTTP/1.1 502"), `expected 502 on matched host, got ${r502Exact.head}`);
+
+      const r502Sub = await sendProxyRequest(filtProxy.port, `CONNECT sub.api.example.test:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${filtAuth}\r\n\r\n`);
+      assert.ok(r502Sub.head.startsWith("HTTP/1.1 502"), `expected 502 on suffix-matched host, got ${r502Sub.head}`);
+
+      const r200Other = await sendProxyRequest(filtProxy.port, `CONNECT other.example.net:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${filtAuth}\r\n\r\n`, "pass");
+      assert.ok(r200Other.head.startsWith("HTTP/1.1 200"), `expected 200 on unmatched host, got ${r200Other.head}`);
+      assert.equal(r200Other.body, "ECHO:pass");
+
+      // P1-3b: unmatched loopback/private host under non-empty `hosts` passes through via default route (no 403).
+      const r200Loop = await sendProxyRequest(filtProxy.port, `CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nProxy-Authorization: ${filtAuth}\r\n\r\n`, "local");
+      assert.ok(r200Loop.head.startsWith("HTTP/1.1 200"), `expected 200 on unmatched loopback passthrough, got ${r200Loop.head}`);
+      assert.equal(r200Loop.body, "ECHO:local");
+    } finally {
+      await okProxy.close();
+      await badProxy.close();
+      await filtProxy.close();
+      await new Promise<void>((resolve) => echo.close(() => resolve()));
+    }
   });
 });

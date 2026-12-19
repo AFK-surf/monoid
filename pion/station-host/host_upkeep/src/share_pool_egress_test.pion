@@ -39,15 +39,37 @@ test "parse_pool_config validates account_egress, egress_strict, and login egres
     Err(e) => panic("valid config failed: " + e)
   }
 
+  // Consumer and none roles may carry account_egress with optional hosts filter.
+  let consumer_valid = "{\"revision\":3,\"role\":\"none\",\"egress_strict\":false,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"api.example.test\",\"sub.example.org\",\"api.example.test\"]}}}"
+  match parse_pool_config(consumer_valid) {
+    Ok(cfg) => {
+      let entry = jget(jget(cfg, "account_egress"), "sh-abc1234567890")
+      debug_assert(jstr(entry, "source_ip") == "127.0.0.1", "consumer source_ip")
+      match jget(entry, "hosts") {
+        Arr(hs) => {
+          debug_assert(hs.length() == 2, "deduplicated hosts")
+          debug_assert(base_codec::json_eq(hs[0], base_codec::json_str("api.example.test")), "host 0")
+          debug_assert(base_codec::json_eq(hs[1], base_codec::json_str("sub.example.org")), "host 1")
+        }
+        _ => panic("expected hosts array")
+      }
+    }
+    Err(e) => panic("consumer config failed: " + e)
+  }
+
   // Invalid inputs must be rejected.
   let bads = [
     "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":\"yes\"}",
-    "{\"revision\":1,\"role\":\"consumer\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\"}}}",
     "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1; id\"}}}",
     "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"bad\"}}}",
     "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"2001:db8::1\"}}}",
     "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"2001:db8::1\",\"dns_server\":\"1.1.1.1\"}}}",
     "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"extra\":1}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"UPPER.example.test\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"https://api.example.test\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"bad host\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"a..b.test\"]}}}",
     "{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_source_ip\":\"bad;ip\"}}",
     "{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_dns\":\"1.1.1.1\"}}",
     "{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_source_ip\":\"127.0.0.1\",\"egress_dns\":\"::1\"}}",
@@ -65,9 +87,10 @@ test "pool_egress_for resolves Bind, Refused under egress_strict, and Default; p
   let _ = write_private(dir + "/share/pool.json", pool_json)
 
   match pool_egress_for(Some(w), dir, "p1") {
-    PoolEgressRoute::EgressBind(ip, dns) => {
+    PoolEgressRoute::EgressBind(ip, dns, hosts) => {
       debug_assert(ip == "127.0.0.1", "bound ip")
       debug_assert(dns == Some("1.1.1.1"), "bound dns")
+      debug_assert(hosts.length() == 0, "empty hosts")
     }
     _ => panic("expected EgressBind for p1")
   }
@@ -83,15 +106,31 @@ test "pool_egress_for resolves Bind, Refused under egress_strict, and Default; p
     _ => panic("expected EgressDefault when egress_strict is false")
   }
 
+  // Consumer (role: none) + borrowed profile resolves via share_id fallback; unbound local profile returns EgressDefault.
+  let consumer_json = "{\"revision\":3,\"role\":\"none\",\"egress_strict\":false,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"api.example.test\"]}}}"
+  let _ = write_private(dir + "/share/pool.json", consumer_json)
+  match pool_egress_for(Some(w), dir, "pool-sh-abc1234567890", share_id="sh-abc1234567890") {
+    PoolEgressRoute::EgressBind(ip, None, hosts) => {
+      debug_assert(ip == "127.0.0.1", "consumer bound ip via share_id")
+      debug_assert(hosts.length() == 1 && hosts[0] == "api.example.test", "consumer bound hosts")
+    }
+    _ => panic("expected EgressBind via share_id on role=none")
+  }
+  match pool_egress_for(Some(w), dir, "local-own-profile") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for unbound local profile on role=none")
+  }
+
   let sharing = sp_sharing(dir)
   let st = sharing.pool_state(Some(w))
   debug_assert(jtrue(st, "egress_bind_supported"), "pool_state must expose egress_bind_supported: true")
+  debug_assert(jtrue(st, "consumer_egress_bind_supported"), "pool_state must expose consumer_egress_bind_supported: true")
 
   // In-memory published state (e.g. pool_meet recovery) takes precedence over stale disk pool.json.
   let mem_pool = match base_codec::json_parse("{\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"mem-only\":{\"source_ip\":\"127.0.0.1\"}}}") { Ok(j) => j; Err(e) => panic(e) }
   pool_egress_publish(dir, mem_pool)
   match pool_egress_for(Some(w), dir, "mem-only") {
-    PoolEgressRoute::EgressBind(ip, None) => debug_assert(ip == "127.0.0.1", "in-memory ip")
+    PoolEgressRoute::EgressBind(ip, None, _) => debug_assert(ip == "127.0.0.1", "in-memory ip")
     _ => panic("expected EgressBind from in-memory snapshot")
   }
   match pool_egress_for(Some(w), dir, "p1") {

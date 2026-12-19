@@ -1,6 +1,7 @@
 import "base_codec"
 import "js_json"
 import "jscase"
+import "url"
 
 // The variables a station's owners set for everything it starts for its agents (config.json `agentEnv`, ops/agent-env.ts):
 // what a shell takes of them, as the pages show them and as people write them.
@@ -198,6 +199,148 @@ fn profile_proxy_mode_for_url(w : World, data : String, url : String) -> host_co
   }
 }
 
+fn pool_egress_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  let mut h = jscase::ascii_lower(raw_host)
+  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 { h = h.slice(1, h.length() - 1) }
+  if h.ends_with(".") && h.length() >= 1 { h = h.slice(0, h.length() - 1) }
+  if h == "" { return false }
+  for pat in hosts {
+    if h == pat || h.ends_with("." + pat) { return true }
+  }
+  false
+}
+
+fn pool_egress_url_matches_hosts(raw_url : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  match url::Url::parse(raw_url) {
+    Ok(u) => pool_egress_host_matches(u.hostname(), hosts)
+    Err(_) => false
+  }
+}
+
+fn no_proxy_covers_any_host(raw_entry : String, hosts : Array[String]) -> Bool {
+  let mut pat = jscase::ascii_lower(jscase::trim(raw_entry))
+  if pat == "" || pat == "*" { return true }
+  if pat.starts_with("[") {
+    let close = pat.index_of("]")
+    if close > 1 { pat = pat.slice(1, close) }
+  } else {
+    let colon = pat.index_of(":")
+    if colon > 0 && !pat.slice(colon + 1, pat.length()).contains(":") {
+      pat = pat.slice(0, colon)
+    }
+  }
+  if pat.starts_with(".") && pat.length() >= 1 { pat = pat.slice(1, pat.length()) }
+  if pat.ends_with(".") && pat.length() >= 1 { pat = pat.slice(0, pat.length() - 1) }
+  if pat == "" { return true }
+  for h in hosts {
+    if h == pat || h.ends_with("." + pat) { return true }
+  }
+  false
+}
+
+/// Injects the loopback TCP egress proxy URL into `env` (`HTTPS_PROXY`/`https_proxy` only, dropping `ALL_PROXY`),
+/// and sets/merges `NO_PROXY`/`no_proxy` so local loopback stays direct while no prior entry can bypass `hosts`.
+pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : String, hosts~ : Array[String] = []) -> Unit {
+  env_put(env, "HTTPS_PROXY", proxy_url)
+  env_put(env, "https_proxy", proxy_url)
+  env_drop(env, "ALL_PROXY")
+  env_drop(env, "all_proxy")
+  let kept : Array[String] = []
+  if hosts.length() > 0 {
+    let existing = env_either(env, "NO_PROXY", "no_proxy")
+    if existing != "" {
+      for raw in existing.split(",") {
+        let item = jscase::trim(raw)
+        if item != "" && !no_proxy_covers_any_host(item, hosts) && !kept.contains(item) {
+          kept.push(item)
+        }
+      }
+    }
+  }
+  for local in ["127.0.0.1", "localhost", "::1"] {
+    if !kept.contains(local) { kept.push(local) }
+  }
+  let merged = kept.join(",")
+  env_put(env, "NO_PROXY", merged)
+  env_put(env, "no_proxy", merged)
+}
+
+/// Applies an already-resolved `PoolEgressRoute` to a CLI `DriverLaunchSpec`.
+fn apply_pool_egress_route_to_launch(
+  route : host_upkeep::PoolEgressRoute,
+  spec : station_drivers::DriverLaunchSpec,
+) -> Result[station_drivers::DriverLaunchSpec, String] {
+  match route {
+    host_upkeep::PoolEgressRoute::EgressDefault => Ok(spec)
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
+      let env = spec.env.to_array()
+      pool_egress_apply_proxy_env(env, proxy_url, hosts=hosts)
+      Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
+    }
+  }
+}
+
+/// Applies pool egress proxy routing for a CLI launch (`launch.pion` / `infer_job.pion`).
+fn apply_pool_egress_to_launch(
+  w : World,
+  data : String,
+  profile_id : String,
+  share_id : String,
+  spec : station_drivers::DriverLaunchSpec,
+) -> Result[station_drivers::DriverLaunchSpec, String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(spec) }
+  apply_pool_egress_route_to_launch(host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id), spec)
+}
+
+/// Applies pool egress proxy routing to a `Map[String, String]` child process env (e.g. `codex_reset_launch`).
+fn apply_pool_egress_to_env_map(
+  w : World,
+  data : String,
+  profile_id : String,
+  share_id : String,
+  env_map : Map[String, String],
+) -> Result[Unit, String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
+  match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
+    host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
+      let arr : Array[(String, String)] = []
+      for k in env_map.keys() { arr.push((k, env_map[k])) }
+      pool_egress_apply_proxy_env(arr, proxy_url, hosts=hosts)
+      let _ = env_map.remove("ALL_PROXY")
+      let _ = env_map.remove("all_proxy")
+      for kv in arr { env_map.set(kv.0, kv.1) }
+      Ok(())
+    }
+  }
+}
+
+/// Applies pool egress proxy routing to an `Array[(String, String)]` child env (e.g. `copilot_sdk_models_with`).
+fn apply_pool_egress_to_env_pairs(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id : String,
+  env_pairs : Array[(String, String)],
+) -> Result[Unit, String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
+  match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id) {
+    host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
+      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
+      Ok(())
+    }
+  }
+}
+
 pub fn profile_http_request(
   w : World,
   stop : host_runtime::CancelToken,
@@ -210,19 +353,22 @@ pub fn profile_http_request(
   profile_id~ : String = "",
 ) -> Result[(Int, String, String), String] {
   if data != "" && profile_id != "" {
-    match host_upkeep::pool_egress_for(Some(w), data, profile_id) {
-      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt) => {
-        return host_connects::http_request_cancel_bound(
-          w,
-          stop,
-          method,
-          url,
-          headers,
-          body,
-          timeout_ms,
-          source_ip,
-          dns_opt.unwrap_or(""),
-        )
+    let share_id = field(prop(profile_entry_json(w, data, profile_id), "share"), "id")
+    match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
+      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
+        if pool_egress_url_matches_hosts(url, hosts) {
+          return host_connects::http_request_cancel_bound(
+            w,
+            stop,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+            source_ip,
+            dns_opt.unwrap_or(""),
+          )
+        }
       }
       host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
       host_upkeep::PoolEgressRoute::EgressDefault => ()

@@ -56,8 +56,13 @@ export const POOL_PROFILE_OPS_KEPT = 256;
 export const POOL_PROFILE_NAME_MOST = 200;
 export const POOL_APPLIED_OPS_STATE_MOST = 64;
 export const POOL_ACCOUNT_EGRESS_MOST = 512;
+export const POOL_ACCOUNT_EGRESS_HOSTS_MOST = 32;
 export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
-export type PoolAccountEgress = { source_ip: string; dns_server?: string };
+export type PoolAccountEgress = { source_ip: string; dns_server?: string; hosts?: string[] };
+
+const EGRESS_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+export const isPoolEgressHost = (v: unknown): v is string =>
+  typeof v === "string" && v.length >= 1 && v.length <= 253 && EGRESS_HOST.test(v) && !v.includes("..");
 
 /// The desired state the machine's agent puts (DESIGN-CONTRACT §2.2): `trusted_hosts` this station's own alone,
 /// `workspace_trusted_hosts` (none: not said) those its whole workspace trusts as console
@@ -463,12 +468,11 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     if (!isObject(body.account_egress)) throw new PoolConfigError("account_egress must be a JSON object");
     const entries = Object.entries(body.account_egress);
     if (entries.length > POOL_ACCOUNT_EGRESS_MOST) throw new PoolConfigError(`account_egress must have at most ${POOL_ACCOUNT_EGRESS_MOST} entries`);
-    if (role !== "pool" && entries.length > 0) throw new PoolConfigError("account_egress is only for a pool station");
     const parsed: Record<string, PoolAccountEgress> = {};
     for (const [pid, raw] of entries) {
       if (!PROFILE_ID.test(pid)) throw new PoolConfigError("account_egress: key must be a profile id");
       if (!isObject(raw)) throw new PoolConfigError("account_egress: entry must be an object");
-      only(raw, ["source_ip", "dns_server"], "account_egress");
+      only(raw, ["source_ip", "dns_server", "hosts"], "account_egress");
       if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
       let dnsServer: string | undefined;
       if (raw.dns_server !== undefined && raw.dns_server !== null) {
@@ -476,7 +480,24 @@ export function parsePoolConfig(body: unknown): PoolConfig {
         if (raw.source_ip.includes(":") !== raw.dns_server.includes(":")) throw new PoolConfigError("account_egress: source_ip and dns_server must use the same IP family");
         dnsServer = raw.dns_server;
       }
-      parsed[pid] = { source_ip: raw.source_ip, ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}) };
+      let hosts: string[] | undefined;
+      if (raw.hosts !== undefined && raw.hosts !== null) {
+        if (!Array.isArray(raw.hosts)) throw new PoolConfigError("account_egress: hosts must be an array of hostnames");
+        if (raw.hosts.length > POOL_ACCOUNT_EGRESS_HOSTS_MOST) {
+          throw new PoolConfigError(`account_egress: hosts must have at most ${POOL_ACCOUNT_EGRESS_HOSTS_MOST} entries`);
+        }
+        const keptHosts: string[] = [];
+        const seenHosts = new Set<string>();
+        for (const h of raw.hosts) {
+          if (!isPoolEgressHost(h)) throw new PoolConfigError("account_egress: hosts entries must be lowercase DNS hostnames");
+          if (!seenHosts.has(h)) {
+            seenHosts.add(h);
+            keptHosts.push(h);
+          }
+        }
+        if (keptHosts.length > 0) hosts = keptHosts;
+      }
+      parsed[pid] = { source_ip: raw.source_ip, ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}), ...(hosts !== undefined ? { hosts } : {}) };
     }
     if (entries.length > 0) accountEgress = parsed;
   }
@@ -593,7 +614,20 @@ export function readPoolKept(raw: unknown): PoolKept {
       if (count >= POOL_ACCOUNT_EGRESS_MOST) break;
       if (!PROFILE_ID.test(pid) || !isObject(v) || !isPoolIpLiteral(v.source_ip)) continue;
       const dns = isPoolIpLiteral(v.dns_server) ? v.dns_server : undefined;
-      parsed[pid] = { source_ip: v.source_ip, ...(dns !== undefined ? { dns_server: dns } : {}) };
+      let hosts: string[] | undefined;
+      if (Array.isArray(v.hosts)) {
+        const keptHosts: string[] = [];
+        const seenHosts = new Set<string>();
+        for (const h of v.hosts) {
+          if (keptHosts.length >= POOL_ACCOUNT_EGRESS_HOSTS_MOST) break;
+          if (isPoolEgressHost(h) && !seenHosts.has(h)) {
+            seenHosts.add(h);
+            keptHosts.push(h);
+          }
+        }
+        if (keptHosts.length > 0) hosts = keptHosts;
+      }
+      parsed[pid] = { source_ip: v.source_ip, ...(dns !== undefined ? { dns_server: dns } : {}), ...(hosts !== undefined ? { hosts } : {}) };
       count++;
     }
     if (count > 0) out.account_egress = parsed;

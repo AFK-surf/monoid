@@ -3,6 +3,7 @@
 // needs there plus the profile's own variables, which win). A profile here is config.json's, its home made absolute.
 import { join } from "node:path";
 import { KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
+import { getPoolEgressProxyEnv } from "../ops/agent-env.ts";
 import { platform } from "../platform/index.ts";
 import { acpLocal } from "./generic-acp-profile.ts";
 import { runtimeKind, type Profile, type RuntimeKind } from "./runtime.ts";
@@ -339,7 +340,8 @@ export function profileEnv(p: Profile, runtime: Runtime): Record<string, string>
     delete env.ANTHROPIC_API_KEY;
     delete env[CODEX_KEY];
   }
-  return { ...env, ...custom };
+  const egress = getPoolEgressProxyEnv(p);
+  return egress !== null ? { ...env, ...custom, ...egress } : { ...env, ...custom };
 }
 
 export const expandRoute = (env: Record<string, string>, route: string): Record<string, string> =>

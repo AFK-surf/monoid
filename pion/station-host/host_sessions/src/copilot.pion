@@ -427,6 +427,10 @@ fn copilot_sdk_models_with(
     Err(e) => return Err((false, e))
   }
   let env_pairs = copilot_models_env(station_env, profile, sdk)
+  if let Err(e) = apply_pool_egress_to_env_pairs(None, data, profile.id, "", env_pairs) {
+    copilot_rm_tree(tmp_home)
+    return Err((false, e))
+  }
   let payload_fields : Array[(String, base_codec::Json)] = [
     ("token", base_codec::json_str(token)),
     ("home", base_codec::json_str(tmp_home)),

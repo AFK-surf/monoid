@@ -23,6 +23,7 @@ import { platform } from "../platform/index.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
 import { unreadableDirAsync, unreadableDirCode } from "../ops/files.ts";
 import { Places } from "../ops/places.ts";
+import { withPoolEgressProfile } from "../ops/agent-env.ts";
 import { log } from "../ops/log.ts";
 import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
@@ -654,9 +655,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const generation = how.generation();
     let agent: AgentSession;
     // (its signal the driver's too: one opening again after a failure gives up with it, AgyDriver.begin)
-    const open = (options: OpenOptions) => {
-      if (how.signal?.aborted) return Promise.reject(abortedBy(how.signal));
-      const withSignal = how.signal === undefined ? options : { ...options, signal: how.signal };
+    const open = async (options: OpenOptions) => {
+      if (how.signal?.aborted) throw abortedBy(how.signal);
+      const profileWithEgress = await withPoolEgressProfile(options.profile);
+      const withSignal = how.signal === undefined
+        ? { ...options, profile: profileWithEgress }
+        : { ...options, profile: profileWithEgress, signal: how.signal };
       return unlessAborted(driver.open(withSignal, how.listener(generation)), how.signal);
     };
     // Recorded before it may be left, so the history reads on from it.

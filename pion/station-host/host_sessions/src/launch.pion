@@ -655,8 +655,17 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     }
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let share_id = field(prop(raw_profile, "share"), "id")
+  let egress_route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id)
+  match egress_route {
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+    _ => ()
+  }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only || opts.no_local_tools, opts.probe)
+  let agy_proxy_bin = match egress_route {
+    host_upkeep::PoolEgressRoute::EgressBind(_, _, _) => None
+    _ => agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only || opts.no_local_tools, opts.probe)
+  }
   let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
@@ -723,9 +732,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
-  let spec = if !in_process_runner && runtime != "acp" && runtime != "mar" {
+  let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {
     apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words)?
   } else { spec1 }
+  let spec = apply_pool_egress_route_to_launch(egress_route, spec2)?
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
