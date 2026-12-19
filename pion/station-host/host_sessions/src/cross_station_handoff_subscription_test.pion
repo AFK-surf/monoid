@@ -142,6 +142,7 @@ test "handoff subscription: pre-turn with spent subscriptions hands off (Connect
   hs_spend(db, owner, dir, "a", now)
 
   fo_seed_session(db, "s-native", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-native")
   debug_assert(!hs_preturn(Some(w), db, owner, "s-native", now), "native chat waits for its handoff")
   debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "native chat handoff asks subscriptions alone")
   debug_assert(fo_session_profile(db, "s-native") == "a", "OpenRouter not taken before the handoff")
@@ -166,6 +167,7 @@ test "handoff subscription: a borrowed lease taken back (profile gone) looks for
   let now = 1700000000000L
   hs_spend(db, owner, dir, "a", now)
   fo_seed_session(db, "s-gone", "claude", "lease-gone", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-gone")
   let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
   debug_assert(!handoff_profile_is_billed_api(Some(w), cfg, dir, "lease-gone", "claude"), "a profile gone is no billed key")
   debug_assert(!hs_preturn(Some(w), db, owner, "s-gone", now), "waits for its handoff")
@@ -187,12 +189,14 @@ test "handoff subscription: pre-turn handoff that fails or cannot start falls ba
 
   // (a handoff refused at once: no station identity to hand off from, so OpenRouter in the same pick)
   fo_seed_session(db, "s-now", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-now")
   debug_assert(hs_preturn(None, db, owner, "s-now", now), "the turn starts here")
   debug_assert(fo_session_profile(db, "s-now") == "or", "OpenRouter runs it, got " + fo_session_profile(db, "s-now"))
   debug_assert(!owner.failover.handoff_in_flight.contains("s-now") && hs_take_job(owner).is_none(), "no handoff left")
 
   // (an asynchronous failure: no station had a subscription free, as the handoff's end marks it)
   fo_seed_session(db, "s-late", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-late")
   debug_assert(!hs_preturn(Some(w), db, owner, "s-late", now), "handoff first")
   debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "subscriptions alone")
   let _ = owner.failover.handoff_in_flight.remove("s-late")
@@ -222,6 +226,7 @@ test "handoff subscription: a turn's rate limit on the last subscription hands o
   }
 
   fo_seed_session(db, "s-rl", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-rl")
   hs_turn(eng, db, "s-rl", "t-rl", "a")
   debug_assert(
     handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-rl", r2_make_run("a", "t-rl", ["a"]), "rate_limit", now, 1000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit),
@@ -255,6 +260,7 @@ test "handoff subscription: a turn's rate limit on the last subscription hands o
 
   // (the handoff refused at once: OpenRouter takes the turn in the same step)
   fo_seed_session(db, "s-rl-now", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-rl-now")
   debug_assert(
     handle_turn_ended_failover_with(None, None, eng, db, owner, "s-rl-now", r2_make_run("a", "t-rl-now", ["a"]), "rate_limit", now, 2000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit),
     "handled here",
@@ -284,6 +290,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
 
   // Native chat: the real turn-end path parks the turn, the handoff's end resumes it on OpenRouter.
   fo_seed_session(db, "s-nat", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-nat")
   hs_turn(eng, db, "s-nat", "t-nat", "a")
   debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-nat", r2_make_run("a", "t-nat", ["a"]), "rate_limit", now, 1000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "handoff first")
   let _ = hs_take_job(owner)
@@ -322,6 +329,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
 
   // A turn a person stopped while its handoff was under way is not taken up again on OpenRouter.
   fo_seed_session(db, "s-stop", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-stop")
   hs_turn(eng, db, "s-stop", "t-stop", "a")
   debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-stop", r2_make_run("a", "t-stop", ["a"]), "rate_limit", now + 20L, 3000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "stop case handoff first")
   let _ = hs_take_job(owner)
@@ -343,6 +351,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
 
   // A handoff that may have run on its target (`retain_in_flight`) never goes on here on OpenRouter.
   fo_seed_session(db, "s-ret", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-ret")
   debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-ret", r2_make_run("a", "t-ret", ["a"]), "rate_limit", now + 30L, 4000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "retain case handoff first")
   let _ = hs_take_job(owner)
   let tok_ret = owner.failover.handoff_in_flight.get("s-ret").unwrap_or(-1L)
@@ -473,12 +482,15 @@ test "handoff subscription: sessions on a key, pinned ones and manual handoffs k
   let now = 1700000000000L
 
   fo_seed_session(db, "s-or", "claude", "or", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-or")
   fo_seed_session(db, "s-pin", "claude", "a", 1, "NULL", "opus")
+  ss_keep_auto(db, "s-pin")
   fo_seed_session(db, "s-sub", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-sub")
   let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
   debug_assert(handoff_profile_is_billed_api(Some(w), cfg, dir, "or", "claude") && !handoff_profile_is_billed_api(Some(w), cfg, dir, "a", "claude"), "billed judged by billed_per_use")
-  debug_assert(!handoff_session_eligible(owner, hs_row(db, "s-pin"), true), "a pinned session is never handed off")
-  debug_assert(handoff_session_eligible(owner, hs_row(db, "s-sub"), false), "a subscription's session may be")
+  debug_assert(!handoff_session_eligible(db, owner, hs_row(db, "s-pin"), true), "a pinned session is never handed off")
+  debug_assert(handoff_session_eligible(db, owner, hs_row(db, "s-sub"), false), "a subscription's session may be")
   // (a session already on OpenRouter whose turn hits its limit picks as before: no handoff asked first)
   match spend_profile_commit(None, db, owner, "s-or", "or", "rate_limit", now, subscription_first=true) {
     (Switched(_, _, _, next), _) => debug_assert(next == "a" || next == "b", "a subscription next, got " + next)
@@ -491,6 +503,7 @@ test "handoff subscription: sessions on a key, pinned ones and manual handoffs k
   debug_assert(fo_session_profile(db, "s-sub") == "b" && hs_take_job(owner).is_none(), "local subscription first, no handoff")
   // (its rate limit on a with b free: b, no handoff)
   fo_seed_session(db, "s-sub2", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-sub2")
   match spend_profile_commit(None, db, owner, "s-sub2", "a", "rate_limit", now, subscription_first=true) {
     (Switched(_, _, _, next), _) => debug_assert(next == "b", "b next, got " + next)
     _ => panic("expected a switch to b")
@@ -571,6 +584,7 @@ test "handoff subscription: a stopped native chat turn whose staging went throug
 
   // Native chat: nothing committed, the turn ended as stopped, the target's staging left to the recovery to abort.
   fo_seed_session(db, "s-nok", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-nok")
   hs_turn(eng, db, "s-nok", "t-nok", "a")
   debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-nok", r2_make_run("a", "t-nok", ["a"]), "rate_limit", now + 2L, 2000L, on_start=Some(no_start), fail_kind=TurnFailKind::RateLimit), "native handoff first")
   let _ = hs_take_job(owner)
@@ -607,7 +621,9 @@ test "handoff subscription: the last resort takes a key on another runtime, one 
   let owner = hs_owner(dir)
   let now = 1700000000000L
   fo_seed_session(db, "s-cx", "codex", "cx", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-cx")
   fo_seed_session(db, "s-cx2", "codex", "cx", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-cx2")
   match spend_profile_commit(None, db, owner, "s-cx", "cx", "rate_limit", now) {
     (Exhausted, _) => ()
     _ => panic("a subscription never takes a key on another runtime but as the last resort")
@@ -627,7 +643,9 @@ test "handoff subscription: the last resort takes a key on another runtime, one 
   hs_spend(db2, owner2, dir2, "a", now)
   let cfg2 = match failover_disk_json(None, dir2 + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
   fo_seed_session(db2, "s-gone", "claude", "lease-gone", 0, "NULL", "opus")
+  ss_keep_auto(db2, "s-gone")
   fo_seed_session(db2, "s-kept", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db2, "s-kept")
   let (_, p_gone) = refill_failover(None, db2, owner2, cfg2, Some("ws1"), now, hs_row(db2, "s-gone"), "s-gone", false)
   debug_assert(p_gone == "or", "a lease gone goes on rather than start on none, got " + p_gone)
   let (_, p_kept) = refill_failover(None, db2, owner2, cfg2, Some("ws1"), now, hs_row(db2, "s-kept"), "s-kept", false)

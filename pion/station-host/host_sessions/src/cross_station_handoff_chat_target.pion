@@ -372,6 +372,11 @@ fn handoff_handle_chat_prepare(
         handoff_json_opt_val(th, "created_by"), sql_db::int64_to_json(created_at), sql_db::int64_to_json(tid_out),
       ],
     )
+    // (the stations it may be handed to by itself, as its origin kept them: none from a station from before)
+    match session_stations_write_in_tx(t, session_key, session_stations_of_wire(prop(request, "stationScope"))) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
     match t.run(
       "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
       [sql_db::int64_to_json(tid_out), base_codec::json_str(session_key), base_codec::json_str(eff_conn), sql_db::int64_to_json(created_at)],
@@ -815,6 +820,7 @@ fn handoff_chat_cleanup_prepared(
     let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
     let _ = t.run("DELETE FROM opened_chats WHERE (child_station='' AND child=?1) OR (parent_station='' AND parent=?1)", [k])
     let _ = t.run("DELETE FROM thread_sessions WHERE session=?1", [k])
+    let _ = t.run("DELETE FROM session_stations WHERE session=?1", [k])
     let _ = t.run("DELETE FROM sessions WHERE key=?1", [k])
     if tid > 0L {
       let tid_j = sql_db::int64_to_json(tid)

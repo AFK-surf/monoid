@@ -23,6 +23,11 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
+  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
+  (`reason` "manual"). Never read it of a chat's workspace: its agent writes there. Why: chats put on one station
+  were moved off it unasked.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
   out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
   `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the

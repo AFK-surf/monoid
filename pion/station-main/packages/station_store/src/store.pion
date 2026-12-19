@@ -590,6 +590,7 @@ fn delete_session_in_tx(
     ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
     ("session_compactions", "DELETE FROM session_compactions WHERE session = ?1"),
     ("session_read_back", "DELETE FROM session_read_back WHERE session = ?1"),
+    ("session_stations", "DELETE FROM session_stations WHERE session = ?1"),
     ("cloud_channel_sessions", "DELETE FROM cloud_channel_sessions WHERE chat_key = ?1"),
     ("cloud_channel_inbound", "DELETE FROM cloud_channel_inbound WHERE chat_key = ?1"),
     ("cloud_channel_outbox", "DELETE FROM cloud_channel_outbox WHERE chat_key = ?1"),

@@ -989,7 +989,7 @@ fn preturn_prepare_turn(
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = failover_home_ws(w_opt, owner.data)
   // Turn-start local exhaustion trigger: O(1) eligibility + 30s failure cooldown fast-path before exhaustion check.
-  let can_handoff = handoff_auto_eligible(owner, row, key, pinned, now_ms)
+  let can_handoff = handoff_auto_eligible(db, owner, row, key, pinned, now_ms)
   // (a failed pre-turn handoff's next pick here is made once without asking another station again)
   let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
   if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }

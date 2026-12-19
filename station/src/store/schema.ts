@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS session_compactions (
 -- Sessions whose context a person rotated to go on afresh (store.ts setRuntimeSessionId readBack): few and brief,
 -- kept beside sessions rather than widening every row of it.
 CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;
+-- The stations a native chat may be handed to by itself (addSessionStations): none for one that stays where it is.
+CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
@@ -1782,6 +1784,13 @@ export function addListState(db: DatabaseSync): void {
 /// deletes it. A side table, as `session_compactions`: `sessions` is read whole by hot reads and never widened for it.
 export function addReadBack(db: DatabaseSync): void {
   db.exec("CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;");
+}
+
+/// `session_stations`: the stations a native chat may be handed to by itself (Pion host_sessions
+/// `session_stations.pion`): `auto` 1 for one its opener left to automatic assignment, else `stations` its JSON list of
+/// two or more. A chat with no row stays on the station it is on unless a person moves it; few rows, so a side table.
+export function addSessionStations(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;");
 }
 
 /// The columns a station in several workspaces came with: which workspace a session's chat
