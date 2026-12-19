@@ -481,3 +481,151 @@ test "sse apply chat opened: a big opened written again only where its row may h
   p.wrote_opened("last", 0)
   sh.dispose()
 }
+
+test "sse apply chat opened: cross-station chat_opened writes keep other stations' OpenedTexts alive" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = oct_pair(rt, sh, "oct-cross-opened")
+  let opened = oct_opened(600)
+  p.step("a new", csh_burst([csh_shared(oct_row(1, 10, "s0", opened))]))
+  p.wrote_opened("a new", 1)
+  p.step("b new", oct_burst_b([csh_shared(oct_row(401, 10, "b0", oct_opened(30)))]))
+  p.wrote_opened("b new", 1)
+  for k in 0..<3 {
+    p.step("b opened " + k.to_string(), oct_burst_b([csh_shared(oct_row(401, 20 + k, "bm" + k.to_string(), oct_opened(31 + k)))]))
+    p.wrote_opened("b opened " + k.to_string(), 1)
+    p.step("a after b " + k.to_string(), csh_burst([csh_shared(oct_row(1, 20 + k, "sa" + k.to_string(), opened))]))
+    p.wrote_opened("a after b " + k.to_string(), 0)
+  }
+  sh.dispose()
+}
+
+test "sse apply chat opened: local unread clears keep all stations' OpenedTexts alive" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = oct_pair(rt, sh, "oct-unread")
+  let a = TS_ST
+  let opened_a = oct_opened(600)
+  let opened_b = oct_opened(45)
+  let unread_more = ",\"said\":{\"n\":5,\"author\":\"bot\",\"authorKind\":\"agent\"}"
+  p.step("a new", csh_burst([
+    csh_shared(oct_row(1, 10, "s0", opened_a, more=unread_more)),
+    csh_shared(csh_row(2, 10, "t0", "idle", more=unread_more)),
+  ]))
+  p.step("b new", oct_burst_b([
+    csh_shared(oct_row(401, 10, "b0", opened_b, more=unread_more)),
+  ]))
+  let u_before = mt_rows(p.hot.db, "SELECT unread FROM chat WHERE station='" + a + "' AND id='c1'")
+  oct_must(u_before.length() == 1 && base_codec::json_stringify(u_before[0][0]) == "1", "c1 starts unread=1")
+  let read_step = fn(st : String, thread : Int, n : Int) -> (ClientCore) -> String {
+    fn(core : ClientCore) -> String {
+      let g0 = core.db.table_generation("chat")
+      match core.show_read_asked(st, thread, n) {
+        sql::SqlResult::Ok(shown) => {
+          let g1 = core.db.table_generation("chat")
+          oct_must(shown && g1 > g0, "show_read_asked must clear unread and advance chat generation")
+          "shown=" + shown.to_string() + " delta=" + (g1 - g0).to_string()
+        }
+        sql::SqlResult::Err(e) => "failed " + e.message
+      }
+    }
+  }
+  // Same-station read on c1 (thread 101)
+  p.step("read a c1", read_step(a, 101, 5))
+  let u_a1 = mt_rows(p.hot.db, "SELECT unread FROM chat WHERE station='" + a + "' AND id='c1'")
+  oct_must(u_a1.length() == 1 && base_codec::json_stringify(u_a1[0][0]) == "0", "c1 unread cleared to 0")
+  p.step("a after own read", csh_burst([csh_shared(oct_row(1, 11, "s1", opened_a, more=unread_more))]))
+  p.wrote_opened("a after own read", 0)
+  p.step("b after a read", oct_burst_b([csh_shared(oct_row(401, 11, "b1", opened_b, more=unread_more))]))
+  p.wrote_opened("b after a read", 0)
+  // Same-station read on another chat c2 (thread 102)
+  p.step("read a c2", read_step(a, 102, 5))
+  p.step("a after c2 read", csh_burst([csh_shared(oct_row(1, 12, "s2", opened_a, more=unread_more))]))
+  p.wrote_opened("a after c2 read", 0)
+  // Cross-station read on station B c401 (thread 501)
+  p.step("read b c401", read_step(OCT_B, 501, 5))
+  let u_b = mt_rows(p.hot.db, "SELECT unread FROM chat WHERE station='" + OCT_B + "' AND id='c401'")
+  oct_must(u_b.length() == 1 && base_codec::json_stringify(u_b[0][0]) == "0", "c401 unread cleared to 0")
+  p.step("a after b read", csh_burst([csh_shared(oct_row(1, 13, "s3", opened_a, more=unread_more))]))
+  p.wrote_opened("a after b read", 0)
+  p.step("b after b read", oct_burst_b([csh_shared(oct_row(401, 13, "b3", opened_b, more=unread_more))]))
+  p.wrote_opened("b after b read", 0)
+  sh.dispose()
+}
+
+test "sse apply chat opened: OpenedTexts LRU capacity 8 evicts coldest and keeps touched hot chat" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = oct_pair(rt, sh, "oct-lru")
+  oct_must(OPENED_TEXTS_MAX == 8, "OPENED_TEXTS_MAX must be 8")
+  let hot_opened = oct_opened(600)
+  p.step("c1 new", csh_burst([csh_shared(oct_row(1, 10, "s0", hot_opened))]))
+  p.wrote_opened("c1 new", 1)
+  for i in 2..<9 {
+    p.step("c" + i.to_string() + " new", csh_burst([csh_shared(oct_row(i, 10 + i, "s0", oct_opened(40 + i)))]))
+    p.wrote_opened("c" + i.to_string() + " new", 1)
+  }
+  let texts = p.hot.events.rd.hot_chats.texts
+  oct_must(texts.by_id.length() == OPENED_TEXTS_MAX, "8 chats held before eviction")
+  // Hit c1 to refresh its LRU position to MRU tail
+  p.step("c1 touch", csh_burst([csh_shared(oct_row(1, 30, "s1", hot_opened))]))
+  p.wrote_opened("c1 touch", 0)
+  // Write 9th big chat c9 -> must evict coldest c2, keeping hot c1
+  p.step("c9 evict", csh_burst([csh_shared(oct_row(9, 31, "s0", oct_opened(50)))]))
+  p.wrote_opened("c9 evict", 1)
+  oct_must(texts.by_id.length() == OPENED_TEXTS_MAX && texts.order.length() == OPENED_TEXTS_MAX, "size stays at OPENED_TEXTS_MAX")
+  oct_must(!texts.by_id.contains("c2"), "coldest c2 must be evicted")
+  oct_must(texts.by_id.contains("c1"), "touched hot c1 must remain")
+  // Hot c1 next chat-shared writes 0 chat_opened rows
+  p.step("c1 after evict", csh_burst([csh_shared(oct_row(1, 32, "s2", hot_opened))]))
+  p.wrote_opened("c1 after evict", 0)
+  sh.dispose()
+}
+
+test "sse apply chat opened: fail-closed on raw deletes, cross-station rollback, and mid-burst state" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = oct_pair(rt, sh, "oct-fail-closed")
+  let a = TS_ST
+  let opened = oct_opened(600)
+  let unread_more = ",\"said\":{\"n\":5,\"author\":\"bot\",\"authorKind\":\"agent\"}"
+  p.step("a new", csh_burst([csh_shared(oct_row(1, 10, "s0", opened, more=unread_more))]))
+  p.step("b new", oct_burst_b([csh_shared(oct_row(401, 10, "b0", oct_opened(45), more=unread_more))]))
+  p.step("a warm", csh_burst([csh_shared(oct_row(1, 11, "s1", opened, more=unread_more))]))
+  p.wrote_opened("a warm", 0)
+  // 1. Raw DELETE FROM chat_opened
+  p.step("raw del opened", csh_raw("DELETE FROM chat_opened WHERE station = '" + a + "' AND id = 'c1'"))
+  p.step("after raw del opened", csh_burst([csh_shared(oct_row(1, 12, "s2", opened, more=unread_more))]))
+  p.wrote_opened("after raw del opened", 1)
+  // 2. Raw DELETE FROM chat
+  p.step("raw del chat", csh_raw("DELETE FROM chat WHERE station = '" + a + "' AND id = 'c1'"))
+  p.step("after raw del chat", csh_burst([csh_shared(oct_row(1, 13, "s3", opened, more=unread_more))]))
+  p.wrote_opened("after raw del chat", 1)
+  // 3. Cross-station rollback on station B
+  p.step("b rollback", oct_failed_b(oct_row(401, 14, "lost", oct_opened(50))))
+  p.step("after b rollback", csh_burst([csh_shared(oct_row(1, 15, "s4", opened, more=unread_more))]))
+  p.wrote_opened("after b rollback", 1)
+  // 4. Mid-burst state (burst.is_some()) on station A blocks carry across station B chat_opened write
+  p.hot.events.rd.hot_chats.burst = Some(ChatRowsKnown::{ rows: Map::new(), asked: Map::new() })
+  p.step("b opened during a burst", oct_burst_b([csh_shared(oct_row(401, 16, "b2", oct_opened(46), more=unread_more))]))
+  p.hot.events.rd.hot_chats.burst = None
+  p.step("a after b during burst", csh_burst([csh_shared(oct_row(1, 17, "s5", opened, more=unread_more))]))
+  p.wrote_opened("a after b during burst", 1)
+  // 5. Mid-burst state (burst.is_some()) on station A blocks carry across unread clear
+  p.hot.events.rd.hot_chats.burst = Some(ChatRowsKnown::{ rows: Map::new(), asked: Map::new() })
+  p.step("read b during a burst", fn(core : ClientCore) -> String {
+    let g0 = core.db.table_generation("chat")
+    match core.show_read_asked(OCT_B, 501, 5) {
+      sql::SqlResult::Ok(shown) => {
+        let g1 = core.db.table_generation("chat")
+        oct_must(shown && g1 > g0, "read b during burst must advance chat generation")
+        "shown=" + shown.to_string() + " delta=" + (g1 - g0).to_string()
+      }
+      sql::SqlResult::Err(e) => "failed " + e.message
+    }
+  })
+  p.hot.events.rd.hot_chats.burst = None
+  p.step("a after unread during burst", csh_burst([csh_shared(oct_row(1, 18, "s6", opened, more=unread_more))]))
+  p.wrote_opened("a after unread during burst", 1)
+  sh.dispose()
+}
