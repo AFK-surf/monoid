@@ -1565,3 +1565,103 @@ test "model_triple virtualizes 250-model search list, scrolls off-screen keyboar
     panic("expected Enter to pick google-gen-25, got \{saved.join(",")}")
   }
 }
+
+///|
+test "model picker rows and combo rows keep a unified full-row hover and keyboard-focus pill" {
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    let t = model_pop("newchat-model")
+    let at = "comma \{comma}"
+    let hover_color = fn() { ui::tree_theme().color(.Hover) }
+    let has_full_row_hover = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+      let hc = hover_color()
+      let left = if a.0 < b.0 { a.0 } else { b.0 }
+      let top = if a.1 < b.1 { a.1 } else { b.1 }
+      let right = if a.0 + a.2 > b.0 + b.2 { a.0 + a.2 } else { b.0 + b.2 }
+      let bottom = if a.1 + a.3 > b.1 + b.3 { a.1 + a.3 } else { b.1 + b.3 }
+      collections::arr_iter(t.drawn_rects()).any(fn(r) {
+        r.4 == hc &&
+        r.0 <= left + 0.5 &&
+        r.1 <= top + 0.5 &&
+        r.0 + r.2 >= right - 0.5 &&
+        r.1 + r.3 >= bottom - 0.5 &&
+        r.3 < 80.0
+      })
+    }
+    let m_rect = t.get(.Button, label="GPT-6").rect
+    let star_rect = t.get(.Button, label="喜欢 GPT-6").rect
+    if has_full_row_hover(m_rect, star_rect) {
+      fails.push("\{at}: model row GPT-6 had hover pill at rest")
+    }
+    t.move_to(m_rect.0 + m_rect.2 / 2.0, m_rect.1 + m_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !has_full_row_hover(m_rect, star_rect) {
+      fails.push("\{at}: model row GPT-6 missing unified hover pill over button")
+    }
+    t.move_to(star_rect.0 + star_rect.2 / 2.0, star_rect.1 + star_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !has_full_row_hover(m_rect, star_rect) {
+      fails.push("\{at}: model row GPT-6 lost unified hover pill over star")
+    }
+    t.leave()
+    t.run_for(ui::move_most_ms)
+    if has_full_row_hover(m_rect, star_rect) {
+      fails.push("\{at}: model row GPT-6 kept hover pill after leave")
+    }
+
+    let c_rect = t.get(.Button, label="GPT-6 · Medium").rect
+    let forget_rect = t.get(.Button, label="从常用搭配移除 GPT-6 · Medium").rect
+    if has_full_row_hover(c_rect, forget_rect) {
+      fails.push("\{at}: combo row GPT-6 · Medium had hover pill at rest")
+    }
+    t.move_to(c_rect.0 + c_rect.2 / 2.0, c_rect.1 + c_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !has_full_row_hover(c_rect, forget_rect) {
+      fails.push("\{at}: combo row GPT-6 · Medium missing unified hover pill over button")
+    }
+    t.move_to(forget_rect.0 + forget_rect.2 / 2.0, forget_rect.1 + forget_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !has_full_row_hover(c_rect, forget_rect) {
+      fails.push("\{at}: combo row GPT-6 · Medium lost unified hover pill over forget button")
+    }
+    t.leave()
+    t.run_for(ui::move_most_ms)
+    if has_full_row_hover(c_rect, forget_rect) {
+      fails.push("\{at}: combo row GPT-6 · Medium kept hover pill after leave")
+    }
+
+    // Keyboard focus on the inner option button must also light the full-row pill.
+    let mut focused_model = false
+    for _ in 0..<20 {
+      t.tab()
+      t.run_for(ui::move_most_ms)
+      match t.focused() {
+        Some(f) if f.label == "GPT-6" => {
+          focused_model = true
+          if !has_full_row_hover(m_rect, star_rect) {
+            fails.push("\{at}: model row GPT-6 missing unified pill on keyboard focus")
+          }
+          break
+        }
+        _ => ()
+      }
+    }
+    if !focused_model {
+      fails.push("\{at}: Tab never reached model row GPT-6")
+    }
+
+    let audit = t.audit()
+    if audit != [] {
+      fails.push("\{at}: audit failed: " + audit.join("; "))
+    }
+    let corners = t.corner_faults()
+    if corners != [] {
+      fails.push("\{at}: corner_faults: " + corners.join(" | "))
+    }
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 {
+    panic(fails.join("; "))
+  }
+}

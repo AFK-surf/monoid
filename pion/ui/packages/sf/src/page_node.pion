@@ -30,7 +30,8 @@ pub fn lit_node(v : view::View) -> Bool {
 }
 
 ///|
-/// Whether a mouse is over `v` (an old view's `hovered`: a pointer's alone, no finger's).
+/// Whether a mouse is over `v` itself as the topmost hit target (`v.pointed()`; an old view's `hovered`: a pointer's
+/// alone, no finger's). Containers wrapping interactive children must use `hovered_in_node` or `lit_in_node` instead.
 pub fn hovered_node(v : view::View) -> Bool {
   ui::pointing() is .Mouse && v.pointed()
 }

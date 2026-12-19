@@ -128,7 +128,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
       }
       SearchInputKind::Panel => {
         panel_search_at_hand_node(typed)
-        let hot = fn() { hovered_node(g) || typed.focused() }
+        let hot = fn() { hovered_in_node(g) || typed.focused() }
         let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
         g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.pion@ui") })
         style_node(g, fn() { panel_search_ground().then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
