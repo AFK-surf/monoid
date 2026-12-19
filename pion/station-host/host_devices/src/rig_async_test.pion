@@ -36,7 +36,12 @@ test "rig snapshot dispatches each describe once and a late failure preserves a 
   snapshot()
   snapshot()
   debug_assert(sent.join(",") == "r1,r2,r3", "one dispatch per pending rig")
-  handle_rig_heard_async_with(store, state, "ws", "r1", "{}", 1001L, dispatch)
+  let ev_q = DeviceEventsQueue::new()
+  handle_rig_heard_async_with(store, state, "ws", "r1", "{\"boot\":\"b1\",\"rev\":2}", 1001L, dispatch, event_subs=[ev_q])
+  let hello_evs = ev_q.drain()
+  debug_assert(hello_evs.length() == 1 && hello_evs[0].name == "rig.changed" && hello_evs[0].workspace == "ws" && hello_evs[0].email == "", "hello notifies subscribers")
+  handle_rig_heard_async_with(store, state, "ws", "r1", "{\"boot\":\"b1\",\"rev\":1}", 1001L, dispatch, event_subs=[ev_q])
+  debug_assert(ev_q.drain().length() == 0, "stale hello emits no rig.changed")
   for rid in ["r1", "r2", "r3"] {
     handle_rig_describe_done_with(store, state, "ws", rid, Err("dial timeout"), 1002L, [], dispatch)
   }
