@@ -58,11 +58,11 @@ fn pack_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : Strin
 fn pack_queries(core : ClientCore, calls : Array[String], ids : Array[Int], missing : Array[Int], hits : Int, held : Int, misses : Int) -> Unit {
   let keys : Array[base_codec::Json] = []
   for i in ids { keys.push(base_codec::json_str("sub-" + i.to_string())) }
-  let pairs : Array[base_codec::Json] = []
-  for i in missing { pairs.push(base_codec::json_arr([base_codec::json_str(CO_ST), base_codec::json_str("sub-" + i.to_string())])) }
+  let absent : Array[base_codec::Json] = []
+  for i in missing { absent.push(base_codec::json_str("sub-" + i.to_string())) }
   let expected = [
     pack_array([base_codec::json_str(CO_ST), base_codec::json_str(pack_array(keys)), base_codec::json_int(0)]),
-    pack_array([base_codec::json_str(pack_array(pairs))]),
+    pack_array([base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(if absent.length() > 0 { [(CO_ST, base_codec::json_arr(absent))] } else { [] })))]),
   ]
   om_must(calls == expected, "named and fallback bindings: " + calls.join(";"))
   let p = core.opened_meta
