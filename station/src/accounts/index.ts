@@ -70,7 +70,7 @@ import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claud
 import { ULTRA_PLAN, noteUltraAccount, resolveUltraAccount, ultraAccountFile, ultraHarness, ultraOf } from "./ultra.ts";
 import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
-import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
+import { type ClaudeProbe, claudeProbe, OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS } from "./claude-probe.ts";
 import { claudeResetWith } from "./claude-reset.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
 import { Refused as Refusal, codedRefusal, saidRefusal } from "../api/request.ts";
@@ -157,6 +157,8 @@ const QUOTA_STANDS_MS = 30 * 60_000;
 const PROBE_EVERY_MS = 60 * 60_000;
 /// How soon a person asking the same allowance again by hand has it probed again.
 const PROBE_AGAIN_MS = 60_000;
+/// Minimum cooldown between host self-verification probes triggered by outside account-pool `restricted` reports.
+export const OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS = 10 * 60_000;
 /// A Claude token handed to a process (or lent to another station) that cannot renew it is renewed first when it would
 /// last less than this, so it is not swapped soon after.
 const HANDED_MARGIN_MS = 3600_000;
@@ -347,7 +349,7 @@ export type AccountsDeps = {
   check?: (request: CheckRequest, lang: Lang) => Promise<ProfileCheck>;
   quota?: ((profile: Profile) => Promise<ProfileQuota>) | null;
   /// Tests: what a probe of a `claude setup-token` login's allowance tells (claude-probe.ts).
-  claudeProbe?: (profile: Profile) => Promise<ClaudeProbe>;
+  claudeProbe?: (profile: Profile, timeoutMs?: number) => Promise<ClaudeProbe>;
   resetQuota?: ((profile: Profile, key: string, kind: string | null) => Promise<Json>) | null;
   discover?: (profile: Profile, check: ProfileCheck) => Promise<Capability>;
   /// The machine's logins (null: none to read); read in `env` with their allowances by default.
@@ -555,6 +557,9 @@ export class Accounts {
   /// Those logins' probes on their way, and when each was last probed (of which login generation).
   #probing = new Set<string>();
   #probedAt = new Map<string, { generation: number; at: number }>();
+  /// Per-profile cooldown and single-flight tracking for host self-verification probes triggered by outside pool reports.
+  #outsideRestrictedProbeAt = new Map<string, number>();
+  #outsideRestrictedProbing = new Map<string, Promise<void>>();
   /// How many times each such allowance was told: a probe that started before its turns told it is not kept over that.
   #toldCount = new Map<string, number>();
   /// The last changed borrowed login whose app-servers were told to reload it.
@@ -610,7 +615,7 @@ export class Accounts {
   private readonly services: ServiceRegistry;
   private readonly checkFn: (request: CheckRequest, lang: Lang) => Promise<ProfileCheck>;
   private readonly quotaFn: ((profile: Profile) => Promise<ProfileQuota>) | null;
-  private readonly probeFn: (profile: Profile) => Promise<ClaudeProbe>;
+  private readonly probeFn: (profile: Profile, timeoutMs?: number) => Promise<ClaudeProbe>;
   private readonly resetFn: ((profile: Profile, key: string, kind: string | null) => Promise<Json>) | null;
   private readonly discoverFn: (profile: Profile, check: ProfileCheck) => Promise<Capability>;
 
@@ -644,9 +649,9 @@ export class Accounts {
           };
     this.probeFn =
       deps.claudeProbe ??
-      (async (profile) => {
+      (async (profile, timeoutMs) => {
         const { token } = await this.claudeToken(profile);
-        return claudeProbe(this.env, profile.home, token);
+        return claudeProbe(this.env, profile.home, token, timeoutMs);
       });
     this.resetFn =
       deps.resetQuota !== undefined
@@ -922,9 +927,14 @@ export class Accounts {
   /// (the rounds run only while someone follows this station, and the borrower is not someone).
   /// `recheck`: the borrower was refused on it, so it is asked of its provider again first (`recheckProfile`).
   /// `restricted`: a borrower hit a provider account-restriction error (FB-68), so this host marks it blocked at once.
-  async lentHealth(id: string, recheck = false, restricted?: string): Promise<ProfileHealth & { quotaUnanswered?: boolean }> {
-    if (recheck || (typeof restricted === "string" && restricted !== "")) {
+  /// `verifyRestricted`: an outside account-pool borrower reported a restriction; after regular recheck, self-verify
+  /// with a single-flight, cooldown-gated host probe without trusting the borrower's wording.
+  async lentHealth(id: string, recheck = false, restricted?: string, verifyRestricted = false): Promise<ProfileHealth & { quotaUnanswered?: boolean }> {
+    if (recheck || (typeof restricted === "string" && restricted !== "") || verifyRestricted) {
       const outcome = await this.recheckProfile(id, false, restricted).catch(() => undefined);
+      if (verifyRestricted && !(typeof restricted === "string" && restricted !== "")) {
+        await this.verifyOutsideRestricted(id).catch(() => undefined);
+      }
       return { ...this.health(id), ...(outcome?.quotaUnanswered === true ? { quotaUnanswered: true } : {}) };
     }
     if (!this.quotas.has(id)) await this.refreshQuota(id).catch(() => null);
@@ -940,6 +950,42 @@ export class Accounts {
     // share changed, `keepCheck`)
     else this.refreshModelsIfDue(id);
     return this.health(id);
+  }
+
+  /// Self-verifies an outside pool borrower's restriction report by running a host-side `claudeProbe` (single-flight +
+  /// 10-minute cooldown). Only an explicit restriction error received directly by this host may mark the account
+  /// blocked; borrower wording is never stored, and probe failures/timeouts fail safe without blocking.
+  private async verifyOutsideRestricted(id: string): Promise<void> {
+    const profile = this.profile(id);
+    if (!profile || profile.enabled === false || borrowed(profile)) return;
+    if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") return;
+    if (this.checks.get(id)?.state !== "ok" || this.quotas.get(id)?.state === "blocked") return;
+    const inflight = this.#outsideRestrictedProbing.get(id);
+    if (inflight !== undefined) return inflight;
+    const now = this.background.now();
+    const last = this.#outsideRestrictedProbeAt.get(id);
+    if (last !== undefined && now - last < OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS) return;
+    const generation = this.loginGeneration.get(id) ?? 0;
+    const run = (async () => {
+      let probe: ClaudeProbe;
+      try {
+        probe = await this.probeFn(profile, OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS);
+      } catch {
+        probe = { failed: true };
+      }
+      if ((this.loginGeneration.get(id) ?? 0) !== generation || !this.profile(id)) return;
+      if ("restricted" in probe && probe.restricted !== "") {
+        this.blockRestricted(id, probe.restricted, true);
+      } else {
+        this.#outsideRestrictedProbeAt.set(id, this.background.now());
+      }
+    })();
+    this.#outsideRestrictedProbing.set(id, run);
+    try {
+      await run;
+    } finally {
+      if (this.#outsideRestrictedProbing.get(id) === run) this.#outsideRestrictedProbing.delete(id);
+    }
   }
 
   /// The machine login's current Claude token, renewed when about to run out (the Claude driver's `machineToken`).
@@ -1995,6 +2041,7 @@ export class Accounts {
     // What was asked of the login before (an allowance, a check) is not taken for this one's: its allowance is not told
     // till this one's is (a probe after its check: afterSignIn), and none from before is kept for it past a restart.
     this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+    this.#outsideRestrictedProbeAt.delete(id);
     const notTold = { state: "unsupported", windows: [], detail: tr(lang, "station.quota.claudeTokenUnsupported"), checkedAt: this.background.now() };
     this.quotas.set(id, notTold);
     this.#keepQuota(id, notTold);
@@ -2353,6 +2400,7 @@ export class Accounts {
   private afterSignIn(id: string, loginStartedAt?: number) {
     this.authRevoked.delete(id);
     this.clearQuotaBackoff(id);
+    this.#outsideRestrictedProbeAt.delete(id);
     this.quotaUnanswered.delete(id);
     this.deps.hub?.accounts.resetAllowance?.(id);
     if (this.quotas.get(id)?.restricted === true) {
@@ -2364,6 +2412,7 @@ export class Accounts {
     // unreachable now, keep the new sign-in's status; a new refusal will mark it again.
     if (profile?.runtime === "codex" && accessKind(profile) === "subscription") {
       this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+      this.#outsideRestrictedProbeAt.delete(id);
       this.codexLogin(id, false);
       // Which account it is on now, for the pool's next pick.
       void this.codexAccountRead(profile, true).catch(() => {});
@@ -2746,6 +2795,7 @@ export class Accounts {
     }
     this.clearQuotaBackoff(id);
     const wasRestricted = this.quotas.get(id)?.restricted === true;
+    if (byPerson || anew || wasRestricted) this.#outsideRestrictedProbeAt.delete(id);
     if (wasRestricted) {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
@@ -2765,7 +2815,7 @@ export class Accounts {
     try {
       const done = await now;
       if (done.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
-      if (wasRestricted && !borrowed(profile)) {
+      if (wasRestricted && !borrowed(profile) && this.quotas.get(id)?.restricted !== true) {
         await this.readQuota(id, true).catch(() => undefined);
         this.deps.shared?.statusUpdated?.(id);
       }
@@ -3028,9 +3078,14 @@ export class Accounts {
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
+    const profileRestricted = typeof check.restricted === "string" && check.restricted !== "" ? check.restricted : null;
+    if ("restricted" in check) delete check.restricted;
     if ((this.loginGeneration.get(id) ?? 0) !== loginGen || this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
     this.keepCheck(id, check, false, !stands, anew);
+    if (profileRestricted !== null && check.state === "ok" && !borrowed(profile)) {
+      this.blockRestricted(id, profileRestricted, true);
+    }
     // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
     // with: never one a newer check replaced.
     if (probedQuota !== null) {
@@ -3242,6 +3297,10 @@ export class Accounts {
     }
     // (signed in anew meanwhile, or told since by its turns, newer than the probe)
     if ((this.loginGeneration.get(id) ?? 0) !== generation || !this.profile(id) || (this.#toldCount.get(id) ?? 0) !== count) return this.quotas.get(id) ?? null;
+    if ("restricted" in probe && probe.restricted !== "") {
+      this.blockRestricted(id, probe.restricted, true);
+      return this.quotas.get(id) ?? null;
+    }
     if ("told" in probe) {
       const told = claudeRateLimitQuota(probe.told, this.#reading(id, generation) ?? null);
       if (told !== null) return this.#keepTold(id, generation, told, false);
@@ -3299,6 +3358,7 @@ export class Accounts {
   async askedQuota(id: string): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     this.clearQuotaBackoff(id);
+    this.#outsideRestrictedProbeAt.delete(id);
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);
@@ -3761,6 +3821,7 @@ export class Accounts {
       const after = await lentLoginVersion(profile.home);
       if (before !== after) {
         this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+        this.#outsideRestrictedProbeAt.delete(id);
         await this.codexAccountRead(profile, true).catch(() => {});
         await this.deps.codex?.()?.loginChanged?.(id);
       }

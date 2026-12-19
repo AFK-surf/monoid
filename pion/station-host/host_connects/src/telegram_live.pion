@@ -338,6 +338,9 @@ pub fn run_telegram_worker(
   let token = cfg.telegram_bot_token
   let bot_key = telegram_state_key(cfg.workspace, cfg.telegram_bot_id, cfg.id)
   let expected_fp = connect_worker_fingerprint(data, cfg)
+  // A call of this token that Telegram refuses cancels `halt` (`telegram_halts.pion`): the poll ends and the worker stops itself.
+  let (halt_gen, halt) = telegram_halt_began(token)
+  let poll_stop = host_runtime::CancelToken::any(stop, halt)
   let is_current = fn() -> Bool {
     !host_runtime::cancelled(stop) && tg_binding_users(w, data, cfg, expected_fp).is_some()
   }
@@ -371,6 +374,8 @@ pub fn run_telegram_worker(
   }
   let handle_update = fn(update : base_codec::Json) -> Result[Unit, String] {
     if !is_current() { return Err("telegram connect stopped") }
+    // (a token refused while the batch ran: the rest of it is not taken, and its offset stays)
+    if host_runtime::cancelled(halt) { return Err("telegram token refused") }
     let users = match tg_binding_users(w, data, cfg, expected_fp) {
       Some(u) => u
       None => return Err("telegram connect stopped")
@@ -492,11 +497,22 @@ pub fn run_telegram_worker(
   let mut connected = false
   let mut halted = false
   while is_current() {
-    let cancel_fd = host_runtime::subscribe(stop)
+    if host_runtime::cancelled(halt) {
+      halted = true
+      status(SocketEvent::AuthFailed(host_upkeep::config_lang(w, data).tr("station.telegram.badToken", [])))
+      break
+    }
+    let cancel_fd = host_runtime::subscribe(poll_stop)
     let res = tg_get_updates(token, telegram_ask_offset(data, bot_key, mem), cancel_fd)
-    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, poll_stop, cancel_fd) }
     // (an answer that comes after a stop is nothing: a 409 for the reader that took over included)
     if !is_current() { break }
+    // (a call refused while this one waited: its answer, or the poll it cut short, is nothing: the token is bad)
+    if host_runtime::cancelled(halt) {
+      halted = true
+      status(SocketEvent::AuthFailed(host_upkeep::config_lang(w, data).tr("station.telegram.badToken", [])))
+      break
+    }
     match res {
       Err(err) => {
         match telegram_poll_step(err, failures + 1) {
@@ -506,8 +522,10 @@ pub fn run_telegram_worker(
               _ => ""
             }
             if !is_current() { break }
+            // (a refused token while the webhook was asked for: the token is the thing to put right, not the webhook)
+            let key = if host_runtime::cancelled(halt) { "station.telegram.badToken" } else { tg_halt_key(h) }
             halted = true
-            status(SocketEvent::AuthFailed(host_upkeep::config_lang(w, data).tr(tg_halt_key(h), [("url", url)])))
+            status(SocketEvent::AuthFailed(host_upkeep::config_lang(w, data).tr(key, [("url", url)])))
             break
           }
           StepWait(ms) => {
@@ -518,7 +536,7 @@ pub fn run_telegram_worker(
             let secs = (ms + 999L) / 1000L
             status(SocketEvent::TransientError(host_upkeep::config_lang(w, data).tr("station.telegram.rateLimited", [("seconds", secs.to_string())])))
             // timer: wait as Telegram's retry_after says; its Bot API has no push to an outbound client
-            sleep_cancellable(w, stop, ms)
+            sleep_cancellable(w, poll_stop, ms)
           }
           StepBackoff(report) => {
             failures = failures + 1
@@ -530,7 +548,7 @@ pub fn run_telegram_worker(
               status(SocketEvent::TransientError(err.text()))
             }
             // timer: retry after a failure; Telegram's Bot API has no push to an outbound client
-            sleep_cancellable(w, stop, wait_ms)
+            sleep_cancellable(w, poll_stop, wait_ms)
             wait_ms = telegram_next_wait(wait_ms)
           }
         }
@@ -544,6 +562,12 @@ pub fn run_telegram_worker(
           status(SocketEvent::Opened(cfg.telegram_bot_id))
         }
         let taken = telegram_process_updates(data, bot_key, updates, mem, handle_update)
+        // (a token refused during the batch says so before any status of the batch's own)
+        if host_runtime::cancelled(halt) && is_current() {
+          halted = true
+          status(SocketEvent::AuthFailed(host_upkeep::config_lang(w, data).tr("station.telegram.badToken", [])))
+          break
+        }
         match taken {
           Ok(_) => {
             batch_failures = 0
@@ -576,13 +600,14 @@ pub fn run_telegram_worker(
               status(SocketEvent::TransientError(host_upkeep::config_lang(w, data).tr("station.telegram.notKept", [])))
             }
             // timer: retry after a failure; Telegram's Bot API has no push to an outbound client
-            sleep_cancellable(w, stop, wait_ms)
+            sleep_cancellable(w, poll_stop, wait_ms)
             wait_ms = telegram_next_wait(wait_ms)
           }
         }
       }
     }
   }
+  telegram_halt_gone(token, halt_gen)
   if !halted && tg_binding_users(w, data, cfg, expected_fp).is_some() {
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)

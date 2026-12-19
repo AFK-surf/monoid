@@ -29,6 +29,9 @@ enum ProfileWork {
   ResetQuota(String,String,String,String)
   // Profile `id`'s allowance probed: its home, its token and that token's generation.
   Probe(String,String,String,String,Int64)
+  // Host self-verification probe for an outside account-pool borrower's `restricted` report:
+  // (profile_id, home, machine, login_gen). Runs off-actor on WaitPool.
+  VerifyOutsideRestricted(String,String,Bool,Int64)
   // Copy `id`'s check and allowance asked of its host (or local quota refresh); ticket, logical login generation, recheck flag, restricted reason.
   AskHost(String,Bool,Int64,Int64,Bool,String)
   // Profile `id` shared or not: the request's body, who asked.
@@ -99,8 +102,10 @@ pub enum ProfileDone {
   // Rate-limit reset result: ask, id, key, status, body JSON, fresh quota JSON, notify_share.
   QuotaResetDone(Int64,String,String,Int,String,String,Bool)
   // Profile `id`'s probe of its login's generation: what it told (its `rate_limit_info` JSON text, "" none) and how
-  // it ended ("told", "silent", "timeout", "failed").
+  // it ended ("told", "restricted", "silent", "timeout", "failed").
   Probed(Int64,String,String,String,String,Int64)
+  // Host self-verification result for an outside pool `restricted` report: (profile_id, login_gen, kind, reason).
+  OutsideRestrictedVerified(String,Int64,String,String)
   // Copy `id`'s host's word on its account (`share.status` JSON text), as a check or allowance was asked; else why
   // it did not answer ("" with it); final flag marks auth-failure recheck asks.
   HostSaid(Int64,String,Bool,String,String,Bool)
@@ -245,11 +250,27 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
     Probe(id,home,token,generation,ticket) => {
       let (kind,info) = match claude_probe(w,self.stop,home,token) {
         ProbeTold(i) => ("told",base_codec::json_stringify(i))
+        ProbeRestricted(r) => ("restricted",r)
         ProbeSilent => ("silent","")
         ProbeTimeout => ("timeout","")
         ProbeFailed => ("failed","")
       }
       self.told(Probed(self.ask,id,generation,info,kind,ticket))
+    }
+    VerifyOutsideRestricted(id,home,machine,login_gen) => {
+      let url = claude_token_url(w)
+      let ver = installed_claude_version(w,self.stop,home)
+      let (kind,reason) = match claude_oauth_token_detailed(w,self.stop,url,home,machine,"",ver,data=self.data) {
+        Ok(token) => match claude_probe(w,self.stop,home,token,timeout_ms=OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS) {
+          ProbeRestricted(r) => ("restricted",r)
+          ProbeTold(_) => ("told","")
+          ProbeSilent => ("silent","")
+          ProbeTimeout => ("timeout","")
+          ProbeFailed => ("failed","")
+        }
+        Err(_) => ("failed","")
+      }
+      self.told(OutsideRestrictedVerified(id,login_gen,kind,reason))
     }
     AskHost(id,as_check,ticket,login_gen,recheck,restricted) => {
       // If `id` is a local (non-borrowed) hosted profile (e.g. triggered by host `share.quotaReset`), refresh its local quota.

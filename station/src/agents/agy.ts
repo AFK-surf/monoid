@@ -895,6 +895,8 @@ export function agyPlan(tier: { id?: unknown; name?: unknown } | null | undefine
     "gcp-ge-standard-tier": "Enterprise",
     "gcp-ge-plus-tier": "Enterprise Plus",
     "gcp-ge-ultra-tier": "Enterprise Ultra",
+    "ws-gemini-teams-standard-tier": "Team Standard",
+    "ws-gemini-teams-premium-tier": "Team Premium",
   };
   if (Object.hasOwn(known, id)) return known[id]!;
   const name = typeof tier?.name === "string" ? tier.name.trim() : "";

@@ -148,10 +148,17 @@ fn Gathering::allowed(self : Gathering, path : String) -> Bool {
   }
 }
 
+fn is_carry_tmp_name(name : String) -> Bool {
+  str_has_prefix(name, ".sf-carry-") && str_has_suffix(name, ".tmp")
+}
+
 fn Gathering::add(self : Gathering, path : String) -> Result[Unit, CarryError] {
   match (self.list, self.tally) {
     (None, None) => return Ok(())
     _ => ()
+  }
+  if is_carry_tmp_name(self.files.base_of(path)) {
+    return Ok(())
   }
   if map_has(self.seen, path) || !self.allowed(path) {
     return Ok(())
@@ -589,7 +596,7 @@ fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryErr
   let here = names_of(entries)
   for i in 0..<entries.length() {
     let name = entries[i].0
-    if name == "archive.lock" || str_has_suffix(name, ".writing") {
+    if name == "archive.lock" || str_has_suffix(name, ".writing") || is_carry_tmp_name(name) {
       continue
     }
     let path = self.files.join([dir, name])
@@ -1671,31 +1678,35 @@ fn carry_place_body(
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      let tmp = safe_path + "." + rand + ".carrying"
+      let tmp = files.join([files.dir_of(safe_path), ".sf-carry-" + rand + ".tmp"])
+      let fail_tmp = fn(e : String) -> Result[Unit, String] {
+        let _ = files.remove(tmp)
+        Err(e)
+      }
       match put_file(files, blob, tmp) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => return fail_tmp(e)
       }
       let safe_mode = num_of(jval_get(f, "mode")).to_int() & 511
       match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", base_codec::json_int(safe_mode))])) {
         Ok(_) => ()
-        Err(e) => return Err(e)
+        Err(e) => return fail_tmp(e)
       }
       if c_utimes(tmp, mtime / 1000.0) != 0 {
-        return Err("cannot set the times of '" + tmp + "'")
+        return fail_tmp("cannot set the times of '" + tmp + "'")
       }
       match there {
         Some(_) => {
           match p.away(safe_path) {
             Ok(()) => ()
-            Err(e) => return Err(e)
+            Err(e) => return fail_tmp(e)
           }
         }
         None => ()
       }
       match files.rename(tmp, safe_path) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => return fail_tmp(e)
       }
       match there {
         None => {

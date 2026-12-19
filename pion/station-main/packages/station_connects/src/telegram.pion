@@ -681,9 +681,29 @@ pub fn tg_pass_due(failures : Int, first_at : Int64, now : Int64) -> Bool {
   failures >= TG_PASS_AFTER_FAILURES && now - first_at >= TG_PASS_AFTER_MS
 }
 
+/// Whether `status` of a Bot API `method` says the bot's token is unreadable or revoked. Method names are constants, so
+/// 401 and 404 can only mean that; a file's download (`method` "download") also gets 404 once its path is gone, so it never counts.
+pub fn tg_token_refused(method : String, status : Int) -> Bool {
+  method != "download" && (status == 401 || status == 404)
+}
+
+/// The seconds of a `Retry-After` header: whole decimal digits (1 to 9 of them, so `* 1000` cannot overflow) around
+/// optional blanks; an HTTP date, a sign, a fraction, a list or nothing is none.
+pub fn tg_retry_after_header(v : String) -> Option[Int64] {
+  let t = v.trim().to_bytes()
+  if t.length() < 1 || t.length() > 9 { return None }
+  let mut n = 0L
+  for i in 0..<t.length() {
+    let c = t[i].to_int() & 0xFF
+    if c < 48 || c > 57 { return None }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  Some(n)
+}
+
 /// A failed `getUpdates`: `status` is Telegram's (0: no answer: the network, a deadline).
 pub fn tg_poll_action(status : Int, description : String, retry_after : Option[Int64]) -> TgPollAction {
-  if status == 401 || status == 404 {
+  if tg_token_refused("getUpdates", status) {
     return TgPollAction::Halt(TgHalt::BadToken)
   }
   if status == 409 {

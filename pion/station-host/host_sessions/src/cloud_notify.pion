@@ -10,6 +10,7 @@ import "readops_chats"
 import "readops_core"
 import "sql_db"
 import "station_cloud"
+import "station_common"
 import "station_drivers"
 import "station_ops"
 
@@ -17,6 +18,48 @@ let NOTIFY_GATHER_MS : Int64 = 1000L
 let NOTIFY_MAX_BATCH : Int = 50
 let NOTIFY_MAX_TO : Int = 20
 let BILLED_NOTIFY_COOLDOWN_MS : Int64 = 14400000L
+let NOTIFY_RETRY_BACKOFF_MS : Array[Int64] = [1500L, 4000L]
+
+/// Parses an HTTP status code from `"answered <status>"` in a cloud notify error string.
+fn cloud_notify_error_status(err : String) -> Option[Int] {
+  let needle = "answered "
+  let n = err.length()
+  let m = needle.length()
+  let mut i = 0
+  while i + m + 3 <= n {
+    let mut matched = true
+    for j in 0..<m {
+      if err[i + j] != needle[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      let d0 = err[i + m].to_int() - 48
+      let d1 = err[i + m + 1].to_int() - 48
+      let d2 = err[i + m + 2].to_int() - 48
+      if d0 >= 0 && d0 <= 9 && d1 >= 0 && d1 <= 9 && d2 >= 0 && d2 <= 9 {
+        return Some(d0 * 100 + d1 * 10 + d2)
+      }
+    }
+    i += 1
+  }
+  None
+}
+
+/// Whether a cloud notify POST error should be retried: transport/timeout errors, HTTP 429, and HTTP 5xx.
+/// Never retries HTTP 4xx (except 429) or local config/enrollment/cancelled errors.
+fn cloud_notify_error_retryable(err : String) -> Bool {
+  match cloud_notify_error_status(err) {
+    Some(status) => return status == 429 || status >= 500
+    None => ()
+  }
+  let lower = station_common::ascii_lower(err)
+  if lower.contains("not in still.fail cloud") || lower.contains("removed") || lower.contains("no identity key") || lower.contains("cancelled") {
+    return false
+  }
+  true
+}
 
 /// Per-(workspace, runtime) 4-hour cooldown gate so pay-as-you-go fallback alerts never spam managers.
 struct BilledCooldown {
@@ -729,7 +772,8 @@ fn split_cloud_notify_batches(notices : Array[base_codec::Json]) -> Array[Array[
 
 /// Core wire sender shared by production `post_cloud_notify_batch` and tests: resolves the active control-plane
 /// spec from `mesh/cloud.json`, splits into <=20 recipients/notice and <=50 notices/request batches,
-/// builds `{ notices, workspace? }`, and invokes `send_signed(path, tag, body)`.
+/// builds `{ notices, workspace? }`, and invokes `send_signed(path, tag, body)` with bounded transient retries.
+/// `sleep_cancel(ms)` sleeps for `ms` and returns `true` if cancelled during backoff.
 fn post_cloud_notify_batch_with(
   data : String,
   ws_opt : Option[String],
@@ -737,6 +781,7 @@ fn post_cloud_notify_batch_with(
   read_cloud : (String) -> Result[base_codec::Json, String],
   send_signed : (String, String, base_codec::Json) -> Result[Unit, String],
   dismiss~ : Array[base_codec::Json] = [],
+  sleep_cancel~ : (Int64) -> Bool = fn(_ : Int64) -> Bool { false },
 ) -> Result[Unit, String] {
   let batches = split_cloud_notify_batches(notices)
   let (spec, stillfail) = match read_cloud(data + "/mesh/cloud.json") {
@@ -761,7 +806,24 @@ fn post_cloud_notify_batch_with(
     }
     if first && dismissing.length() > 0 { fields.push(("dismiss", base_codec::json_arr(dismissing))) }
     first = false
-    send_signed(spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))?
+    let body = base_codec::json_obj(fields)
+    let mut attempt = 0
+    let mut delivered = false
+    while !delivered {
+      match send_signed(spec.notify_path, spec.notify_tag, body) {
+        Ok(_) => delivered = true
+        Err(err) => {
+          if attempt >= NOTIFY_RETRY_BACKOFF_MS.length() || !cloud_notify_error_retryable(err) {
+            return Err(err)
+          }
+          // timer: bounded transient retry backoff for cloud notify delivery
+          if sleep_cancel(NOTIFY_RETRY_BACKOFF_MS[attempt]) {
+            return Err("cancelled")
+          }
+          attempt += 1
+        }
+      }
+    }
   }
   Ok(())
 }
@@ -781,6 +843,7 @@ fn post_cloud_notify_batch(
     ws_opt,
     notices,
     dismiss=dismiss,
+    sleep_cancel=fn(ms : Int64) -> Bool { !host_sleep_cancellable(w, stop, ms.to_int()) },
     fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(Some(w), path) },
     fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
       let _ = signed_cloud_post(w, stop, data, path, tag, body)?
@@ -790,15 +853,14 @@ fn post_cloud_notify_batch(
 }
 
 /// Posts each gathered workspace batch (`{ws, at, notices, dismiss}`, as `cloud_notify_tick` makes it; a plain array of
-/// notices from before), and says for each sent its chats pushed (`ws`, the notices' JSON, `at`) for `told`.
-fn post_cloud_notify_batches_json(
-  w : World,
-  stop : host_runtime::CancelToken,
-  data : String,
+/// notices from before), isolating failures per workspace batch so one failing workspace does not drop subsequent ones.
+fn post_cloud_notify_batches_json_with(
   batches : Array[(Option[String], String)],
+  send_batch : (Option[String], Array[base_codec::Json], Array[base_codec::Json]) -> Result[Unit, String],
   told~ : (String, String, Int64) -> Unit = fn(_ : String, _ : String, _ : Int64) { () },
 ) -> Result[Int, String] {
   let mut sent = 0
+  let errs : Array[String] = []
   for item in batches {
     let (ws_of, at, notices, dismiss) = match base_codec::json_parse(item.1) {
       Ok(Arr(xs)) => ("", 0L, xs, [])
@@ -812,9 +874,32 @@ fn post_cloud_notify_batches_json(
       _ => continue
     }
     if notices.length() == 0 && dismiss.length() == 0 { continue }
-    post_cloud_notify_batch(w, stop, data, item.0, notices, dismiss)?
-    if notices.length() > 0 && ws_of != "" { told(ws_of, base_codec::json_stringify(base_codec::json_arr(notices)), at) }
-    sent += 1
+    match send_batch(item.0, notices, dismiss) {
+      Ok(_) => {
+        if notices.length() > 0 && ws_of != "" { told(ws_of, base_codec::json_stringify(base_codec::json_arr(notices)), at) }
+        sent += 1
+      }
+      Err(e) => errs.push(e)
+    }
   }
+  if errs.length() > 0 { return Err(errs.join("; ")) }
   Ok(sent)
+}
+
+/// Posts each gathered workspace batch (`{ws, at, notices, dismiss}`, as `cloud_notify_tick` makes it; a plain array of
+/// notices from before), and says for each sent its chats pushed (`ws`, the notices' JSON, `at`) for `told`.
+fn post_cloud_notify_batches_json(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  batches : Array[(Option[String], String)],
+  told~ : (String, String, Int64) -> Unit = fn(_ : String, _ : String, _ : Int64) { () },
+) -> Result[Int, String] {
+  post_cloud_notify_batches_json_with(
+    batches,
+    fn(ws_opt : Option[String], notices : Array[base_codec::Json], dismiss : Array[base_codec::Json]) -> Result[Unit, String] {
+      post_cloud_notify_batch(w, stop, data, ws_opt, notices, dismiss)
+    },
+    told=told,
+  )
 }

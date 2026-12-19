@@ -403,6 +403,7 @@ fn ProfileDoor::handle_host_said(
 
 fn ProfileDoor::recover_restricted_on_check(self : ProfileDoor, w : World, db : sql_db::Db, id : String, explicit : Bool, borrowed : Bool, prev_quota : Option[base_codec::Json]) -> Unit {
   if explicit && !borrowed && stored_is_restricted_blocked(prev_quota) {
+    let _ = self.tokens.borrowed.lent_gate.outside_verify_at.remove(id)
     let ok_q = base_codec::json_obj([
       ("state", base_codec::json_str("ok")),
       ("windows", base_codec::json_arr([])),
@@ -416,6 +417,9 @@ fn ProfileDoor::recover_restricted_on_check(self : ProfileDoor, w : World, db : 
 }
 
 fn ProfileDoor::on_explicit_quota_recovery(self : ProfileDoor, id : String, explicit : Bool, prev_quota : Option[base_codec::Json], out : base_codec::Json) -> Unit {
+  if explicit {
+    let _ = self.tokens.borrowed.lent_gate.outside_verify_at.remove(id)
+  }
   if explicit && stored_is_restricted_blocked(prev_quota) && field(out, "state") == "ok" {
     self.login_cooldown.clear(id)
     self.status_moved(id)

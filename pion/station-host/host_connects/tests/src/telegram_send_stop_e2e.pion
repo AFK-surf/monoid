@@ -179,7 +179,48 @@ fn tg_send_stop_call(w : World, kind : Int, fd : Int, stop : host_runtime::Cance
   }
 }
 
+/// A 429 that is no JSON (a proxy's page) gives its wait in the `Retry-After` header: one past the wait a post takes once
+/// (45 s) is told to people in seconds, asking Telegram once. Gives the words and how many requests came.
+fn tg_send_retry_header_run(w : World, header : String) -> Result[(String, Int), String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let asked = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(stop) {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = tg_send_stop_read_head(w, fd)
+        let _ = asked.fetch_add(1)
+        let body = "<html>slow down</html>"
+        let _ = tcp_write(w, fd, "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\n" + header + "Connection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body)
+        tcp_close(w, fd)
+      }
+    })
+    match host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "tg_5", "tg_5", None, "hi", None, []) {
+      Ok(_) => said = "went through"
+      Err(e) => said = e
+    }
+    host_runtime::cancel(stop)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  Ok((said, asked.load()))
+}
+
 fn test_telegram_send_stop_e2e(w : World) -> Result[Unit, String] {
+  let (words, asked) = tg_send_retry_header_run(w, "Retry-After: 45\r\n")?
+  if !words.contains("45") || asked != 1 { return Err("a 429 page with Retry-After 45 said: " + words + " after " + asked.to_string() + " requests") }
   let ms = tg_send_stop_run(w, "", 0)?
   tg_send_stop_check(ms, "tg_api")?
   let ms2 = tg_send_stop_run(w, "", 1)?
@@ -189,6 +230,10 @@ fn test_telegram_send_stop_e2e(w : World) -> Result[Unit, String] {
   "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":30}}"
   let ms3 = tg_send_stop_run(w, limited, 2)?
   tg_send_stop_check(ms3, "the wait of a 429")?
+  // the same wait given as a page's header alone is waited as well, and a stop ends it
+  let limited_page = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\nRetry-After: 30\r\nConnection: close\r\nContent-Length: 4\r\n\r\nslow"
+  let ms3b = tg_send_stop_run(w, limited_page, 2)?
+  tg_send_stop_check(ms3b, "the wait of a 429 page")?
   // an album's request is cut short by a stop, and a photo's post stops in the wait of a 429 as a text's does
   let ms4 = tg_send_stop_run(w, "", 4)?
   tg_send_stop_check(ms4, "tg_send_multipart")?

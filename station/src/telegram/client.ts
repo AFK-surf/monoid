@@ -23,6 +23,7 @@ const FILE_PATH_RE = /^[A-Za-z0-9_./-]+$/;
 export type FetchLike = typeof fetch;
 
 export class TelegramApiError extends Error {
+  readonly method: string;
   readonly status: number;
   readonly description: string;
   /// Seconds Telegram asks to wait (`parameters.retry_after`), as a 429 says it.
@@ -32,12 +33,23 @@ export class TelegramApiError extends Error {
   constructor(method: string, status: number, description: string, retryAfter: number | null = null, migrateTo: string | null = null) {
     super(`Telegram ${method}: ${status} ${description}`);
     this.name = "TelegramApiError";
+    this.method = method;
     this.status = status;
     this.description = description;
     this.retryAfter = retryAfter;
     this.migrateTo = migrateTo;
   }
 }
+
+/// The seconds a `Retry-After` header asks (a proxy's 429 may carry no JSON): plain digits only, so no date, sign, fraction or list.
+export const retryAfterHeader = (v: string | null): number | null => {
+  const t = (v ?? "").trim();
+  return /^[0-9]{1,9}$/.test(t) ? Number(t) : null;
+};
+
+/// Whether a refused request means the token is no good: a Bot API method answered 401 or 404. A file's download is no
+/// such method: its 404 is also a path gone.
+export const tokenRefused = (method: string, status: number): boolean => method !== "download" && (status === 401 || status === 404);
 
 /// The chat id Telegram says a group became: a whole number (or its digits as text), else none: anything else is no chat to send to.
 const migrateOf = (v: unknown): string | null => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" && /^-?[0-9]+$/.test(v) ? v : null);
@@ -47,20 +59,31 @@ const deadline = (ms: number, external?: AbortSignal): AbortSignal => {
   return external ? AbortSignal.any([external, timeout]) : timeout;
 };
 
-export type TelegramClientOptions = { token: string; fetch?: FetchLike };
+export type TelegramClientOptions = {
+  token: string;
+  fetch?: FetchLike;
+  /// Told when a Bot API method other than `getUpdates` (whose caller decides for itself) is refused for its token.
+  onTokenRefused?: (method: string) => void;
+};
 
 export class TelegramClient {
   private readonly token: string;
   private readonly doFetch: FetchLike;
+  private readonly onTokenRefused: ((method: string) => void) | undefined;
 
   constructor(options: TelegramClientOptions) {
     this.token = options.token.trim();
     this.doFetch = options.fetch ?? fetch;
+    this.onTokenRefused = options.onTokenRefused;
   }
 
   /// Text with this client's token taken out (a failed fetch may name its URL).
   private scrub(text: string): string {
     return this.token === "" ? text : text.replaceAll(this.token, "<token>");
+  }
+
+  private refusedBy(method: string, status: number) {
+    if (method !== "getUpdates" && tokenRefused(method, status)) this.onTokenRefused?.(method);
   }
 
   private async send(method: string, init: RequestInit, signal: AbortSignal): Promise<Json> {
@@ -76,15 +99,18 @@ export class TelegramClient {
     try {
       body = JSON.parse(text);
     } catch {
-      throw new TelegramApiError(method, res.status, "invalid response");
+      this.refusedBy(method, res.status);
+      throw new TelegramApiError(method, res.status, "invalid response", res.status === 429 ? retryAfterHeader(res.headers.get("retry-after")) : null);
     }
     if (body?.ok !== true) {
       const p = body?.parameters ?? {};
+      const code = typeof body?.error_code === "number" ? body.error_code : res.status;
+      this.refusedBy(method, code);
       throw new TelegramApiError(
         method,
-        typeof body?.error_code === "number" ? body.error_code : res.status,
+        code,
         typeof body?.description === "string" ? this.scrub(body.description) : "no description",
-        typeof p.retry_after === "number" ? p.retry_after : null,
+        typeof p.retry_after === "number" ? p.retry_after : code === 429 ? retryAfterHeader(res.headers.get("retry-after")) : null,
         migrateOf(p.migrate_to_chat_id),
       );
     }

@@ -1130,3 +1130,62 @@ test("Live Activity: account and workspace deletion remove orphaned tokens and t
     await h.close();
   }
 });
+
+test("stationNotify emits a non-PII cloud.push.notify span with stage timings and provider counts", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  const traces: { url: string; body: any }[] = [];
+  const waiting = new Set<() => void>();
+  const telemetry = async (request: Request) => {
+    traces.push({ url: request.url, body: JSON.parse(await request.text()) });
+    for (const wake of waiting) wake();
+    return new Response("{}", { status: 200 });
+  };
+  const h = await harness({ vapid, push: services.answer, telemetry });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+    const endpoint = "https://push.example/send/telemetry-1";
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
+    const sentAt = h.now() * 1000 - 1200;
+    const response = await notify(h, station, [notice(["alice@example.test"], { title: "Secret Chat Title", text: "Private body text", at: sentAt })]);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { sent: 1 });
+    let pushSpan: any;
+    for (let i = 0; i < 20 && !pushSpan; i++) {
+      for (const t of traces) {
+        for (const rs of t.body.resourceSpans ?? []) {
+          for (const ss of rs.scopeSpans ?? []) {
+            for (const s of ss.spans ?? []) {
+              if (s.name === "cloud.push.notify") pushSpan = s;
+            }
+          }
+        }
+      }
+      if (!pushSpan) await new Promise<void>((r) => { const w = () => { waiting.delete(w); r(); }; waiting.add(w); });
+    }
+    assert.ok(pushSpan, "cloud.push.notify span emitted");
+    assert.equal(pushSpan.kind, 2);
+    assert.equal(pushSpan.status.code, 1);
+    const byKey = new Map<string, any>((pushSpan.attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(byKey.get("stillfail.push.notices")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.dismiss")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.sent")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.failed")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.web_sent")?.intValue, "1");
+    assert.equal(byKey.get("stillfail.push.apns_sent")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.fcm_sent")?.intValue, "0");
+    assert.equal(byKey.get("stillfail.push.presence_timed_out")?.boolValue, false);
+    assert.ok(Number(byKey.get("stillfail.push.station_lag_ms")?.intValue) >= 1200);
+    assert.ok(Number(byKey.get("stillfail.push.targets_ms")?.intValue) >= 0);
+    assert.ok(Number(byKey.get("stillfail.push.presence_ms")?.intValue) >= 0);
+    assert.ok(Number(byKey.get("stillfail.push.deliver_ms")?.intValue) >= 0);
+    // ZERO PII in span payload.
+    const serialized = JSON.stringify(pushSpan);
+    for (const secret of ["alice@example.test", endpoint, station.id, id, "Secret Chat Title", "Private body text"]) {
+      assert.equal(serialized.includes(secret), false, `span must not contain ${secret}`);
+    }
+  } finally {
+    await h.close();
+  }
+});

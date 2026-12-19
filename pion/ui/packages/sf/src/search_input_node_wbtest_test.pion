@@ -349,3 +349,70 @@ test "search_input_node: in Comma's look its clear key is a square inside the ri
   set_dark(Option::None)
   if fails.length() > 0 { panic(fails.join("; ")) }
 }
+
+///|
+test "panel_search_input_node: hovering the text field child lights the container in both Comma and glass looks" {
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for dark in [false, true] {
+      set_comma_look(comma)
+      set_dark(Some(dark))
+      let f = ui::Field::new()
+      let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=400.0, h=400.0, dark=dark, platform=0, loc="src/controls/search_input_node_wbtest.pion:360@ui")
+      ui::set_view_app(fn(root) {
+        set_comma_look(comma)
+        set_dark(Some(dark))
+        root.box(fn(e) {
+          e
+          .width(.Is(Some(50.0)), loc="src/controls/search_input_node_wbtest.pion@ui")
+          .height(.Is(Some(50.0)), loc="src/controls/search_input_node_wbtest.pion@ui")
+          .presses(.Is(true))
+          .focusable(.Is(true))
+          .says(.Is(Some(view::said(.Button, label="别处"))), loc="src/controls/search_input_node_wbtest.pion@ui")
+          .on_press(fn() { })
+          |> ignore
+        }, loc="src/controls/search_input_node_wbtest.pion@ui")
+        |> ignore
+        root.box(fn(b) {
+          b.width(.Is(Some(300.0)), loc="src/controls/search_input_node_wbtest.pion@ui") |> ignore
+          panel_search_input_node(b, f, fn() { "搜索模型" }, loc="src/controls/search_input_node_wbtest.pion@ui") |> ignore
+        }, loc="src/controls/search_input_node_wbtest.pion@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.draw()
+      let at = "comma \{comma} dark \{dark}"
+      let (fx, fy, fw, fh) = t.get(.TextField, label="搜索模型").rect
+      let rest_color = if comma { alpha(theme().p.text, if dark { 0.08 } else { 0.045 }) } else { ui::tree_theme().color(.Tint) }
+      let hot_color = if comma { theme().p.raised } else { ui::tree_theme().color(.TintStrong) }
+      let container_color = fn() -> Option[Int64] {
+        let hits = collections::arr_filter(t.drawn_rects(), fn(r) {
+          (r.3 - menu_row_min).abs() < 0.5 && r.2 > 100.0 && r.0 <= fx && r.0 + r.2 >= fx + fw && r.1 <= fy && r.1 + r.3 >= fy + fh
+        })
+        if hits.is_empty() { Option::None } else { Some(hits[0].4) }
+      }
+      let show_color = fn(c : Option[Int64]) -> String {
+        match c {
+          Some(v) => "\{v}"
+          Option::None => "none"
+        }
+      }
+      if container_color() != Some(rest_color) {
+        fails.push("\{at}: rest ground expected \{rest_color}, got \{show_color(container_color())}")
+      }
+      // Hover directly over the inner TextField (not the search icon): container must still light up.
+      t.move_to(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::move_most_ms)
+      if container_color() != Some(hot_color) {
+        fails.push("\{at}: hover ground over TextField expected \{hot_color}, got \{show_color(container_color())}")
+      }
+      t.leave()
+      t.run_for(ui::move_most_ms)
+      if container_color() != Some(rest_color) {
+        fails.push("\{at}: leave ground expected \{rest_color}, got \{show_color(container_color())}")
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 { panic(fails.join("; ")) }
+}

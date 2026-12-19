@@ -72,11 +72,7 @@ pub fn quota_window_kind(minutes : Option[Int], fallback : String) -> String {
 }
 
 pub fn quota_blocked(text : String) -> Bool {
-  let lower = station_common::ascii_lower(text)
-  for w in ["on hold", "restricted", "suspend", "disabled", "deactivat", "banned", "terminated", "violat", "can't receive replies", "cannot receive replies", "verification portal"] {
-    if lower.contains(w) { return true }
-  }
-  false
+  station_drivers::quota_blocked_words(text)
 }
 
 fn quota_error_message(text : String) -> Option[String] {

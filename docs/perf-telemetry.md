@@ -79,3 +79,20 @@ Real cellular RRC tail energy, OS wakelocks, SoC thermal throttling (mW/mA), and
    - Filter `span.name = "station.back"` grouped by `service.version`: track p50/p95 of `stillfail.back.requests`, `stillfail.back.bytes`, `stillfail.back.opened_ms`, and `stillfail.back.event_ms`.
 4. **Dragging smoothness, unbiased**:
    - Filter `span.name = "ui.hang_summary"` + `stillfail.sampled = true`, grouped by `service.version`, `stillfail.display_hz` and `stillfail.core_kind`: the share of drag frames over 8 ms, `sum(moved_over_8 + moved_laid_over_8) / sum(moved_frames + moved_laid_frames)`, and the share of sampled windows whose own such share is `>= 1%` (`0.01`).
+
+## Push delivery and background prefetch telemetry
+
+Push delivery spans cover the full path from station notice generation to cloud fanout, OS push arrival, and background prefetch (`notice.bring`), using only non-PII counts, booleans, enums, and latencies:
+
+- `cloud.push.notify` (emitted by `stillfail-cloud` on `POST /v1/stations/notify` when `notices > 0` or `dismiss > 0`; status ERROR only when `failed > 0 && sent == 0`):
+  - Stage timings: `stillfail.push.station_lag_ms` (`max(0, now - min(n.at))`), `stillfail.push.targets_ms`, `stillfail.push.presence_ms`, `stillfail.push.presence_timed_out`, `stillfail.push.deliver_ms`.
+  - Counts: `stillfail.push.notices`, `stillfail.push.dismiss`, `stillfail.push.skipped_muted`, `stillfail.push.skipped_resting`, `stillfail.push.skipped_quieted`, `stillfail.push.sent`, `stillfail.push.failed`, `stillfail.push.gone`, plus per-provider `apns_sent` / `apns_failed`, `fcm_sent` / `fcm_failed`, `web_sent` / `web_failed`.
+- `push.received` (emitted by `ClientCore` in `notice.pushed` when `provider` is passed):
+  - `stillfail.push.provider` (`"fcm"` / `"apns"`), `stillfail.push.kind`, `stillfail.push.show`, `stillfail.push.reason` (`"shown" | "notify_off" | "resting" | "visible" | "kind_off" | "workspace_muted"`), `stillfail.push.delivery_ms` (`0..86400000` ms) or `stillfail.push.clock_skew_ms` (`< 0`), and `stillfail.push.core_acquire_ms`.
+- `push.bring` (emitted by `ClientCore` in `notice.bring` on completion, timeout, cancellation, auth boundary, or skip):
+  - `stillfail.push.provider`, `stillfail.push.outcome` (`"ok" | "timeout" | "cancelled" | "stale" | "skipped"`), `stillfail.push.bring_ms`, and `stillfail.push.core_acquire_ms`.
+
+Post-release Cloud Trace queries:
+- Cloud fanout latency & failure breakdown: filter `span.name = "cloud.push.notify"`, chart p50/p95 of `stillfail.push.station_lag_ms`, `stillfail.push.presence_ms`, `stillfail.push.deliver_ms`, and sum `stillfail.push.apns_failed` / `stillfail.push.fcm_failed` / `stillfail.push.presence_timed_out`.
+- End-to-end OS push delivery latency & suppression mix: filter `span.name = "push.received"`, group by `stillfail.push.provider` and `stillfail.push.reason`, chart p50/p95 of `stillfail.push.delivery_ms` and `stillfail.push.core_acquire_ms`.
+- Background prefetch reliability: filter `span.name = "push.bring"`, group by `stillfail.push.provider` and `stillfail.push.outcome`, track timeout/cancel rates and p50/p95 of `stillfail.push.bring_ms`.

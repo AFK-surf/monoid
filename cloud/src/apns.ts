@@ -69,25 +69,34 @@ function providerToken(key: ApnsKey): Promise<string> {
 /** The ActivityKit channel has its own token, topic and payload. Never fall back to alert delivery. */
 export async function apnsActivity(key: ApnsKey, push: LivePush): Promise<Outcome> {
   const host = push.sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
-  const response = await fetch("https://" + host + "/3/device/" + push.token, {
-    method: "POST",
-    headers: {
-      authorization: "bearer " + await providerToken(key),
-      "apns-topic": key.topic + ".push-type.liveactivity",
-      "apns-push-type": "liveactivity",
-      "apns-priority": push.urgent ? "10" : "5",
-      "apns-expiration": String(push.aps["dismissal-date"] ?? push.aps["stale-date"]),
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ aps: push.aps }),
-  });
-  if (response.ok) {
-    await response.body?.cancel();
-    return "sent";
+  const body = JSON.stringify({ aps: push.aps });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const jwtPromise = providerToken(key);
+    const jwt = await jwtPromise;
+    const response = await fetch("https://" + host + "/3/device/" + push.token, {
+      method: "POST",
+      headers: {
+        authorization: "bearer " + jwt,
+        "apns-topic": key.topic + ".push-type.liveactivity",
+        "apns-push-type": "liveactivity",
+        "apns-priority": push.urgent ? "10" : "5",
+        "apns-expiration": String(push.aps["dismissal-date"] ?? push.aps["stale-date"]),
+        "content-type": "application/json",
+      },
+      body,
+    });
+    if (response.ok) {
+      await response.body?.cancel();
+      return "sent";
+    }
+    const text = await response.text().catch(() => "");
+    if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) {
+      if (cached.get(key.keyId)?.token === jwtPromise) cached.delete(key.keyId);
+      if (attempt === 0) continue;
+    }
+    if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
+    return "failed";
   }
-  const text = await response.text().catch(() => "");
-  if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) cached.delete(key.keyId);
-  if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
   return "failed";
 }
 
@@ -104,42 +113,51 @@ export async function collapseId(tag: string): Promise<string> {
  * does not know); "other" when it is another app's (DeviceTokenNotForTopic).
  */
 export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, data: Record<string, string>, told?: PushFailed, silent = false): Promise<Outcome | "other"> {
-  const jwt = await providerToken(key);
   const tag = data.tag ?? "";
   // (a notice's own slot, `#urgent` apart from the chat's done and messages, is its collapse id; the chat's notices
   // stay one group in Notification Center by its base tag, `groupTag`)
   const thread = data.groupTag ?? tag;
   const host = sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
-  const response = await fetch(`https://${host}/3/device/${token}`, {
-    method: "POST",
-    headers: {
-      authorization: `bearer ${jwt}`,
-      "apns-topic": key.topic,
-      // (a dismissal is a background push: shown nothing, it wakes the app to take the chat's notifications off, ios's
-      // stillfail_host_pushed_apple.m; Apple wants priority 5 for one)
-      "apns-push-type": silent ? "background" : "alert",
-      "apns-priority": silent ? "5" : "10",
-      ...(tag && !silent ? { "apns-collapse-id": await collapseId(tag) } : {}),
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(
-      silent
-        // (`type` "notice": invar's ios_app.m hands the app only a notice's background push, `mb_core_pushed`; the
-        // app tells a dismissal by its `seq`, and one from before brings the chat, as for any notice)
-        ? { aps: { "content-available": 1 }, type: "notice", workspace: data.workspace, station: data.station, session: data.session, seq: "dismiss" }
-        : { aps: { alert: { title: data.title ?? "", body: data.body ?? "" }, sound: "default", "content-available": 1, ...(thread ? { "thread-id": thread } : {}) }, ...data },
-    ),
-  });
-  if (response.ok) {
-    await response.body?.cancel();
-    return "sent";
+  const collapse = tag && !silent ? await collapseId(tag) : "";
+  const body = JSON.stringify(
+    silent
+      // (`type` "notice": invar's ios_app.m hands the app only a notice's background push, `mb_core_pushed`; the
+      // app tells a dismissal by its `seq`, and one from before brings the chat, as for any notice)
+      ? { aps: { "content-available": 1 }, type: "notice", workspace: data.workspace, station: data.station, session: data.session, seq: "dismiss" }
+      : { aps: { alert: { title: data.title ?? "", body: data.body ?? "" }, sound: "default", "content-available": 1, ...(thread ? { "thread-id": thread } : {}) }, ...data },
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const jwtPromise = providerToken(key);
+    const jwt = await jwtPromise;
+    const response = await fetch(`https://${host}/3/device/${token}`, {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${jwt}`,
+        "apns-topic": key.topic,
+        // (a dismissal is a background push: shown nothing, it wakes the app to take the chat's notifications off, ios's
+        // stillfail_host_pushed_apple.m; Apple wants priority 5 for one)
+        "apns-push-type": silent ? "background" : "alert",
+        "apns-priority": silent ? "5" : "10",
+        ...(collapse ? { "apns-collapse-id": collapse } : {}),
+        "content-type": "application/json",
+      },
+      body,
+    });
+    if (response.ok) {
+      await response.body?.cancel();
+      return "sent";
+    }
+    const text = await response.text().catch(() => "");
+    if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) {
+      if (cached.get(key.keyId)?.token === jwtPromise) cached.delete(key.keyId);
+      if (attempt === 0) continue;
+    }
+    if (text.includes("DeviceTokenNotForTopic")) return "other";
+    if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
+    console.warn(`apns push: ${response.status} ${text.slice(0, 200)}`);
+    if (failureWorthTelling(response.status)) told?.({ status: response.status });
+    return "failed";
   }
-  const text = await response.text().catch(() => "");
-  if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) cached.delete(key.keyId);
-  if (text.includes("DeviceTokenNotForTopic")) return "other";
-  if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
-  console.warn(`apns push: ${response.status} ${text.slice(0, 200)}`);
-  if (failureWorthTelling(response.status)) told?.({ status: response.status });
   return "failed";
 }
 

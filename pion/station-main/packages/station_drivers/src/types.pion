@@ -894,6 +894,50 @@ pub fn account_restricted(text : String) -> Bool {
   station_common::str_contains(lower, "verification portal")
 }
 
+/// True when provider output explicitly states the account or organization is restricted, on hold, disabled, or
+/// suspended (mirrors `providerAccountRestricted` in `station/src/agents/runtime.ts`).
+pub fn provider_account_restricted(text : String) -> Bool {
+  if account_restricted(text) { return true }
+  let lower = station_common::ascii_lower(text)
+  for w in [
+    "organization has been disabled",
+    "account is on hold",
+    "account on hold",
+    "account has been disabled",
+    "account is disabled",
+    "account is suspended",
+    "account has been suspended",
+    "account has been deactivated",
+    "account is banned",
+    "account has been banned",
+    "account has been terminated",
+  ] {
+    if station_common::str_contains(lower, w) { return true }
+  }
+  false
+}
+
+/// True when provider refusal text names an account-level block (mirrors `blocked` in `station/src/accounts/quota.ts`).
+pub fn quota_blocked_words(text : String) -> Bool {
+  let lower = station_common::ascii_lower(text)
+  for w in [
+    "on hold",
+    "restricted",
+    "suspend",
+    "disabled",
+    "deactivat",
+    "banned",
+    "terminated",
+    "violat",
+    "can't receive replies",
+    "cannot receive replies",
+    "verification portal",
+  ] {
+    if station_common::str_contains(lower, w) { return true }
+  }
+  false
+}
+
 pub fn is_credit_failure(text : String) -> Bool {
   let lower = station_common::ascii_lower(text)
   let words = split_word_tokens(lower)

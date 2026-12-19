@@ -42,11 +42,11 @@ struct TgLooked {
 /// Who a token's bot is, and its webhook's address ("" for none); what a person is told where Telegram refuses it.
 fn telegram_looked(asker : Asker, token : String) -> Result[TgLooked, Refusal] {
   if !tg_token_shape(token) { return Err(refusal(400, asker.tr("station.telegram.badToken", []))) }
-  let me = match host_connects::tg_api(token, "getMe", base_codec::json_obj([])) {
+  let me = match host_connects::tg_api(token, "getMe", base_codec::json_obj([]), report=false) {
     Ok(m) => m
     Err(e) => return Err(if e.status == 401 || e.status == 404 { refusal(400, asker.tr("station.telegram.badToken", [])) } else { refusal(502, e.text()) })
   }
-  let info = match host_connects::tg_api(token, "getWebhookInfo", base_codec::json_obj([])) {
+  let info = match host_connects::tg_api(token, "getWebhookInfo", base_codec::json_obj([]), report=false) {
     Ok(i) => i
     Err(e) => return Err(refusal(502, e.text()))
   }
@@ -161,7 +161,7 @@ fn telegram_create(w : World, job : MemberConnects, asker : Asker, call : Connec
   if held != "" { return Err(refusal(409, asker.tr("station.connect.heldElsewhere", [("station", held)]))) }
   if l.webhook != "" {
     if !(prop(given, "takeOverWebhook") is Bool(true)) { return Err(refusal(409, asker.tr("station.telegram.webhookSet", [("url", l.webhook)]))) }
-    match host_connects::tg_api(token, "deleteWebhook", base_codec::json_obj([("drop_pending_updates", base_codec::json_bool(false))])) {
+    match host_connects::tg_api(token, "deleteWebhook", base_codec::json_obj([("drop_pending_updates", base_codec::json_bool(false))]), report=false) {
       Ok(_) => ()
       Err(e) => return Err(refusal(502, e.text()))
     }
