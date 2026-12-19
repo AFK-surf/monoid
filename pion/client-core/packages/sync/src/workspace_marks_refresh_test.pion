@@ -1,0 +1,86 @@
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+
+fn wmr_pref(core : ClientCore, key : String, text : String) -> Unit {
+  match core.db.run(store::sql_pref_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(key), base_codec::json_str(text)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn wmr_chat(i : Int, turn : Int, opened : Int) -> String {
+  let title = "Review the changes to the workspace and reply to the pending question " + turn.to_string()
+  let text = mis_done("row" + i.to_string(), i, 8, title=title)
+  let at = if turn == 0 { 1700000000000L + i.to_int64() } else { 1700000020000L + turn.to_int64() }
+  text.slice(0, text.length() - 1).replace((1700000000000L + i.to_int64()).to_string(), at.to_string()) +
+  ",\"opened\":" + opened.to_string() + "}"
+}
+
+fn wmr_seed(core : ClientCore, count : Int) -> Unit {
+  imt_ok(core, 10, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let left : Array[String] = []
+  let right : Array[String] = []
+  for i in 1..<(count + 1) {
+    if i % 2 == 1 { left.push(wmr_chat(i, 0, 0)) } else { right.push(wmr_chat(i, 0, 0)) }
+  }
+  mis_put(core, ch_st("st1"), left)
+  mis_put(core, ch_st("st2"), right)
+  let kept : Array[(String, base_codec::Json)] = []
+  for i in 1..<11 {
+    let st = ch_st(if i % 2 == 1 { "st1" } else { "st2" })
+    kept.push(("chat:" + st + "/row" + i.to_string(), base_codec::json_obj([
+      ("at", base_codec::json_int64(1700000010000L + i.to_int64())), ("seq", base_codec::json_int(8)),
+    ])))
+  }
+  let state = base_codec::json_obj([("v", base_codec::json_int(1)), ("dismissed", base_codec::json_obj([])),
+    ("snoozed", base_codec::json_obj([])), ("kept", base_codec::json_obj(kept))])
+  wmr_pref(core, "inboxState", base_codec::json_stringify(base_codec::json_obj([
+    ("sub", base_codec::json_str("u-alice")), ("state", state), ("owed", base_codec::json_arr([])), ("met", base_codec::json_arr([])),
+  ])))
+  let notices : Array[base_codec::Json] = []
+  for i in 0..<4 {
+    notices.push(base_codec::json_obj([
+      ("key", base_codec::json_str("lock_pair:" + i.to_string())), ("source", base_codec::json_str("lock_pair")),
+      ("title", base_codec::json_str("Handled request")), ("at", base_codec::json_int64(1699999999000L + i.to_int64())),
+    ]))
+  }
+  wmr_pref(core, INBOX_HANDLED_PREF, base_codec::json_stringify(base_codec::json_obj([
+    ("sub", base_codec::json_str("u-alice")), ("items", base_codec::json_arr(notices)),
+  ])))
+}
+
+fn wmr_update(core : ClientCore, i : Int, turn : Int, opened : Int) -> Unit {
+  let st = ch_st("st1")
+  mis_put(core, st, [wmr_chat(i, turn, opened)])
+  core.workspace_marks_changed(st, ["row" + i.to_string()])
+}
+
+test "workspace marks keep the subscription silent for unrelated edits and move one chat past raised items" {
+  let (core, _) = mis_core([1700000030000L])
+  wmr_seed(core, 40)
+  let first = match core.handle_wire("{\"id\":51,\"keyed\":true,\"subscribe\":{\"topic\":\"workspaceMarks\"}}") {
+    Some((t, _)) => ch_at(mis_parse(t), ["value"])
+    None => panic("missing subscription")
+  }
+  let old = imt_marks(core, false)
+  let items = imt_items(old, CH_WS)
+  imt_must(items.length() == 44 && ch_s(items[0], "at") == "1700000010010", "raised and handled rows")
+  let builds = core.workspace_marks.ordered_rebuilds
+  wmr_update(core, 11, 0, 1)
+  imt_must(core.refresh_topic("workspaceMarks").length() == 0, "no message")
+  imt_must(physical_equal(old, imt_marks(core, false)) && core.workspace_marks.ordered_rebuilds == builds, "root reuse")
+  wmr_update(core, 11, 1, 2)
+  let events = core.refresh_topic("workspaceMarks")
+  imt_must(events.length() == 1, "one event")
+  let ops = match events[0] {
+    protocol::CoreEvent::Delta(51L, ops, _, _) => ops
+    _ => panic("expected delta")
+  }
+  let fresh = inbox_check_fresh(core)
+  let next = imt_items(fresh, CH_WS)
+  for i in 0..<10 { imt_must(physical_equal(items[i], next[i + 1]), "raised item reused") }
+  imt_must(base_codec::json_stringify(base_codec::json_arr(ops)).length() < 1024, "small delta")
+  imt_must(base_codec::json_stringify(protocol::apply_keyed(first, ops)) == base_codec::json_stringify(fresh), "cold bytes")
+}

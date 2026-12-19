@@ -518,7 +518,7 @@ fn long_job_chat_is_mine(viewer_email : String, viewer_selves : Array[String], f
 /// as the chat list reads them), read once for a view, whole where it says them (none: `[]`, the last one taken off),
 /// those told by any station (`viewer_marks.selves`) only where its overview says none yet.
 fn ClientCore::viewer_slack_users_at(self : ClientCore, stations : Array[views::StationBrief]) -> Map[String, Array[String]] {
-  let parts = self.chat_station_parts(stations)
+  let parts = self.chat_station_parts(stations, replace=false)
   let out : Map[String, Array[String]] = Map::new()
   for b in stations {
     match base_codec::json_get(parts.get(b.address).unwrap_or(base_codec::Json::Null), "slackUsers") {

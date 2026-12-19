@@ -340,7 +340,7 @@ fn handle_command(
       push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
     }
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
-      handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
+      handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), event_subs=event_subs)
     }
     DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
       handle_rig_outbox_enqueue_async_with(store, rig_reqs, ws, rig_id, kind, body_json, now_ms, reply, spawn_rig_outbox_dispatch(s, actor_mailbox))

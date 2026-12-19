@@ -369,6 +369,7 @@ fn handle_rig_heard_async_with(
   describe_json : String,
   now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  event_subs~ : Array[DeviceEventsQueue] = [],
 ) -> Unit {
   let outbox = rig_reqs.outbox
   if describe_json != "" {
@@ -378,8 +379,12 @@ fn handle_rig_heard_async_with(
         record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
         reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
         maybe_heal_missing_proof_on_heard(store, outbox, ws, rig_id, snap)
+        push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
       }
-      Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+      Err(_) => {
+        record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+      }
     }
   }
   let k = rig_pair_key(ws, rig_id)

@@ -353,6 +353,10 @@ fn build_overview_fields(
   if console_only {
     overview.push(("profileMode", base_codec::json_str("console_only")))
   }
+  let console_managed = console_only || has_console_pool_config(owner.borrow.share) || host_upkeep::is_monoid_console_vm(w, data)
+  if console_managed {
+    overview.push(("consoleManaged", base_codec::json_bool(true)))
+  }
   if manages {
     if let Some(copies) = owner.copies {
       let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }

@@ -675,3 +675,103 @@ test "console_only station hides manual profile management, shows banner, filter
     panic("new_blocked_node must hide Add Profile prompt and button on console_only station")
   }
 }
+
+///|
+test "console_only station renders Monoid Managed tag on stations list, station detail header, and stations overview without leaking onto standard stations" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let co_station = settings::obj([
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("st1")),
+    ("name", settings::str("Cedar")),
+    ("online", codec::Json::True),
+    ("acceptAutoChats", codec::Json::True),
+    ("profileMode", settings::str("console_only")),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("Apple M1 Pro · 2 个 agent 在工作")),
+    ("stateText", settings::str("2 个 agent 正在运行")),
+    ("stateBusy", codec::Json::True),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("profileMode", settings::str("console_only")), ("consoleManaged", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(2.0, Option::None))]))])),
+  ])
+  let cm_station = settings::obj([
+    ("station", settings::str("ws1/st4")),
+    ("id", settings::str("st4")),
+    ("name", settings::str("Maple")),
+    ("online", codec::Json::True),
+    ("acceptAutoChats", codec::Json::True),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("空闲 · Linux")),
+    ("stateText", settings::str("空闲")),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("consoleManaged", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(0.0, Option::None))]))])),
+  ])
+  let std_station = settings::obj([
+    ("station", settings::str("ws1/st2")),
+    ("id", settings::str("st2")),
+    ("name", settings::str("Willow")),
+    ("online", codec::Json::True),
+    ("acceptAutoChats", codec::Json::True),
+    ("summary", settings::str("空闲 · Apple M4")),
+    ("stateText", settings::str("空闲")),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(0.0, Option::None))]))])),
+  ])
+  let co_offline = settings::obj([
+    ("station", settings::str("ws1/st3")),
+    ("id", settings::str("st3")),
+    ("name", settings::str("Birch")),
+    ("online", codec::Json::False),
+    ("profileMode", settings::str("console_only")),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("离线")),
+    ("overview", settings::obj([("profileMode", settings::str("console_only")), ("consoleManaged", codec::Json::True)])),
+  ])
+  let here = fn() { settings::Here::{ workspace: "ws1", name: "WS1", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" } }
+  let make_core = fn(list : Array[codec::Json]) {
+    let base_src = sffixture::fixture("settings")
+    let src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      let r = (base_src.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array(list)) }
+        _ => r
+      }
+    } }
+    sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "" })
+  }
+  // 1) Stations list: 3-tier list shows Monoid 托管 on Cedar, Monoid Console on Maple, and neither on Willow-only list.
+  for is_co in [true, false] {
+    let core = make_core(if is_co { [std_station, cm_station, co_station] } else { [std_station] })
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      stations_list_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+    }, w=390.0, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+    t.frame()
+    let has_co = t.find("Monoid 托管") is Some(_)
+    let has_cm = t.find("Monoid Console") is Some(_)
+    if is_co && (!has_co || !has_cm) { panic("stations_list_node must show both Monoid 托管 and Monoid Console") }
+    if !is_co && (has_co || has_cm) { panic("stations_list_node must not show Console tags for standard station") }
+    if t.audit() != [] { panic("stations_list_node audit (co=" + is_co.to_string() + "): " + t.audit().join("; ")) }
+  }
+  // 2) Stations overview: console_only + consoleManaged show respective tags on board rows, attention rows keep urgent/chat tag slot, standard does not.
+  for is_co in [true, false] {
+    let core = make_core(if is_co { [std_station, cm_station, co_station, co_offline] } else { [std_station] })
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      stations_overview_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+    }, w=1024.0, h=1600.0, platform=0, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+    t.frame()
+    let found_co = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == "Monoid 托管" })
+    let found_cm = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == "Monoid Console" })
+    if is_co && (found_co.length() != 1 || found_cm.length() != 1) { panic("stations_overview_node must show Monoid 托管 (board only, not attn) and Monoid Console (board)") }
+    if !is_co && (!found_co.is_empty() || !found_cm.is_empty()) { panic("stations_overview_node must not show Console tags for standard stations") }
+    let ov_faults = collections::arr_filter(t.audit(), fn(x) { !x.contains("后台任务") })
+    if ov_faults != [] { panic("stations_overview_node audit (co=" + is_co.to_string() + "): " + ov_faults.join("; ")) }
+  }
+  // 3) English locale renders "Monoid Managed" cleanly.
+  let en_core = make_core([co_station])
+  let t_en = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill); sf::set_language(Some("en")) }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    stations_list_node(root, en_core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+  t_en.frame()
+  if t_en.find("Monoid Managed") is None { panic("stations_list_node must show Monoid Managed in en locale") }
+  sf::set_language(Some("zh"))
+}

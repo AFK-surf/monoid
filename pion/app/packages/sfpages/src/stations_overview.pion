@@ -635,6 +635,8 @@ struct SoBoardRow {
   icon : String
   rig : Bool
   org : Bool
+  console_only : Bool
+  console_managed : Bool
   chats : Int
   jobs : Int
   queued : Int
@@ -665,7 +667,7 @@ fn so_board(stations : Array[codec::Json], rigs : Array[codec::Json], jobs : SoJ
       continue
     }
     let (j, q) = so_jobs_on(jobs, address)
-    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, org: false, chats: so_running(sv).unwrap_or(0), jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_meter(sv, 0, false), 0), mem: so_gauge(so_meter(sv, 1, false), 1), disk: so_gauge(so_meter(sv, 2, false), 2) })
+    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, org: false, console_only: settings::station_console_only(sv), console_managed: settings::station_console_managed(sv), chats: so_running(sv).unwrap_or(0), jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_meter(sv, 0, false), 0), mem: so_gauge(so_meter(sv, 1, false), 1), disk: so_gauge(so_meter(sv, 2, false), 2) })
   }
   for r in rigs {
     let rv = Some(r)
@@ -675,7 +677,7 @@ fn so_board(stations : Array[codec::Json], rigs : Array[codec::Json], jobs : SoJ
       continue
     }
     let (j, q) = so_jobs_on(jobs, address)
-    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, org: settings::text(rv, "managed") == "org", chats: 0, jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_rig_meter(rv, 0, false), 0), mem: so_gauge(so_rig_meter(rv, 1, false), 1), disk: so_gauge(so_rig_meter(rv, 2, false), 2) })
+    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, org: settings::text(rv, "managed") == "org", console_only: false, console_managed: false, chats: 0, jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_rig_meter(rv, 0, false), 0), mem: so_gauge(so_rig_meter(rv, 1, false), 1), disk: so_gauge(so_rig_meter(rv, 2, false), 2) })
   }
   (rows, down)
 }
@@ -847,6 +849,8 @@ struct SoCrossRow {
   icon : String
   rig : Bool
   home : Bool
+  console_only : Bool
+  console_managed : Bool
 }
 
 ///|
@@ -879,13 +883,13 @@ fn so_cross_part_none() -> SoCrossPart {
 ///|
 /// A machine of another workspace's card while its block's key is not yet read: nothing.
 fn so_cross_row_none() -> SoCrossRow {
-  SoCrossRow::{ key: "", address: "", name: "", emoji: "", icon: "", rig: false, home: false }
+  SoCrossRow::{ key: "", address: "", name: "", emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }
 }
 
 ///|
 /// A machine on the board while its block's key is not yet read: nothing up, nothing said.
 fn so_board_row_none() -> SoBoardRow {
-  SoBoardRow::{ order: 0, address: "", name: "", emoji: "", icon: "", rig: false, org: false, chats: 0, jobs: 0, queued: 0, svc: 0, cpu: Option::None, mem: Option::None, disk: Option::None }
+  SoBoardRow::{ order: 0, address: "", name: "", emoji: "", icon: "", rig: false, org: false, console_only: false, console_managed: false, chats: 0, jobs: 0, queued: 0, svc: 0, cpu: Option::None, mem: Option::None, disk: Option::None }
 }
 
 ///|
@@ -1075,6 +1079,7 @@ fn so_rigs_said(f : SoFleet) -> String {
 /// (`open_scheduling`, else pushed), the newer releases' row their dialog (`open_updates`, else the first one's page),
 /// the trend 用量 (`open_usage`, else pushed).
 pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, open_scheduling? : () -> Unit, open_updates? : () -> Unit, open_jobs? : () -> Unit, open_usage? : () -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let tl = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Some(v) }) }
   let topic = fn() { settings::stations_of(core, here()) }
   let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
     match topic().value {
@@ -1186,12 +1191,12 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     for st in listed() {
       let sv = Some(st)
       let address = settings::text(sv, "station")
-      out.push((settings::text(sv, "id"), SoCrossRow::{ key: "station/" + address, address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, home: false }))
+      out.push((settings::text(sv, "id"), SoCrossRow::{ key: "station/" + address, address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, home: false, console_only: settings::station_console_only(sv), console_managed: settings::station_console_managed(sv) }))
     }
     for r in rigs_now.get() {
       let rv = Some(r)
       let id = settings::text(rv, "id")
-      out.push((id, SoCrossRow::{ key: "rig/" + id, address: here().workspace + "/" + id, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, home: false }))
+      out.push((id, SoCrossRow::{ key: "rig/" + id, address: here().workspace + "/" + id, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, home: false, console_only: false, console_managed: false }))
     }
     out
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
@@ -1237,7 +1242,8 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       let sv = Some(st)
       if settings::flag(sv, "joined") {
         let address = settings::text(sv, "station")
-        Some((address, so_name(sv, address), settings::text(sv, "home"), settings::text(sv, "emoji"), settings::text(sv, "icon")))
+        let tag_kind = if settings::station_console_only(sv) { 2 } else if settings::station_console_managed(sv) { 1 } else { 0 }
+        Some((address, so_name(sv, address), settings::text(sv, "home"), settings::text(sv, "emoji"), settings::text(sv, "icon"), tag_kind))
       } else {
         Option::None
       }
@@ -1417,15 +1423,15 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     match kind {
       0 | 1 => {
         let (piece, row) = so_part_of(board_by, key, Option::None)
-        so_board_row_node(b, piece, fn() { row().unwrap_or(so_board_row_none()) }, kind == 1, fn() { board_most.get() }, open)
+        so_board_row_node(b, piece, fn() { row().unwrap_or(so_board_row_none()) }, kind == 1, fn() { board_most.get() }, open, tl)
       }
       2 | 3 => {
         let (piece, part) = so_part_of(cross_by, key, so_cross_part_none())
-        so_cross_row_node(b, core, piece, part, kind == 3, manager, open)
+        so_cross_row_node(b, core, piece, part, kind == 3, manager, open, tl)
       }
       _ => {
-        let (piece, row) = so_part_of(joined_by, key, ("", "", "", "", ""))
-        so_joined_row_node(b, piece, row, open)
+        let (piece, row) = so_part_of(joined_by, key, ("", "", "", "", "", 0))
+        so_joined_row_node(b, piece, row, open, tl)
       }
     }
   }
@@ -1981,7 +1987,7 @@ fn so_board_line(row : view::View) -> Unit {
 
 ///|
 /// The machine's column: its mark, its name (cut where it must be), `任务机` after a rig's.
-fn so_board_name_node(line : view::View, m : () -> SoBoardRow, rig : Bool) -> Unit {
+fn so_board_name_node(line : view::View, m : () -> SoBoardRow, rig : Bool, tips : sf::TipLayer) -> Unit {
   line.box(fn(c) {
     c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(so_board_name_min)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
     c.box(fn(l) {
@@ -1996,6 +2002,12 @@ fn so_board_name_node(line : view::View, m : () -> SoBoardRow, rig : Bool) -> Un
         sf::row_tag_node(t, fn() { if m().org { sf::t("web-pages.rigs.mode.org") } else { sf::t("web-pages.stations.overview.actTagRig") } }, loc="src/sfpages/stations_overview.pion@stillfail")
       }, loc="src/sfpages/stations_overview.pion@stillfail")
       |> ignore
+    } else {
+      c.show(fn() { m().console_only || m().console_managed }, at_once=true, fn(t) {
+        t.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::row_tag_node(t, fn() { sf::t(if m().console_only { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::tip_node(tips, t, fn() { sf::t(if m().console_only { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true) |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
     }
   }, loc="src/sfpages/stations_overview.pion@stillfail")
   |> ignore
@@ -2202,7 +2214,7 @@ fn so_board_head_node(b : view::View, piece : () -> sf::CardPiece, sort : signal
 /// as a share of `most`, then each meter's figure over its bar), narrow two lines (its name and work; under it its
 /// three meters side by side). Every bar as wide as its column is laid out: wide the column's width, narrow a third of
 /// the row's room less its gaps, the row's room as the card gives it (one View::by_room a row, never one a bar).
-fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBoardRow, rig : Bool, most : () -> Int, open : (String) -> Unit) -> Unit {
+fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBoardRow, rig : Bool, most : () -> Int, open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
   so_card_piece_node(b, piece, fn(card) {
     card.by_room(fn(inner, room) {
       inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
@@ -2214,7 +2226,7 @@ fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBo
           sf::hover_ground_node(row)
           if wide {
             so_board_line(row)
-            so_board_name_node(row, m, rig)
+            so_board_name_node(row, m, rig, tips)
             so_board_col(row, so_board_work_w, fn(c) {
               sf::words_node(c, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
               so_bar_node(c, fn() { so_board_work_w * so_board_scale() }, fn() { so_work_segs(m(), most()) })
@@ -2257,7 +2269,7 @@ fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBo
               // (its name and its work on one line where they fit, its work under its name where not: neither cut)
               top.box(fn(lead) {
                 lead.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                so_board_name_node(lead, m, rig)
+                so_board_name_node(lead, m, rig, tips)
                 sf::words_node(lead, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
               }, loc="src/sfpages/stations_overview.pion@stillfail")
               |> ignore
@@ -2368,7 +2380,7 @@ fn so_cross_head_node(b : view::View, piece : () -> sf::CardPiece, part : () -> 
 /// One of this workspace's machines in another (`part`'s row; `is_rig` a rig's, as every machine its block is given to
 /// is), a piece of that workspace's card: its mark, its name here, its name there in a tag where that differs,
 /// `主 workspace` under it where it is its home; pressed, its page.
-fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, part : () -> SoCrossPart, is_rig : Bool, manager : () -> Bool, open : (String) -> Unit) -> Unit {
+fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, part : () -> SoCrossPart, is_rig : Bool, manager : () -> Bool, open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
   let m = fn() { part().row.unwrap_or(so_cross_row_none()) }
   let name = fn() { part().name }
   let owners = fn() { part().owners }
@@ -2389,12 +2401,37 @@ fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::Ca
       Option::None => ""
     }
   }
+  let row_tag = fn() {
+    let a = alias()
+    if a != "" {
+      a
+    } else if m().console_only {
+      sf::t("web-pages.stations.consoleManaged")
+    } else if m().console_managed {
+      sf::t("web-pages.stations.consoleMachine")
+    } else {
+      ""
+    }
+  }
   b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, fn(card) {
     so_piece_rules_node(card, piece)
     sf::row_box_node(card, fn() { m().name }, press=fn() { open(signals::untracked(m).address) }, fn(r) {
       r.lead(fn(l) { so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, is_rig) }, icon_line=true)
-      r.title(cut=true, after=fn(t) { sf::row_tag_node(t, alias, loc="src/sfpages/stations_overview.pion@stillfail") }, after_shown=fn() { alias() != "" }, after_baseline=true)
+      r.title(cut=true, after=fn(t) {
+        sf::row_tag_node(t, row_tag, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::tip_node(tips, t, fn() {
+          if alias() != "" {
+            ""
+          } else if m().console_only {
+            sf::t("web-pages.stations.consoleManagedTip")
+          } else if m().console_managed {
+            sf::t("web-pages.stations.consoleMachineTip")
+          } else {
+            ""
+          }
+        }, within=true) |> ignore
+      }, after_shown=fn() { row_tag() != "" }, after_baseline=true)
       r.note(fn() { if m().home { sf::t("web-pages.stations.overview.home") } else { "" } }, cut=true)
       r.chevron()
     }, loc="src/sfpages/stations_overview.pion@stillfail")
@@ -2404,13 +2441,24 @@ fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::Ca
 ///|
 /// A machine that came from another workspace, as a member is shown it (`item`: its address, name, home, mark), a
 /// piece of their card: its mark, its name, where it is from; pressed, its page.
-fn so_joined_row_node(b : view::View, piece : () -> sf::CardPiece, item : () -> (String, String, String, String, String), open : (String) -> Unit) -> Unit {
+fn so_joined_row_node(b : view::View, piece : () -> sf::CardPiece, item : () -> (String, String, String, String, String, Int), open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
   b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, fn(card) {
     so_piece_rules_node(card, piece)
     sf::row_box_node(card, fn() { item().1 }, press=fn() { open(signals::untracked(item).0) }, fn(r) {
       r.lead(fn(l) { so_machine_mark_node(l, fn() { item().3 }, fn() { item().4 }, false) }, icon_line=true)
-      r.title(cut=true)
+      r.title(cut=true, after=fn(t) {
+        sf::row_tag_node(t, fn() { sf::t(if item().5 == 2 { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::tip_node(tips, t, fn() {
+          if item().5 == 2 {
+            sf::t("web-pages.stations.consoleManagedTip")
+          } else if item().5 == 1 {
+            sf::t("web-pages.stations.consoleMachineTip")
+          } else {
+            ""
+          }
+        }, within=true) |> ignore
+      }, after_shown=fn() { item().5 > 0 }, after_baseline=true)
       r.value(fn() { item().2 }, cut=true)
       r.chevron()
     }, loc="src/sfpages/stations_overview.pion@stillfail")

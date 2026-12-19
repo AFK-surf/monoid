@@ -765,7 +765,7 @@ pub fn project_workspace_marks(
       if unsent_chats.1 != 0 {
         inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(unsent_chats.1)]))
       }
-      match kept.of_station_state(db, st, me_json, lang, !ws_summary) {
+      match kept.refresh_station_state(db, st, me_json, lang, !ws_summary) {
         sql::SqlResult::Ok(st_state) => {
           st_states.push(st_state)
           station_revs.push(st_state.rev)

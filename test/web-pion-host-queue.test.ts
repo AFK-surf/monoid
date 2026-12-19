@@ -10,7 +10,7 @@ const host = readFileSync(new URL("../web/src/core/pion-host.ts", import.meta.ur
 const source = stripTypeScriptTypes(host.replace(/^import .*$/gm, "").replaceAll("export ", ""));
 
 // Isolate the mock JSPI exports from Node's WebAssembly and control each suspension without timers.
-async function fixture() {
+async function fixture(globals: Record<string, unknown> = {}) {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const log: string[] = [], waits: bigint[] = [], traps: unknown[] = [];
   let ptr = 8n, now = 0;
@@ -37,7 +37,7 @@ async function fixture() {
     pion_core_runtime_stop() { log.push("stop") },
   };
   const load: typeof loadAsyncPionCore = runInNewContext(source + "\nloadAsyncPionCore", {
-    TextEncoder, TextDecoder, Promise, checkShutdown, pionCapabilities: () => ({}),
+    ...globals, TextEncoder, TextDecoder, Promise, checkShutdown, pionCapabilities: () => ({}),
     Date: { now: () => 100 }, performance: { now: () => now },
     WebAssembly: {
       RuntimeError: WebAssembly.RuntimeError, Module: { imports: () => [] },
@@ -171,4 +171,52 @@ test("stop follows queued sends and invalidates old wakes across restart", async
   assert.equal(await old(), -1n);
   assert.equal(await core.onWake(), 7n);
   assert.deepEqual(log, [stations, "stop", "start", "wake"]);
+});
+
+test("a page send runs between the first two of ten microtask-chained wakes", async () => {
+  const { core, log, hooks } = await fixture({ MessageChannel });
+  const page = new MessageChannel();
+  const sent = Promise.withResolvers<void>(), finished = Promise.withResolvers<void>();
+  page.port1.onmessage = () => {
+    page.port1.close();
+    page.port2.close();
+    sent.resolve(core.send(sub(99)));
+  };
+  let steps = 0;
+  hooks.wake = async () => {
+    if (++steps === 1) page.port2.postMessage(0);
+    if (steps < 10) queueMicrotask(() => void core.onWake());
+    else finished.resolve();
+  };
+  await core.onWake();
+  await Promise.all([sent.promise, finished.promise]);
+  assert.deepEqual(log, ["wake", sub(99), ...Array(9).fill("wake")]);
+});
+
+test("stop during a yielded turn closes both ports and allows a fresh wake after restart", async () => {
+  const closed: Promise<void>[] = [];
+  const incoming = Promise.withResolvers<void>();
+  class ObservedChannel extends MessageChannel {
+    constructor() {
+      super();
+      for (const port of [this.port1, this.port2]) {
+        closed.push(new Promise(resolve => port.addEventListener("close", () => resolve(), { once: true })));
+      }
+      incoming.resolve();
+    }
+  }
+  const { core, log, hooks } = await fixture({ MessageChannel: ObservedChannel });
+  const next = Promise.withResolvers<bigint>();
+  hooks.wake = async () => { queueMicrotask(() => next.resolve(core.onWake())); };
+  const first = core.onWake();
+  await incoming.promise;
+  await core.stop();
+  assert.equal(await first, 7n);
+  assert.equal(await next.promise, -1n);
+  await Promise.all(closed);
+  assert.equal(closed.length, 2);
+  hooks.wake = async () => {};
+  await core.start("", "", false);
+  assert.equal(await core.onWake(), 7n);
+  assert.deepEqual(log, ["wake", "stop", "start", "wake"]);
 });
