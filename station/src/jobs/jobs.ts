@@ -71,6 +71,20 @@ export const NOTIFY_BODY_LIMIT = 64 * 1024;
 // A SIGTERM trap exits 143 without writing the exit file so a machine shutdown/reboot signalling the process group
 // does not persist a terminal exit code; killing only the inner command still writes 143.
 export const WRAPPER = `trap 'exit 143' TERM; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`;
+export const WINDOWS_UTF8_WRAPPER = `trap 'exit 143' TERM; command -v chcp.com >/dev/null 2>&1 && chcp.com 65001 >/dev/null 2>&1 || true; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`;
+
+export function jobWrapperFor(win32 = platform.os === "windows"): string {
+  return win32 ? WINDOWS_UTF8_WRAPPER : WRAPPER;
+}
+
+export function withWindowsUtf8Env(env: NodeJS.ProcessEnv, win32 = platform.os === "windows"): NodeJS.ProcessEnv {
+  if (!win32) return env;
+  const has = (name: string) => Object.keys(env).some((k) => k.toLowerCase() === name.toLowerCase());
+  const out: NodeJS.ProcessEnv = { ...env };
+  if (!has("PYTHONUTF8")) out.PYTHONUTF8 = "1";
+  if (!has("PYTHONIOENCODING")) out.PYTHONIOENCODING = "utf-8";
+  return out;
+}
 
 /// A word for sh, as it is.
 const quoted = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`;
@@ -824,7 +838,7 @@ export class Jobs {
     await rm(this.lostFile(job.id), { force: true });
     await rm(this.scopeFile(job.id), { force: true });
     // With the variables the station's owners set for what it starts for its agents (ops/agent-env.ts).
-    const env: NodeJS.ProcessEnv = { ...platform.prependPath(startEnv(), join(this.dir, "bin")), ...extra };
+    const env: NodeJS.ProcessEnv = withWindowsUtf8Env({ ...platform.prependPath(startEnv(), join(this.dir, "bin")), ...extra });
     await applyJobGitIdentity(this.data, this.store, job.sessionKey, env, this.homeWorkspace());
     env.STILLFAIL_JOB_ID = job.id;
     env.STILLFAIL_JOB_TOKEN = job.token;
@@ -836,7 +850,7 @@ export class Jobs {
     // station. The shell appends to the log itself: Git's sh on Windows cannot write to a file Node opened for
     // appending (its handle may only append). Lower than the station (ops/nice.ts): nice runs the shell in its own
     // process, the pid the same.
-    const shell: [string, string[]] = [await platform.posixShellSoon(env), ["-c", `exec >>"$3" 2>&1; ${WRAPPER}`, JOB_COMMAND_NAME, job.command, exit, job.log]];
+    const shell: [string, string[]] = [await platform.posixShellSoon(env), ["-c", `exec >>"$3" 2>&1; ${jobWrapperFor()}`, JOB_COMMAND_NAME, job.command, exit, job.log]];
     // A sandbox's task (agents/sandbox.ts): its command runs there through the bridge, which the shell here runs
     // in its place: its output comes back to the log here, its exit code to the exit file here.
     let colabJob = false;

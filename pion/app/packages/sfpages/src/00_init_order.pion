@@ -3854,6 +3854,9 @@ let h_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w
 // origin: history_steps_node.mbt:5016:1:32:32
 let h_output : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, w=ui::Len::Full)
 
+/// `h_output` kept on its lines, a line wider than its card scrolling across (a remote task's output).
+let h_output_nowrap : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, wrap=false)
+
 // origin: history_steps_node.mbt:5022:1:26:26
 fn h_card() -> ui::Style {
   // (in Comma's look a card in the conversation as Comma's: raised, a half-point line, rounded-2xl)

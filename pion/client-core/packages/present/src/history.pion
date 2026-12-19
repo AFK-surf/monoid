@@ -197,6 +197,30 @@ struct ItemAt {
   mut last : Int
 }
 
+/// The key of the remote task (`station_task` `start`) whose call ends item `it`, a group of calls: what a notice of
+/// that task ending right after it need not say again.
+fn hi_task_started(it : ItemAt, steps : Array[HistStep], read : HistoryRead) -> Option[String] {
+  let rows = match it.item {
+    HistItem::Group(rows) => rows
+    _ => return None
+  }
+  if rows.length() == 0 {
+    return None
+  }
+  let s = match rows[rows.length() - 1] {
+    HistRow::Step(s) => s
+    _ => return None
+  }
+  let call = read.call(steps[s].call)
+  if call.name != "station_task" || hs_arg_str(call.pair.1, "action") != Some("start") {
+    return None
+  }
+  match hs_arg_str(call.pair.1, "key") {
+    Some(k) => if k.length() > 0 { Some(k) } else { None }
+    None => None
+  }
+}
+
 /// `endsOf`: the state a post or a mark ended its turn in.
 fn hi_ends_of(kind : Option[String]) -> Option[String] {
   match kind {
@@ -513,7 +537,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     mentions(text, named, cx.members)
   }
   let place = history_places(cx, workspaces, items.length() + (match prefix { Some(p) => p.keys.length(); None => 0 }))
-  let render = fn(it : ItemAt, inputs : HistoryInputs) -> base_codec::Json {
+  let render = fn(it : ItemAt, inputs : HistoryInputs, after : Option[String]) -> base_codec::Json {
     let md_of = fn(text : String) -> (base_codec::Json, String) {
       let value = (cx.md_of)(text)
       match memo { Some(m) if !m.fixed_markdown => inputs.markdown.push((text, value.0, value.1)); _ => () }
@@ -554,7 +578,13 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
         }
         for n in notices {
           match n {
-            Some(HistNotice::Event(line, failed, chat, more, output)) => {
+            Some(HistNotice::Event(said, failed, chat, more, output, done)) => {
+              // (a remote task that ended well, right after the call that started it: that call already says which
+              // task on which station, so the line says only that its output follows)
+              let line = match (done, after, more) {
+                (Some(k), Some(a), Some(_)) if k == a => i18n::tr(lang, "core-logic.history.notice.remoteOutput")
+                _ => said
+              }
               let (md, l) = match more {
                 None => (base_codec::Json::Null, base_codec::Json::Null)
                 Some(m) =>
@@ -594,7 +624,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
             base_codec::json_obj([("name", base_codec::json_str(name)), ("slackUser", hi_opt(slack_user)), ("bound", base_codec::json_bool(bound))])
           }
           match notices[k] {
-            Some(HistNotice::Event(_, _, _, _, _)) => continue
+            Some(HistNotice::Event(_, _, _, _, _, _)) => continue
             Some(HistNotice::Said(name, said)) => {
               shown_messages.push(
                 base_codec::json_obj([
@@ -833,7 +863,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     _ => ()
   }
   match memo { Some(m) => m.prefix = prefix; None => () }
-  for it in items {
+  for i, it in items {
     if cut > start && it.first == cut && held_posts.is_none() {
       match (memo, log) {
         (Some(m), Some(source)) => m.prefix = history_checkpoint(prefix, source.segment, lang, base, cut, timeline, items, last_turn_at)
@@ -841,16 +871,21 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
       }
     }
     let inputs = HistoryInputs::{ markdown: [], names: [], local_names: [] }
+    let after = if i > 0 { hi_task_started(items[i - 1], steps, read) } else { None }
     let out = match memo {
-      None => render(it, inputs)
+      None => render(it, inputs, after)
       Some(m) => {
         let key = base + it.first
         let deps = history_deps(it, base, read, steps, unsent_of)
+        match after {
+          Some(k) => deps.push(base_codec::json_str("after\n" + k))
+          None => ()
+        }
         let item = match m.items.get(key) {
           Some(old) if hi_inputs_equal(deps, old.deps) && old.inputs.current(cx, Some(known)) => old
           _ => {
             m.made += 1
-            let out = render(it, inputs)
+            let out = render(it, inputs, after)
             HistoryShown::{ deps, inputs, out, final: out, turn: None }
           }
         }

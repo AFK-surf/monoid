@@ -19,6 +19,30 @@ let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
 pub let JOB_WRAPPER : String = "trap 'exit 143' TERM; /bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+pub let WINDOWS_UTF8_JOB_WRAPPER : String = "trap 'exit 143' TERM; command -v chcp.com >/dev/null 2>&1 && chcp.com 65001 >/dev/null 2>&1 || true; /bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
+
+pub fn job_wrapper_for(windows : Bool) -> String {
+  if windows { WINDOWS_UTF8_JOB_WRAPPER } else { JOB_WRAPPER }
+}
+
+/// On Windows, default Python child stdout/stderr to UTF-8 unless the caller already set those variables.
+pub fn with_windows_utf8_env(env : Array[String], windows : Bool) -> Array[String] {
+  if !windows { return env }
+  let has = fn(name : String) -> Bool {
+    let want = station_common::ascii_lower(name)
+    for entry in env {
+      let eq = entry.index_of("=")
+      if eq > 0 && station_common::ascii_lower(station_common::slice_bytes_str(entry.to_bytes(), 0, eq)) == want {
+        return true
+      }
+    }
+    false
+  }
+  let out = env.copy()
+  if !has("PYTHONUTF8") { out.push("PYTHONUTF8=1") }
+  if !has("PYTHONIOENCODING") { out.push("PYTHONIOENCODING=utf-8") }
+  out
+}
 
 /// What Git Bash runs for `stillfail-job` on Windows (station/src/platform/processes.ts `JOB_TRAMPOLINE`, byte for byte):
 /// the `.exe` with MSYS2's argument conversion off, the caller's own setting carried for the commands it runs.
@@ -391,7 +415,7 @@ pub fn JobManager::run_once(self : JobManager, job : JobRecord, run_id : String,
   let _ = (self.fs.remove_file)(exit_p)
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",
-    args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path),
+    args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, windows=self.fs.sep == "\\"),
     env: Some(self.build_env(job)),
     cwd: job.cwd,
     new_pgid: true,
@@ -693,11 +717,12 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
     Some(p) => env.push("PORT=" + p.to_string())
     None => ()
   }
-  if station_common::str_has_prefix(job.session, "remote:") { env } else { (self.env_for)(job.session, env) }
+  let final_env = if station_common::str_has_prefix(job.session, "remote:") { env } else { (self.env_for)(job.session, env) }
+  with_windows_utf8_env(final_env, self.fs.sep == "\\")
 }
 
-pub fn lasting_job_args(command : String, exit_path : String, log_path : String) -> Array[String] {
-  ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
+pub fn lasting_job_args(command : String, exit_path : String, log_path : String, windows : Bool = false) -> Array[String] {
+  ["-c", "exec >>\"$3\" 2>&1; " + job_wrapper_for(windows), JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
 pub fn JobManager::set_fence(self : JobManager, fence : Option[JobFence]) -> Unit {
@@ -747,7 +772,7 @@ fn JobManager::spawn_job_record(
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path)
+    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, windows=self.fs.sep == "\\")
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",

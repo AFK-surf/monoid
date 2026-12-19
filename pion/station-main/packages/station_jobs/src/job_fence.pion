@@ -242,8 +242,8 @@ pub fn job_fence_for(fence : JobFence, own : JobResourceLimits) -> JobFence {
 
 /// A lasting job's shell arguments (`lasting_job_args`) under `fence` where there is one, its marker beside its exit
 /// file (jobs.ts `scopeFile`).
-pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String) -> Array[String] {
-  let base = lasting_job_args(command, exit_path, log_path)
+pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String, windows : Bool = false) -> Array[String] {
+  let base = lasting_job_args(command, exit_path, log_path, windows)
   match fence {
     Some(f) => fenced_job_args(base, f.argv, exit_path + ".scope", job_killed_note(f.limits, f.total))
     None => base
