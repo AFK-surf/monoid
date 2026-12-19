@@ -23,7 +23,7 @@ test "a withdrawn vault request's card is closed and told to the devices followi
 
 test "a vault card its decision's own transaction closed is told to the devices following its chat all the same" {
   let db = an_db()
-  // (as POST /vault/saves closes it with its decision: mutations_locked.pion `close_vault_card_in_tx`)
+  // (as POST /vault/saves closes it with its decision: grants.pion `enqueue_vault_outcome_in_tx`)
   debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,8,'message','8.0','agent','s1','Save 「Slack」',8,'{\"type\":\"options\",\"vault\":{\"request\":\"r_2\"}}'); INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,8,'',8000)").is_ok(), "card closed by its decision")
   let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let box = match made { Ok(b) => b; Err(e) => panic(e) }

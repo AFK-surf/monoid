@@ -1,0 +1,53 @@
+import "host_runtime"
+import "station_store"
+import "station_sys"
+
+test "vault card repair publishes a missing edit once after handover" (w : World) {
+  station_sys::set_world(w)
+  let path = crs_tmp_path("vault_repair")
+  let db = crs_open(path)
+  let seed = db.exec(
+    "CREATE TABLE IF NOT EXISTS vault_requests(ws TEXT,id TEXT,session TEXT,status TEXT,body TEXT,thread INTEGER,card_ts TEXT,PRIMARY KEY(ws,id));" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1);" +
+    "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8)" +
+    " INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card)" +
+    " SELECT 1,n,'message','ts'||n,'agent','s1','ask',1,json_object('vault',json_object('request','r'||n,'outcome',json_object('status','granted'))) FROM ids;" +
+    "INSERT INTO closed_cards SELECT thread,n,'',2 FROM entries WHERE n<>3;" +
+    "INSERT INTO vault_requests SELECT 'w','r'||n,'s1','granted','{\"save\":{}}',1,ts FROM entries WHERE n<>2;" +
+    "UPDATE vault_requests SET status='pending' WHERE id='r4';" +
+    "UPDATE vault_requests SET status='denied' WHERE id='r5';" +
+    "UPDATE vault_requests SET id='other' WHERE id='r6';" +
+    "UPDATE vault_requests SET session='other' WHERE id='r7';" +
+    "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at,card) SELECT 1,9,'edit',8,'agent','s1','already edited',3,card FROM entries WHERE n=8;" +
+    "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<70)" +
+    " INSERT INTO vault_requests SELECT 'w','unlinked'||n,'s1','pending','{}',NULL,NULL FROM ids;",
+  )
+  debug_assert(seed.is_ok(), "seed")
+  let box = cbp_new_box()
+  let stop = host_runtime::CancelToken::new()
+  let worker = CardOutcomeWorker::new()
+  let _ = actor_card_tick(None, db, path, 5000L, false, true, worker, stop, box)
+  debug_assert(box.receive().is_none(), "no repair before handover")
+  let _ = actor_card_tick(None, db, path, 5000L, true, true, worker, stop, box)
+  debug_assert(box.receive().is_none(), "one bounded page per step")
+  debug_assert(db.exec("CREATE TRIGGER stop_repair BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'queue failed'); END;").is_ok(), "fail the next enqueue")
+  let _ = actor_card_tick(None, db, path, 5000L, true, true, worker, stop, box)
+  let _ = actor_card_tick(None, db, path, 5000L, true, true, worker, stop, box)
+  debug_assert(box.receive().is_none(), "no notification on rollback")
+  debug_assert(db.exec("DROP TRIGGER stop_repair").is_ok(), "restore the queue")
+  let resumed = CardOutcomeWorker::new()
+  for _i in 0..<10 { let _ = actor_card_tick(None, db, path, 5000L, true, true, resumed, stop, box) }
+  match box.try_recv() {
+    Ok(Some(Request::Told("thread", data, _, _))) => {
+      debug_assert(data.contains("\"kind\":\"edit\"") && data.contains("\"target\":1,") && data.contains("\"outcome\":{\"status\":\"granted\"}"), data)
+    }
+    _ => panic("missing vault card edit notification")
+  }
+  debug_assert(box.receive().is_none(), "skip missing, open, mismatched and already edited cards")
+  debug_assert(db.exec("DELETE FROM card_outbox_done; DELETE FROM entries WHERE kind='edit' AND target=1").is_ok(), "prune the receipt and the edit")
+  let again = CardOutcomeWorker::new()
+  for _i in 0..<10 { let _ = actor_card_tick(None, db, path, 6000L, true, true, again, stop, box) }
+  debug_assert(box.receive().is_none() && station_store::card_outcome_heads(db, "0").unwrap_or([]).length() == 0, "restart cannot repeat a repair")
+  db.close()
+  let _ = station_sys::unlink(path)
+}

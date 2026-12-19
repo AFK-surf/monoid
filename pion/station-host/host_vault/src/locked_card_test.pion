@@ -1,0 +1,67 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+import "station_vault"
+
+test "locked vault save queues the current card and appends one edit after restart" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/locked-card-" + ulid(1700000900000L) + ".db"
+  let (state, _, _, _) = test_make_signed_genesis("w1", "a", "a@example.test", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", test_seed32(91))
+  let lock = station_vault::lock_view_of(state)
+  let actor = deep_actor(path)
+  let db = deep_ok(sql_db::Db::create(path), "create")
+  deep_ok(station_store::init_schema(db), "schema")
+  deep_ok(ensure_vault_use_index_schema(db), "vault")
+  deep_ok(station_store::install_card_outbox(db), "outbox")
+  deep_ok(db.exec(
+    "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w1','c','thread','claude','p','/tmp','t1',1,1);" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','c',1);" +
+    "INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v1',1,'{\"members\":[\"a\"]}');" +
+    "INSERT INTO vault_items(ws,vault,id,version,body) VALUES('w1','v1','i1',1,'{\"listing\":{\"name\":\"Login\"}}');" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES" +
+    "(1,1,'message','old','agent','s1','old',1,'{\"vault\":{\"id\":\"r\"}}')," +
+    "(1,2,'message','current','agent','s1','save',2,'{\"vault\":{\"id\":\"r\"}}');" +
+    "INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w1','r','s1','pending'," +
+    "'{\"id\":\"r\",\"session\":\"s1\",\"owner\":\"a@example.test\",\"at\":1000,\"item\":\"i1\",\"save\":{\"name\":\"Login\"}}',1,'current');",
+  ), "seed")
+  let body = deep_parse_json("{\"request\":\"r\",\"vault\":\"v1\"}", "body")
+  deep_ok(db.exec("CREATE TRIGGER reject_outcome BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'queue failed'); END;"), "reject")
+  debug_assert(actor.settle_locked_save("w1", "w1", "a", "a@example.test", lock, body, 1001L) is Err(Storage), "queue failure fails the save")
+  debug_assert(ve_count(db, "SELECT count(*) AS n FROM vault_requests WHERE status='pending'") == 1 && ve_count(db, "SELECT count(*) AS n FROM closed_cards") == 0, "the request and card stay open")
+  deep_ok(db.exec("DROP TRIGGER reject_outcome"), "restore")
+  let _ = deep_ok(actor.settle_locked_save("w1", "w1", "a", "a@example.test", lock, body, 1001L), "save")
+  db.close()
+
+  let reopened = deep_ok(sql_db::Db::attach(path), "restart")
+  let heads = deep_ok(station_store::card_outcome_heads(reopened, "0"), "heads")
+  debug_assert(heads.length() == 1, "the committed save must leave a durable card outcome")
+  debug_assert(heads[0].ts == "current" && heads[0].outcome_json == "{\"status\":\"granted\"}", "only the current card receives the status")
+  debug_assert(ve_count(reopened, "SELECT count(*) AS n FROM closed_cards WHERE n=2") == 1 && ve_count(reopened, "SELECT count(*) AS n FROM closed_cards") == 1, "only the current card closes")
+  debug_assert(ve_count(reopened, "SELECT count(*) AS n FROM entries WHERE json_extract(card,'$.vault.outcome') IS NOT NULL") == 0, "the original messages stay unchanged")
+  let applied = deep_ok(station_store::restate_queued_card(reopened, heads[0], 1002000L), "deliver")
+  debug_assert(applied is station_store::RestateResult::Applied(_), "the worker can publish the edit")
+  let _ = deep_ok(station_store::restate_queued_card(reopened, heads[0], 1003000L), "retry")
+  debug_assert(ve_count(reopened, "SELECT count(*) AS n FROM entries WHERE n>2 AND kind='edit' AND target=2 AND json_extract(card,'$.vault.outcome.status')='granted'") == 1, "one edit after the cached position")
+  actor.reads.stop()
+  reopened.close()
+  let _ = station_sys::unlink(path)
+}
+
+// Match post_request_card, including the link that secret_reask can move.
+fn record_locked_card(db : sql_db::Db, n : Int, id : String, card : String) -> Unit {
+  let ts = text("card-" + n.to_string())
+  let _ = deep_ok(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,?,?,'message','agent','s1','ask',?,1)", [base_codec::json_int(n), ts, text(card)]), "post")
+  debug_assert(deep_ok(db.run("UPDATE vault_requests SET thread=1,card_ts=? WHERE ws='w1' AND id=?", [ts, text(id)]), "link") == 1, "linked")
+}
+
+fn deliver_locked_cards(db : sql_db::Db, expected : Int, status : String) -> Unit {
+  let heads = deep_ok(station_store::card_outcome_heads(db, "0"), "outcomes")
+  debug_assert(heads.length() == expected, "one outcome per decision")
+  for h in heads {
+    debug_assert(h.field == "vault" && h.outcome_json == "{\"status\":\"" + status + "\"}", "status alone")
+    let res = deep_ok(station_store::restate_queued_card(db, h, 1700002001000L), "deliver")
+    debug_assert(res is station_store::RestateResult::Applied(_), "edit appended")
+  }
+}
