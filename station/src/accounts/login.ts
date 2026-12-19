@@ -166,10 +166,13 @@ const AGY_UNIFIED_TITLE = "Sign in to your account";
 const AGY_UNIFIED_CHOICES = ["Continue with Google", "Use enterprise SSO"];
 const AGY_PLAN_ASKS = ["Select a plan:", "Select a plan for "];
 const agyUnifiedMenu = (said: string) => said.includes(AGY_UNIFIED_TITLE) && AGY_UNIFIED_CHOICES.some((c) => said.includes(c));
-/// What it asks the terminal as a remote session's (its primary attributes, `ESC [ c`), and the answer it is given: a
-/// VT100 with advanced video (and, for the secondary attributes it asks with it, a VT220's).
-const AGY_TERMINAL_ASKED = "\u001b[c";
-const AGY_TERMINAL_ANSWER = "\u001b[?1;2c\u001b[>0;276;0c";
+/// What it asks the terminal as a remote session's (primary attributes DA1 `ESC [ c` / `ESC [ 0 c`, and secondary
+/// attributes DA2 `ESC [ > c` / `ESC [ > 0 c`), each answered once (a VT100 with advanced video and a VT220) so
+/// versions that wait for DA2 before asking DA1 do not stall or receive stray bytes.
+const AGY_DA1_ASKED = ["\u001b[c", "\u001b[0c"];
+const AGY_DA1_ANSWER = "\u001b[?1;2c";
+const AGY_DA2_ASKED = ["\u001b[>c", "\u001b[>0c"];
+const AGY_DA2_ANSWER = "\u001b[>0;276;0c";
 
 /// Where a profile keeps the cookies and passkeys of its sign-in tab in the station's browser, inside its own home.
 export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
@@ -219,8 +222,8 @@ type Running = {
 
 /// Where an Antigravity CLI sign-in is in its menus: which it answered, and what it said since its code (or project)
 /// went in or it was last answered (`after`, null before the code), which is where its licences, how to pay, the
-/// project and its region are asked. `stage`: its HOME, an empty directory of this sign-in's; `terminal`: whether its
-/// question to the terminal was answered. How to pay: 1.5.9 asks once its licences were looked for and none listed
+/// project and its region are asked. `stage`: its HOME, an empty directory of this sign-in's; `da1`/`da2`: whether its
+/// primary/secondary questions to the terminal were answered. How to pay: 1.5.9 asks once its licences were looked for and none listed
 /// (`fetched`): Pay As You Go (`paid`, with `paidSent` once its delayed Enter goes in); 1.5.14 asks first, Subscriptions
 /// chosen (`subscribed`), and where the project's licence cannot be had goes back (`back`, to the project; `backed`, on
 /// to how to pay) to ask again, then Pay As You Go, the project the person gave (`project`) typed again (`retyped`).
@@ -243,7 +246,8 @@ type AgySteps = {
   accepted: boolean;
   after: string | null;
   stage: string;
-  terminal: boolean;
+  da1: boolean;
+  da2: boolean;
 };
 
 /// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), the setting aside of the one there
@@ -536,7 +540,7 @@ export class LoginManager {
       run, job, child: null, raw: "", output: "", exited: true, opened, lang, home: profile.home,
       ...(ultra !== undefined ? { ultra } : {}),
       ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
-      ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
+      ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, da1: false, da2: false } } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
       letGo: holdUpdates(),
     };
@@ -1089,10 +1093,16 @@ export class LoginManager {
         write("\r");
       });
     };
-    // Its question to the terminal, as a remote session's, answered once, before it asks anything else.
-    if (running.job.state === "starting" && !running.chose && !steps.terminal && running.raw.includes(AGY_TERMINAL_ASKED)) {
-      steps.terminal = true;
-      write(AGY_TERMINAL_ANSWER);
+    // Its questions to the terminal, as a remote session's (DA1 and DA2), each answered once before it asks anything else.
+    if (running.job.state === "starting" && !running.chose) {
+      if (!steps.da1 && AGY_DA1_ASKED.some((q) => running.raw.includes(q))) {
+        steps.da1 = true;
+        write(AGY_DA1_ANSWER);
+      }
+      if (!steps.da2 && AGY_DA2_ASKED.some((q) => running.raw.includes(q))) {
+        steps.da2 = true;
+        write(AGY_DA2_ANSWER);
+      }
     }
     // Its unified menu (what it shows where `AGY_UNIFIED_LOGIN=0` is not heeded) is none this station answers: said at
     // once, not left to wait out `AGY_WAIT_MS`.
@@ -1280,7 +1290,7 @@ export class LoginManager {
       // (macOS: a shell, `cat`, script) end with it, all of them found first, as they would be left behind.
       // Kiro's command itself, those between left to end after it: its files are put back once all are gone, and
       // Linux's `script`, told to end, first gives its command two seconds.
-      if ((running.job.runtime === "agy" || running.kiro !== undefined) && child.pid !== undefined) {
+      if ((running.job.runtime === "agy" || running.job.runtime === "devin" || running.kiro !== undefined || running.ultra?.login.terminal === true) && child.pid !== undefined) {
         const pid = child.pid;
         const below = running.kiro !== undefined;
         void platform.descendants(pid).then((pids) => {

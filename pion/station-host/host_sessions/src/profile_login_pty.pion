@@ -22,7 +22,8 @@ let AGY_POLL_STEP_MS : Int64 = 100L
 struct AgyLoginSteps {
   enterprise : Bool
   stage : String
-  mut terminal_answered : Bool
+  mut da1_answered : Bool
+  mut da2_answered : Bool
   mut chose : Bool
   mut cloud : Bool
   mut license : Bool
@@ -41,7 +42,7 @@ struct AgyLoginSteps {
 
 fn AgyLoginSteps::new(enterprise : Bool, stage : String) -> AgyLoginSteps {
   AgyLoginSteps::{
-    enterprise: enterprise, stage: stage, terminal_answered: false, chose: false,
+    enterprise: enterprise, stage: stage, da1_answered: false, da2_answered: false, chose: false,
     cloud: false, license: false, subscribed: false, fetched: false, paid: false,
     back: false, backed: false, regions: 0, retyped: false, project: None,
     accepted: false, after: None, verify_deadline: 0L,
@@ -239,9 +240,15 @@ fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words
   let send = fn(s : String) -> Unit {
     match p.child { Some(ch) => { let _ = ch.write_stdin(s.to_bytes()) }; None => () }
   }
-  if p.state == "starting" && !st.chose && !st.terminal_answered && p.raw_output.contains("\x1b[c") {
-    st.terminal_answered = true
-    send("\x1b[?1;2c\x1b[>0;276;0c")
+  if p.state == "starting" && !st.chose {
+    if !st.da1_answered && (p.raw_output.contains("\x1b[c") || p.raw_output.contains("\x1b[0c")) {
+      st.da1_answered = true
+      send("\x1b[?1;2c")
+    }
+    if !st.da2_answered && (p.raw_output.contains("\x1b[>c") || p.raw_output.contains("\x1b[>0c")) {
+      st.da2_answered = true
+      send("\x1b[>0;276;0c")
+    }
   }
   // Its unified menu (what it shows where `AGY_UNIFIED_LOGIN=0` is not heeded) is none this station answers: said at once,
   // not left to wait out `AGY_VERIFY_WAIT_MS` (login.ts `agyUnifiedMenu`).
@@ -433,15 +440,17 @@ fn profile_login_finalize_pty(p : ProfileLogin, succeeded : Bool) -> Unit {
   profile_login_finalize_pty_parts(p.kiro, p.agy, succeeded)
 }
 
-// Reads direct/indirect descendant PIDs of `root_pid` from Linux `/proc/<pid>/task/*/children` (up to depth 4)
-// so a `setsid` inner `kiro-cli` spawned under `script` is terminated before restoring `data.sqlite3`.
+extern "C" fn hs_darwin_descendant_pids(root_pid : Int, out_le : Ptr, max_pids : Int) -> Int
+
+// Reads direct/indirect descendant PIDs of `root_pid` from Linux `/proc/<pid>/task/*/children` (up to depth 6,
+// covering `sh -> script -> sh -> agy -> child`) so `setsid` inner processes spawned under `script` are terminated.
 fn linux_descendant_pids(root_pid : Int) -> Array[Int] {
   if root_pid <= 0 || station_sys::os_name() != "linux" { return [] }
   let seen : Map[Int, Bool] = Map::new()
   seen.set(root_pid, true)
   let out : Array[Int] = []
   let mut frontier : Array[Int] = [root_pid]
-  for _ in 0..<4 {
+  for _ in 0..<6 {
     if frontier.length() == 0 { break }
     let next : Array[Int] = []
     for pid in frontier {
@@ -474,6 +483,32 @@ fn linux_descendant_pids(root_pid : Int) -> Array[Int] {
   out
 }
 
+fn darwin_descendant_pids(root_pid : Int) -> Array[Int] {
+  if root_pid <= 1 || station_sys::os_name() != "darwin" { return [] }
+  let max_pids = 64
+  let buf = Bytes::new(max_pids * 4)
+  let n = hs_darwin_descendant_pids(root_pid, bytes_data_ptr(buf), max_pids)
+  let out : Array[Int] = []
+  let count = if n > max_pids { max_pids } else if n < 0 { 0 } else { n }
+  for i in 0..<count {
+    let off = i * 4
+    let b0 = buf[off].to_int()
+    let b1 = buf[off + 1].to_int()
+    let b2 = buf[off + 2].to_int()
+    let b3 = buf[off + 3].to_int()
+    let pid = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    if pid > 1 { out.push(pid) }
+  }
+  out
+}
+
+fn pty_descendant_pids(root_pid : Int) -> Array[Int] {
+  let os = station_sys::os_name()
+  if os == "linux" { return linux_descendant_pids(root_pid) }
+  if os == "darwin" { return darwin_descendant_pids(root_pid) }
+  []
+}
+
 // Waits off-actor until killed Kiro login child exits (PID-reuse-safe via `proc_start_ticks`, bounded at 300 ms,
 // aborting immediately if a newer login already superseded `(data_dir, gen)`) before finalizing SQLite/WAL.
 fn kiro_wait_and_finish_aside(w : World, killed_pid : Int, start_ticks : Option[Int64], data_dir : String, gen : Int64) -> Unit {
@@ -494,14 +529,14 @@ fn kiro_wait_and_finish_aside(w : World, killed_pid : Int, start_ticks : Option[
   let _ = kiro_run_scheduled_finalize(data_dir, gen)
 }
 
-// Kills `p.child` (including Linux `script` setsid descendants) and finalizes PTY state; for Kiro logins whose
+// Kills `p.child` (including Linux/macOS `script` setsid descendants) and finalizes PTY state; for Kiro logins whose
 // child was just killed, registers a generation-guarded deferred finalize and offloads waiting to `WaitPool`.
 fn ProfileLogins::kill_and_finalize_pty(self : ProfileLogins, p : ProfileLogin, sig : Int, succeeded : Bool, async_wait~ : Bool = true) -> Unit {
   let (killed_pid, start_ticks) = match p.child {
     Some(ch) => {
       let pid = ch.pid
       let ticks = station_sys::proc_start_ticks(pid)
-      let desc = linux_descendant_pids(pid)
+      let desc = pty_descendant_pids(pid)
       for dpid in desc { let _ = station_sys::proc_kill(dpid, station_sys::SIG_TERM, false) }
       let _ = ch.kill(sig, true)
       if sig == station_sys::SIG_KILL {
