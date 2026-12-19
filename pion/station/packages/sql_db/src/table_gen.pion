@@ -211,6 +211,18 @@ pub fn rig_adds_cache_gen() -> Option[Int] {
   if !rig_adds_committing() && rig_adds_write_gen() == g0 { Some(g0) } else { None }
 }
 
+// Accounts' last checks and allowances (host_sessions profile_status_kept.pion) read only `profile_status`. No trigger
+// or foreign key writes `profile_status`. A commit of this process that may change it moves the generation twice, as
+// `rig_adds`'s does, so what was read of one file is kept for every connection of the process on it: another
+// process's commits are told by the file's stamp (`Db::external_unchanged`).
+let SHARED_PROFILE_STATUS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_PROFILE_STATUS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn profile_status_write_gen() -> Int { SHARED_PROFILE_STATUS_GEN.load() }
+
+/// Whether a commit of this process that may change `profile_status` is under way.
+pub fn profile_status_committing() -> Bool { SHARED_PROFILE_STATUS_COMMITTING.load() > 0 }
+
 // Slack/Telegram card visibility (`host_sessions` `slack_cards.pion`, `telegram_shown.pion`) reads only `entries`,
 // `deliveries`, `closed_cards`, `pending_cards`, and `threads` (`id`, `surface`). Every trigger that writes
 // `pending_cards` lives on `entries`, `deliveries`, or `closed_cards`. A commit of this process that may change them
@@ -1145,6 +1157,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1)
   let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
   tell_jobs_added([JobAddedTouch::All])
   tell_opened_view([OpenedViewTouch::All], true)
@@ -1280,13 +1293,14 @@ fn Db::flush_shared_writes(self : Db) -> Unit {
 }
 
 fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
   self.end_answers_commit()
   self.end_thread_project_commit()
   self.end_rig_adds_commit()
+  self.end_profile_status_commit()
   self.end_pending_cards_commit()
   self.end_jobs_added_commit()
   self.end_outflow_commit()
@@ -1364,6 +1378,24 @@ fn Db::end_rig_adds_commit(self : Db) -> Unit {
     let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
     let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(-1)
     self.committing_rig_adds = false
+  }
+}
+
+/// Before SQLite commits what may change `profile_status`: its generation moved and held as committing.
+fn Db::begin_profile_status_commit(self : Db) -> Unit {
+  if !self.committing_profile_status {
+    self.committing_profile_status = true
+    let _ = SHARED_PROFILE_STATUS_COMMITTING.fetch_add(1)
+    let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_profile_status_commit(self : Db) -> Unit {
+  if self.committing_profile_status {
+    let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1)
+    let _ = SHARED_PROFILE_STATUS_COMMITTING.fetch_add(-1)
+    self.committing_profile_status = false
   }
 }
 
@@ -1666,6 +1698,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_rig_adds_write = false
     if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
   }
+  if self.pending_profile_status_write {
+    self.pending_profile_status_write = false
+    if !self.committing_profile_status { let _ = SHARED_PROFILE_STATUS_GEN.fetch_add(1) }
+  }
   if self.pending_pending_cards_write {
     self.pending_pending_cards_write = false
     if !self.committing_pending_cards { let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1) }
@@ -1693,6 +1729,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_write = true
   self.pending_thread_project_write = true
   self.pending_rig_adds_write = true
+  self.pending_profile_status_write = true
   self.pending_pending_cards_write = true
   self.pending_jobs_added_write = true
   self.pending_jobs_added_all = true
@@ -1738,6 +1775,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if thread_project_write_touches(tbl, sql) { self.pending_thread_project_write = true }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
+      if tbl == "profile_status" { self.pending_profile_status_write = true }
       if pending_cards_write_touches(tbl, sql) { self.pending_pending_cards_write = true }
       if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
       if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }

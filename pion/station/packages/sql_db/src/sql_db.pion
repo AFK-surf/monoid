@@ -303,6 +303,8 @@ pub struct Db {
   mut read_snap_thread_project_gen : Option[Int]
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
+  mut pending_profile_status_write : Bool
+  mut committing_profile_status : Bool
   mut pending_pending_cards_write : Bool
   mut committing_pending_cards : Bool
   mut pending_jobs_added_write : Bool
@@ -829,6 +831,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_profile_status_write: false,
+    committing_profile_status: false,
     pending_pending_cards_write: false,
     committing_pending_cards: false,
     pending_jobs_added_write: false,
@@ -963,6 +967,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_profile_status_write: false,
+    committing_profile_status: false,
     pending_pending_cards_write: false,
     committing_pending_cards: false,
     pending_jobs_added_write: false,
@@ -1044,6 +1050,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_thread_project_commit()
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
+  self.end_profile_status_commit()
   self.end_pending_cards_commit()
   self.end_jobs_added_commit()
   self.end_outflow_commit()
@@ -1407,6 +1414,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if rig_adds { self.begin_rig_adds_commit() }
+    let profile_status = match sql_write_target_table(sql) {
+      Some(tbl) => tbl == "profile_status"
+      None => true
+    }
+    if profile_status { self.begin_profile_status_commit() }
     let pending_cards = match sql_write_target_table(sql) {
       Some(tbl) => pending_cards_write_touches(tbl, sql)
       None => true
@@ -1440,6 +1452,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
+    if self.pending_profile_status_write { self.begin_profile_status_commit() }
     if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
     if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
     if self.pending_outflow_chats_write { self.begin_outflow_commit() }

@@ -1,12 +1,19 @@
-// `profile_status` as a connection last read it, kept by connection (`sql_db::Db::id`, never given to another) while
-// nothing could have changed it: no other connection committed to the file (`PRAGMA data_version`) and this one wrote
-// nothing that may touch the table (`sql_db::Db::table_generation`, which every rollback, write of a table it cannot
-// name, backup and close moves too). Every pick, overview and Comma capability read asked the table again though it
-// changes only as an account is checked or spends. What is kept is the table whole where it was read whole, and each
-// profile asked alone (its row, or that it has none), at most `PROFILE_STATUS_KEPT_ONE_MOST` of them; one profile's
-// row is taken out of either alone, never the table copied for it. Nothing is read from or put here inside a
-// transaction: its own writes may yet roll back. At most `PROFILE_STATUS_KEPT_MOST` connections', the one asked
-// longest ago let go first. Values put under the lock are made by the putting thread, and copied as they are taken out.
+// `profile_status` as it was last read, kept while nothing could have changed it. A store with a file of its own is
+// kept for the whole process by its path, shared by every connection on it, short-lived ones too
+// (`PROFILE_STATUS_SHARED`): it stands while `sql_db::profile_status_write_gen` stays (a commit of this process that may
+// touch the table moves it, and no trigger or foreign key writes it from another) with nothing committing to it
+// (`sql_db::profile_status_committing`), and while the file says no other process committed since
+// (`sql_db::Db::external_unchanged`, which tells a file made again at the path too). Commits of this process to other
+// tables leave it, and no `PRAGMA data_version` is asked of a hit. A store with no file (`:memory:`, a URI) is kept by
+// connection (`sql_db::Db::id`, never given to another) while no other connection committed to it (`PRAGMA
+// data_version`) and this one wrote nothing that may touch the table (`sql_db::Db::table_generation`, which every
+// rollback, write of a table it cannot name, backup and close moves too). Every pick, overview and Comma capability
+// read asked the table again though it changes only as an account is checked or spends. What is kept is the table
+// whole where it was read whole, and each profile asked alone (its row, or that it has none), at most
+// `PROFILE_STATUS_KEPT_ONE_MOST` of them; one profile's row is taken out of either alone, never the table copied for
+// it. Nothing is read from or put here inside a transaction: its own writes may yet roll back. At most
+// `PROFILE_STATUS_KEPT_MOST` files' and connections', the one asked longest ago let go first. Values put under the lock
+// are made by the putting thread and never changed once put (one grown is made anew), and copied as they are taken out.
 
 import "base_codec"
 import "sql_db"
@@ -154,8 +161,150 @@ fn profile_status_keep_one(id : Int64, dv : Int64, tg : Int64, profile : String,
   })
 }
 
-/// Lets go of what is kept of a connection about to close.
-fn profile_status_let_go(db : sql_db::Db) -> Unit {
+// What is kept of one store's file for the process: read at `gen` with the file's stamp at `(ext_key, ext_gen)`.
+struct ProfileStatusShared {
+  gen : Int
+  ext_key : String
+  ext_gen : Int
+  whole : Option[Array[(String, String, String)]]
+  by_profile : Map[String, Option[(String, String)]]
+  tick : Int64
+}
+
+struct ProfileStatusSharedBook {
+  kept : Map[String, ProfileStatusShared]
+  mut tick : Int64
+}
+
+let PROFILE_STATUS_SHARED : Mutex[ProfileStatusSharedBook] = Mutex::new(ProfileStatusSharedBook::{ kept: Map::new(), tick: 0L })
+
+// The path a store is kept by for the process, where it has a file of its own.
+fn profile_status_shared_path(db : sql_db::Db) -> Option[String] {
+  let p = db.path()
+  if p == "" || p == ":memory:" || p.starts_with("file:") { None } else { Some(p) }
+}
+
+// The file's entry where it still stands: kept at the generation as it is now, with nothing of this process committing
+// to the table, and no other process's commit to the file since. None in a transaction or on a closed connection.
+fn profile_status_shared_hit(db : sql_db::Db, path : String) -> Option[ProfileStatusShared] {
+  if db.is_closed() || !db.autocommit() {
+    return None
+  }
+  let gen0 = sql_db::profile_status_write_gen()
+  if sql_db::profile_status_committing() {
+    return None
+  }
+  let mut found : Option[ProfileStatusShared] = None
+  PROFILE_STATUS_SHARED.with_lock(fn(book) {
+    match book.kept.get(path) {
+      Some(e) if e.gen == gen0 => {
+        book.tick += 1L
+        let now = ProfileStatusShared::{ ..e, tick: book.tick }
+        book.kept.set(path, now)
+        found = Some(now)
+      }
+      _ => ()
+    }
+  })
+  let e = found?
+  if db.external_unchanged(e.ext_key, e.ext_gen) && sql_db::profile_status_write_gen() == gen0 && !sql_db::profile_status_committing() {
+    Some(e)
+  } else {
+    None
+  }
+}
+
+// What a read of the file starts at, where what it brings may be kept: the generation and the file's stamp, none in a
+// transaction, on a closed connection, while this process commits to the table or the stamp cannot be read.
+fn profile_status_shared_before(db : sql_db::Db) -> Option[(Int, String, Int)] {
+  if !db.autocommit() || db.is_closed() {
+    return None
+  }
+  let gen0 = sql_db::profile_status_write_gen()
+  if sql_db::profile_status_committing() {
+    return None
+  }
+  match db.external_write_token() { Some((fk, eg)) => Some((gen0, fk, eg)); None => None }
+}
+
+// Whether nothing could have changed the table while it was read since `before`.
+fn profile_status_shared_still(db : sql_db::Db, before : (Int, String, Int)) -> Bool {
+  db.autocommit() && !db.is_closed() && !sql_db::profile_status_committing() && sql_db::profile_status_write_gen() == before.0 && db.external_unchanged(before.1, before.2)
+}
+
+// Under the lock: room for one more file, the one asked longest ago let go.
+fn profile_status_shared_room(book : ProfileStatusSharedBook, path : String) -> Unit {
+  if book.kept.contains(path) || book.kept.length() < PROFILE_STATUS_KEPT_MOST {
+    return
+  }
+  let mut oldest : Option[(String, Int64)] = None
+  for k in book.kept.keys() {
+    match book.kept.get(k) {
+      Some(e) => match oldest {
+        Some((_, at)) if at <= e.tick => ()
+        _ => oldest = Some((k, e.tick))
+      }
+      None => ()
+    }
+  }
+  match oldest { Some((k, _)) => book.kept.remove(k); None => () }
+}
+
+fn profile_status_shared_keep(path : String, before : (Int, String, Int), rows : Array[(String, String, String)]) -> Unit {
+  let key = own_str(path)
+  let ext_key = own_str(before.1)
+  let owned = profile_status_rows_copy(rows)
+  let by : Map[String, Option[(String, String)]] = Map::new()
+  for r in owned {
+    by.set(r.0, Some((r.1, r.2)))
+  }
+  PROFILE_STATUS_SHARED.with_lock(fn(book) {
+    profile_status_shared_room(book, key)
+    book.tick += 1L
+    book.kept.set(key, ProfileStatusShared::{ gen: before.0, ext_key, ext_gen: before.2, whole: Some(owned), by_profile: by, tick: book.tick })
+  })
+}
+
+fn profile_status_shared_keep_one(path : String, before : (Int, String, Int), profile : String, one : Option[(String, String)]) -> Unit {
+  let key = own_str(path)
+  let ext_key = own_str(before.1)
+  let who = own_str(profile)
+  let owned = profile_status_one_copy(one)
+  PROFILE_STATUS_SHARED.with_lock(fn(book) {
+    match book.kept.get(key) {
+      Some(e) if e.gen == before.0 && e.ext_key == ext_key && e.ext_gen == before.2 => {
+        // (read whole at these marks already: it says every profile)
+        if e.whole is Some(_) { return }
+        if !e.by_profile.contains(who) && e.by_profile.length() >= PROFILE_STATUS_KEPT_ONE_MOST { return }
+        // (an entry put is never changed: other threads may be reading it)
+        let by : Map[String, Option[(String, String)]] = Map::new()
+        for k in e.by_profile.keys() {
+          match e.by_profile.get(k) { Some(v) => by.set(k, v); None => () }
+        }
+        by.set(who, owned)
+        book.tick += 1L
+        book.kept.set(key, ProfileStatusShared::{ ..e, by_profile: by, tick: book.tick })
+      }
+      _ => {
+        profile_status_shared_room(book, key)
+        let by : Map[String, Option[(String, String)]] = Map::new()
+        by.set(who, owned)
+        book.tick += 1L
+        book.kept.set(key, ProfileStatusShared::{ gen: before.0, ext_key, ext_gen: before.2, whole: None, by_profile: by, tick: book.tick })
+      }
+    }
+  })
+}
+
+/// How many files are kept for the process (tests).
+fn profile_status_shared_count() -> Int {
+  let mut n = 0
+  PROFILE_STATUS_SHARED.with_lock(fn(book) { n = book.kept.length() })
+  n
+}
+
+/// Lets go of what is kept of a connection about to close (what is kept of its file for the process stays).
+pub fn profile_status_let_go(db : sql_db::Db) -> Unit {
   let id = db.id()
   PROFILE_STATUS_KEPT.with_lock(fn(book) { book.kept.remove(id) })
 }
@@ -173,18 +322,32 @@ fn profile_status_still(db : sql_db::Db, before : (Int64, Int64)) -> Bool {
   db.autocommit() && !db.is_closed() && db.table_generation("profile_status") == before.1 && (match db.data_version() { Ok(after) => after == before.0; Err(_) => false })
 }
 
-/// Every row of `profile_status` (`profile, check_json, quota_json`): kept of this connection where it still stands,
-/// else read whole, and kept only if neither the file nor the table could have moved while it was read.
-fn profile_status_load_rows(db : sql_db::Db) -> Result[Array[(String, String, String)], sql_db::SqlError] {
+/// Every row of `profile_status` (`profile, check_json, quota_json`): kept of the store's file for the process (else of
+/// this connection) where it still stands, else read whole, and kept only if nothing could have changed the table
+/// while it was read.
+pub fn profile_status_load_rows(db : sql_db::Db) -> Result[Array[(String, String, String)], sql_db::SqlError] {
+  match profile_status_shared_path(db) {
+    Some(path) => {
+      match profile_status_shared_hit(db, path) {
+        Some(e) => match e.whole { Some(rows) => return Ok(profile_status_rows_copy(rows)); None => () }
+        None => ()
+      }
+      let before = profile_status_shared_before(db)
+      let rows = profile_status_read_rows(db)?
+      match before {
+        Some(b) if profile_status_shared_still(db, b) => profile_status_shared_keep(path, b, rows)
+        _ => ()
+      }
+      return Ok(rows)
+    }
+    None => ()
+  }
   match profile_status_try_cached(db) {
     Some(rows) => return Ok(rows)
     None => ()
   }
   let before = profile_status_marks_before(db)
-  let rows : Array[(String, String, String)] = []
-  db.each_row("SELECT profile, check_json, quota_json FROM profile_status", [], fn(cur : sql_db::RowCursor) -> Unit {
-    rows.push((cur.str(0), cur.str(1), cur.str(2)))
-  })?
+  let rows = profile_status_read_rows(db)?
   match before {
     Some(b) if profile_status_still(db, b) => profile_status_keep(db.id(), b.0, b.1, rows)
     _ => ()
@@ -192,21 +355,54 @@ fn profile_status_load_rows(db : sql_db::Db) -> Result[Array[(String, String, St
   Ok(rows)
 }
 
-/// Profile `profile`'s `(check_json, quota_json)` (`None`: no row; a column not text reads ""): kept of this
-/// connection where it still stands, whole or of that profile alone, else its row alone read, and kept as the table is.
-fn profile_status_load_one(db : sql_db::Db, profile : String) -> Result[Option[(String, String)], sql_db::SqlError] {
+fn profile_status_read_rows(db : sql_db::Db) -> Result[Array[(String, String, String)], sql_db::SqlError] {
+  let rows : Array[(String, String, String)] = []
+  db.each_row("SELECT profile, check_json, quota_json FROM profile_status", [], fn(cur : sql_db::RowCursor) -> Unit {
+    rows.push((cur.str(0), cur.str(1), cur.str(2)))
+  })?
+  Ok(rows)
+}
+
+/// Profile `profile`'s `(check_json, quota_json)` (`None`: no row; a column not text reads ""): kept of the store's file
+/// for the process (else of this connection) where it still stands, whole or of that profile alone, else its row alone
+/// read, and kept as the table is.
+pub fn profile_status_load_one(db : sql_db::Db, profile : String) -> Result[Option[(String, String)], sql_db::SqlError] {
+  match profile_status_shared_path(db) {
+    Some(path) => {
+      match profile_status_shared_hit(db, path) {
+        Some(e) => match e.by_profile.get(profile) {
+          Some(one) => return Ok(profile_status_one_copy(one))
+          None => if e.whole is Some(_) { return Ok(None) }
+        }
+        None => ()
+      }
+      let before = profile_status_shared_before(db)
+      let one = profile_status_read_one(db, profile)?
+      match before {
+        Some(b) if profile_status_shared_still(db, b) => profile_status_shared_keep_one(path, b, profile, one)
+        _ => ()
+      }
+      return Ok(one)
+    }
+    None => ()
+  }
   match profile_status_try_cached_one(db, profile) {
     Some(one) => return Ok(one)
     None => ()
   }
   let before = profile_status_marks_before(db)
-  let mut one : Option[(String, String)] = None
-  db.each_row("SELECT check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(profile)], fn(cur : sql_db::RowCursor) -> Unit {
-    one = Some((cur.str(0), cur.str(1)))
-  })?
+  let one = profile_status_read_one(db, profile)?
   match before {
     Some(b) if profile_status_still(db, b) => profile_status_keep_one(db.id(), b.0, b.1, profile, one)
     _ => ()
   }
+  Ok(one)
+}
+
+fn profile_status_read_one(db : sql_db::Db, profile : String) -> Result[Option[(String, String)], sql_db::SqlError] {
+  let mut one : Option[(String, String)] = None
+  db.each_row("SELECT check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(profile)], fn(cur : sql_db::RowCursor) -> Unit {
+    one = Some((cur.str(0), cur.str(1)))
+  })?
   Ok(one)
 }
