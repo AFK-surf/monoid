@@ -1542,6 +1542,28 @@ def _station_api_jobs(*skipped: str, linux_bin_ran: bool | None = None) -> list[
     return jobs
 
 
+class TestListedTree(unittest.TestCase):
+    def test_only_exclude_unrelated_commits(self):
+        from unittest.mock import Mock, patch
+
+        sha, target, other = "a" * 40, "b" * 40, "c" * 40
+        for commit in (None, "bad", {"id": sha, "tree_id": 1}, {"id": sha, "tree_id": "bad"},
+                       {"id": other, "tree_id": other}, {"id": sha, "tree_id": target},
+                       {"id": sha, "tree_id": other}):
+            run = {"id": 1, "head_sha": sha, "head_commit": commit}
+            jobs = Mock(return_value=[])
+            find, _ = planner._make_verified_matcher("", "", "", [run], jobs, float("inf"), self.fail)
+            with self.subTest(commit=commit), patch.object(planner, "_commit_tree", return_value=other) as lookup:
+                self.assertIsNone(find(target)[0])
+                jobs.assert_not_called()
+                self.assertEqual(lookup.call_count, 0 if commit == {"id": sha, "tree_id": other} else 1)
+                # A miss for HEAD can still match an ancestor.
+                if commit != {"id": sha, "tree_id": target}:
+                    self.assertEqual(find(other)[0], run)
+                    jobs.assert_called_once_with(1)
+                self.assertEqual(lookup.call_count, 1)
+
+
 class TestStationMainPushAndSchedule(unittest.TestCase):
     def setUp(self) -> None:
         self._old_git_env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
@@ -2406,8 +2428,11 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         runs = [self.base(base), self.base(self.shas[-1], id=40, run_number=40)]
         mg = [self.base(f"{i:040x}", id=i, run_number=i, event="merge_group") for i in range(95, 68, -1)]
         jobs = {50: _station_api_jobs("c_shims"), 69: _station_api_jobs()}
+        for run in mg[:-1]:
+            run["head_commit"] = {"id": run["head_sha"], "tree_id": "d" * 40}
         for sha, attempt, expected in ((base, 1, set()), (base, 2, {"c_shims"}), (self.shas[-1], 1, {"c_shims"})):
             mg[-1]["run_attempt"] = attempt
+            mg[-1]["head_commit"] = {"id": mg[-1]["head_sha"], "tree_id": self.git("rev-parse", f"{sha}^{{tree}}")}
             got, logs = self.run_main(runs, jobs=jobs, mg_runs=mg,
                                       pr_trees={mg[-1]["head_sha"]: self.git("rev-parse", f"{sha}^{{tree}}")})
             self.assertEqual(got, expected, logs)

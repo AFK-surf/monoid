@@ -1560,6 +1560,16 @@ def _list_verified_runs(api: str, repo: str, token: str, deadline: float, log, *
     return out
 
 
+def _listed_tree(run: dict) -> str | None:
+    # Use the run listing only to rule out unrelated trees. Every possible match
+    # still needs the commit lookup and the same job evidence as before.
+    commit = run.get("head_commit")
+    if not isinstance(commit, dict) or commit.get("id") != run["head_sha"]:
+        return None
+    tree = commit.get("tree_id")
+    return tree if isinstance(tree, str) and re.fullmatch(r"[0-9a-f]{40}", tree) else None
+
+
 def _commit_tree(api, repo, token, deadline, sha):
     # Successful queue commits are often already in main's history.
     try:
@@ -1577,6 +1587,8 @@ def _make_verified_matcher(api: str, repo: str, token: str, verified_cands: list
         for r in verified_cands:
             if time.monotonic() >= deadline:
                 break
+            if _listed_tree(r) not in (None, target_tree):
+                continue
             sha = r["head_sha"]
             ev_name = r.get("event") or "verified"
             if sha not in tree_cache:
@@ -1750,6 +1762,9 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         for r in extra:
             if not remaining or time.monotonic() >= cutoff:
                 break
+            listed = _listed_tree(r)
+            if listed is not None and listed not in targets:
+                continue
             try:
                 tree = _commit_tree(api, repo, token, cutoff, r["head_sha"])
                 needed = targets.get(tree, set()) & remaining
