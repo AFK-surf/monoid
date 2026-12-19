@@ -1752,3 +1752,43 @@ test "pending_cards_write_gen tracks card tables, threads.surface, exec/DDL alon
   bump_all_shared_writes()
   expect(pending_cards_write_gen() == b_all + 1, "bump_all_shared_writes advances pending_cards_write_gen")
 }
+
+test "file_stamp helpers: stamp_stepped_by_one and untracked SQL detection" {
+  // Mode 1 (Rollback): +1 accepted, +0 and +2 rejected, wrap-around 0xFFFFFFFF -> 0 accepted.
+  let r0 = FileStamp::{ w0: (1L << 32L) | 10L, w1: 0L, w2: 0L, w3: 0L }
+  let r1 = FileStamp::{ w0: (1L << 32L) | 11L, w1: 0L, w2: 0L, w3: 0L }
+  let r2 = FileStamp::{ w0: (1L << 32L) | 12L, w1: 0L, w2: 0L, w3: 0L }
+  expect(stamp_stepped_by_one(r0, r1), "rollback +1")
+  expect(!stamp_stepped_by_one(r0, r0), "rollback +0 rejected")
+  expect(!stamp_stepped_by_one(r0, r2), "rollback +2 rejected")
+  let mask32 = (1L << 32L) - 1L
+  let rw0 = FileStamp::{ w0: (1L << 32L) | mask32, w1: 0L, w2: 0L, w3: 0L }
+  let rw1 = FileStamp::{ w0: (1L << 32L) | 0L, w1: 0L, w2: 0L, w3: 0L }
+  expect(stamp_stepped_by_one(rw0, rw1), "rollback 32-bit wrap +1")
+
+  // Mode 2 (WAL): +1 with mxFrame > 0 accepted; mxFrame == 0 rejected; mode switch rejected.
+  let w0 = FileStamp::{ w0: (2L << 32L) | 5L, w1: (1L << 32L) | 10L, w2: 1L, w3: 2L }
+  let w1 = FileStamp::{ w0: (2L << 32L) | 6L, w1: (2L << 32L) | 10L, w2: 3L, w3: 2L }
+  let w1_zero = FileStamp::{ w0: (2L << 32L) | 6L, w1: 10L, w2: 3L, w3: 2L }
+  let w2 = FileStamp::{ w0: (2L << 32L) | 7L, w1: (3L << 32L) | 10L, w2: 4L, w3: 2L }
+  expect(stamp_stepped_by_one(w0, w1), "wal +1 with mxFrame>0")
+  expect(!stamp_stepped_by_one(w0, w1_zero), "wal +1 with mxFrame==0 rejected")
+  expect(!stamp_stepped_by_one(w0, w2), "wal +2 rejected")
+  expect(!stamp_stepped_by_one(r0, w1), "mode switch rejected")
+
+  // Untracked SQL detection
+  expect(sql_creates_temp_or_attach("CREATE TEMP TABLE t(x INT)"), "create temp")
+  expect(sql_creates_temp_or_attach("CREATE TEMPORARY TABLE t(x INT)"), "create temporary")
+  expect(sql_creates_temp_or_attach("ATTACH DATABASE ':memory:' AS aux"), "attach")
+  expect(!sql_creates_temp_or_attach("INSERT INTO entries(id) VALUES(1)"), "normal insert")
+  expect(is_begin_or_savepoint_word("BEGIN IMMEDIATE"), "begin immediate")
+  expect(is_begin_or_savepoint_word("  begin"), "begin lowercase")
+  expect(is_begin_or_savepoint_word("SAVEPOINT sp1"), "savepoint")
+  expect(is_begin_or_savepoint_word("  savepoint s"), "savepoint lowercase")
+  expect(!is_begin_or_savepoint_word("COMMIT"), "commit not begin/savepoint")
+  expect(!is_begin_or_savepoint_word("RELEASE sp1"), "release not begin/savepoint")
+  expect(file_stamp_eligible_path("/tmp/a.db"), "regular path eligible")
+  expect(!file_stamp_eligible_path(":memory:"), "memory not eligible")
+  expect(!file_stamp_eligible_path("file:memdb1?mode=memory"), "uri not eligible")
+  expect(!file_stamp_eligible_path(""), "empty not eligible")
+}

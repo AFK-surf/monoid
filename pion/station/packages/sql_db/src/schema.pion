@@ -196,9 +196,11 @@ fn shared_schema_forget_path(path : String) -> Unit {
 
 /// After `exec` ran `sql`, the connection in a transaction before it or not (`was_auto`): a transaction begun or ended
 /// starts over; anything but beginning or ending one is taken as a write (a `PRAGMA`, `ROLLBACK TO` too).
-fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
+fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : Bool) -> Unit {
   let auto = self.raw.autocommit()
   if auto || !is_tx_control_sql(sql) {
+    self.in_read_snapshot = false
+    self.read_snap_ext_token = None
     self.read_snap_opened_gen = None
     self.read_snap_answers_gen = None
     self.read_snap_thread_project_gen = None
@@ -216,7 +218,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
       self.schema.dirty = true
     }
   }
-  self.flush_shared_writes()
+  self.flush_shared_writes_with(succeeded)
 }
 
 /// Before a prepared statement steps: one SQLite does not call read-only is taken as a write. No read-only statement
@@ -225,6 +227,8 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
 fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   self.note_table_write(sql, reads_only)
   if !reads_only || is_tx_word(sql) {
+    self.in_read_snapshot = false
+    self.read_snap_ext_token = None
     self.read_snap_opened_gen = None
     self.read_snap_answers_gen = None
     self.read_snap_thread_project_gen = None
@@ -264,11 +268,32 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
     self.begin_usage_range_commit()
   }
   if !reads_only {
+    let untracked = self.note_file_write_sql(sql)
+    if self.raw.autocommit() {
+      self.begin_file_commit(self.raw.total_changes(), untracked)
+    } else {
+      self.tx_had_write = true
+      if untracked {
+        self.tx_untracked_write = true
+      }
+    }
     self.schema.checked = false
     if !self.raw.autocommit() {
       self.schema.dirty = true
     }
   } else if is_tx_word(sql) {
+    if self.raw.autocommit() && is_begin_or_savepoint_word(sql) {
+      self.tx_before_tc = self.raw.total_changes()
+      self.tx_had_write = false
+      self.tx_untracked_write = false
+    } else if !self.raw.autocommit() && is_commit_word(sql) {
+      if self.tx_had_write {
+        self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
+      }
+    } else if !self.raw.autocommit() && !is_tx_control_sql(sql) {
+      self.tx_had_write = true
+      self.tx_untracked_write = true
+    }
     self.schema.checked = false
   }
 }

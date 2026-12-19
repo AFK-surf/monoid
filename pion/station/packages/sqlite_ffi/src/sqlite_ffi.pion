@@ -2,6 +2,7 @@
 // through generation-checked C handle tables (`packages/sqlite_ffi/native/station_sqlite.c`).
 
 extern "C" fn stq_file_id(path : Ptr, dev : Ptr, ino : Ptr) -> Int
+extern "C" fn stq_file_stamp(path : Ptr, w0 : Ptr, w1 : Ptr, w2 : Ptr, w3 : Ptr) -> Int
 
 pub fn file_id(path : String) -> Option[String] {
   if path == "" || path.contains("\u{0}") { return None }
@@ -16,6 +17,29 @@ pub fn file_id(path : String) -> Option[String] {
   let ino = ptr_read_i64(out, 8L)
   ptr_free(out)
   Some("file:" + dev.to_string() + ":" + ino.to_string())
+}
+
+pub fn file_stamp(path : String) -> Option[(Int64, Int64, Int64, Int64)] {
+  if path == "" || path.contains("\u{0}") { return None }
+  let out = ptr_alloc(32L)
+  let ok = stq_file_stamp(
+    path.as_cstr(),
+    out,
+    ptr_offset(out, 8L),
+    ptr_offset(out, 16L),
+    ptr_offset(out, 24L),
+  )
+  let _ = path.length()
+  if ok == 0 {
+    ptr_free(out)
+    return None
+  }
+  let w0 = ptr_read_i64(out, 0L)
+  let w1 = ptr_read_i64(out, 8L)
+  let w2 = ptr_read_i64(out, 16L)
+  let w3 = ptr_read_i64(out, 24L)
+  ptr_free(out)
+  Some((w0, w1, w2, w3))
 }
 
 extern "C" fn stq_disable_memstatus() -> Int

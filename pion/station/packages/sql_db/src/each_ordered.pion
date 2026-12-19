@@ -44,7 +44,7 @@ pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], o
       self.iter_depth = self.iter_depth - 1
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes()
+      self.flush_shared_writes_with(false)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -125,7 +125,7 @@ pub fn Db::each_ordered(
       self.iter_depth = self.iter_depth - 1
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes()
+      self.flush_shared_writes_with(false)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }

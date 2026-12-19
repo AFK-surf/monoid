@@ -25,7 +25,7 @@
 - Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
   and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
   Only `mesh_announcements`, `rig_adds`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
-  while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
+  while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or

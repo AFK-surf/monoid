@@ -1261,6 +1261,10 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
+  self.flush_shared_writes_with(true)
+}
+
+fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
   if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
@@ -1274,6 +1278,11 @@ fn Db::flush_shared_writes(self : Db) -> Unit {
   self.end_usage_15m_commit()
   self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
+  self.end_file_commit(succeeded)
+  if !self.closed && self.raw.autocommit() {
+    self.tx_untracked_write = false
+    self.tx_had_write = false
+  }
 }
 
 /// Before SQLite commits what may add a job id: held as committing until it is told.

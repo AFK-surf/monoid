@@ -18,6 +18,7 @@ struct ProjectsLiveKept {
   /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
+  ext_token : Option[(String,Int)]
   checked_at_ms : Int64
   /// When it was kept, against the others (the oldest let go first once `PROJECTS_LIVE_MOST` are).
   seq : Int
@@ -27,6 +28,17 @@ struct ProjectsLiveKept {
 
 let PROJECTS_LIVE_KEPT : Mutex[Map[String,ProjectsLiveKept]] = Mutex::new(Map::new())
 let PROJECTS_LIVE_SEQ : AtomicInt = AtomicInt::new(0)
+
+fn own_ext_token_proj(tok : Option[(String,Int)]) -> Option[(String,Int)] {
+  match tok {
+    Some((fk,eg)) => {
+      let sb = StringBuilder::new()
+      sb.write_string(fk)
+      Some((sb.to_string(),eg))
+    }
+    None => None
+  }
+}
 
 fn projects_live_given(k : ProjectsLiveKept) -> (Array[(String,Int)],Array[(String,Int)]) {
   (k.projects.copy(),k.tags.copy())
@@ -51,44 +63,72 @@ fn owned_live_project_and_tag_counts_at(db : sql_db::Db, home : String, ws : Str
     Some(k) if now_ms >= k.checked_at_ms && now_ms - k.checked_at_ms < PROJECTS_LIVE_RECHECK_MS => return Ok(projects_live_given(k))
     _ => ()
   }
-  let dv0 = match db.data_version() { Ok(v) => Some(v); Err(_) => None }
-  match (hit,dv0) {
-    (Some(k),Some(v)) if k.conn == conn && k.dv == v && sql_db::projects_live_write_gen() == gen0 => {
-      PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
-        match m.get(key) {
-          Some(now) if now.seq == k.seq => m.set(key,ProjectsLiveKept::{ ..k, checked_at_ms: now_ms })
+  let mut dv_read : Option[Int64] = None
+  match hit {
+    Some(k) =>
+    match k.ext_token {
+      Some((fk,eg)) =>
+      if db.external_unchanged(fk,eg) && sql_db::projects_live_write_gen() == gen0 {
+        PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
+          match m.get(key) {
+            Some(now) if now.seq == k.seq => m.set(key,ProjectsLiveKept::{ ..k, checked_at_ms: now_ms })
+            _ => ()
+          }
+        })
+        return Ok(projects_live_given(k))
+      }
+      None => {
+        let dv0 = match db.data_version() { Ok(v) => Some(v); Err(_) => None }
+        dv_read = dv0
+        match dv0 {
+          Some(v) if k.conn == conn && k.dv == v && sql_db::projects_live_write_gen() == gen0 => {
+            PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
+              match m.get(key) {
+                Some(now) if now.seq == k.seq => m.set(key,ProjectsLiveKept::{ ..k, checked_at_ms: now_ms })
+                _ => ()
+              }
+            })
+            return Ok(projects_live_given(k))
+          }
           _ => ()
         }
-      })
-      return Ok(projects_live_given(k))
+      }
     }
-    _ => ()
+    None => ()
+  }
+  let ext_tok = db.external_write_token()
+  let dv0 = match ext_tok {
+    Some(_) => None
+    None =>
+    match dv_read {
+      Some(v) => Some(v)
+      None => match db.data_version() { Ok(v) => Some(v); Err(_) => None }
+    }
   }
   let (projects,tags) = owned_live_project_and_tag_counts_uncached(db,home,ws)?
-  // (kept only as read with nothing written meanwhile: the version from before the read, so a commit of another
+  // (kept only as read with nothing written meanwhile: the token/version from before the read, so a commit of another
   // process during it is looked at again once the window is past)
-  match dv0 {
-    Some(v) if !db.is_closed() && db.autocommit() && sql_db::projects_live_write_gen() == gen0 => {
-      let kept = ProjectsLiveKept::{
-        gen: gen0, conn: conn, dv: v, checked_at_ms: now_ms, seq: PROJECTS_LIVE_SEQ.fetch_add(1),
-        projects: projects.copy(), tags: tags.copy(),
-      }
-      PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
-        if !m.contains(key) && m.length() >= PROJECTS_LIVE_MOST {
-          let mut oldest : Option[(String,Int)] = None
-          for name in m.keys() {
-            let seq = m[name].seq
-            match oldest {
-              Some((_,s)) if s <= seq => ()
-              _ => oldest = Some((name,seq))
-            }
-          }
-          match oldest { Some((name,_)) => { let _ = m.remove(name) }; None => () }
-        }
-        m.set(key,kept)
-      })
+  let can_keep = match (ext_tok,dv0) { (Some(_),_) | (_,Some(_)) => true; _ => false }
+  if can_keep && !db.is_closed() && db.autocommit() && sql_db::projects_live_write_gen() == gen0 {
+    let kept = ProjectsLiveKept::{
+      gen: gen0, conn: conn, dv: dv0.unwrap_or(0L), ext_token: own_ext_token_proj(ext_tok),
+      checked_at_ms: now_ms, seq: PROJECTS_LIVE_SEQ.fetch_add(1),
+      projects: projects.copy(), tags: tags.copy(),
     }
-    _ => ()
+    PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
+      if !m.contains(key) && m.length() >= PROJECTS_LIVE_MOST {
+        let mut oldest : Option[(String,Int)] = None
+        for name in m.keys() {
+          let seq = m[name].seq
+          match oldest {
+            Some((_,s)) if s <= seq => ()
+            _ => oldest = Some((name,seq))
+          }
+        }
+        match oldest { Some((name,_)) => { let _ = m.remove(name) }; None => () }
+      }
+      m.set(key,kept)
+    })
   }
   Ok((projects,tags))
 }

@@ -206,9 +206,29 @@ test "opened_view_cache: past the window data_version is looked at once, and ano
   debug_assert(ovc_agrees(db, ids, OVC_NOW + 15000L, "raw seen") == 2, "past the window it is read again")
   let now_view = ovc_ask(db, ids, OVC_NOW + 15001L)
   debug_assert(now_view.0 == want_op && now_view.1 == want_od, "and kept as it is now")
-  // Another connection's data_version counts on its own.
+  // Another in-process sql_db connection past the 15s window inherits the hot cache via stq_file_stamp (0 rebuilds).
   let other = match sql_db::Db::attach(db.path()) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(ovc_agrees(other, ids, OVC_NOW + 40000L, "other") == 2, "another connection past the window reads")
+  debug_assert(ovc_agrees(other, ids, OVC_NOW + 40000L, "other") == 0, "another connection past the window inherits cache")
+  // 10 unrelated sql_db writes on another connection still keep the cache alive past 15s (0 rebuilds).
+  for i in 0..<10 {
+    let jid = "ovc-unrel-" + i.to_string()
+    ovc_run(
+      other,
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1, 'p-live', 'j', 'true', '/', ?1, 'running', 1, '/dev/null', 0)",
+      [base_codec::json_str(jid)],
+    )
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 60000L, "after 10 unrelated writes") == 0, "10 unrelated writes past 15s keep cache")
+  // Attack 2: raw external write followed by an in-process sql_db write must still be caught past 15s.
+  let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw2 open") }
+  debug_assert(raw2.exec("UPDATE opened_chats SET state='running' WHERE parent='p-live'").is_ok(), "raw2 write")
+  let _ = raw2.close()
+  ovc_run(
+    other,
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('ovc-after-raw', 'p-live', 'j', 'true', '/', 'ovc-after-raw', 'running', 1, '/dev/null', 0)",
+    [],
+  )
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 80000L, "attack2 caught") == 2, "external write + in-process write caught past 15s")
   other.close()
   db.close()
 }

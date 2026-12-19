@@ -24,6 +24,7 @@ let MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS : Int64 = 15000L
 
 struct KeptAnnouncements {
   dv : Int64
+  ext_token : Option[(String, Int)]
   shared_gen : Int
   records_gen : Int64
   at_ms : Int64
@@ -45,24 +46,61 @@ fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[Strin
     }
     _ => None
   }
-  let version = self.db.data_version()
-  match (entry, version) {
-    (Some(e), Ok(v)) if e.dv == v && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared => {
-      self.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: now })
-      return Ok(e.kept)
+  let mut version : Option[Result[Int64, sql_db::SqlError]] = None
+  match entry {
+    Some(e) =>
+    match e.ext_token {
+      Some((fk, eg)) =>
+      if self.db.external_unchanged(fk, eg) && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared {
+        self.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: now })
+        return Ok(e.kept)
+      }
+      None => {
+        let v_res = self.db.data_version()
+        version = Some(v_res)
+        match v_res {
+          Ok(v) if e.dv == v && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared => {
+            self.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: now })
+            return Ok(e.kept)
+          }
+          _ => ()
+        }
+      }
     }
-    _ => ()
+    None => ()
   }
   self.records_cache.remove(sid)
+  let ext_tok = self.db.external_write_token()
+  let dv_before = match ext_tok {
+    Some(_) => None
+    None =>
+    match version {
+      Some(v_res) => Some(v_res)
+      None => Some(self.db.data_version())
+    }
+  }
   let kept = announcements(self.db, sid, nodes)?
-  match version {
-    Ok(v) if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen => match self.db.data_version() {
-      Ok(after) if after == v && sql_db::mesh_announcements_write_gen() == shared => {
-        self.records_cache.set(sid, KeptAnnouncements::{ dv: v, shared_gen: shared, records_gen: gen, at_ms: now, nodes_key: nodes_key, kept: kept })
+  match ext_tok {
+    Some((fk, eg)) =>
+    if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared {
+      self.records_cache.set(
+        sid,
+        KeptAnnouncements::{ dv: 0L, ext_token: Some((fk, eg)), shared_gen: shared, records_gen: gen, at_ms: now, nodes_key: nodes_key, kept: kept },
+      )
+    }
+    None =>
+    match dv_before {
+      Some(Ok(v)) if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen => match self.db.data_version() {
+        Ok(after) if after == v && sql_db::mesh_announcements_write_gen() == shared => {
+          self.records_cache.set(
+            sid,
+            KeptAnnouncements::{ dv: v, ext_token: None, shared_gen: shared, records_gen: gen, at_ms: now, nodes_key: nodes_key, kept: kept },
+          )
+        }
+        _ => ()
       }
       _ => ()
     }
-    _ => ()
   }
   Ok(kept)
 }
