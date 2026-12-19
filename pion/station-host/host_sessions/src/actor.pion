@@ -586,8 +586,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let cur_bgen = bindings_ready_gen()
         if cur_bgen != seen_bindings_gen {
           seen_bindings_gen = cur_bgen
-          auto_timer.on_bindings_ready()
-          auto_next_at = now_tick
+          auto_next_at = auto_timer.on_bindings_gen(now_tick, auto_next_at)
         }
         let cur_bfail = bindings_fail_gen()
         if cur_bfail != seen_bindings_fail_gen {
