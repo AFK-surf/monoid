@@ -1114,7 +1114,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         Some(next) => {
           let one : Array[(Option[String], String)] = [next]
           if !self.pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: self.data, stop: self.stop, box: self.box, share: self.share, ask: 0L })) {
-            owner.failover.cloud_notifier.release_wire_batch(ws_key)
+            owner.failover.cloud_notifier.requeue_front_wire_batch(ws_key, next, owner.wall_ms(w))
           }
         }
         None => ()

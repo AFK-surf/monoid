@@ -429,6 +429,7 @@ static void stillfail_pushed_run(NSString *workspace, NSString *station, NSStrin
     if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
   }
   const char *beta = getenv("STILLFAIL_APP_BETA");
+  long long received_at = (long long)([NSDate.date timeIntervalSince1970] * 1000.0);
   uint64_t acquire_start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   if (!pushed_bring_begin(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
     finish(NO);
@@ -436,7 +437,6 @@ static void stillfail_pushed_run(NSString *workspace, NSString *station, NSStrin
   }
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   long long core_acquire_ms = (long long)((began - acquire_start) / 1000000ULL);
-  long long received_at = (long long)([NSDate.date timeIntervalSince1970] * 1000.0);
   NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
   NSMutableDictionary *pushed = [@{
     @"provider" : @"apns",

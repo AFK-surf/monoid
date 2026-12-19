@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
+import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
@@ -1182,6 +1183,7 @@ test("stationNotify emits a non-PII cloud.push.notify span with stage timings an
     assert.equal(pushSpan.status.code, 1);
     const byKey = new Map<string, any>((pushSpan.attributes ?? []).map((a: any) => [a.key, a.value]));
     assert.equal(byKey.get("stillfail.sampled_reason")?.stringValue, "slow");
+    assert.equal(byKey.get("stillfail.sample_rate")?.intValue, "1");
     assert.equal(byKey.get("stillfail.push.notices")?.intValue, "1");
     assert.equal(byKey.get("stillfail.push.dismiss")?.intValue, "0");
     assert.equal(byKey.get("stillfail.push.sent")?.intValue, "1");
@@ -1256,6 +1258,7 @@ test("stationNotify sampling: sampled hit emits span, healthy miss emits 0 spans
     assert.equal(pushSpans().length, 1);
     const m1 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
     assert.equal(m1.get("stillfail.sampled_reason")?.stringValue, "sampled");
+    assert.equal(m1.get("stillfail.sample_rate")?.doubleValue, 0.1);
 
     // 2) Healthy fast request with sample miss -> 0 spans emitted (waitUntil settled by next request).
     await setSample(false);
@@ -1274,8 +1277,20 @@ test("stationNotify sampling: sampled hit emits span, healthy miss emits 0 spans
     assert.equal(pushSpans().length, 1);
     const m3 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
     assert.equal(m3.get("stillfail.sampled_reason")?.stringValue, "failed");
+    assert.equal(m3.get("stillfail.sample_rate")?.intValue, "1");
   } finally {
     await setSample(null);
     await h.close();
+  }
+});
+
+test("only slow push spans suppress slow cloud.http, including when presence times out", () => {
+  const fast = pushSampling(0, false, 999, () => true);
+  assert.ok(fast);
+  assert.equal(fast.notes, undefined);
+  for (const ms of [999, 1000]) {
+    const timeout = pushSampling(0, true, ms, () => false);
+    assert.deepEqual(timeout?.attributes, { "stillfail.sampled_reason": "presence_timeout", "stillfail.sample_rate": 1 });
+    assert.equal(timeout?.notes?.["stillfail.push.traced"], ms >= 1000 ? 1 : undefined);
   }
 });

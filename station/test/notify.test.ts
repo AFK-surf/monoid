@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { isRetryableNotifyError, Notifier } from "../src/cloud/notify.ts";
-import { signedPost } from "../src/cloud/signed.ts";
+import { parseRetryAfterMs, signedPost } from "../src/cloud/signed.ts";
 import type { Notice } from "../src/read/notices.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -900,4 +900,50 @@ test("Notifier serializes batches FIFO per workspace while isolating other works
   await Effect.runPromise(clock.adjust("500 millis"));
   await settle();
   assert.deepEqual(logEvents, ["ws-a:notice:503", "ws-b:notice:ok:1", "ws-a:notice:ok:1", "ws-a:dismiss"]);
+});
+
+test("notify Retry-After accepts only whole seconds and clamps the result", () => {
+  for (const raw of ["", "1.5", "2s", "-1", "120x"]) assert.equal(parseRetryAfterMs(raw), undefined);
+  assert.equal(parseRetryAfterMs(" 0 "), 1000);
+  assert.equal(parseRetryAfterMs(" 2 "), 2000);
+  assert.equal(parseRetryAfterMs("999999999999999999999"), 120000);
+});
+
+test("Notifier carries the latest 50 dismissals to the next batch when a workspace queue overflows", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const store: any = { subscribe: () => () => {}, sessionWs: () => "ws" };
+  const cloud: any = { state: { workspace: "ws" }, provider: () => "stillfail", home: () => "ws", membership: () => ({}), removed: () => false };
+  const held = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  const batches: string[][] = [];
+  const notifier = new Notifier(store, {} as Readers, cloud, async (_, _ws, dismiss) => {
+    batches.push((dismiss ?? []).map((d) => d.session));
+    if (batches.length === 1) {
+      started.resolve();
+      await held.promise;
+      throw new Error("still.fail cloud answered 400: refused");
+    }
+    if (batches.length === 65) drained.resolve();
+  }, { clock });
+  t.after(() => notifier.close());
+  const enqueue = (id: number) => {
+    notifier.pushedRecently.pushed("ws", String(id), ["a@example.com"], clock.currentTimeMillisUnsafe());
+    notifier.seen(String(id), "a@example.com");
+  };
+  enqueue(-1);
+  await Effect.runPromise(clock.adjust("1 second"));
+  await started.promise;
+  for (let i = 0; i < 50; i++) enqueue(i);
+  await Effect.runPromise(clock.adjust("1 second"));
+  for (let i = 50; i < 114; i++) {
+    enqueue(i);
+    await Effect.runPromise(clock.adjust("1 second"));
+  }
+  held.resolve();
+  await drained.promise;
+  assert.deepEqual(batches[1], Array.from({ length: 50 }, (_, i) => String(i + 1)));
+  assert.deepEqual(batches.slice(2).flat(), Array.from({ length: 63 }, (_, i) => String(i + 51)));
 });

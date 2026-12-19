@@ -237,65 +237,103 @@ test "cloud_notify_error_retryable and post_cloud_notify_batch_with bounded retr
   }
 }
 
-test "CloudNotifier per-workspace wire batch FIFO, isolation, 64-cap drop-oldest, and clean release" {
-  let n = CloudNotifier::new(1000L)
+test "CloudNotifier retries refused initial and completion submissions without overtaking" {
+  let n = CloudNotifier::new(0L)
+  let sent : Array[String] = []
+  let mut full = true
+  let submit = fn(_ : String, item : (Option[String], String)) -> Bool {
+    if full { return false }
+    sent.push(item.1)
+    true
+  }
+  n.push_wire_batch("a", (Some("a"), "a1"))
+  n.drain_idle_wire_batches(10L, submit)
+  n.push_wire_batch("a", (Some("a"), "a2"))
+  if n.next_delay_ms(11L) != 999L { panic("retry deadline") }
+  n.gather_due_at = Some(500L)
+  if n.next_delay_ms(11L) != 489L { panic("earlier gather") }
+  n.gather_due_at = Some(2000L)
+  if n.next_delay_ms(1010L) != 0L || n.gather_due(1010L) { panic("retry must not flush fresh notices") }
+  n.gather_due_at = None
+  full = false
+  n.drain_idle_wire_batches(1010L, submit)
+  n.push_wire_batch("b", (Some("b"), "b1"))
+  n.drain_idle_wire_batches(1011L, submit)
+  if sent.join(",") != "a1,b1" { panic("workspace isolation and one in flight") }
+  full = true
+  let next = match n.complete_wire_batch("a") { Some(item) => item; None => panic("lost a2") }
+  if !submit("a", next) { n.requeue_front_wire_batch("a", next, 1020L) }
+  n.push_wire_batch("a", (Some("a"), "a3"))
+  if n.next_delay_ms(1020L) != 1000L { panic("completion retry deadline") }
+  full = false
+  n.drain_idle_wire_batches(2020L, submit)
+  match n.complete_wire_batch("a") {
+    Some(item) => { let _ = submit("a", item) }
+    None => panic("lost a3")
+  }
+  if sent.join(",") != "a1,b1,a2,a3" { panic("FIFO") }
+  for ws in ["a", "b"] {
+    if n.complete_wire_batch(ws).is_some() || n.pending_by_ws.contains(ws) || n.in_flight_ws.contains(ws) { panic("not drained") }
+  }
+  if n.next_delay_ms(2020L) != -1L { panic("stale retry timer") }
+}
 
-  // 1) First batch for ws-a dispatches immediately; second & third queue FIFO.
-  let a1 = n.enqueue_wire_batch("ws-a", (Some("ws-a"), "a1"))
-  let a2 = n.enqueue_wire_batch("ws-a", (Some("ws-a"), "a2"))
-  let a3 = n.enqueue_wire_batch("ws-a", (Some("ws-a"), "a3"))
-  match a1 {
-    Some((_, p)) if p == "a1" => ()
-    _ => panic("first batch for ws-a must dispatch immediately")
-  }
-  if a2.is_some() || a3.is_some() { panic("subsequent ws-a batches must queue while in flight") }
-
-  // 2) Different workspace ws-b dispatches immediately without waiting on ws-a.
-  let b1 = n.enqueue_wire_batch("ws-b", (Some("ws-b"), "b1"))
-  match b1 {
-    Some((_, p)) if p == "b1" => ()
-    _ => panic("ws-b must dispatch immediately independent of ws-a")
-  }
-
-  // 3) Completing ws-a drains FIFO: a2 -> a3 -> None, and clears in_flight_ws cleanly.
-  match n.complete_wire_batch("ws-a") {
-    Some((_, p)) if p == "a2" => ()
-    _ => panic("expected a2 next")
-  }
-  match n.complete_wire_batch("ws-a") {
-    Some((_, p)) if p == "a3" => ()
-    _ => panic("expected a3 next")
-  }
-  if n.complete_wire_batch("ws-a").is_some() { panic("ws-a queue should be empty") }
-  if n.in_flight_ws.contains("ws-a") { panic("in_flight_ws must be cleared when ws-a drains") }
-
-  // 4) release_wire_batch releases ws-b when WaitPool::submit fails.
-  n.release_wire_batch("ws-b")
-  if n.in_flight_ws.contains("ws-b") { panic("release_wire_batch must clear in_flight_ws") }
-  match n.enqueue_wire_batch("ws-b", (Some("ws-b"), "b2")) {
-    Some((_, p)) if p == "b2" => ()
-    _ => panic("ws-b must dispatch immediately after release")
-  }
-  let _ = n.complete_wire_batch("ws-b")
-
-  // 5) 64-batch queue cap drops oldest queued batch on overflow.
-  let _ = n.enqueue_wire_batch("ws-cap", (Some("ws-cap"), "in-flight"))
-  for i in 0..<70 {
-    let r = n.enqueue_wire_batch("ws-cap", (Some("ws-cap"), "q-" + i.to_string()))
-    if r.is_some() { panic("queued batch while in-flight must return None") }
-  }
-  let drained : Array[String] = []
-  while true {
-    match n.complete_wire_batch("ws-cap") {
-      Some((_, p)) => drained.push(p)
-      None => break
+test "CloudNotifier bounds wire batches and carries the latest 50 dismissals on overflow" {
+  for refused in [false, true] {
+    let n = CloudNotifier::new(0L)
+    let old : Array[base_codec::Json] = []
+    for i in 0..<50 { old.push(base_codec::json_str(i.to_string())) }
+    n.push_wire_group(None, "home", 1L, [], old)
+    n.push_wire_group(None, "home", 2L, [], [base_codec::json_str("50")])
+    for i in 2..<64 { n.push_wire_batch("", (None, i.to_string())) }
+    if refused {
+      n.requeue_front_wire_batch("", (None, "first"), 0L)
+    } else {
+      n.push_wire_batch("", (None, "last"))
+    }
+    let q = n.pending_by_ws[""]
+    if q.length() != 64 { panic("cap") }
+    if refused && q[0].1 != "first" { panic("refused head evicted") }
+    let index = if refused { 1 } else { 0 }
+    let wire = match base_codec::json_parse(q[index].1) { Ok(o) => o; _ => panic("invalid wire") }
+    let ds = match prop(wire, "dismiss") { Arr(xs) => xs; _ => panic("lost dismiss") }
+    if ds.length() != 50 { panic("dismiss cap") }
+    for i in 0..<50 {
+      match ds[i] { Str(s) if s == (i + 1).to_string() => (); _ => panic("dismiss order") }
     }
   }
-  if drained.length() != 64 { panic("expected 64 drained batches, got " + drained.length().to_string()) }
-  if drained[0] != "q-6" || drained[63] != "q-69" {
-    panic("expected oldest 6 dropped (q-6..q-69), got " + drained[0] + ".." + drained[63])
+}
+
+test "cloud notify splits before queueing and isolates errors with capped Retry-After" {
+  for raw in ["", "1.5", "2s", "-1", "120x"] {
+    if parse_retry_after_ms(raw).is_some() { panic("invalid Retry-After") }
   }
-  if n.in_flight_ws.contains("ws-cap") || n.pending_by_ws.contains("ws-cap") {
-    panic("ws-cap maps must be cleanly empty after full drain")
+  if parse_retry_after_ms(" 0 ") != Some(1000L) || parse_retry_after_ms("999999999999999999999") != Some(120000L) { panic("bounds") }
+  let n = CloudNotifier::new(0L)
+  let notices : Array[base_codec::Json] = []
+  for i in 0..<26 { notices.push(test_cloud_notice("s", i, 40)) }
+  n.push_wire_group(None, "home", 1L, notices, [base_codec::json_str("d")])
+  let q = n.pending_by_ws[""]
+  if q.length() != 2 { panic("two wire items") }
+  for i in 0..<2 {
+    let wire = match base_codec::json_parse(q[i].1) { Ok(o) => o; _ => panic("wire") }
+    let ns = match prop(wire, "notices") { Arr(xs) => xs; _ => panic("notices") }
+    let ds = match prop(wire, "dismiss") { Arr(xs) => xs; _ => panic("dismiss") }
+    let expected = if i == 0 { 50 } else { 2 }
+    if ns.length() != expected || ds.length() != 1 - i { panic("split or dismiss") }
   }
+  let sleeps : Array[Int64] = []
+  let mut calls = 0
+  let result = post_cloud_notify_batch_with(
+    "/unused", None, notices,
+    fn(_ : String) -> Result[base_codec::Json, String] { Err("missing") },
+    fn(_ : String, _ : String, _ : base_codec::Json) -> Result[Unit, String] {
+      calls += 1
+      if calls <= 3 { return Err("still.fail cloud answered 429: busy") }
+      Ok(())
+    },
+    retry_after=fn() -> Option[Int64] { parse_retry_after_ms(if calls == 1 { " 2 " } else { "12" }) },
+    sleep_cancel=fn(ms : Int64) -> Bool { sleeps.push(ms); false },
+  )
+  if result.is_ok() || calls != 4 || sleeps.length() != 2 || sleeps[0] != 2000L || sleeps[1] != 5000L { panic("retry isolation") }
 }

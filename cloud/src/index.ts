@@ -187,7 +187,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
  * line or a span of theirs, sent to Google Cloud through them, would loop when Google is slow or refusing.
  */
 function observe(env: Env, ctx: ExecutionContext, request: Request, path: string, response: Response, parent: TraceParent | null, started: number, ended: number, notes: SpanNotes): void {
-  const pushTraced = notes["stillfail.push.traced"] === 1;
+  const slowPushTraced = notes["stillfail.push.traced"] === 1;
   if ("stillfail.push.traced" in notes) delete notes["stillfail.push.traced"];
   const ms = ended - started;
   const status = response.status;
@@ -209,7 +209,7 @@ function observe(env: Env, ctx: ExecutionContext, request: Request, path: string
     return;
   }
   if (path.startsWith("/v1/telemetry/")) return;
-  if (status < 500 && status !== 429 && pushTraced) return;
+  if (status < 500 && status !== 429 && slowPushTraced) return;
   const reason = status >= 500 ? "5xx" : status === 429 ? "429" : ms >= SLOW_HTTP_MS ? "slow" : null;
   if (reason === null) return;
   ctx.waitUntil(recordRootSpan(env, "cloud.http", started, ended, { ...notes, "http.request.method": request.method, "http.route": route(path), "http.response.status_code": status, "stillfail.sampled_reason": reason }, status >= 500, 2));

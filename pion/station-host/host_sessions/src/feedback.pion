@@ -62,8 +62,26 @@ fn feedback_report(session : Map[String,base_codec::Json], args : base_codec::Js
   Ok(base_codec::json_obj(out))
 }
 
+fn parse_retry_after_ms(raw : String) -> Option[Int64] {
+  let s = raw.trim()
+  if s.length() == 0 { return None }
+  let mut seconds = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    if seconds < 120 { seconds = seconds * 10 + c - 48 }
+  }
+  if seconds < 1 { return Some(1000L) }
+  if seconds >= 120 { return Some(120000L) }
+  Some(seconds.to_int64() * 1000L)
+}
+
 // A signed POST to the station's cloud (cloud/signed.ts `signedPost`): its answer's JSON, or why not.
-fn signed_cloud_post(w : World, stop : host_runtime::CancelToken, data : String, path : String, tag : String, value : base_codec::Json) -> Result[base_codec::Json,String] {
+fn signed_cloud_post(
+  w : World, stop : host_runtime::CancelToken, data : String, path : String, tag : String,
+  value : base_codec::Json,
+  on_retry_after~ : (Int64) -> Unit = fn(_ : Int64) -> Unit { () },
+) -> Result[base_codec::Json, String] {
   let cloud = match disk_json(w,data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => return Err("this station is not in still.fail cloud") }
   if !matches_null(prop(cloud,"removed_at")) { return Err("this station was removed from its workspace") }
   let origin = field(cloud,"origin")
@@ -73,8 +91,14 @@ fn signed_cloud_post(w : World, stop : host_runtime::CancelToken, data : String,
   let key = station_cloud::StationKey::from_seed(seed)?
   let body = base_codec::json_stringify(value)
   let headers = station_cloud::signed_post_headers(origin,station,tag,body,host_shim::wall_ms() / 1000L,key)?
-  let (status,text,_) = host_connects::http_request_cancel(w,stop,"POST",origin + path,headers,body,30000)?
-  if status < 200 || status > 299 { return Err("still.fail cloud answered " + status.to_string() + ": " + text) }
+  let (status,text,head) = host_connects::http_request_head_cancel(w,stop,"POST",origin + path,headers,body,30000)?
+  if status < 200 || status > 299 {
+    match parse_retry_after_ms(host_connects::http_header_value(head, "retry-after")) {
+      Some(ms) => on_retry_after(ms)
+      None => ()
+    }
+    return Err("still.fail cloud answered " + status.to_string() + ": " + text)
+  }
   if text == "" { return Ok(base_codec::json_null()) }
   match base_codec::json_parse(text) { Ok(v) => Ok(v); Err(e) => Err(e) }
 }

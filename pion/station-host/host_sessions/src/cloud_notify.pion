@@ -89,6 +89,7 @@ struct CloudNotifier {
   mut waiting : Array[base_codec::Json]
   mut head : Int
   mut gather_due_at : Option[Int64]
+  mut drain_retry_at : Option[Int64]
   // Whose phones were pushed which chats, and the dismissals waiting with their workspaces (cloud_notify_dismiss.pion).
   pushed : PushedRecently
   requests : PushedRecently
@@ -106,6 +107,7 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     waiting: [],
     head: 0,
     gather_due_at: None,
+    drain_retry_at: None,
     pushed: PushedRecently::new(),
     requests: PushedRecently::new(),
     waiting_dismiss: [],
@@ -114,64 +116,74 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
   }
 }
 
-/// Enqueues a wire batch for `ws_key` in strict per-workspace FIFO order.
-/// Returns `Some(item)` immediately when no batch is in flight for `ws_key`, otherwise queues it
-/// (dropping the oldest queued entry when exceeding `NOTIFY_MAX_WS_QUEUE`) and returns `None`.
-fn CloudNotifier::enqueue_wire_batch(
-  self : CloudNotifier,
-  ws_key : String,
-  item : (Option[String], String),
-) -> Option[(Option[String], String)] {
-  if !self.in_flight_ws.contains(ws_key) {
-    self.in_flight_ws.set(ws_key, true)
-    return Some(item)
+// Drop the oldest waiting notices but carry their dismissals to the next batch.
+fn trim_wire_queue(q : Array[(Option[String], String)], limit : Int) -> Unit {
+  if q.length() <= limit { return }
+  let dropped = q[0]
+  let _ = q.remove(0)
+  let old = match base_codec::json_parse(dropped.1) { Ok(o) => o; _ => return }
+  let ds = match prop(old, "dismiss") { Arr(xs) if xs.length() > 0 => xs; _ => return }
+  let next = match base_codec::json_parse(q[0].1) { Ok(o) => o; _ => return }
+  match prop(next, "dismiss") {
+    Arr(xs) => { for x in xs { ds.push(x) } }
+    _ => ()
   }
-  let q = match self.pending_by_ws.get(ws_key) {
-    Some(existing) => existing
-    None => []
-  }
-  if q.length() >= NOTIFY_MAX_WS_QUEUE {
-    let trimmed : Array[(Option[String], String)] = Array::with_capacity(NOTIFY_MAX_WS_QUEUE)
-    for i in 1..<q.length() { trimmed.push(q[i]) }
-    trimmed.push(item)
-    self.pending_by_ws.set(ws_key, trimmed)
-  } else {
-    q.push(item)
-    self.pending_by_ws.set(ws_key, q)
-  }
-  None
+  let kept : Array[base_codec::Json] = []
+  let start = if ds.length() > NOTIFY_MAX_BATCH { ds.length() - NOTIFY_MAX_BATCH } else { 0 }
+  for i in start..<ds.length() { kept.push(ds[i]) }
+  q[0] = (q[0].0, base_codec::json_stringify(with_key(next, "dismiss", base_codec::json_arr(kept))))
 }
 
-/// Completes the in-flight wire batch for `ws_key` and returns the next queued FIFO batch if any.
-/// Clears `in_flight_ws` when no queued batches remain for `ws_key`.
-fn CloudNotifier::complete_wire_batch(
-  self : CloudNotifier,
-  ws_key : String,
-) -> Option[(Option[String], String)] {
-  match self.pending_by_ws.get(ws_key) {
-    Some(q) if q.length() > 0 => {
-      let next = q[0]
-      if q.length() == 1 {
-        let _ = self.pending_by_ws.remove(ws_key)
-      } else {
-        let rest : Array[(Option[String], String)] = Array::with_capacity(q.length() - 1)
-        for i in 1..<q.length() { rest.push(q[i]) }
-        self.pending_by_ws.set(ws_key, rest)
-      }
-      self.in_flight_ws.set(ws_key, true)
-      Some(next)
-    }
-    _ => {
-      let _ = self.pending_by_ws.remove(ws_key)
-      let _ = self.in_flight_ws.remove(ws_key)
-      None
-    }
-  }
+fn CloudNotifier::push_wire_batch(self : CloudNotifier, ws_key : String, item : (Option[String], String)) -> Unit {
+  let q = self.pending_by_ws.get(ws_key).unwrap_or([])
+  q.push(item)
+  trim_wire_queue(q, NOTIFY_MAX_WS_QUEUE)
+  self.pending_by_ws.set(ws_key, q)
 }
 
-/// Releases the in-flight marker when `WaitPool::submit` refuses a batch, preventing per-workspace deadlock.
-fn CloudNotifier::release_wire_batch(self : CloudNotifier, ws_key : String) -> Unit {
+fn CloudNotifier::take_next_wire_batch(self : CloudNotifier, ws_key : String) -> Option[(Option[String], String)] {
+  if self.in_flight_ws.contains(ws_key) { return None }
+  let q = match self.pending_by_ws.get(ws_key) { Some(xs) if xs.length() > 0 => xs; _ => return None }
+  let item = q[0]
+  let _ = q.remove(0)
+  if q.length() == 0 { let _ = self.pending_by_ws.remove(ws_key) }
+  self.in_flight_ws.set(ws_key, true)
+  Some(item)
+}
+
+fn CloudNotifier::requeue_front_wire_batch(self : CloudNotifier, ws_key : String, item : (Option[String], String), now_ms : Int64) -> Unit {
   let _ = self.in_flight_ws.remove(ws_key)
+  let q = self.pending_by_ws.get(ws_key).unwrap_or([])
+  // Reserve a slot before restoring the refused head so it cannot be evicted here.
+  trim_wire_queue(q, NOTIFY_MAX_WS_QUEUE - 1)
+  let restored = [item]
+  for pending in q { restored.push(pending) }
+  self.pending_by_ws.set(ws_key, restored)
+  self.drain_retry_at = Some(now_ms + NOTIFY_GATHER_MS)
+}
+
+fn CloudNotifier::complete_wire_batch(self : CloudNotifier, ws_key : String) -> Option[(Option[String], String)] {
+  let _ = self.in_flight_ws.remove(ws_key)
+  self.take_next_wire_batch(ws_key)
+}
+
+fn CloudNotifier::drain_idle_wire_batches(
+  self : CloudNotifier,
+  now_ms : Int64,
+  submit : (String, (Option[String], String)) -> Bool,
+) -> Unit {
+  for key in self.pending_by_ws.keys() {
+    match self.take_next_wire_batch(key) {
+      Some(item) => {
+        if !submit(key, item) {
+          self.requeue_front_wire_batch(key, item, now_ms)
+          return
+        }
+      }
+      None => ()
+    }
+  }
+  self.drain_retry_at = None
 }
 
 fn cloud_notifier_membership_name(cloud : base_codec::Json, ws : String) -> String {
@@ -266,13 +278,22 @@ fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json
   }
 }
 
-/// Earliest pending 1s gather deadline relative to `now_ms` (`-1` when nothing is queued).
+/// Earliest gather or retry deadline relative to `now_ms` (`-1` when nothing is queued).
 /// Wired into `actor.pion` `wait_ms` so idle stations flush within ~1s instead of waiting for the 5m round timer.
 fn CloudNotifier::next_delay_ms(self : CloudNotifier, now_ms : Int64) -> Int64 {
-  match self.gather_due_at {
+  let due_at = match (self.gather_due_at, self.drain_retry_at) {
+    (Some(a), Some(b)) => Some(if a < b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, b) => b
+  }
+  match due_at {
     Some(due) => if due > now_ms { due - now_ms } else { 0L }
     None => -1L
   }
+}
+
+fn CloudNotifier::gather_due(self : CloudNotifier, now_ms : Int64) -> Bool {
+  match self.gather_due_at { Some(at) => now_ms >= at; None => false }
 }
 
 fn cloud_notify_lang_str(words : host_upkeep::Words) -> String {
@@ -478,7 +499,7 @@ fn CloudNotifier::take_due_batches(
   cloud : base_codec::Json,
   now_ms : Int64,
 ) -> Array[(Option[String], Array[base_codec::Json])] {
-  if self.next_delay_ms(now_ms) != 0L { return [] }
+  if !self.gather_due(now_ms) { return [] }
   let pending = self.waiting.length() - self.head
   let take = if pending < NOTIFY_MAX_BATCH { pending } else { NOTIFY_MAX_BATCH }
   let batch : Array[base_codec::Json] = Array::with_capacity(take)
@@ -741,7 +762,7 @@ fn CloudNotifier::take_due_with_cloud(
   db : sql_db::Db,
   now_ms : Int64,
 ) -> Option[Result[(base_codec::Json, Array[(Option[String], Array[base_codec::Json])]), String]] {
-  if self.next_delay_ms(now_ms) != 0L { return None }
+  if !self.gather_due(now_ms) { return None }
   match failover_disk_json(w, data + "/mesh/cloud.json") {
     Ok(cloud) => Some(Ok((cloud, self.take_due_batches(db, cloud, now_ms))))
     Err(e) => Some(Err(e))
@@ -762,14 +783,20 @@ fn cloud_notify_tick(
   now_ms : Int64,
 ) -> Unit {
   let notifier = owner.failover.cloud_notifier
-  let due = notifier.next_delay_ms(now_ms) == 0L
+  let submit = fn(ws_key : String, item : (Option[String], String)) -> Bool {
+    let one = [item]
+    pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: data, stop: stop, box: box, share: share, ask: 0L }))
+  }
+  // Only a refused submission leaves idle work between ticks. A pool slot may
+  // already be free when another event wakes the actor before the retry deadline.
+  if notifier.drain_retry_at.is_some() { notifier.drain_idle_wire_batches(now_ms, submit) }
   let (cloud, batches) = match notifier.take_due_with_cloud(Some(w), data, db, now_ms) {
     Some(Ok(got)) => got
     _ => return
   }
   // (the dismissals waiting go with them, still.fail's plane alone: notify.ts `gathered`)
   let home = field(cloud, "workspace")
-  let dismissing = if due { notifier.take_dismiss() } else { [] }
+  let dismissing = notifier.take_dismiss()
   if notifier.waiting_dismiss.length() > 0 && notifier.gather_due_at is None {
     notifier.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
   }
@@ -792,27 +819,36 @@ fn cloud_notify_tick(
     }
   }
   if groups.length() == 0 { return }
-  let wire : Array[(Option[String], String)] = []
   for g in groups {
-    let ws_of = match g.0 { Some(ws) => ws; None => home }
-    wire.push((g.0, base_codec::json_stringify(base_codec::json_obj([
-      ("ws", base_codec::json_str(ws_of)),
-      ("at", sql_db::int64_to_json(now_ms)),
-      ("notices", base_codec::json_arr(g.1)),
-      ("dismiss", base_codec::json_arr(g.2)),
-    ]))))
+    notifier.push_wire_group(g.0, home, now_ms, g.1, g.2)
   }
-  for item in wire {
-    let ws_key = item.0.unwrap_or("")
-    match notifier.enqueue_wire_batch(ws_key, item) {
-      Some(to_send) => {
-        let one : Array[(Option[String], String)] = [to_send]
-        if !pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: data, stop: stop, box: box, share: share, ask: 0L })) {
-          notifier.release_wire_batch(ws_key)
-        }
-      }
-      None => ()
-    }
+  notifier.drain_idle_wire_batches(now_ms, submit)
+}
+
+fn CloudNotifier::push_wire_group(
+  self : CloudNotifier,
+  ws : Option[String],
+  home : String,
+  now_ms : Int64,
+  notices : Array[base_codec::Json],
+  dismiss : Array[base_codec::Json],
+) -> Unit {
+  let batches = split_cloud_notify_batches(notices)
+  if batches.length() == 0 && dismiss.length() > 0 { batches.push([]) }
+  let mut ds : Array[base_codec::Json] = []
+  for d in dismiss {
+    if ds.length() == NOTIFY_MAX_BATCH { break }
+    ds.push(d)
+  }
+  for batch in batches {
+    let raw = base_codec::json_stringify(base_codec::json_obj([
+      ("ws", base_codec::json_str(ws.unwrap_or(home))),
+      ("at", sql_db::int64_to_json(now_ms)),
+      ("notices", base_codec::json_arr(batch)),
+      ("dismiss", base_codec::json_arr(ds)),
+    ]))
+    self.push_wire_batch(ws.unwrap_or(""), (ws, raw))
+    ds = []
   }
 }
 
@@ -847,6 +883,13 @@ fn split_cloud_notify_batches(notices : Array[base_codec::Json]) -> Array[Array[
   batches
 }
 
+fn cloud_notify_retry_delay_ms(retry_after_ms : Option[Int64], attempt : Int) -> Int64 {
+  match retry_after_ms {
+    Some(ms) if ms > 0L => if ms > 5000L { 5000L } else { ms }
+    _ => NOTIFY_RETRY_BACKOFF_MS[attempt]
+  }
+}
+
 /// Core wire sender shared by production `post_cloud_notify_batch` and tests: resolves the active control-plane
 /// spec from `mesh/cloud.json`, splits into <=20 recipients/notice and <=50 notices/request batches,
 /// builds `{ notices, workspace? }`, and invokes `send_signed(path, tag, body)` with bounded transient retries.
@@ -858,6 +901,7 @@ fn post_cloud_notify_batch_with(
   read_cloud : (String) -> Result[base_codec::Json, String],
   send_signed : (String, String, base_codec::Json) -> Result[Unit, String],
   dismiss~ : Array[base_codec::Json] = [],
+  retry_after~ : () -> Option[Int64] = fn() -> Option[Int64] { None },
   sleep_cancel~ : (Int64) -> Bool = fn(_ : Int64) -> Bool { false },
 ) -> Result[Unit, String] {
   let batches = split_cloud_notify_batches(notices)
@@ -874,6 +918,7 @@ fn post_cloud_notify_batch_with(
   }
   if batches.length() == 0 && dismissing.length() == 0 { return Ok(()) }
   if batches.length() == 0 { batches.push([]) }
+  let errs : Array[String] = []
   let mut first = true
   for batch in batches {
     let fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr(batch))]
@@ -890,11 +935,13 @@ fn post_cloud_notify_batch_with(
       match send_signed(spec.notify_path, spec.notify_tag, body) {
         Ok(_) => delivered = true
         Err(err) => {
+          if err == "cancelled" || err == "HTTP request cancelled" { return Err("cancelled") }
           if attempt >= NOTIFY_RETRY_BACKOFF_MS.length() || !cloud_notify_error_retryable(err) {
-            return Err(err)
+            errs.push(err)
+            break
           }
           // timer: bounded transient retry backoff for cloud notify delivery
-          if sleep_cancel(NOTIFY_RETRY_BACKOFF_MS[attempt]) {
+          if sleep_cancel(cloud_notify_retry_delay_ms(retry_after(), attempt)) {
             return Err("cancelled")
           }
           attempt += 1
@@ -902,6 +949,7 @@ fn post_cloud_notify_batch_with(
       }
     }
   }
+  if errs.length() > 0 { return Err(errs.join("; ")) }
   Ok(())
 }
 
@@ -915,15 +963,18 @@ fn post_cloud_notify_batch(
   notices : Array[base_codec::Json],
   dismiss : Array[base_codec::Json],
 ) -> Result[Unit, String] {
+  let mut delay : Option[Int64] = None
   post_cloud_notify_batch_with(
     data,
     ws_opt,
     notices,
     dismiss=dismiss,
+    retry_after=fn() -> Option[Int64] { delay },
     sleep_cancel=fn(ms : Int64) -> Bool { !host_sleep_cancellable(w, stop, ms.to_int()) },
     fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(Some(w), path) },
     fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
-      let _ = signed_cloud_post(w, stop, data, path, tag, body)?
+      delay = None
+      let _ = signed_cloud_post(w, stop, data, path, tag, body, on_retry_after=fn(ms : Int64) { delay = Some(ms) })?
       Ok(())
     },
   )
@@ -956,6 +1007,7 @@ fn post_cloud_notify_batches_json_with(
         if notices.length() > 0 && ws_of != "" { told(ws_of, base_codec::json_stringify(base_codec::json_arr(notices)), at) }
         sent += 1
       }
+      Err("cancelled") => return Err("cancelled")
       Err(e) => errs.push(e)
     }
   }
