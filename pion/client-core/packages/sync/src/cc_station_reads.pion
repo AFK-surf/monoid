@@ -558,6 +558,11 @@ fn ClientCore::station_stream_opened(
     self.read_chat_moves(st)
     self.read_station_marks(st)
     self.read_ws_records(st)
+  } else {
+    match store::list_moved_from_stations(self.db, [st]) {
+      sql::SqlResult::Ok(xs) if xs.length() > 0 => self.read_chat_moves(st)
+      _ => ()
+    }
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
