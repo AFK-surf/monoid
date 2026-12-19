@@ -1681,6 +1681,84 @@ fn the_last_known_good_pion_of_a_real_release_layout_runs_by_its_kept_build() {
     stop_and_forget(&mut station);
 }
 
+// When the release's Pion fails its `--version` probe with no open breaker, the launcher starts the kept `pion-prev`
+// directly. If that `pion-prev` then crash-loops 3 times within 300s, the breaker must trip straight to Node (never
+// loop back to `pion-prev` for 6 crashes), record the installed BUILD version and stamp, stay on Node on restart, and
+// auto-reset when a newer release upgrades the Pion binary.
+#[test]
+fn direct_pion_prev_crash_loop_trips_straight_to_node_with_installed_build_identity() {
+    let mut station = Station::new("g6-direct-prev-node");
+    write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
+    let crash_flag = station.data.join("crash-pion-prev");
+    let engines_file = station.data.join("pion-engines");
+    std::fs::write(station.app.join("BUILD.tmp"), "16351\n").unwrap();
+    std::fs::rename(station.app.join("BUILD.tmp"), station.app.join("BUILD")).unwrap();
+    write_exec_script(
+        &station.app.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nbuild=$(tr -d ' \\r\\n' 2>/dev/null < \"$(dirname \"$(dirname \"$0\")\")/BUILD\")\ncase \"$build\" in ''|*[!0-9]*) version=0.1.0 ;; *) version=0.1.$build ;; esac\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' \"stillfail-station-pion $version roles:whole commands:\"\n  exit 0\nfi\necho \"$version $$\" >> '{}'\nif [ -f '{}' ]; then exit 1; fi\nexec '{}' '{}' \"$@\"\n",
+            engines_file.display(),
+            crash_flag.display(),
+            node(),
+            station.app.join("station/main.js").display(),
+        ),
+    );
+    station.conf("version=0.1.16351\n");
+    let times = "stable=200,backoff=10,backoff_max=20";
+    station.start(times);
+    station.up();
+    let kept_dir = station.data.join("run/pion-last-good");
+    let kept = until("16351 kept as the last known good", || std::fs::read_to_string(kept_dir.join("meta.json")).ok());
+    assert!(kept.contains("\"version\":\"0.1.16351\""), "{kept}");
+    stop_and_forget(&mut station);
+
+    // Install 0.1.16399 whose `--version` fails, and make the kept 0.1.16351 crash on startup.
+    std::fs::write(&crash_flag, "1\n").unwrap();
+    install_built_pion_station(&station, "16399", 3, false);
+    assert!(station.file("engine-circuit-breaker.json").is_none());
+
+    station.start(times);
+    let record = until("the breaker tripped directly to node", || {
+        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    });
+    station.up();
+    assert_eq!(record["fallbackEngine"], "node", "{record}\n{}", station.launcher_log());
+    assert_eq!(record["pionVersion"], "0.1.16399", "{record}\n{}", station.launcher_log());
+    assert!(
+        record["pionStamp"].as_str().is_some_and(|s| !s.is_empty()),
+        "pionStamp must be non-empty: {record}\n{}",
+        station.launcher_log()
+    );
+    let engines = pion_engines(&station);
+    let versions: Vec<&str> = engines.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(
+        versions,
+        ["0.1.16351", "0.1.16351", "0.1.16351", "0.1.16351"],
+        "must trip after 3 pion-prev crashes, not 6: {engines:?}\n{}",
+        station.launcher_log()
+    );
+    let started_after_trip = station.started();
+    assert_eq!(started_after_trip.len(), 2, "initial 16351 + Node fallback: {}", station.launcher_log());
+    assert_ne!(started_after_trip[1], engines[3].1, "Node must serve after trip");
+    stop_and_forget(&mut station);
+
+    // Next start with the same broken 0.1.16399 goes straight to Node without re-running pion-prev.
+    station.start(times);
+    station.up();
+    assert_eq!(pion_engines(&station).len(), 4, "must stay on Node without retrying pion-prev: {}", station.launcher_log());
+    assert_eq!(station.started().len(), 3, "Node serves again: {}", station.launcher_log());
+    stop_and_forget(&mut station);
+
+    // Upgrading to a healthy 0.1.16400 clears the breaker and runs 0.1.16400.
+    install_built_pion_station(&station, "16400", 0, false);
+    station.start(times);
+    station.up();
+    assert!(station.file("engine-circuit-breaker.json").is_none(), "upgrade must clear breaker");
+    let engines = pion_engines(&station);
+    assert_eq!(engines.last().map(|(v, _)| v.as_str()), Some("0.1.16400"), "{engines:?}\n{}", station.launcher_log());
+    stop_and_forget(&mut station);
+}
+
 /// Stops the launcher and clears what the next start must not take for a running one.
 fn stop_and_forget(station: &mut Station) {
     station.signal(libc::SIGTERM);
