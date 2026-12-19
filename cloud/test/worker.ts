@@ -1622,7 +1622,6 @@ export default {
       envDeletions = body.clear ? new Set(body.clear) : null;
       later = 0;
       if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS + later;
-testMovedPolicy.isAllowed = (env) => (env as { ALLOW_MOVED_FOR_TESTS?: string } | null)?.ALLOW_MOVED_FOR_TESTS === "1";
       offline = false;
       movingOverride = null;
       loseRefreshResponse = false;
