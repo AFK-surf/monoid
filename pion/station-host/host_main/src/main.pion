@@ -242,9 +242,9 @@ fn run_main(w : World) -> Int {
       match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
         Err(e) => {
-          record_node_crash(
+          host_upkeep::record_node_crash(
             data,
-            NodeCrash::{ origin: "stationExit", error: e, version: ver, pid: None, at: None },
+            host_upkeep::NodeCrash::{ origin: "stationExit", error: e, version: ver, pid: None, at: None },
           )
           log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
             host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])

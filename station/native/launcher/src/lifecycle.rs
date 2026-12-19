@@ -124,12 +124,12 @@ pub const START_FAILURES: u32 = 5;
 /// A service manager can power off the host after an intentional sleep.
 const SLEEP_EXIT: i32 = 42;
 
-/// G6 crash-loop circuit breaker for `"pion"` engine: K = 3 abnormal crashes within 5 minutes (300 s) of the release's
+/// G6 crash-loop circuit breaker for `"pion"` engine: K = 3 abnormal crashes within 15 minutes (900 s) of the release's
 /// Pion fall back to the last Pion that served `Times::stable` (`pion-prev`, data.rs `PION_LAST_GOOD_DIR`), or to Node
-/// where none is kept or usable; K more of that one within 5 minutes, to Node. Held until the release's Pion changes,
+/// where none is kept or usable; K more of that one within 15 minutes, to Node. Held until the release's Pion changes,
 /// config.json leaves `"pion"` or the record is removed.
 pub const PION_BREAKER_THRESHOLD: usize = 3;
-pub const PION_BREAKER_WINDOW: Duration = Duration::from_secs(300);
+pub const PION_BREAKER_WINDOW: Duration = Duration::from_secs(900);
 
 /// Asks of the front in a row that it did not answer, after which it is taken for hung.
 pub const FRONT_MISSES: u32 = 3;
@@ -453,7 +453,7 @@ struct PionCrashSample {
     pid: u32,
 }
 
-/// G6 crash-loop circuit breaker for `"pion"` (`K = 3 / 5 min` with hysteresis until binary upgrade or reset).
+/// G6 crash-loop circuit breaker for `"pion"` (`K = 3 / 15 min` with hysteresis until binary upgrade or reset).
 struct PionBreaker {
     crashes: Vec<PionCrashSample>,
     crashes_from_prev: bool,
@@ -688,7 +688,7 @@ pub struct Lifecycle<O: Os> {
     /// This launcher took the place of the one of this pid (Windows' renew): said in station.json (`renewedFrom`), so
     /// the installer takes the pid's change for a handover.
     renewed_from: Option<u32>,
-    /// G6 crash-loop circuit breaker for `"pion"` engine (`K = 3 / 5 min` with hysteresis).
+    /// G6 crash-loop circuit breaker for `"pion"` engine (`K = 3 / 15 min` with hysteresis).
     pion_breaker: PionBreaker,
     /// Set when the G6 breaker trips while a previous Pion process is still exiting (`retiring`/`next`/abandoned);
     /// cold-starts Node as soon as all Pion processes are gone so SQLite is never opened by two engines at once.
@@ -4194,7 +4194,26 @@ mod tests {
     }
 
     #[test]
-    fn g6_pion_two_crashes_do_not_trip_and_third_within_5m_trips_to_cold_start_node_preserving_front() {
+    fn g6_pion_periodic_crashes_trip_only_inside_window() {
+        for (interval, expected) in [(180, true), (500, false)] {
+            let mut st = pion_station("g6-periodic", "0.1.0", true);
+            for i in 0..3 {
+                st.up(Slot::Current, "0.1.0", 5000);
+                if i > 0 {
+                    st.pass(s(interval - 1));
+                }
+                st.ended(st.last(), EXITED_1);
+                if i < 2 {
+                    assert!(!st.os.breaker_tripped);
+                    st.pass(s(1));
+                }
+            }
+            assert_eq!(st.os.breaker_tripped, expected, "interval {interval}s");
+        }
+    }
+
+    #[test]
+    fn g6_pion_two_crashes_do_not_trip_and_third_within_15m_trips_to_cold_start_node_preserving_front() {
         let mut st = pion_station("g6-trip", "0.1.0", true);
         let p1 = st.last();
         assert_eq!(st.os.spawned_engines, [(p1, "Pion")]);
@@ -4246,7 +4265,7 @@ mod tests {
         assert_eq!(rec.crashes[0].how, EXITED_1);
         assert_eq!(rec.crashes[1].how, EXITED_70);
         assert_eq!(rec.crashes[2].how, "heartbeat timeout (SIGKILL)");
-        assert!(rec.reason.contains("3 times within 300s"));
+        assert!(rec.reason.contains("3 times within 900s"));
 
         // Event recorded in launcher-events.jsonl.
         let events = st.events();
@@ -4261,7 +4280,7 @@ mod tests {
     }
 
     #[test]
-    fn g6_pion_sliding_window_expires_old_crashes_after_5m() {
+    fn g6_pion_sliding_window_expires_old_crashes_after_15m() {
         let mut st = pion_station("g6-window", "0.1.0", true);
         let p1 = st.last();
         st.up(Slot::Current, "0.1.0", 5000);
@@ -4281,17 +4300,17 @@ mod tests {
         assert_eq!(st.os.spawned_engines.last(), Some(&(p3, "Pion")));
         st.up(Slot::Current, "0.1.0", 5000);
 
-        // Crash #3 at t = 310s -> t=0s slid out of 300s window, so only 2 crashes in window -> NO trip!
-        st.pass(s(189));
+        // Crash #3 at t = 910s -> t=0s slid out of 900s window, so only 2 crashes in window -> NO trip!
+        st.pass(s(789));
         st.ended(p3, EXITED_1);
-        assert!(!st.os.breaker_tripped, "t=0 crash must have slid out of 5m window at t=310s");
+        assert!(!st.os.breaker_tripped, "t=0 crash must have slid out of 15m window at t=910s");
         assert!(data::read_engine_circuit_breaker(&st.run).is_none());
         st.pass(s(1));
         let p4 = st.last();
         assert_eq!(st.os.spawned_engines.last(), Some(&(p4, "Pion")));
         st.up(Slot::Current, "0.1.0", 5000);
 
-        // Crash #4 at t = 350s -> 3 crashes at [120s, 310s, 350s] all within 300s -> TRIPS now!
+        // Crash #4 at t = 950s -> 3 crashes at [120s, 910s, 950s] all within 900s -> TRIPS now!
         st.pass(s(39));
         st.ended(p4, EXITED_1);
         assert!(st.os.breaker_tripped);
@@ -4336,7 +4355,7 @@ mod tests {
         assert!(!st.os.breaker_tripped);
         assert!(data::read_engine_circuit_breaker(&st.run).is_none());
 
-        // 4. Startup ready timeout 3 times within 5m MUST trip breaker and cold-start Node.
+        // 4. Startup ready timeout 3 times within 15m MUST trip breaker and cold-start Node.
         // Force a clean restart into a Pion that never says ready.
         st.ended(cur, EXITED_0);
         st.pass(s(1));
@@ -4351,7 +4370,7 @@ mod tests {
                 st.pass(s(4));
             }
         }
-        assert!(st.os.breaker_tripped, "3 startup timeouts within 5m must trip G6 breaker");
+        assert!(st.os.breaker_tripped, "3 startup timeouts within 15m must trip G6 breaker");
         assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
         let rec = data::read_engine_circuit_breaker(&st.run).unwrap();
         assert_eq!(rec.crashes.len(), 3);
@@ -4724,7 +4743,7 @@ mod tests {
                 assert!(!st.os.breaker_tripped);
             }
         }
-        assert!(st.os.breaker_tripped, "3 Next Pion crashes within 5m must trip G6 breaker");
+        assert!(st.os.breaker_tripped, "3 Next Pion crashes within 15m must trip G6 breaker");
         assert_eq!(st.serving(), cur, "healthy current keeps serving");
 
         // Next handover now falls back to Node.
@@ -4920,7 +4939,7 @@ mod tests {
         st.pass(s(2));
         assert!(st.os.fallback_prev);
         assert_eq!(st.engines()[spawned..], ["Pion", "Pion"]);
-        // The third within 5 minutes: Node.
+        // The third within 15 minutes: Node.
         st.ended(st.last(), KILLED);
         assert!(st.os.breaker_tripped && !st.os.fallback_prev);
         assert_eq!(st.engines().last(), Some(&"Node"));
@@ -5016,7 +5035,7 @@ mod tests {
         let cur = st.current.as_ref().unwrap();
         assert!(cur.is_pion && cur.is_fallback_prev && cur.pion_id.is_none(), "direct pion-prev must mark is_fallback_prev");
 
-        // 3 abnormal crashes of direct `pion-prev` within 300s must trip directly to Node, never back to `pion-prev`.
+        // 3 abnormal crashes of direct `pion-prev` within 900s must trip directly to Node, never back to `pion-prev`.
         st.ended(st.last(), EXITED_70);
         st.pass(s(2));
         assert!(!st.os.breaker_tripped);
@@ -5054,8 +5073,8 @@ mod tests {
     }
 
     #[test]
-    fn g6_exact_300s_boundary_expires_first_crash_and_299999ms_trips() {
-        // Case A: crashes at t=0, t=100s, t=300s -> t=0 expires at exact 300s -> does NOT trip.
+    fn g6_exact_900s_boundary_expires_first_crash_and_899999ms_trips() {
+        // Case A: crashes at t=0, t=100s, t=900s -> t=0 expires at exact 900s -> does NOT trip.
         let mut st_exact = pion_station("g6-boundary-exact", "0.1.0", true);
         let p1 = st_exact.last();
         st_exact.up(Slot::Current, "0.1.0", 5000);
@@ -5068,11 +5087,11 @@ mod tests {
         st_exact.pass(s(1));
         let p3 = st_exact.last();
         st_exact.up(Slot::Current, "0.1.0", 5000);
-        st_exact.pass(s(199)); // t = 300s exact
+        st_exact.pass(s(799)); // t = 900s exact
         st_exact.ended(p3, EXITED_1);
-        assert!(!st_exact.os.breaker_tripped, "crash at t=0 must expire at exact t=300s");
+        assert!(!st_exact.os.breaker_tripped, "crash at t=0 must expire at exact t=900s");
 
-        // Case B: crashes at t=0, t=100s, t=300s - 1ms -> still within 300s -> TRIPS!
+        // Case B: crashes at t=0, t=100s, t=900s - 1ms -> still within 900s -> TRIPS!
         let mut st_inside = pion_station("g6-boundary-inside", "0.1.0", true);
         let q1 = st_inside.last();
         st_inside.up(Slot::Current, "0.1.0", 5000);
@@ -5085,9 +5104,9 @@ mod tests {
         st_inside.pass(s(1));
         let q3 = st_inside.last();
         st_inside.up(Slot::Current, "0.1.0", 5000);
-        st_inside.pass(s(199) - MS); // t = 299.999s
+        st_inside.pass(s(799) - MS); // t = 899.999s
         st_inside.ended(q3, EXITED_1);
-        assert!(st_inside.os.breaker_tripped, "3 crashes within 299.999s must trip G6 breaker");
+        assert!(st_inside.os.breaker_tripped, "3 crashes within 899.999s must trip G6 breaker");
         assert_eq!(st_inside.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
     }
 

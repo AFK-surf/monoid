@@ -28,12 +28,18 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
     key : "prev-stamp-1"
   }
   let a = child(101, -1, prev, never)
+  let slow = initial(cfg, s.ports, s.times, "", never)
+  debug_assert(!crash(w, slow, a, 1000L, 1), "slow crash 1")
+  debug_assert(!crash(w, slow, a, 501000L, 1), "slow crash 2")
+  debug_assert(!crash(w, slow, a, 1001000L, 1), "three crashes 500 seconds apart do not trip")
+
   debug_assert(!crash(w, state, a, 1000L, 1), "crash 1")
-  debug_assert(!crash(w, state, a, 2000L, 1), "crash 2")
-  debug_assert(crash(w, state, a, 3000L, 1), "crash 3 trips")
+  debug_assert(!crash(w, state, a, 181000L, 1), "crash 2")
+  debug_assert(crash(w, state, a, 361000L, 1), "three crashes 180 seconds apart trip")
 
   let disk = read(w, run + "engine-circuit-breaker.json")
   let rec = breaker(disk)
+  debug_assert(str(rec, "reason") == "three crashes within 900 seconds", "window in reason")
   debug_assert(str(rec, "fallbackEngine") == "node", "fallback node")
   debug_assert(str(rec, "pionVersion") == "0.1.16399", "installed BUILD version")
   debug_assert(str(rec, "pionStamp") == expected_stamp, "installed stamp recorded")
