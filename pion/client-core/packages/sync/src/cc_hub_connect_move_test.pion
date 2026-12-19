@@ -26,8 +26,16 @@ test "Station transfer imports threads before enabling Hub and rolls back on ref
           reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "duplicate", message: "duplicate" }, refused: true }))
           "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":4}")))
           "connect.admin" => {
-            hub_must(j_str(json, "action") == "importThreads", "provider thread import")
-            reply(Ok(base_codec::Json::Null))
+            let action = j_str(json, "action")
+            if action == "importThreads" {
+              reply(Ok(base_codec::Json::Null))
+            } else if action == "importRoutes" {
+              let routes = present::cj_arr(hub_field(json, "params"), "routes")
+              hub_must(routes.length() == 1 && j_str(routes[0], "station") == "st1", "batched thread route")
+              reply(Ok(base_codec::Json::Null))
+            } else {
+              panic("unexpected connect.admin action: " + action)
+            }
           }
           "connect.route" => {
             hub_must(j_str(json, "station") == "st1", "thread route")
@@ -50,7 +58,7 @@ test "Station transfer imports threads before enabling Hub and rolls back on ref
     hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
       complete.push(match r { Ok(json) => j_str(json, "id") == "shared"; Err(_) => false })
     })
-    let prefix = ["prepare", "connect.list", "connect.upsert", "connect.admin", "connect.route", "connect.upsert"]
+    let prefix = ["prepare", "connect.list", "connect.upsert", "connect.admin", "connect.admin", "connect.upsert"]
     if reject { prefix.push("abort"); prefix.push("connect.delete") }
     else { prefix.push("finish") }
     hub_must(steps == prefix && complete == [!reject], "transfer and rollback sequence")
@@ -69,6 +77,8 @@ test "Station transfer skips retired non-source station routes but aborts when s
         match method {
           "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
           "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":7}")))
+          "connect.admin" if j_str(json, "action") == "importRoutes" =>
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unsupported", message: "unsupported" }, refused: true }))
           "connect.route" if j_bool(json, "read") => reply(Ok(hub_test_json("{\"found\":false,\"station\":null,\"revision\":0}")))
           "connect.route" => {
             let st = j_str(json, "station")

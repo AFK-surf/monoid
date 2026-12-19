@@ -26,7 +26,7 @@ import { isSlackWrite } from "../tools/mcp.ts";
 import { lessBusy } from "../../../shared/station-busy.ts";
 import type { FeishuThreadsSnapshot } from "../feishu/threads.ts";
 import type { NameBook } from "./names.ts";
-import { HubConnectSurface, bareStationId, describeFromEntry, hasRequiredCredentials, hubConfigFromStation, hubConnectIdFor, isHubConnectId, stationConfigFromHub } from "./hub.ts";
+import { HubConnectSurface, bareStationId, describeFromEntry, hasRequiredCredentials, hubConfigFromStation, hubConnectIdFor, isHubConnectId, pageFeishuThreadsSnapshot, stationConfigFromHub } from "./hub.ts";
 import { manages } from "../api/routes/connects.ts";
 import { BOTS, CALL, CLAIM, DIRECTORY, EVENT, HOLDS, LIST, MOVED, ROUTE, ROUTED, RemoteConnects, RemoteSurface, TAKE, THREADS_OWNED, type Described, type Known, answerCall, describe, knownIn, knownOf, localOf, threadOfEvent } from "./remote.ts";
 import { type ConnectClaim, ConnectDirectory, claimIn, claimOfEntry, compareClaims, nextClaimEpoch, sameClaim, sealed, shownClaim } from "./directory.ts";
@@ -758,7 +758,7 @@ export class WorkspaceConnects {
     }
   }
 
-  async hubMigration(workspace: string, id: string, stage: "prepare" | "finish" | "abort" | "import", body: Json): Promise<Json> {
+  async hubMigration(workspace: string, id: string, stage: "prepare" | "finish" | "abort" | "import" | "routes" | "feishu-threads", body: Json): Promise<Json> {
     const candidate = this.entryOf(id);
     const connectId = stage === "import"
       ? id
@@ -770,9 +770,10 @@ export class WorkspaceConnects {
     if ((hub == null && stage !== "import") || this.d.reconcileConnect === undefined) throw new Refused(503, "Connect this workspace's Station to its Hub and retry");
     let answer: Json;
     await this.inTurn(`hub\0${workspace}\0${id}`, async () => {
-      const rows = hub == null ? [] : connectorRows((await hub.connector({ type: "connect.list", workspace })).connects);
+      const pagedExportStage = stage === "routes" || stage === "feishu-threads";
+      const rows = hub == null || pagedExportStage ? [] : connectorRows((await hub.connector({ type: "connect.list", workspace })).connects);
       const record = rows.find((row) => row?.connectId === connectId);
-      const standardList = rows.every((row) => typeof row?.leaseHeld === "boolean" && typeof row.fingerprint === "string" && typeof row.enabled === "boolean");
+      const standardList = pagedExportStage || rows.every((row) => typeof row?.leaseHeld === "boolean" && typeof row.fingerprint === "string" && typeof row.enabled === "boolean");
       if (!standardList) throw new Refused(409, "Update the Hub before moving connectors");
       if (stage === "import") {
         if (hub != null && (record?.enabled !== false || record.leaseHeld !== false)) throw new Refused(409, "Stop the Hub connector and wait until its runner has disconnected");
@@ -818,6 +819,7 @@ export class WorkspaceConnects {
         if (print === null || !hasRequiredCredentials(kind, entry[kind])) throw new Refused(400, "This connector is missing its credentials");
         const described = pending?.described ?? this.described(id) ?? describeFromEntry(entry, workspace);
         const mode = entry.mode === "single-session" ? "single-session" : "multi-session";
+        const paged = body.paged === true;
         const here = bareStationId(this.d.here());
         const readRoutes = () => {
           const collected = new Map<string, { channel: string; threadTs: string; station: string }>();
@@ -837,7 +839,7 @@ export class WorkspaceConnects {
           }
           return [...collected.values()];
         };
-        if (readRoutes().length > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
+        if (!paged && readRoutes().length > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
         const transfer = pending ?? { token: randomBytes(16).toString("hex"), enabled: entry.enabled !== false, described };
         await this.d.config.updateSoon((raw) => {
           const c = raw.connects.find((c: Json) => c.id === id);
@@ -847,10 +849,99 @@ export class WorkspaceConnects {
         });
         await this.d.reconcileConnect!(kind, id);
         await this.remote.learnHub(id, workspace, described, connectId);
+        if (paged) {
+          const routePeers = typeof this.d.store.connectRoutePeers === "function" ? this.d.store.connectRoutePeers(id) : [];
+          this.#tellHubMove(workspace, id, HUB_PEER, connectId, routePeers);
+          const hasFeishuThreads = kind === "feishu" && this.d.feishuThreads?.snapshot(id) != null;
+          answer = {
+            id: connectId,
+            localId: id,
+            token: transfer.token,
+            config: hubConfigFromStation(entry, this.d.here(), described),
+            threads: [],
+            paged: true,
+            hasFeishuThreads,
+          };
+          return;
+        }
         const routes = readRoutes();
         this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
         const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
         answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here(), described), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
+        return;
+      }
+      if (stage === "routes") {
+        if (pending == null || typeof body.token !== "string" || body.token === "" || body.token !== pending.token) {
+          throw new Refused(409, "Prepare this connector move again");
+        }
+        const mode = entry.mode === "single-session" ? "single-session" : "multi-session";
+        const afterChannel = typeof body.afterChannel === "string" ? body.afterChannel : "";
+        const afterThreadTs = typeof body.afterThreadTs === "string" ? body.afterThreadTs : "";
+        const rawLimit = typeof body.limit === "number" && Number.isFinite(body.limit) ? Math.trunc(body.limit) : 500;
+        const limit = Math.min(1_000, Math.max(1, rawLimit));
+        const here = this.d.here();
+        const bareHere = bareStationId(here);
+        if (mode === "single-session") {
+          if (afterChannel !== "" || afterThreadTs !== "") {
+            answer = { id: connectId, localId: id, threads: [], next: null };
+            return;
+          }
+          const hereValid = isHubConnectId(bareHere);
+          let pick: { channel: string; threadTs: string; station: string } | null = null;
+          for (const row of this.d.store.connectSingleSessionRoutes(id)) {
+            const peerSt = bareStationId(row.peerStation);
+            const st = peerSt !== "" && isHubConnectId(peerSt)
+              ? peerSt
+              : (row.hasLocal && hereValid ? bareHere : "");
+            if (st === "") continue;
+            const item = { channel: row.channel, threadTs: row.threadTs, station: st };
+            if (st === bareHere) {
+              pick = item;
+              break;
+            }
+            if (pick === null) pick = item;
+          }
+          answer = { id: connectId, localId: id, threads: pick === null ? [] : [pick], next: null };
+          return;
+        }
+        const rowsPage = this.d.store.connectRoutesPage(id, afterChannel, afterThreadTs, limit + 1);
+        const hasMore = rowsPage.length > limit;
+        const pageLen = hasMore ? limit : rowsPage.length;
+        const threads: { channel: string; threadTs: string; station: string }[] = [];
+        const hereValid = isHubConnectId(bareHere);
+        for (let i = 0; i < pageLen; i += 1) {
+          const row = rowsPage[i]!;
+          const peerSt = bareStationId(row.peerStation);
+          const st = peerSt !== "" && isHubConnectId(peerSt)
+            ? peerSt
+            : (row.hasLocal && hereValid ? bareHere : "");
+          if (st === "") continue;
+          threads.push({ channel: row.channel, threadTs: row.threadTs, station: st });
+        }
+        const next = hasMore
+          ? { channel: rowsPage[pageLen - 1]!.channel, threadTs: rowsPage[pageLen - 1]!.threadTs }
+          : null;
+        answer = { id: connectId, localId: id, threads, next };
+        return;
+      }
+      if (stage === "feishu-threads") {
+        if (pending == null || typeof body.token !== "string" || body.token === "" || body.token !== pending.token) {
+          throw new Refused(409, "Prepare this connector move again");
+        }
+        if (kind !== "feishu") {
+          answer = { id: connectId, localId: id, feishuThreads: null, next: null };
+          return;
+        }
+        const lane = typeof body.lane === "string" ? body.lane : "";
+        const after = typeof body.after === "string" ? body.after : "";
+        const maxBytes = typeof body.maxBytes === "number" ? body.maxBytes : undefined;
+        const maxEntries = typeof body.maxEntries === "number" ? body.maxEntries : undefined;
+        if (lane !== "" && lane !== "chats" && lane !== "topics" && lane !== "seen") {
+          throw new Refused(400, "Invalid feishuThreads cursor lane");
+        }
+        const snap = this.d.feishuThreads?.snapshot(id) ?? null;
+        const pagedSnap = pageFeishuThreadsSnapshot(snap, { lane, after, maxBytes, maxEntries });
+        answer = { id: connectId, localId: id, feishuThreads: pagedSnap.feishuThreads, next: pagedSnap.next };
         return;
       }
       if (stage === "abort" && pending === undefined && typeof body.token === "string" && entry.hubAbortToken === body.token) {
@@ -2207,11 +2298,11 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
     const routes: Route[] = [
       {
         method: "POST",
-        pattern: /^\/*connects\/+([^/]+)\/hub\/(prepare|finish|abort|import)\/*$/,
+        pattern: /^\/*connects\/+([^/]+)\/hub\/(prepare|finish|abort|import|routes|feishu-threads)\/*$/,
         handle: async (request, [at, stage]) => {
           if (!manages(request.viewer)) return codedError(403, "Only a workspace owner or admin can move connectors", "station.refused.workspace.managersOnly");
           try {
-            const answer = ok(await connects.hubMigration(request.viewer.workspace, segment(at!), stage as "prepare" | "finish" | "abort" | "import", input(request)));
+            const answer = ok(await connects.hubMigration(request.viewer.workspace, segment(at!), stage as "prepare" | "finish" | "abort" | "import" | "routes" | "feishu-threads", input(request)));
             return { ...answer, headers: { ...answer.headers, "cache-control": "no-store" } };
           } catch (e) {
             if (e instanceof Refused) return error(e.status, e.message);

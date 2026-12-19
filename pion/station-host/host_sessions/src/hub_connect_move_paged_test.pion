@@ -1,0 +1,267 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn pad5(n : Int) -> String {
+  let s = n.to_string()
+  if s.length() >= 5 { s }
+  else {
+    let sb = StringBuilder()
+    for _ in 0..<(5 - s.length()) { sb.write_string("0") }
+    sb.write_string(s)
+    sb.to_string()
+  }
+}
+
+test "hub_move_routes_page exports 10050 routes across pages without duplicates or gaps" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-routes-paged-10050")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);").is_ok(), "ddl")
+  debug_assert(db.exec("BEGIN").is_ok(), "begin")
+  // Seed 10,050 valid routes:
+  // - 5,025 local-only (thread_sessions)
+  // - 5,025 peer-routed (connect_threads), with first 500 overlapping thread_sessions (peer must win)
+  // - Plus 10 invalid station rows in connect_threads (must be skipped without stalling cursor)
+  for i in 0..<5525 {
+    let ch = "C" + pad5(i / 50)
+    let ts = pad5(i) + ".001"
+    let tid = "t_" + pad5(i)
+    debug_assert(db.run("INSERT INTO threads VALUES (?1,?2,?3)", [base_codec::json_str(tid), base_codec::json_str(ch), base_codec::json_str(ts)]).is_ok(), "ins thread")
+    debug_assert(db.run("INSERT INTO thread_sessions VALUES ('demo@origin',?1)", [base_codec::json_str(tid)]).is_ok(), "ins ts")
+  }
+  for i in 5025..<10050 {
+    let ch = "C" + pad5(i / 50)
+    let ts = pad5(i) + ".001"
+    let st = if i % 2 == 0 { "ws1/peer_a" } else { "peer_b" }
+    debug_assert(db.run("INSERT INTO connect_threads VALUES ('demo@origin',?1,?2,?3)", [base_codec::json_str(ch), base_codec::json_str(ts), base_codec::json_str(st)]).is_ok(), "ins ct")
+  }
+  for i in 0..<10 {
+    let ch = "C00250"
+    let ts = "bad_" + pad5(i)
+    debug_assert(db.run("INSERT INTO connect_threads VALUES ('demo@origin',?1,?2,'bad station name')", [base_codec::json_str(ch), base_codec::json_str(ts)]).is_ok(), "ins bad")
+  }
+  debug_assert(db.exec("COMMIT").is_ok(), "commit")
+  db.close()
+
+  // Legacy unpaged hub_move_routes must still refuse with 409.
+  match hub_move_routes(data, "demo@origin", "ws1/st_here", "multi-session") {
+    Err(r) => debug_assert(r.status == 409 && r.words.contains("10000"), "legacy prepare rejects >10000")
+    Ok(_) => panic("expected 409 for >10000 routes")
+  }
+
+  // Invalid connect_threads row sharing (channel, thread_ts) with a valid local thread_sessions row
+  // must NOT shadow the local route in paged export (index 1: C00000 / 00001.001).
+  let db2 = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db2.run("INSERT INTO connect_threads VALUES ('demo@origin','C00000','00001.001','invalid station!')", []).is_ok(), "ins invalid shadow")
+  db2.close()
+
+  // Distinct peers query returns only bare stations from connect_threads.
+  let peers = match hub_move_route_peers(data, "demo@origin") { Ok(ps) => ps; Err(r) => panic(r.words) }
+  debug_assert(peers.contains("peer_a") && peers.contains("peer_b"), "route peers includes peer_a and peer_b")
+
+  // Paginate all routes with limit=500.
+  let seen : Map[String, String] = Map::new()
+  let mut after_ch = ""
+  let mut after_ts = ""
+  let mut pages = 0
+  let mut prev_key = ""
+  while true {
+    pages += 1
+    debug_assert(pages <= 30, "bounded page count")
+    let (threads, next) = match hub_move_routes_page(data, "demo@origin", "ws1/st_here", "multi-session", after_ch, after_ts, 500) {
+      Ok(p) => p
+      Err(r) => panic(r.words)
+    }
+    for item in threads {
+      let ch = field(item, "channel")
+      let ts = field(item, "threadTs")
+      let st = field(item, "station")
+      let k = ch + "\u{0000}" + ts
+      debug_assert(prev_key == "" || sched_core::str_cmp(k, prev_key) > 0, "strictly monotonic key order")
+      prev_key = k
+      debug_assert(seen.get(k).is_none(), "no duplicate routes")
+      seen.set(k, st)
+    }
+    match next {
+      Obj(_) => {
+        let nc = field(next, "channel")
+        let nt = field(next, "threadTs")
+        debug_assert(nc != "" && (nc != after_ch || nt != after_ts), "cursor advances")
+        after_ch = nc
+        after_ts = nt
+      }
+      Null => break
+      _ => panic("unexpected next")
+    }
+  }
+  debug_assert(seen.length() == 10050, "all 10050 valid routes exported: got " + seen.length().to_string())
+  // Verify overlap: index 5025 was in both thread_sessions and connect_threads; peer_b (odd) must win.
+  let overlap_key = "C" + pad5(5025 / 50) + "\u{0000}" + pad5(5025) + ".001"
+  debug_assert(seen.get(overlap_key) == Some("peer_b"), "connect_threads overrides thread_sessions")
+  // Verify local-only: index 0 must map to st_here.
+  let local_key = "C00000\u{0000}00000.001"
+  debug_assert(seen.get(local_key) == Some("st_here"), "local route uses bare here")
+  // Verify invalid connect_threads station does NOT shadow local thread_sessions route (index 1).
+  let unshadowed_key = "C00000\u{0000}00001.001"
+  debug_assert(seen.get(unshadowed_key) == Some("st_here"), "invalid connect_threads must not shadow local route")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_move_routes_page single-session returns preferred route once then empty" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-routes-paged-single")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);").is_ok(), "ddl")
+  debug_assert(db.exec("INSERT INTO threads VALUES ('t1','C1','1.1'),('t3','C4','4.4'),('t4','',''); INSERT INTO thread_sessions VALUES ('s1','t1'),('s3','t3'),('s4','t4'); INSERT INTO connect_threads VALUES ('s1','C2','2.2','peer_1'),('s2','C3','3.3','peer_2'),('s3','C4','4.4','invalid station!'),('s3','C5','5.5','peer_3'),('s4','','','invalid station!');").is_ok(), "seed")
+  db.close()
+
+  let (t1, n1) = match hub_move_routes_page(data, "s1", "ws1/st_here", "single-session", "", "", 500) { Ok(p) => p; Err(r) => panic(r.words) }
+  debug_assert(t1.length() == 1 && field(t1[0], "station") == "st_here" && n1 is Null, "single-session prefers here")
+  let (t1_after, n1_after) = match hub_move_routes_page(data, "s1", "ws1/st_here", "single-session", "C1", "1.1", 500) { Ok(p) => p; Err(r) => panic(r.words) }
+  debug_assert(t1_after.length() == 0 && n1_after is Null, "single-session second call returns empty")
+
+  let (t2, n2) = match hub_move_routes_page(data, "s2", "ws1/st_here", "single-session", "", "", 500) { Ok(p) => p; Err(r) => panic(r.words) }
+  debug_assert(t2.length() == 1 && field(t2[0], "station") == "peer_2" && n2 is Null, "single-session falls back to first valid peer")
+
+  // Invalid connect_threads station on the same (channel, thread_ts) must NOT shadow local route.
+  let (t3, n3) = match hub_move_routes_page(data, "s3", "ws1/st_here", "single-session", "", "", 500) { Ok(p) => p; Err(r) => panic(r.words) }
+  debug_assert(t3.length() == 1 && field(t3[0], "channel") == "C4" && field(t3[0], "threadTs") == "4.4" && field(t3[0], "station") == "st_here" && n3 is Null, "single-session invalid connect_threads does not shadow local")
+
+  // Empty channel/thread_ts is preserved and unshadowed by invalid connect_threads.
+  let (t4, n4) = match hub_move_routes_page(data, "s4", "ws1/st_here", "single-session", "", "", 500) { Ok(p) => p; Err(r) => panic(r.words) }
+  debug_assert(t4.length() == 1 && field(t4[0], "channel") == "" && field(t4[0], "threadTs") == "" && field(t4[0], "station") == "st_here" && n4 is Null, "single-session preserves empty channel/thread_ts")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_feishu_threads_page_from_snapshot paginates >300 KiB snapshot within byte and entry budgets" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-feishu-paged-300k")
+  let chats : Array[(String, base_codec::Json)] = []
+  let topics : Array[(String, base_codec::Json)] = []
+  let seen : Array[(String, base_codec::Json)] = []
+  // Build ~340 KiB of chats + topics + seen entries.
+  let pad_sb = StringBuilder()
+  for _ in 0..<220 { pad_sb.write_string("x") }
+  let pad = pad_sb.to_string()
+  for i in 0..<600 {
+    let k = "oc_" + pad5(i)
+    chats.push((k, base_codec::json_str("om_" + pad5(i) + "_" + pad)))
+    topics.push(("omt_" + pad5(i), base_codec::json_str("omr_" + pad5(i) + "_" + pad)))
+    seen.push((k, base_codec::json_int64(1796490000000L + i.to_int64())))
+  }
+  let snap = base_codec::json_obj([
+    ("chats", base_codec::json_obj(chats)),
+    ("topics", base_codec::json_obj(topics)),
+    ("seen", base_codec::json_obj(seen)),
+  ])
+  let full_bytes = base_codec::json_stringify(snap).to_bytes().length()
+  debug_assert(full_bytes > 300000, "fixture >300 KiB: got " + full_bytes.to_string())
+  debug_assert(host_upkeep::feishu_threads_import(data, "f1", snap).is_ok(), "import snapshot")
+
+  let max_bytes = 65536
+  let max_entries = 200
+  let mut lane = ""
+  let mut after = ""
+  let mut page_count = 0
+  let merged_chats : Map[String, String] = Map::new()
+  let merged_topics : Map[String, String] = Map::new()
+  let merged_seen : Map[String, Int64] = Map::new()
+
+  while true {
+    page_count += 1
+    debug_assert(page_count <= 20, "bounded feishu page count")
+    let input = base_codec::json_obj([
+      ("lane", base_codec::json_str(lane)),
+      ("after", base_codec::json_str(after)),
+      ("maxBytes", base_codec::json_int(max_bytes)),
+      ("maxEntries", base_codec::json_int(max_entries)),
+    ])
+    let ans = match hub_move_feishu_threads_page_answer(data, "f1", "f1", "feishu", input) {
+      Ok(a) => a
+      Err(r) => panic(r.words)
+    }
+    let page = prop(ans.body, "feishuThreads")
+    let next = prop(ans.body, "next")
+    let page_bytes = base_codec::json_stringify(page).to_bytes().length()
+    debug_assert(page_bytes <= max_bytes, "page bytes within budget: " + page_bytes.to_string())
+    let mut entries_in_page = 0
+    match prop(page, "chats") {
+      Obj(fs) => {
+        for kv in fs {
+          debug_assert(merged_chats.get(kv.0).is_none(), "no duplicate chat")
+          match kv.1 { Str(s) => merged_chats.set(kv.0, s); _ => panic("str") }
+          entries_in_page += 1
+        }
+      }
+      _ => panic("chats obj")
+    }
+    match prop(page, "topics") {
+      Obj(fs) => {
+        for kv in fs {
+          debug_assert(merged_topics.get(kv.0).is_none(), "no duplicate topic")
+          match kv.1 { Str(s) => merged_topics.set(kv.0, s); _ => panic("str") }
+          entries_in_page += 1
+        }
+      }
+      _ => panic("topics obj")
+    }
+    match prop(page, "seen") {
+      Obj(fs) => {
+        for kv in fs {
+          debug_assert(merged_seen.get(kv.0).is_none(), "no duplicate seen")
+          match kv.1 { Num(n, _) => merged_seen.set(kv.0, n.to_int64()); _ => panic("num") }
+          entries_in_page += 1
+        }
+      }
+      _ => panic("seen obj")
+    }
+    debug_assert(entries_in_page >= 1 && entries_in_page <= max_entries, "page entry count within budget")
+    match next {
+      Obj(_) => {
+        lane = field(next, "lane")
+        after = field(next, "after")
+      }
+      Null => break
+      _ => panic("unexpected next")
+    }
+  }
+  debug_assert(page_count >= 5, "split into multiple pages")
+  debug_assert(merged_chats.length() == 600 && merged_topics.length() == 600 && merged_seen.length() == 600, "all entries reconstructed")
+  debug_assert(merged_chats.get("oc_00000") == Some("om_00000_" + pad), "first chat matches")
+  debug_assert(merged_topics.get("omt_00599") == Some("omr_00599_" + pad), "last topic matches")
+  debug_assert(merged_seen.get("oc_00599") == Some(1796490000599L), "last seen matches")
+
+  // Non-feishu kind returns null feishuThreads and null next.
+  let non_feishu = match hub_move_feishu_threads_page_answer(data, "f1", "f1", "slack", base_codec::json_obj([])) {
+    Ok(a) => a
+    Err(r) => panic(r.words)
+  }
+  debug_assert(prop(non_feishu.body, "feishuThreads") is Null && prop(non_feishu.body, "next") is Null, "slack returns null feishuThreads")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_move paged routes and feishu-threads require matching token" {
+  match hub_move_paged_token_check("", base_codec::json_obj([("token", base_codec::json_str("tok_ok"))])) {
+    Err(r) => debug_assert(r.status == 409 && r.words == "Prepare this connector move again", "empty pending token 409")
+    Ok(_) => panic("empty pending token must fail")
+  }
+  match hub_move_paged_token_check("tok_ok", base_codec::json_obj([])) {
+    Err(r) => debug_assert(r.status == 409, "missing input token 409")
+    Ok(_) => panic("missing input token must fail")
+  }
+  match hub_move_paged_token_check("tok_ok", base_codec::json_obj([("token", base_codec::json_str("wrong"))])) {
+    Err(r) => debug_assert(r.status == 409, "wrong input token 409")
+    Ok(_) => panic("wrong input token must fail")
+  }
+  match hub_move_paged_token_check("tok_ok", base_codec::json_obj([("resume", base_codec::json_bool(true))])) {
+    Err(r) => debug_assert(r.status == 409, "resume cannot bypass token")
+    Ok(_) => panic("resume must not bypass token")
+  }
+  debug_assert(hub_move_paged_token_check("tok_ok", base_codec::json_obj([("token", base_codec::json_str("tok_ok"))])).is_ok(), "matching token accepted")
+}

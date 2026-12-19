@@ -244,11 +244,16 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   if !is_hub_connect_id(hub_id) { return Err(refusal(400,"Invalid Hub connector ID")) }
   let online = match job.plane { Some(p) => p.has_hub_connectors(); None => false }
   if !online && stage != "import" { return Err(refusal(503,"The workspace Hub is unavailable")) }
+  let paged_export_stage = stage == "routes" || stage == "feishu-threads"
   let current = match job.plane {
-    Some(p) if online => match p.connector_ask(job.stop,ws,"connect.list",base_codec::json_obj([])) { Ok(j) => j; Err(e) => return Err(refusal(503,e)) }
+    Some(p) if online && !paged_export_stage => match p.connector_ask(job.stop,ws,"connect.list",base_codec::json_obj([])) { Ok(j) => j; Err(e) => return Err(refusal(503,e)) }
     _ => base_codec::json_null()
   }
-  let list = match prop(current,"connects") { Arr(rows) => rows; _ if !online => []; _ => return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
+  let list = if paged_export_stage {
+    []
+  } else {
+    match prop(current,"connects") { Arr(rows) => rows; _ if !online => []; _ => return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
+  }
   let mut record = base_codec::json_null()
   for row in list {
     if !(prop(row,"leaseHeld") is Bool(_)) || (!(prop(row,"enabled") is Bool(_)) && field(row,"state") == "") || field(row,"fingerprint") == "" { return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
@@ -275,6 +280,7 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     if host_upkeep::connect_busy(w,job.data,id) || active { return Err(refusal(409,"Stop the matching Hub connector before preparing this move")) }
     if fp == "" || !hub_has_required_credentials(kind,own) { return Err(refusal(400,"This connector is missing its credentials")) }
     let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
+    let paged = prop(input,"paged") is Bool(true)
     let transfer = if token != "" { pending } else {
       let nonce = host_upkeep::random_hex(16)
       if nonce == "" { return Err(refusal(503,"Could not prepare a connector move")) }
@@ -282,7 +288,9 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
       base_codec::json_obj([("token",base_codec::json_str(nonce)), ("enabled",base_codec::json_bool(!(prop(entry,"enabled") is Bool(false)))), ("described",desc)])
     }
     let here = here_of(plane).0
-    let _ = hub_move_routes(job.data,id,here,mode)?
+    if !paged {
+      let _ = hub_move_routes(job.data,id,here,mode)?
+    }
     let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
     hub_move_update(w,job.data,id,Some(entry),Some(paused))?
     let reply : Channel[Bool] = Channel::new(1)
@@ -290,6 +298,25 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     wake()
     if reply.recv_timeout(30000L) != Ok(Some(true)) { return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
     match remote_connect_learn(job.data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
+    if paged {
+      let route_peers = hub_move_route_peers(job.data,id)?
+      hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,extra_peers=route_peers)
+      let has_feishu_threads = if kind == "feishu" {
+        match host_upkeep::feishu_threads_snapshot(job.data,id) { Ok(Some(_)) => true; Ok(None) => false; Err(e) => return Err(refusal(503,e)) }
+      } else {
+        false
+      }
+      let fields = [
+        ("id",base_codec::json_str(hub_id)),
+        ("localId",base_codec::json_str(id)),
+        ("token",prop(transfer,"token")),
+        ("config",hub_move_export(entry,here,kind)),
+        ("threads",base_codec::json_arr([])),
+        ("paged",base_codec::json_bool(true)),
+        ("hasFeishuThreads",base_codec::json_bool(has_feishu_threads)),
+      ]
+      return Ok(route_answer(base_codec::json_obj(fields),"",true))
+    }
     let routes = hub_move_routes(job.data,id,here,mode)?
     hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,routes=routes)
     let fields = [("id",base_codec::json_str(hub_id)), ("localId",base_codec::json_str(id)), ("token",prop(transfer,"token")), ("config",hub_move_export(entry,here,kind)), ("threads",routes)]
@@ -299,6 +326,15 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     return Ok(route_answer(base_codec::json_obj(fields),"",true))
   }
   let here = here_of(plane).0
+  if stage == "routes" {
+    hub_move_paged_token_check(token, input)?
+    let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
+    return hub_move_routes_page_answer(job.data,id,hub_id,here,mode,input)
+  }
+  if stage == "feishu-threads" {
+    hub_move_paged_token_check(token, input)?
+    return hub_move_feishu_threads_page_answer(job.data,id,hub_id,kind,input)
+  }
   if stage == "abort" && token == "" && field(input,"token") != "" && field(entry,"hubAbortToken") == field(input,"token") {
     if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
     hub_move_tell_peers(plane,ws,here,id,here)
@@ -565,6 +601,7 @@ fn hub_move_tell_peers(
   station : String,
   hub_connect_id : String = "",
   routes : base_codec::Json = base_codec::json_null(),
+  extra_peers : Array[String] = [],
 ) -> Unit {
   if ws == "" || here == "" || local_id == "" { return }
   let (cid, origin) = connect_known_of(local_id, here)
@@ -580,6 +617,10 @@ fn hub_move_tell_peers(
   let peers : Array[String] = []
   for p in stations_in(plane, ws) {
     if p != "" && p != here && !peers.contains(p) { peers.push(p) }
+  }
+  for raw_p in extra_peers {
+    let st = hub_bare_station_id(raw_p)
+    if st != "" && st != here && !peers.contains(st) { peers.push(st) }
   }
   match routes {
     Arr(items) => {
