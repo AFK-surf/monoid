@@ -60,6 +60,7 @@ function evaluate(src: string, ctx: Ctx): { value: unknown; status: boolean } {
       case "failure": status = true; return ctx.needs.some((r) => r === "failure");
       case "success": status = true; return !ctx.cancelled && ctx.needs.every((r) => r === "success");
       case "fromJSON": return JSON.parse(String(args[0]));
+      case "startsWith": return String(norm(args[0])).startsWith(String(norm(args[1])));
       case "contains": {
         const [hay, needle] = args;
         if (Array.isArray(hay)) return hay.some((x) => norm(x) === norm(needle));
@@ -1378,6 +1379,13 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
   const missing = new Set<string>();
   const runnerInputs = inputsByGit(inputsOf("runner"));
   const launcherInputs = inputsByGit(inputsOf("launcher"));
+  const hostInputs = [...runnerInputs, ...launcherInputs, ...["mesh", "cli", "rescue"].flatMap(part => inputsByGit(inputsOf(part)))];
+  const manifest = "pion/station-host/e2e/blackbox-suites.json";
+  const { suites } = JSON.parse(readFileSync(join(root, manifest), "utf8")) as {
+    suites: { node_internal?: { pion_refs: (string | { file: string })[] }[] }[];
+  };
+  const pionTests = new Set(suites.flatMap(s => s.node_internal ?? []).flatMap(item => item.pion_refs)
+    .map(ref => typeof ref === "string" ? ref.split("::")[0]!.trim() : ref.file));
   const inputs = new Map<string, string[]>();
   function dependencies(file: string) {
     if (inputs.has(file)) return inputs.get(file)!;
@@ -1424,6 +1432,7 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
 
   for (const [workflow, doc] of Object.entries(docs)) {
     for (const [job, { steps = [] }] of Object.entries(doc.jobs ?? {})) {
+      let shard = "";
       let dirs: string[] = [];
       let cone = true;
       let prefix = "";
@@ -1454,6 +1463,13 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           // stable.yml checks out its CI actions beside a full checkout of the release revision.
           prefix = step.with?.path ? step.with.path + "/" : "";
           let paths = step.with?.["sparse-checkout"];
+          if (shard && typeof paths === "string") {
+            const env = doc.jobs![job]!.env!;
+            paths = String(evaluate(paths, {
+              lookup: key => key === "matrix.shard" ? shard : key.startsWith("env.") ? env[key.slice(4)] : undefined,
+              cancelled: false, needs: [],
+            }).value);
+          }
           if (job === "station-host-portable" && typeof paths === "string") {
             const expression = paths;
             const env = doc.jobs![job]!.env!;
@@ -1476,6 +1492,31 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
           cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
           seen.clear();
+          if (shard || job === "station-host-engines" || job === "station-host-rows-parity") {
+            for (const [file] of hostInputs) visit(file);
+            visit("pion/station-host/tests/ci-tap-suites.mjs");
+            visit("pion/station-host/tests/ci-tap-suites.json");
+            visit("pion/rules/js/rules.wasm");
+            visit("cloud/pnpm-lock.yaml");
+            if (job === "station-host-rows-parity") visit("pion/station/packages/builders_legacy/src/activity.pion");
+            if (shard.startsWith("blackbox-")) {
+              // Match run-node-http-blackbox.mjs discovery, including suites absent from the manifest.
+              const dir = "pion/station-host/tests/e2e";
+              for (const name of readdirSync(join(root, dir))) {
+                if (name.startsWith("blackbox-http-") && name.endsWith(".test.ts")) visit(posix.join(dir, name));
+              }
+              visit(manifest);
+              visit("pion/station-host/scripts/parity_audit.py");
+              for (const file of pionTests) {
+                assert.ok(existsSync(join(root, file)), file);
+                visit(file);
+              }
+            } else if (shard) {
+              for (const file of ["pion/station-host/host_plugins/testdata/kv_counter.wasm",
+                "pion/plugin_sdk/examples/kv_counter/manifest.json", "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+                "pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm", "pion/sched/vectors/plugin_conformance.json"]) visit(file);
+            }
+          }
         }
         if (!dirs.length) return;
         if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
@@ -1505,7 +1546,9 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           }
         }
       }
-      for (const step of steps) check(step);
+      for (shard of job === "station-host-e2e" ? ["faults-0", "moves-0", "blackbox-0"] : [""]) {
+        for (const step of steps) check(step);
+      }
     }
   }
   assert.deepEqual([...missing], []);
