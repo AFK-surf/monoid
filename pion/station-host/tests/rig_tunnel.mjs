@@ -60,7 +60,7 @@ const { WebSocketServer } = createRequire(new URL("../../../station/package.json
 const { RigGrants } = await import("../../../station/src/rig/grants.ts");
 const { RigAdds } = await import("../../../station/src/rigs/adds.ts");
 const { Cloud } = await import("../../../station/src/cloud/state.ts");
-const { makeGrantKeysAndSigner, openAdminConn, adminCall } = await import("./e2e/member-door.ts");
+const { makeGrantKeysAndSigner, openAdminConn, adminCall, LineReader, writeLine } = await import("./e2e/member-door.ts");
 // A card as the clients show it, and who decides it: the TypeScript core's `cardShown` (its `type`, `assignee`,
 // options and `rigAsk`, all a rig's card says) and `decider`, written out here so this test needs no client core.
 const trimmed = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
@@ -455,16 +455,47 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
     assert.equal(shown.rigAsk?.session, sessA.key);
     assert.equal(shown.rigAsk?.chat, reqA.chat);
 
-    // The first GET can return a cached snapshot before rig.describe completes.
-    const rigRow = await until(async () => {
-      const rigsBefore = await adminCall(adminConn, "GET", "/rigs");
-      assert.equal(rigsBefore.status, 200);
-      const row = JSON.parse(rigsBefore.body).rigs.find((r) => r.id === rigId);
-      assert.ok(row, `GET /rigs missing pion-rig: ${rigsBefore.body}`);
-      assert.equal(row.reached, true, `rig must be reached: ${JSON.stringify(row)}`);
-      assert.equal(typeof row.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(row)}`);
-      return row;
-    }, 10000, 100);
+    // Rig snapshots come from the devices actor cache and populate `rig.describe` asynchronously (#14278),
+    // emitting `rig.changed` on `GET /events` when a description or hello lands.
+    const evStream = await adminConn.openBi();
+    await writeLine(evStream, { method: "GET", path: "/admin/api/events?noping=1", headers: {} });
+    await evStream.finish();
+    const evReader = new LineReader(evStream);
+    const evHead = await evReader.line();
+    assert.equal(evHead.status, 200, `GET /events failed: ${JSON.stringify(evHead)}`);
+    let rigRow;
+    try {
+      const readRigRow = async () => {
+        const res = await adminCall(adminConn, "GET", "/rigs");
+        assert.equal(res.status, 200);
+        const row = JSON.parse(res.body).rigs.find((r) => r.id === rigId);
+        assert.ok(row, `GET /rigs missing pion-rig: ${res.body}`);
+        return row;
+      };
+      let sseBuf = "";
+      const nextRigChanged = async () => {
+        for (;;) {
+          let sep;
+          while ((sep = sseBuf.indexOf("\n\n")) >= 0) {
+            const block = sseBuf.slice(0, sep);
+            sseBuf = sseBuf.slice(sep + 2);
+            if (block.split("\n").some((l) => l.replace(/\r$/, "") === "event: rig.changed")) return;
+          }
+          const chunk = await evReader.chunk();
+          if (chunk === null) throw new Error(`GET /events closed before rig.changed; last=${JSON.stringify(rigRow)}`);
+          sseBuf += chunk.toString("utf8");
+        }
+      };
+      rigRow = await readRigRow();
+      while (rigRow.reached !== true) {
+        await nextRigChanged();
+        rigRow = await readRigRow();
+      }
+    } finally {
+      try { await evStream.reset(0); } catch {}
+    }
+    assert.equal(rigRow.reached, true, `rig must be reached: ${JSON.stringify(rigRow)}`);
+    assert.equal(typeof rigRow.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(rigRow)}`);
     assert.equal(rigRow.open, false);
     const shortCodeOf = (id) => {
       const h = sha256(Buffer.from(`stillfail-lock-code/1\0${id}`, "utf8"));
