@@ -1377,7 +1377,7 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
     let t = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed")
     t.run_for(ui::move_most_ms)
     if !(drawn_whole(t, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1451: " + at) }
-    if !(t.find("建议在下方移除旧的 still.fail 设备并停用当前客户端") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1452: " + at) }
+    if !(t.find("建议在下方移除旧的 still.fail 设备并停用或卸载当前客户端") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1452: " + at) }
     if !(t.query(.Button, label="查看迁移指引") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1453: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1455: " + at + ": " + faults.join(" | ")) }
@@ -1394,7 +1394,7 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
     m.run_for(ui::move_most_ms)
     if !(drawn_whole(m, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1467: " + at + " monoid") }
     if !(m.find("建议在下方移除旧的 still.fail 设备。") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1468: " + at + " monoid") }
-    if !(m.find("停用当前客户端") is Option::None) { panic("assertion failed at security_wbtest.mbt:1469: " + at + " monoid") }
+    if !(m.find("停用或卸载当前客户端") is Option::None) { panic("assertion failed at security_wbtest.mbt:1469: " + at + " monoid") }
     if !(m.query(.Button, label="查看迁移指引") is Option::None) { panic("assertion failed at security_wbtest.mbt:1470: " + at + " monoid") }
     let m_faults = m.audit()
     if !(m_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1472: " + at + " monoid: " + m_faults.join(" | ")) }
