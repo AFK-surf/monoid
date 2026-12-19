@@ -426,6 +426,22 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       }
       _ => ()
     }
+  } else if stmt == store::sql_pref_many_workspaces() {
+    match base_codec::json_parse(param_text(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+        for field in fields {
+          if field.1 is base_codec::Json::Arr(keys) {
+            let prefix = field.0 + "\u{1}"
+            for cell in keys {
+              if cell is base_codec::Json::Str(k) && self.prefs.get(prefix + k) is Some(j) {
+                rows.push(base_codec::json_arr([base_codec::json_str(field.0), base_codec::json_str(k), base_codec::json_str(j)]))
+              }
+            }
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt == store::sql_pref_prefix() {
     let ws_prefix = param_text(p, 0) + "\u{1}"
     let lo = param_text(p, 1)
@@ -1935,4 +1951,37 @@ test "runtime: otherWorkspaces off keeps every focused window workspace linked a
   // Closing window 1 drops IT_WS2 while keeping window 0's IT_WS1 linked.
   send(h, sess, "{\"id\":23,\"call\":\"client.focus\",\"params\":{\"window\":1,\"closed\":true}}")
   runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "closing window 1 unlinks IT_WS2 while keeping IT_WS1")
+}
+
+test "runtime: autodial warms workspace marks only for readable workspaces including those without stations" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [])
+  let removed = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+  sess.core.membership.restore_pending_purge(removed, 1L, [])
+  runtime_integration_must(!sess.core.can_read_workspace(removed) && sess.core.can_read_workspace(IT_WS1) && sess.core.can_read_workspace(IT_WS2), "two readable workspaces")
+  sess.db.verified_tables.set("station_fit", true)
+  sess.db.invalidate_caches()
+  let batches : Array[String] = []
+  let singles : Array[String] = []
+  let points : Array[String] = []
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == store::sql_pref_many_workspaces() { batches.push(param_text(p, 0)) }
+    if stmt == store::sql_pref_many() { singles.push(param_text(p, 1)) }
+    if stmt == store::sql_pref_get() { points.push(param_text(p, 1)) }
+    None
+  })
+  let _ = reconcile_station_autodial(sess)
+  runtime_integration_must(batches.length() == 1 && singles.length() == 0, "one cross-workspace batch")
+  runtime_integration_must(batches[0].contains(IT_WS1 + "/" + IT_ST1) && batches[0].contains(IT_WS2) && !batches[0].contains(removed), "only readable workspaces")
+  let before = points.length()
+  for ws in [IT_WS1, IT_WS2] {
+    for k in ["inboxState", "inboxHandledSystem", "vault"] {
+      runtime_integration_must(store::get_workspace_pref(sess.db, ws, k) is sql::SqlResult::Ok(_), "marks read")
+    }
+  }
+  runtime_integration_must(points.length() == before, "no point reads for marks")
 }
