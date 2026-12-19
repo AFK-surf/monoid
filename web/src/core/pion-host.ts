@@ -375,6 +375,12 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
       throw error;
     }
   }
+  // Let the worker receive page messages between microtask-chained wakes.
+  const yieldTurn = () => typeof MessageChannel === "function" ? new Promise<void>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+    channel.port2.postMessage(0);
+  }) : typeof setTimeout === "function" ? new Promise<void>(resolve => setTimeout(resolve, 0)) : Promise.resolve();
   async function pump() {
     if (pumping) return;
     pumping = true;
@@ -389,6 +395,7 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
         wakeSlot = undefined;
         sentSinceWake = 0;
         await w.run();
+        if (!tasks.length && wakeSlot) await yieldTurn();
       }
     }
     pumping = false;

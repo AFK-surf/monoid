@@ -20,6 +20,20 @@ test("the worker keeps the page timestamp separate from bytes, files and the cor
   assert.deepEqual([...unwrap(withBytes)], [withBytes, undefined, undefined, undefined]);
 });
 
+test("the worker counts queue time from core startup for earlier page messages", () => {
+  const withBytes = { id: 1 }, bytes = Uint8Array.of(1), pickedFiles = [[7, new Blob()]];
+  for (const [sentAt, bornAt, expected] of [
+    [10, 20, 20], [20, 20, 20], [21.5, 20, 21.5], [10, 0, 10], [undefined, 20, undefined], [NaN, 20, undefined],
+  ] as const) {
+    const message = { withBytes, bytes, pickedFiles, ...(sentAt === undefined ? {} : { sentAt }) };
+    const decoded = unwrap(message, bornAt);
+    assert.equal(decoded[0], withBytes);
+    assert.equal(decoded[1], bytes);
+    assert.equal(decoded[2], pickedFiles);
+    assert.equal(decoded[3], expected);
+  }
+});
+
 test("the host counts time before worker dispatch and clears the wait after each send", async () => {
   let now = 60.5;
   const host = source("pion-host").replace(/^import .*$/gm, "").replaceAll("export ", "");
