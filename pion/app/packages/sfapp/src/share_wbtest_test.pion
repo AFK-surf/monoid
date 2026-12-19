@@ -1,3 +1,5 @@
+import "codec"
+import "collections"
 import "dmath"
 import "hostapi"
 import "motion"
@@ -47,6 +49,48 @@ test "a chat tapped: what is shared goes to its composer and the chat opens; 新
   n.tap_text("新建对话")
   if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at share_wbtest.mbt:41: expected true") }
   nav_rested(n)
+}
+
+///|
+test "a reply for a closed phone share sheet cannot close the next share sheet" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, reply) {
+    if name == "shareIn.open" { replies.push(reply) } else { (base.call)(name, params, reply) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/share_wbtest_test.pion:48@stillfail")
+  nav_rested(t)
+  t.share_in("First share")
+  t.draw()
+  sheet_rested(t, "sf-present")
+  share_open(src, "ws1", "ws1/st1", Some("c4"))
+  lower_sheet()
+  t.frame()
+  sheet_rested(t, "sf-present")
+  t.frame()
+  if share_in.shared.get() is Some(_) { panic("the first share sheet must close") }
+  t.share_in("Second share")
+  t.draw()
+  sheet_rested(t, "sf-present")
+  share_open(src, "ws1", "ws1/st1", Some("c4"))
+  if replies.length() != 2 { panic("both share requests must reach the core") }
+
+  let opened = codec::Json::Object(collections::ordered_map_from_array([
+    ("session", codec::Json::String("s-c4")),
+    ("key", codec::Json::String("ws1/st1:s-c4")),
+  ]))
+  (replies[0])(Ok(opened))
+  if share_in.opening.get() is Option::None { panic("the new share must keep waiting for its own reply") }
+  if !share_in.raised.get() || sfbase::app.nav.top() is .Chat(_) {
+    panic("the old reply must not close the new share or open a chat")
+  }
+  (replies[1])(Ok(opened))
+  if share_in.opening.get() is Some(_) { panic("the current share must finish") }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.session == "s-c4" => ()
+    _ => panic("the current reply opens its destination chat")
+  }
 }
 
 ///|
