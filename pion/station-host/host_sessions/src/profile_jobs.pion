@@ -46,8 +46,8 @@ enum ProfileWork {
   MoveProfile(String,String,String)
   // Manager push notifications for expired/restricted profile logins (posted off-actor to `/v1/stations/notify`).
   PushLoginNotices(ImmArray[(Option[String],String)])
-  // Gathered 1s cloud push batches (turn/said/billed notices) posted off-actor to `/v1/stations/notify`.
-  PushCloudBatches(ImmArray[(Option[String],String)])
+  // Gathered 1s cloud push batches (turn/said/billed notices) posted off-actor to `/v1/stations/notify`, keyed by workspace.
+  PushCloudBatches(String,ImmArray[(Option[String],String)])
   // Off-actor `turn_notices` / `said_notices` computation on `WaitPool` (never blocks sessions actor).
   GatherTurnNotices(String,Int64,Int64,String)
   GatherSaidNotices(Int64,String,Int64,Int64,String)
@@ -127,6 +127,8 @@ pub enum ProfileDone {
   CloudNoticesReady(String,Int64)
   // A gathered batch reached the plane: its workspace, its notices' JSON and when, kept as pushed (`PushedRecently`).
   CloudPushed(String,String,Int64)
+  // An off-actor `PushCloudBatches` job finished (Ok or Err) for workspace key `ws_key`.
+  CloudBatchesDone(String)
   // Interactive HTTP/OAuth login results.
   LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String,String),String])
   LoginPolled(String,Int64,InteractivePollOutcome)
@@ -340,12 +342,13 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         Err(e) => io_eprintln(w,"notify: profile login notices dropped: " + e)
       }
     }
-    PushCloudBatches(batches) => {
+    PushCloudBatches(ws_key,batches) => {
       let job = self
       match post_cloud_notify_batches_json(w,self.stop,self.data,batches.to_array(),told=fn(ws : String, notices : String, at : Int64) { job.told(CloudPushed(ws, notices, at)) }) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"notify: cloud batches dropped: " + e)
       }
+      job.told(CloudBatchesDone(ws_key))
     }
     GatherTurnNotices(key,since_ms,now_ms,lang_str) => {
       if host_runtime::cancelled(self.stop) { return }

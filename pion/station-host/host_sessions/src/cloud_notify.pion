@@ -19,6 +19,7 @@ let NOTIFY_MAX_BATCH : Int = 50
 let NOTIFY_MAX_TO : Int = 20
 let BILLED_NOTIFY_COOLDOWN_MS : Int64 = 14400000L
 let NOTIFY_RETRY_BACKOFF_MS : Array[Int64] = [1500L, 4000L]
+let NOTIFY_MAX_WS_QUEUE : Int = 64
 
 /// Parses an HTTP status code from `"answered <status>"` in a cloud notify error string.
 fn cloud_notify_error_status(err : String) -> Option[Int] {
@@ -55,7 +56,7 @@ fn cloud_notify_error_retryable(err : String) -> Bool {
     None => ()
   }
   let lower = station_common::ascii_lower(err)
-  if lower.contains("not in still.fail cloud") || lower.contains("removed") || lower.contains("no identity key") || lower.contains("cancelled") {
+  if lower.contains("this station is not in ") || lower.contains("not in still.fail cloud") || lower.contains("removed") || lower.contains("no identity key") || lower.contains("cancelled") {
     return false
   }
   true
@@ -92,6 +93,9 @@ struct CloudNotifier {
   pushed : PushedRecently
   requests : PushedRecently
   mut waiting_dismiss : Array[(String, base_codec::Json)]
+  // Per-workspace serialized wire batch FIFO queue (bounded to `NOTIFY_MAX_WS_QUEUE`) and in-flight marker.
+  pending_by_ws : Map[String, Array[(Option[String], String)]]
+  in_flight_ws : Map[String, Bool]
 }
 
 fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
@@ -105,7 +109,69 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     pushed: PushedRecently::new(),
     requests: PushedRecently::new(),
     waiting_dismiss: [],
+    pending_by_ws: Map::new(),
+    in_flight_ws: Map::new(),
   }
+}
+
+/// Enqueues a wire batch for `ws_key` in strict per-workspace FIFO order.
+/// Returns `Some(item)` immediately when no batch is in flight for `ws_key`, otherwise queues it
+/// (dropping the oldest queued entry when exceeding `NOTIFY_MAX_WS_QUEUE`) and returns `None`.
+fn CloudNotifier::enqueue_wire_batch(
+  self : CloudNotifier,
+  ws_key : String,
+  item : (Option[String], String),
+) -> Option[(Option[String], String)] {
+  if !self.in_flight_ws.contains(ws_key) {
+    self.in_flight_ws.set(ws_key, true)
+    return Some(item)
+  }
+  let q = match self.pending_by_ws.get(ws_key) {
+    Some(existing) => existing
+    None => []
+  }
+  if q.length() >= NOTIFY_MAX_WS_QUEUE {
+    let trimmed : Array[(Option[String], String)] = Array::with_capacity(NOTIFY_MAX_WS_QUEUE)
+    for i in 1..<q.length() { trimmed.push(q[i]) }
+    trimmed.push(item)
+    self.pending_by_ws.set(ws_key, trimmed)
+  } else {
+    q.push(item)
+    self.pending_by_ws.set(ws_key, q)
+  }
+  None
+}
+
+/// Completes the in-flight wire batch for `ws_key` and returns the next queued FIFO batch if any.
+/// Clears `in_flight_ws` when no queued batches remain for `ws_key`.
+fn CloudNotifier::complete_wire_batch(
+  self : CloudNotifier,
+  ws_key : String,
+) -> Option[(Option[String], String)] {
+  match self.pending_by_ws.get(ws_key) {
+    Some(q) if q.length() > 0 => {
+      let next = q[0]
+      if q.length() == 1 {
+        let _ = self.pending_by_ws.remove(ws_key)
+      } else {
+        let rest : Array[(Option[String], String)] = Array::with_capacity(q.length() - 1)
+        for i in 1..<q.length() { rest.push(q[i]) }
+        self.pending_by_ws.set(ws_key, rest)
+      }
+      self.in_flight_ws.set(ws_key, true)
+      Some(next)
+    }
+    _ => {
+      let _ = self.pending_by_ws.remove(ws_key)
+      let _ = self.in_flight_ws.remove(ws_key)
+      None
+    }
+  }
+}
+
+/// Releases the in-flight marker when `WaitPool::submit` refuses a batch, preventing per-workspace deadlock.
+fn CloudNotifier::release_wire_batch(self : CloudNotifier, ws_key : String) -> Unit {
+  let _ = self.in_flight_ws.remove(ws_key)
 }
 
 fn cloud_notifier_membership_name(cloud : base_codec::Json, ws : String) -> String {
@@ -736,7 +802,18 @@ fn cloud_notify_tick(
       ("dismiss", base_codec::json_arr(g.2)),
     ]))))
   }
-  let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(wire.take_imm()), data: data, stop: stop, box: box, share: share, ask: 0L }))
+  for item in wire {
+    let ws_key = item.0.unwrap_or("")
+    match notifier.enqueue_wire_batch(ws_key, item) {
+      Some(to_send) => {
+        let one : Array[(Option[String], String)] = [to_send]
+        if !pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: data, stop: stop, box: box, share: share, ask: 0L })) {
+          notifier.release_wire_batch(ws_key)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 /// Splits notices so each notice has at most `NOTIFY_MAX_TO` (20) recipients and each batch has at most

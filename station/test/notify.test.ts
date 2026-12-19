@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { isRetryableNotifyError, Notifier } from "../src/cloud/notify.ts";
+import { signedPost } from "../src/cloud/signed.ts";
 import type { Notice } from "../src/read/notices.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -613,6 +614,7 @@ test("isRetryableNotifyError classifies transient vs non-retryable errors", () =
   assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 404: not found")), false);
   assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 413: too_large")), false);
   assert.equal(isRetryableNotifyError(new Error("this station is not in still.fail cloud")), false);
+  assert.equal(isRetryableNotifyError(new Error("this station is not in Comma")), false);
   assert.equal(isRetryableNotifyError(new Error("this station was removed from its workspace")), false);
   assert.equal(isRetryableNotifyError(new Error("this station has no identity key")), false);
   assert.equal(isRetryableNotifyError(new Error("cancelled")), false);
@@ -707,4 +709,195 @@ test("Notifier retries transient errors with bounded backoff, skips 4xx, and can
   await Effect.runPromise(clock.adjust("10 seconds"));
   await settle();
   assert.equal(callsCancel, 1, "close() cancels pending retry sleep");
+});
+
+test("signedPost attaches status and retryAfterMs, and Notifier honors Retry-After with 5000ms cap", async (t) => {
+  const cloud: any = {
+    state: { origin: "https://cloud.example.test", station: "st-1", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    provider: () => "stillfail",
+    home: () => "ws",
+    membership: () => ({}),
+    removed: () => false,
+  };
+  const key: any = { sign: () => "sig" };
+
+  let caught: any = null;
+  try {
+    await signedPost(cloud, key, "/v1/stations/notify", "tag", { notices: [] }, "still.fail cloud", async () =>
+      new Response("rate limited", { status: 429, headers: { "retry-after": "2" } })
+    );
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught instanceof Error);
+  assert.equal((caught as { status?: number }).status, 429);
+  assert.equal((caught as { retryAfterMs?: number }).retryAfterMs, 2_000);
+
+  let caughtCap: any = null;
+  try {
+    await signedPost(cloud, key, "/v1/stations/notify", "tag", { notices: [] }, "still.fail cloud", async () =>
+      new Response("rate limited", { status: 429, headers: { "retry-after": "12" } })
+    );
+  } catch (err) {
+    caughtCap = err;
+  }
+  assert.equal(caughtCap.status, 429);
+  assert.equal(caughtCap.retryAfterMs, 12_000);
+
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told!: (change: any) => void;
+  const store: any = { subscribe: (f: any) => ((told = f), () => {}), sessionWs: () => "ws", threadSessions: () => [{ session: "k" }] };
+  const notice = { to: ["lin@example.com"], kind: "message", session: "k", thread: 7, seq: 2, title: "t", by: "Bob", text: "hi", at: 1 };
+  const readers: any = { read: async () => JSON.stringify([notice]) };
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  let attempts = 0;
+  const notifier = new Notifier(store, readers, cloud, async () => {
+    attempts++;
+    if (attempts === 1) throw caught;
+    if (attempts === 2) throw caughtCap;
+  }, { clock });
+  t.after(() => notifier.close());
+
+  told({ type: "thread", id: 7, entries: [{ n: 2, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  assert.equal(attempts, 1);
+
+  // Retry 1 waits full Retry-After: 2000ms (not default 1500ms).
+  await Effect.runPromise(clock.adjust("1500 millis"));
+  await settle();
+  assert.equal(attempts, 1, "must wait full 2000ms Retry-After");
+  await Effect.runPromise(clock.adjust("500 millis"));
+  await settle();
+  assert.equal(attempts, 2, "retried at 2000ms");
+
+  // Retry 2 caps Retry-After: 12000ms at 5000ms.
+  await Effect.runPromise(clock.adjust("4999 millis"));
+  await settle();
+  assert.equal(attempts, 2, "not yet at 5000ms cap");
+  await Effect.runPromise(clock.adjust("1 millis"));
+  await settle();
+  assert.equal(attempts, 3, "retried at 5000ms cap");
+});
+
+test("Notifier splits >50 expanded notices per wire batch and retries only the failed batch", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told!: (change: any) => void;
+  const store: any = { subscribe: (f: any) => ((told = f), () => {}), sessionWs: () => "ws", threadSessions: () => [] };
+  // 26 notices each with 40 recipients -> 52 expanded notices -> 2 wire batches (50, 2).
+  const manyTo = Array.from({ length: 40 }, (_, i) => `u${i}@example.com`);
+  const rawNotices = Array.from({ length: 26 }, (_, i) => ({
+    to: manyTo,
+    kind: "message",
+    session: `s${i}`,
+    thread: 7,
+    seq: i + 1,
+    title: "t",
+    by: "Bob",
+    text: "hi",
+    at: 5,
+  }));
+  const readers: any = { read: async () => JSON.stringify(rawNotices) };
+  const cloud: any = { state: { workspace: "ws" }, provider: () => "stillfail", home: () => "ws", membership: () => ({}), removed: () => false };
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  const calls: number[] = [];
+  let secondFailedOnce = false;
+  const notifier = new Notifier(store, readers, cloud, async (notices) => {
+    calls.push(notices.length);
+    if (notices.length === 2 && !secondFailedOnce) {
+      secondFailedOnce = true;
+      throw new Error("still.fail cloud answered 503: unavailable");
+    }
+  }, { clock });
+  t.after(() => notifier.close());
+
+  told({ type: "thread", id: 7, entries: [{ n: 1, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  // Batch 1 (50) succeeded once, batch 2 (2) failed once and is backing off.
+  assert.deepEqual(calls, [50, 2]);
+
+  await Effect.runPromise(clock.adjust("1500 millis"));
+  await settle();
+  // Only batch 2 retried; batch 1 was NOT re-sent.
+  assert.deepEqual(calls, [50, 2, 2]);
+});
+
+test("Notifier serializes batches FIFO per workspace while isolating other workspaces", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told!: (change: any) => void;
+  const store: any = {
+    subscribe: (f: any) => ((told = f), () => {}),
+    sessionWs: (key: string) => (key === "kb" ? "ws-b" : "ws-a"),
+    threadSessions: () => [{ session: "ka" }],
+  };
+  let nextNotices: any[] = [];
+  const readers: any = { read: async () => JSON.stringify(nextNotices) };
+  const cloud: any = {
+    state: { workspace: "ws-a", joined: [{ workspace: "ws-b" }] },
+    provider: () => "stillfail",
+    home: () => "ws-a",
+    membership: (ws: string) => (ws === "ws-a" || ws === "ws-b" ? { workspace: ws } : null),
+    removed: () => false,
+  };
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  const logEvents: string[] = [];
+  let wsAFailedOnce = false;
+  const notifier = new Notifier(store, readers, cloud, async (notices, ws, dismiss) => {
+    const tag = ws ?? "ws-a";
+    if (dismiss?.length) {
+      logEvents.push(`${tag}:dismiss`);
+      return;
+    }
+    if (tag === "ws-a" && !wsAFailedOnce) {
+      wsAFailedOnce = true;
+      logEvents.push("ws-a:notice:503");
+      throw new Error("still.fail cloud answered 503: unavailable");
+    }
+    logEvents.push(`${tag}:notice:ok:${notices.length}`);
+  }, { clock });
+  t.after(() => notifier.close());
+
+  // Seed pushedRecently so seen() will enqueue a dismiss for ws-a.
+  notifier.pushedRecently.pushed("ws-a", "ka", ["alice@example.test"], clock.currentTimeMillisUnsafe());
+
+  // t=0: enqueue ws-a notice -> gathers at t=1000, fails 503, backs off until t=2500.
+  nextNotices = [{ to: ["alice@example.test"], kind: "message", session: "ka", thread: 1, seq: 1, title: "t", by: "Bob", text: "hi", at: 5 }];
+  told({ type: "thread", id: 1, entries: [{ n: 1, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  assert.deepEqual(logEvents, ["ws-a:notice:503"]);
+
+  // t=1000: enqueue dismiss for ws-a AND a notice for ws-b -> gather fires at t=2000 (while ws-a is still backing off until t=2500).
+  notifier.seen("ka", "alice@example.test");
+  nextNotices = [{ to: ["bob@example.test"], kind: "message", session: "kb", thread: 2, seq: 1, title: "t2", by: "Ann", text: "yo", at: 1500, ws: "ws-b" }];
+  told({ type: "thread", id: 2, entries: [{ n: 1, kind: "message", authorKind: "person", text: "yo", at: 1500 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  // ws-b delivered immediately at t=2000; ws-a dismiss is queued behind ws-a notice retry.
+  assert.deepEqual(logEvents, ["ws-a:notice:503", "ws-b:notice:ok:1"]);
+
+  // t=2500: ws-a notice retry succeeds, then ws-a dismiss is delivered strictly after it.
+  await Effect.runPromise(clock.adjust("500 millis"));
+  await settle();
+  assert.deepEqual(logEvents, ["ws-a:notice:503", "ws-b:notice:ok:1", "ws-a:notice:ok:1", "ws-a:dismiss"]);
 });

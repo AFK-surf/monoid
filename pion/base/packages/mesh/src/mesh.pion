@@ -185,6 +185,8 @@ struct Opening {
   mut first : Option[effect::Fiber[Unit]]
   mut hedge : Option[effect::Fiber[Unit]]
   mut hedge_gen : Int
+  mut hedge_by_network : Bool
+  mut hedge_started_at : Int64
   mut dials : Int
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
@@ -212,6 +214,8 @@ fn Opening::new(
     first: None,
     hedge: None,
     hedge_gen: 0,
+    hedge_by_network: false,
+    hedge_started_at: 0L,
     dials: 0,
     failure: None,
     span: None,

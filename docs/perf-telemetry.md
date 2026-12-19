@@ -84,11 +84,11 @@ Real cellular RRC tail energy, OS wakelocks, SoC thermal throttling (mW/mA), and
 
 Push delivery spans cover the full path from station notice generation to cloud fanout, OS push arrival, and background prefetch (`notice.bring`), using only non-PII counts, booleans, enums, and latencies:
 
-- `cloud.push.notify` (emitted by `stillfail-cloud` on `POST /v1/stations/notify` when `notices > 0` or `dismiss > 0`; status ERROR only when `failed > 0 && sent == 0`):
+- `cloud.push.notify` (emitted by `stillfail-cloud` on `POST /v1/stations/notify` when `notices > 0` or `dismiss > 0`; status ERROR only when `failed > 0 && sent == 0`; sampled 100% on `failed`, `presence_timeout`, or `slow` >= 1000 ms, and 10% on healthy fast requests, tagged with `stillfail.sampled_reason`):
   - Stage timings: `stillfail.push.station_lag_ms` (`max(0, now - min(n.at))`), `stillfail.push.targets_ms`, `stillfail.push.presence_ms`, `stillfail.push.presence_timed_out`, `stillfail.push.deliver_ms`.
   - Counts: `stillfail.push.notices`, `stillfail.push.dismiss`, `stillfail.push.skipped_muted`, `stillfail.push.skipped_resting`, `stillfail.push.skipped_quieted`, `stillfail.push.sent`, `stillfail.push.failed`, `stillfail.push.gone`, plus per-provider `apns_sent` / `apns_failed`, `fcm_sent` / `fcm_failed`, `web_sent` / `web_failed`.
-- `push.received` (emitted by `ClientCore` in `notice.pushed` when `provider` is passed):
-  - `stillfail.push.provider` (`"fcm"` / `"apns"`), `stillfail.push.kind`, `stillfail.push.show`, `stillfail.push.reason` (`"shown" | "notify_off" | "resting" | "visible" | "kind_off" | "workspace_muted"`), `stillfail.push.delivery_ms` (`0..86400000` ms) or `stillfail.push.clock_skew_ms` (`< 0`), and `stillfail.push.core_acquire_ms`.
+- `push.received` (emitted by `ClientCore` in `notice.pushed` when `provider` is passed; iOS `apns` reports it from `stillfail_host_pushed_apple.m` with `observed=true`, immediately recording `core_acquire_ms` and recording `at`/`delivery_ms` when invoked via `mb_core_pushed_info`):
+  - `stillfail.push.provider` (`"fcm"` / `"apns"`), `stillfail.push.kind`, `stillfail.push.show`, `stillfail.push.reason` (`"shown" | "os_delivered" | "notify_off" | "resting" | "visible" | "kind_off" | "workspace_muted"`), `stillfail.push.delivery_ms` (`0..86400000` ms) or `stillfail.push.clock_skew_ms` (`< 0`), and `stillfail.push.core_acquire_ms`.
 - `push.bring` (emitted by `ClientCore` in `notice.bring` on completion, timeout, cancellation, auth boundary, or skip):
   - `stillfail.push.provider`, `stillfail.push.outcome` (`"ok" | "timeout" | "cancelled" | "stale" | "skipped"`), `stillfail.push.bring_ms`, and `stillfail.push.core_acquire_ms`.
 

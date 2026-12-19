@@ -1141,7 +1141,17 @@ test("stationNotify emits a non-PII cloud.push.notify span with stage timings an
     for (const wake of waiting) wake();
     return new Response("{}", { status: 200 });
   };
-  const h = await harness({ vapid, push: services.answer, telemetry });
+  let h!: Harness;
+  h = await harness({
+    vapid,
+    push: async (req) => {
+      // Advance cloud clock by 2s (>= SLOW_NOTIFY_MS) so cloud.push.notify is deterministically recorded as "slow"
+      // and observe() suppresses any duplicate slow cloud.http span.
+      await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
+      return services.answer(req);
+    },
+    telemetry,
+  });
   try {
     const { id, station, aliceTokens } = await workspace(h);
     const ua = await browser();
@@ -1152,11 +1162,14 @@ test("stationNotify emits a non-PII cloud.push.notify span with stage timings an
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { sent: 1 });
     let pushSpan: any;
+    const allSpans: any[] = [];
     for (let i = 0; i < 20 && !pushSpan; i++) {
+      allSpans.length = 0;
       for (const t of traces) {
         for (const rs of t.body.resourceSpans ?? []) {
           for (const ss of rs.scopeSpans ?? []) {
             for (const s of ss.spans ?? []) {
+              allSpans.push(s);
               if (s.name === "cloud.push.notify") pushSpan = s;
             }
           }
@@ -1168,6 +1181,7 @@ test("stationNotify emits a non-PII cloud.push.notify span with stage timings an
     assert.equal(pushSpan.kind, 2);
     assert.equal(pushSpan.status.code, 1);
     const byKey = new Map<string, any>((pushSpan.attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(byKey.get("stillfail.sampled_reason")?.stringValue, "slow");
     assert.equal(byKey.get("stillfail.push.notices")?.intValue, "1");
     assert.equal(byKey.get("stillfail.push.dismiss")?.intValue, "0");
     assert.equal(byKey.get("stillfail.push.sent")?.intValue, "1");
@@ -1180,12 +1194,88 @@ test("stationNotify emits a non-PII cloud.push.notify span with stage timings an
     assert.ok(Number(byKey.get("stillfail.push.targets_ms")?.intValue) >= 0);
     assert.ok(Number(byKey.get("stillfail.push.presence_ms")?.intValue) >= 0);
     assert.ok(Number(byKey.get("stillfail.push.deliver_ms")?.intValue) >= 0);
+    assert.equal(allSpans.filter((s) => s.name === "cloud.http").length, 0, "slow push notify must not emit duplicate cloud.http span");
     // ZERO PII in span payload.
     const serialized = JSON.stringify(pushSpan);
     for (const secret of ["alice@example.test", endpoint, station.id, id, "Secret Chat Title", "Private body text"]) {
       assert.equal(serialized.includes(secret), false, `span must not contain ${secret}`);
     }
   } finally {
+    await h.close();
+  }
+});
+
+test("stationNotify sampling: sampled hit emits span, healthy miss emits 0 spans, and failed always records", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  let failPush = false;
+  const traces: { url: string; body: any }[] = [];
+  const waiting = new Set<() => void>();
+  const telemetry = async (request: Request) => {
+    traces.push({ url: request.url, body: JSON.parse(await request.text()) });
+    for (const wake of waiting) wake();
+    return new Response("{}", { status: 200 });
+  };
+  const h = await harness({
+    vapid,
+    push: (req) => (failPush ? { status: 500, body: "boom" } : services.answer(req)),
+    telemetry,
+  });
+  const setSample = (sample: boolean | null) =>
+    h.fetch("/__test/push-sample", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sample }) });
+  const pushSpans = () => {
+    const out: any[] = [];
+    for (const t of traces) {
+      for (const rs of t.body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const s of ss.spans ?? []) {
+            if (s.name === "cloud.push.notify") out.push(s);
+          }
+        }
+      }
+    }
+    return out;
+  };
+  const waitSpanCount = async (n: number) => {
+    for (let i = 0; i < 20 && pushSpans().length < n; i++) {
+      await new Promise<void>((r) => { const w = () => { waiting.delete(w); r(); }; waiting.add(w); });
+    }
+  };
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+    const endpoint = "https://push.example/send/sample-1";
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } })).status, 204);
+
+    // 1) Sampled hit -> emits cloud.push.notify with stillfail.sampled_reason = "sampled".
+    await setSample(true);
+    failPush = false;
+    traces.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
+    await waitSpanCount(1);
+    assert.equal(pushSpans().length, 1);
+    const m1 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(m1.get("stillfail.sampled_reason")?.stringValue, "sampled");
+
+    // 2) Healthy fast request with sample miss -> 0 spans emitted (waitUntil settled by next request).
+    await setSample(false);
+    failPush = false;
+    traces.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
+    await h.settled();
+    assert.equal(pushSpans().length, 0);
+
+    // 3) Sample miss + push failure -> always recorded with stillfail.sampled_reason = "failed".
+    await setSample(false);
+    failPush = true;
+    traces.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"])])).status, 200);
+    await waitSpanCount(1);
+    assert.equal(pushSpans().length, 1);
+    const m3 = new Map<string, any>((pushSpans()[0].attributes ?? []).map((a: any) => [a.key, a.value]));
+    assert.equal(m3.get("stillfail.sampled_reason")?.stringValue, "failed");
+  } finally {
+    await setSample(null);
     await h.close();
   }
 });

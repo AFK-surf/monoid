@@ -136,6 +136,8 @@ struct Race {
   missed : Bool
   // begun by a wake (`#race`'s `wakeTriggered`): its dial hedged as a wake-triggered one, away from the old link's relay
   wake : Bool
+  by_network : Bool
+  started_at : Int64
   probe_head_start_ms : Int
   span : Span
 }
@@ -194,6 +196,7 @@ fn Mesh::begin_race(
   missed : Bool,
   wake : Bool = false,
   probe_head_start_ms : Int = 0,
+  by_network : Bool = false,
 ) -> Unit {
   let race = Race::{
     old: link,
@@ -204,6 +207,8 @@ fn Mesh::begin_race(
     probing: true,
     missed: missed,
     wake: wake,
+    by_network: by_network,
+    started_at: self.now_ms(),
     probe_head_start_ms: probe_head_start_ms,
     span: self.span("mesh.race", place.peer),
   }

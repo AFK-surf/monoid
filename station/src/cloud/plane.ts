@@ -11,7 +11,7 @@ import { nowSecs } from "../ops/files.ts";
 import { type StationKey, sha256hex } from "./key.ts";
 import { presence } from "./presence.ts";
 import { type Accepted, type Provider, type ProviderSpec, signedHeaders, specOf, telemetryOrigin } from "./provider.ts";
-import { signedPost } from "./signed.ts";
+import { parseRetryAfterMs, signedPost } from "./signed.ts";
 import type { Cloud as CloudState } from "./state.ts";
 
 export type ControlPlaneShape = {
@@ -64,8 +64,6 @@ export type PlaneParts = {
   traceResource?: [string, string][];
 };
 
-const MIN_RETRY_AFTER_MS = 1_000;
-const MAX_RETRY_AFTER_MS = 120_000;
 /// Cloud's hard limits per `POST /v1/stations/notify` request (`cloud/src/push.ts`).
 export const NOTIFY_MAX_NOTICES = 50;
 export const NOTIFY_MAX_TO = 20;
@@ -87,15 +85,6 @@ export function splitNotifyBatches(notices: Notice[]): Notice[][] {
     batches.push(expanded.slice(i, i + NOTIFY_MAX_NOTICES));
   }
   return batches;
-}
-
-function parseRetryAfterMs(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  const trimmed = header.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const secs = Number(trimmed);
-  if (!Number.isFinite(secs)) return undefined;
-  return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, secs * 1_000));
 }
 
 export function makeControlPlane({ state, changes, key, up, paused, provider, traceResource = [] }: PlaneParts): ControlPlaneShape {

@@ -11,6 +11,7 @@ import type { Readers } from "../read/pool.ts";
 import type { Notice } from "../read/notices.ts";
 import type { Store } from "../store/store.ts";
 import type { Cloud } from "./state.ts";
+import { splitNotifyBatches } from "./plane.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { STATION_AUTHOR } from "../store/rows.ts";
 
@@ -20,6 +21,7 @@ const MAX_BATCH = 50;
 /// Bounded transient retry backoff (2 retries after initial attempt, 3 attempts total).
 const NOTIFY_RETRY_BACKOFF_MS = [1_500, 4_000] as const;
 const NOTIFY_RETRY_AFTER_CAP_MS = 5_000;
+const MAX_WS_QUEUE = 64;
 
 /// Whether a failed cloud notify POST should be retried: transport/timeout errors, HTTP 429, and HTTP 5xx.
 /// Never retries HTTP 4xx (except 429) or local config/enrollment/cancelled errors.
@@ -34,6 +36,7 @@ export function isRetryableNotifyError(error: unknown): boolean {
   if (status !== null) return status === 429 || status >= 500;
   const lower = msg.toLowerCase();
   if (
+    lower.includes("this station is not in ") ||
     lower.includes("not in still.fail cloud") ||
     lower.includes("removed") ||
     lower.includes("no identity key") ||
@@ -156,6 +159,9 @@ export class Notifier {
   private requests = new PushedRecently();
   /// A batch is being gathered (its wait is running).
   private gathering = false;
+  /// Per-workspace FIFO delivery queues (bounded to `MAX_WS_QUEUE`, dropping oldest on overflow) and active drain set.
+  private wsQueues = new Map<string, { notices: Notice[]; ws: string | undefined; dismiss: Dismiss[] | undefined; home: string | null }[]>();
+  private wsDraining = new Set<string>();
   /// Runs an effect as a fiber of the notifier's (the wait while a batch gathers): they end at `close`.
   private run: (effect: Effect.Effect<void>) => Promise<void>;
   private scope: Scope.Closeable;
@@ -195,6 +201,7 @@ export class Notifier {
   }
 
   close() {
+    this.wsQueues.clear();
     this.stop();
     Effect.runFork(Scope.close(this.scope, Exit.void));
   }
@@ -378,8 +385,49 @@ export class Notifier {
     }
     for (const [ws, notices] of by) {
       const dismiss = dismissBy.get(ws);
-      void this.run(this.deliverBatch(notices, ws, dismiss, home)).catch(() => {});
+      const chunks = splitNotifyBatches(notices);
+      if (chunks.length === 0) {
+        if (!dismiss?.length) continue;
+        chunks.push([]);
+      }
+      const wsKey = ws ?? "";
+      let q = this.wsQueues.get(wsKey);
+      if (!q) {
+        q = [];
+        this.wsQueues.set(wsKey, q);
+      }
+      for (let i = 0; i < chunks.length; i++) {
+        if (q.length >= MAX_WS_QUEUE) q.shift();
+        q.push({ notices: chunks[i]!, ws, dismiss: i === 0 ? dismiss : undefined, home });
+      }
+      if (!this.wsDraining.has(wsKey)) {
+        this.wsDraining.add(wsKey);
+        void this.run(this.drainWorkspace(wsKey)).catch(() => {});
+      }
     }
+  }
+
+  private drainWorkspace(wsKey: string): Effect.Effect<void> {
+    const self = this;
+    return Effect.gen(function* () {
+      while (true) {
+        const q = self.wsQueues.get(wsKey);
+        const next = q?.shift();
+        if (!next) {
+          self.wsQueues.delete(wsKey);
+          return;
+        }
+        yield* self.deliverBatch(next.notices, next.ws, next.dismiss, next.home);
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          self.wsDraining.delete(wsKey);
+          const q = self.wsQueues.get(wsKey);
+          if (q && q.length === 0) self.wsQueues.delete(wsKey);
+        }),
+      ),
+    );
   }
 
   private deliverBatch(notices: Notice[], ws: string | undefined, dismiss: Dismiss[] | undefined, home: string | null): Effect.Effect<void> {

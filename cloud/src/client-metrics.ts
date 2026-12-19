@@ -30,7 +30,7 @@ export const COUNTS = [
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
   "round_samples", "round_resumed", "round_cut", "round_cut_bytes", "round_requests", "round_unchanged", "round_bytes",
   "round_sent_bytes", "round_resumed_bytes", "round_events_bytes",
-  "push_received", "push_shown", "push_suppressed", "push_bring_ok", "push_bring_timeout", "push_bring_cancelled",
+  "push_received", "push_shown", "push_suppressed", "push_bring_ok", "push_bring_timeout", "push_bring_cancelled", "push_bring_stale", "push_bring_skipped",
 ] as const;
 type Counter = (typeof COUNTS)[number];
 type Maximum = (typeof MAXIMA)[number];
@@ -439,6 +439,8 @@ export function extractClientMetrics(
             if (outcome === "ok") count("push_bring_ok");
             else if (outcome === "timeout") count("push_bring_timeout");
             else if (outcome === "cancelled") count("push_bring_cancelled");
+            else if (outcome === "stale") count("push_bring_stale");
+            else if (outcome === "skipped") count("push_bring_skipped");
             const bringMs = n("push.bring_ms") ?? duration(span);
             if (outcome === "ok" && bringMs !== undefined && bringMs <= MAX_CLOCK_JUMP_MS) histogram("push_bring", bringMs);
             break;

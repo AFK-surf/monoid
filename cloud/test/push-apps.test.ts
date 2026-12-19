@@ -121,7 +121,7 @@ test("apnsPush persistent 403 ExpiredProviderToken retries at most once and call
   const told: unknown[] = [];
   assert.equal(await apnsPush(key, "ab".repeat(32), false, { title: "Ready" }, (f) => told.push(f)), "failed");
   assert.equal(calls, 2);
-  assert.deepEqual(told, [{ status: 403 }]);
+  assert.deepEqual(told, [{ status: 403, error: "ExpiredProviderToken" }]);
 });
 
 test("fcmPush retries once on 401 with a fresh OAuth token and succeeds without calling told", async (t) => {
@@ -165,5 +165,63 @@ test("fcmPush persistent 401 retries at most once and calls told once", async (t
   assert.equal(await fcmPush(account, "device-token", { title: "Ready" }, (f) => told.push(f)), "failed");
   assert.equal(oauthCalls, 2);
   assert.equal(fcmCalls, 2);
-  assert.deepEqual(told, [{ status: 401 }]);
+  assert.deepEqual(told, [{ status: 401, error: "UNAUTHENTICATED" }]);
+});
+
+test("apnsPush and fcmPush expose safe non-PII error codes via told and drop unsafe values", async (t) => {
+  const apnsPrivateKey = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const fcmPrivateKey = await exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey);
+  const apnsKey = { keyId: "err-reason-key", teamId: "TEAM", key: apnsPrivateKey, topic: "app" };
+  const fcmAccount = { project_id: "err-code-proj", client_email: "err@example.test", private_key: fcmPrivateKey, token_uri: "https://oauth.example/token" };
+  const apnsToken = "ef".repeat(32);
+  const fcmToken = "fcm-secret-token-xyz";
+
+  let nextResponse: () => Response = () => new Response(null, { status: 200 });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "https://oauth.example/token") return Response.json({ access_token: "access", expires_in: 3600 });
+    return nextResponse();
+  });
+
+  // APNs 403 InvalidProviderToken & BadCertificate
+  const apnsTold: unknown[] = [];
+  nextResponse = () => Response.json({ reason: "InvalidProviderToken" }, { status: 403 });
+  assert.equal(await apnsPush(apnsKey, apnsToken, false, { title: "Hi" }, (f) => apnsTold.push(f)), "failed");
+  nextResponse = () => Response.json({ reason: "BadCertificate" }, { status: 403 });
+  assert.equal(await apnsPush(apnsKey, apnsToken, false, { title: "Hi" }, (f) => apnsTold.push(f)), "failed");
+  // Unsafe reason containing token/spaces must not be forwarded
+  nextResponse = () => Response.json({ reason: `bad token ${apnsToken}` }, { status: 403 });
+  assert.equal(await apnsPush(apnsKey, apnsToken, false, { title: "Hi" }, (f) => apnsTold.push(f)), "failed");
+  assert.deepEqual(apnsTold, [
+    { status: 403, error: "InvalidProviderToken" },
+    { status: 403, error: "BadCertificate" },
+    { status: 403 },
+  ]);
+  assert.equal(JSON.stringify(apnsTold).includes(apnsToken), false);
+
+  // FCM 403 (details.errorCode) and 500 (error.status)
+  const fcmTold: unknown[] = [];
+  nextResponse = () => Response.json({
+    error: {
+      code: 403,
+      status: "PERMISSION_DENIED",
+      message: `denied for ${fcmToken}`,
+      details: [{ "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", errorCode: "THIRD_PARTY_AUTH_ERROR" }],
+    },
+  }, { status: 403 });
+  assert.equal(await fcmPush(fcmAccount, fcmToken, { title: "Hi" }, (f) => fcmTold.push(f)), "failed");
+  nextResponse = () => Response.json({
+    error: { code: 500, status: "INTERNAL", message: `internal ${fcmToken}` },
+  }, { status: 500 });
+  assert.equal(await fcmPush(fcmAccount, fcmToken, { title: "Hi" }, (f) => fcmTold.push(f)), "failed");
+  // Unsafe status string must not be forwarded
+  nextResponse = () => Response.json({
+    error: { status: `bad ${fcmToken}` },
+  }, { status: 500 });
+  assert.equal(await fcmPush(fcmAccount, fcmToken, { title: "Hi" }, (f) => fcmTold.push(f)), "failed");
+  assert.deepEqual(fcmTold, [
+    { status: 403, error: "THIRD_PARTY_AUTH_ERROR" },
+    { status: 500, error: "INTERNAL" },
+    { status: 500 },
+  ]);
+  assert.equal(JSON.stringify(fcmTold).includes(fcmToken), false);
 });
