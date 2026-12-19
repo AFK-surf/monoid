@@ -40,15 +40,26 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
   let lang = c.lang
   let out : Array[base_codec::Json] = []
   if cj_is_obj(p) {
-    let state = cj_string(cj_at(p, "check"), "state")
+    let check = cj_at(p, "check")
+    let state = cj_string(check, "state")
     if state == Some("login") || state == Some("failed") {
       let name = profile_name_of(p)
       let text = if state == Some("login") {
         i18n::tr(lang, "core-views.attention.login", args=[("name", name)])
       } else {
-        i18n::tr(lang, "core-views.attention.key_refused", args=[("name", name)])
+        i18n::tr(lang, "core-views.attention.check_failed", args=[("name", name)])
       }
-      out.push(base_codec::json_obj([("kind", base_codec::json_str("account")), ("text", base_codec::json_str(text))]))
+      let fields : Array[(String, base_codec::Json)] = [
+        ("kind", base_codec::json_str("account")),
+        ("text", base_codec::json_str(text)),
+      ]
+      if state == Some("failed") {
+        match cj_string(check, "detail") {
+          Some(d) if d.trim().length() > 0 => fields.push(("more", base_codec::json_str(d)))
+          _ => ()
+        }
+      }
+      out.push(base_codec::json_obj(fields))
     }
     let m = match cj_string(session, "model") {
       Some(x) => Some(x)

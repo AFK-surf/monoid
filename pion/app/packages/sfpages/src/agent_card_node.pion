@@ -552,9 +552,9 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
 ///|
 /// What is wrong (`one`, an attention item of its card) in `p`: a note on its tone's ground (red, amber, else the
 /// neutral), round as the figures' tiles; its icon and, where it leads somewhere, a chevron each in a box as tall as its
-/// first line, so they stand on that line however many it wraps to; its words in its tone, and under them, where it
-/// starts afresh (`afresh`), what its press does. `press`: what it leads to, its ground lit under the hand; none, a note
-/// alone, pressed by nothing.
+/// first line, so they stand on that line however many it wraps to; its words in its tone, and under them its `more`
+/// detail (for `account` notes) or, where it starts afresh (`afresh`), what its press does. `press`: what it leads to,
+/// its ground lit under the hand; none, a note alone, pressed by nothing.
 pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : Option[() -> Unit], afresh : Bool) -> Unit {
   let level = fn() { settings::text(one(), "level") }
   let ink = fn() {
@@ -566,7 +566,19 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
     }
   }
   let words = fn() { settings::text(one(), "text") }
-  let label = fn() { if afresh { words() + " " + sf::t("web-main.chat.afresh") } else { words() } }
+  let more = fn() {
+    if settings::text(one(), "kind") == "account" {
+      settings::text(one(), "more")
+    } else {
+      ""
+    }
+  }
+  let label = fn() {
+    let w = words()
+    let m = more()
+    let base = if m != "" { w + "\n" + m } else { w }
+    if afresh { base + " " + sf::t("web-main.chat.afresh") } else { base }
+  }
   let face = fn(n : view::View) {
     sf::style_node(n, fn() { agent_card_note() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     n.ground(.By(fn() {
@@ -582,6 +594,9 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
     n.box(fn(c) {
       sf::style_node(c, fn() { agent_card_note_words() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       sf::words_node(c, words, fn() { agent_card_note_said }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+      c.show(at_once=true, fn() { more() != "" }, fn(m) {
+        sf::words_node(m, more, fn() { agent_card_note_does }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/agent_card_node.pion@stillfail")
       if afresh {
         sf::words_node(c, fn() { sf::t("web-main.chat.afresh") }, fn() { agent_card_note_does }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       }

@@ -728,17 +728,27 @@ fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[base_codec
     None => ()
   }
   for a in agent.attention {
-    if br_str(a, "kind") == Some("quota") {
+    let kind = br_str(a, "kind")
+    if kind == Some("quota") {
       continue
     }
     let text = match base_codec::json_get(a, "text") {
       None | Some(base_codec::Json::Null) => ""
       Some(v) => tm_js_string(v)
     }
-    attention.push(base_codec::json_obj([
+    let note : Array[(String, base_codec::Json)] = [
       ("text", base_codec::json_str(text)),
-      ("level", base_codec::json_str(if br_str(a, "kind") == Some("disk") { "amber" } else { "red" })),
-    ]))
+      ("level", base_codec::json_str(if kind == Some("disk") { "amber" } else { "red" })),
+    ]
+    match kind {
+      Some(k) if k != "" => note.push(("kind", base_codec::json_str(k)))
+      _ => ()
+    }
+    match br_str(a, "more") {
+      Some(m) if m.trim().length() > 0 => note.push(("more", base_codec::json_str(m)))
+      _ => ()
+    }
+    attention.push(base_codec::json_obj(note))
   }
   let res : Array[(String, base_codec::Json)] = []
   for f in out {

@@ -5641,7 +5641,10 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
         if !cut {
           w.shrink(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:5592:11-5592:28@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:5592:11-5592:53@stillfail") |> ignore
         }
-        sf::tip_node(tips, w, fn() { settings::text(n(), "text") }, repeats=true) |> ignore
+        sf::tip_node(tips, w, fn() {
+          let more = settings::text(n(), "more")
+          settings::text(n(), "text") + (if more != "" { "\n" + more } else { "" })
+        }, repeats=true) |> ignore
       }
     }, loc="src/sfpages/history_steps_node.mbt:5567:5-5596:7@stillfail")
   }, loc="src/sfpages/history_steps_node.mbt:5555:3-5597:5@stillfail")
