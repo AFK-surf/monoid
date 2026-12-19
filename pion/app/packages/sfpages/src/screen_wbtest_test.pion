@@ -4302,6 +4302,23 @@ test "ui::on_reset clears screen_lease_settle_queued stranded by previous Tester
 }
 
 ///|
+test "remote screen paste preserves Chinese and emoji across small chunks" {
+  let line = "中文😀甲乙😀尾"
+  for limit in [1, 2, 3, 4] {
+    let mut joined = ""
+    for part in split_screen_text(line, limit) {
+      if part == "" || (utf16::len(part) > limit && !(limit == 1 && part == "😀")) {
+        panic("invalid screen chunk")
+      }
+      joined = joined + part
+    }
+    if joined != line {
+      panic("screen paste lost text")
+    }
+  }
+}
+
+///|
 test "remote screen keyboard paste splits single lines over 16384 UTF-16 code units without cutting surrogate pairs and toasts on refusal" {
   // Surrogate pair boundary check: 16383 ASCII chars + 1 emoji (2 UTF-16 code units) + "z"
   let big = utf16::str_repeat("a", 16383) + "😀z"

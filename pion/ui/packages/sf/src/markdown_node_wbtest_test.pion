@@ -1533,3 +1533,10 @@ test "Markdown list item shrinking to fewer blocks or items before each settles 
   }
   t.dispose()
 }
+
+///|
+test "markdown local links keep emoji and the full path before a fragment" {
+  if local_path_of_link("docs/😀.md#L3") != Some("docs/😀.md") {
+    panic("local path was truncated")
+  }
+}
