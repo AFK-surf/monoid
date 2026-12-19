@@ -1,0 +1,30 @@
+{
+  "track": "Hub connector migration paged export",
+  "scope": "station/test/hub-connect-move-paged.test.ts",
+  "total": 1,
+  "entries": [
+    {
+      "ts_file": "station/test/hub-connect-move-paged.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/hub_connect_move_paged_test.pion",
+          "test": "hub_move_routes_page exports 10050 routes across pages without duplicates or gaps"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_connect_move_paged_test.pion",
+          "test": "hub_move_routes_page single-session returns preferred route once then empty"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_connect_move_paged_test.pion",
+          "test": "hub_feishu_threads_page_from_snapshot paginates >300 KiB snapshot within byte and entry budgets"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_connect_move_paged_test.pion",
+          "test": "hub_move paged routes and feishu-threads require matching token"
+        }
+      ],
+      "missing_assertions": []
+    }
+  ]
+}
