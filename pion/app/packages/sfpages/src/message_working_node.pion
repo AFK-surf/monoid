@@ -104,8 +104,8 @@ let working_stuck_call_ms : Double = 900000.0
 /// What the clock of a turn under way says at the core's moment `now` (its turn from `since`; its step from `step`,
 /// the core's `activity.now.since`; when the turn last moved on, `moved`, the core's `lastProgressAt`; `call`, a call
 /// is what it does now): how long it may be stuck where nothing moved on for longer than its step may take (`stuck`:
-/// minutes), else the step's time beside the turn's where the step began a minute or more into the turn, else the
-/// turn's.
+/// minutes, never older than `since` so a previous turn's last entry or minute rounding cannot inflate it), else the
+/// step's time beside the turn's where the step began a minute or more into the turn, else the turn's.
 fn working_turn_clock(since : Double, step : Option[Double], moved : Option[Double], call : Bool, now : Double) -> (String, Bool) {
   let last = match (moved, step) {
     (Some(m), Some(st)) => Some(sf::dmax(m, st))
@@ -113,11 +113,14 @@ fn working_turn_clock(since : Double, step : Option[Double], moved : Option[Doub
     (Option::None, st) => st
   }
   match last {
-    Some(t) if now - t > (if call { working_stuck_call_ms } else { working_stuck_model_ms }) => {
-      let minutes = ((now - t) / 60000.0).floor().to_int()
-      return (sf::t("web-main.activity.stuck", args=[("minutes", minutes.to_string())]), true)
+    Some(t) => {
+      let t = sf::dmax(t, since)
+      if now - t > (if call { working_stuck_call_ms } else { working_stuck_model_ms }) {
+        let minutes = ((now - t) / 60000.0).floor().to_int()
+        return (sf::t("web-main.activity.stuck", args=[("minutes", minutes.to_string())]), true)
+      }
     }
-    _ => ()
+    Option::None => ()
   }
   match step {
     Some(st) if st >= since + 60000.0 && now >= st =>
