@@ -778,8 +778,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         // bounded by shared absolute monotonic deadlines from `stop_at[0]` within `STOP_MOST_MS` (20 s).
         let agents_token = host_runtime::CancelToken::new()
         let agents_drain_deadlines : Mutex[(Int64, Int64)] = Mutex::new((0L, 0L))
-        let agents_done : Channel[Bool] = Channel::new(2)
         let agents_doors = 1 + (if mcp_unix_box.is_some() { 1 } else { 0 }) + (if al_unix_box.is_some() { 1 } else { 0 })
+        let agents_done : Channel[Bool] = Channel::new(agents_doors)
         // (the local status's door, the last, only where its socket was had)
         let bootstrap_state = host_upkeep::BootstrapState::new()
         let bootstrap_gate = BootstrapGate::{

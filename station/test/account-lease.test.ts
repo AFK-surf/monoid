@@ -504,3 +504,53 @@ test("real Unix socket HTTP server serves all 4 routes, enforces 0600, 413 and 4
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("console_only skips non-pool profiles and close() prevents post-close lease or renew", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "al-close-"));
+  try {
+    const { mgr, cfg } = makeHarness({
+      data: dir,
+      profiles: [
+        makeProfile({ id: "cc-local", runtime: "claude" }),
+        makeProfile({
+          id: "cc-ws-borrowed",
+          runtime: "claude",
+          share: { id: "sh-ws", borrowed: true, host: "st-host", origin: "workspace" },
+        }),
+        makeProfile({
+          id: "cc-pool-borrowed",
+          runtime: "claude",
+          share: { id: "sh-pool", borrowed: true, host: "st-pool", origin: "pool" },
+        }),
+      ],
+      sharing: {
+        isConsoleOnly: () => true,
+        claimBorrowedSlot: async () => ({ ok: true }),
+        releaseBorrowedSlot: () => {},
+        lendClaude: async () => ({ token: "lent-tok", expiresAt: 1_700_003_600_000 }),
+      },
+    });
+    (cfg as unknown as { profileMode?: string }).profileMode = "console_only";
+
+    const acq = await mgr.acquire({ runtime: "claude", purpose: "garden_security_discovery" });
+    assert.equal(acq.status, 201);
+    assert.equal(acq.body.profile_id, "cc-pool-borrowed");
+    const leaseId = String(acq.body.lease_id);
+
+    // Release then renew -> 404
+    assert.equal(mgr.release(leaseId, { outcome: "ok" }).status, 200);
+    const renGone = await mgr.renew(leaseId, { ttl_seconds: 60 });
+    assert.equal(renGone.status, 404);
+
+    // Acquire again, then close -> renew returns 404 and new acquire returns 503
+    const acq2 = await mgr.acquire({ runtime: "claude", purpose: "garden_security_discovery" });
+    assert.equal(acq2.status, 201);
+    mgr.close();
+    const renClosed = await mgr.renew(String(acq2.body.lease_id), { ttl_seconds: 60 });
+    assert.equal(renClosed.status, 404);
+    const acqClosed = await mgr.acquire({ runtime: "claude", purpose: "garden_security_discovery" });
+    assert.equal(acqClosed.status, 503);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

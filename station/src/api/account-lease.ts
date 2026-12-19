@@ -10,7 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Effect, Layer } from "effect";
 import { agyExpiryIn, agyLentFile, agyRenew, agyToken, AGY_FILE_TOKENS, AGY_NO_UPDATES } from "../agents/agy.ts";
 import { accessKind, billedPerUse, isMachine } from "../agents/profiles.ts";
@@ -140,7 +140,6 @@ type ActiveLease = {
   slotKey: string;
   tokenExpiresAtMs: number;
   leaseExpiresAtMs: number;
-  lastToken: string;
 };
 
 export type LeaseHttpResult = {
@@ -169,11 +168,17 @@ function isBorrowedSubscription(profile: Profile): boolean {
   return share?.borrowed === true && accessKind(profile) === "subscription";
 }
 
-function isEligibleSubscription(profile: Profile, runtime: LeaseRuntime, ws: string | null, home: string | null): boolean {
+function isPoolBorrowed(profile: Profile): boolean {
+  const share = profile.share as Json;
+  return share?.borrowed === true && share?.origin === "pool";
+}
+
+function isEligibleSubscription(profile: Profile, runtime: LeaseRuntime, ws: string | null, home: string | null, consoleOnly: boolean): boolean {
   if (profile.enabled === false) return false;
   if (!profile.runtimes.includes(runtime)) return false;
   if (billedPerUse(profile)) return false;
   if (isMachine(profile) || accessKind(profile) !== "subscription") return false;
+  if (consoleOnly && !isPoolBorrowed(profile)) return false;
   return allowedIn(profile, ws, home);
 }
 
@@ -276,13 +281,15 @@ export class AccountLeaseManager {
 
     const now = this.#now();
     const model = params.model ?? null;
+    const sharing = this.#deps.sharing();
+    const consoleOnly = cfg.profileMode === "console_only" || sharing?.isConsoleOnly?.() === true;
     const runtimesOut: Record<string, unknown> = {};
     for (const rt of params.runtimes) {
       if (cfg.disabledRuntimes.includes(rt)) {
         runtimesOut[rt] = { ready: false, reason: "runtime_disabled" };
         continue;
       }
-      const candidates = cfg.profiles.filter((p) => isEligibleSubscription(p, rt, resolved.workspace, resolved.home));
+      const candidates = cfg.profiles.filter((p) => isEligibleSubscription(p, rt, resolved.workspace, resolved.home, consoleOnly));
       if (candidates.length === 0) {
         runtimesOut[rt] = { ready: false, reason: "no_account" };
         continue;
@@ -349,7 +356,9 @@ export class AccountLeaseManager {
       };
     }
 
-    const allCandidates = cfg.profiles.filter((p) => isEligibleSubscription(p, runtime, resolved.workspace, resolved.home));
+    const sharing = this.#deps.sharing();
+    const consoleOnly = cfg.profileMode === "console_only" || sharing?.isConsoleOnly?.() === true;
+    const allCandidates = cfg.profiles.filter((p) => isEligibleSubscription(p, runtime, resolved.workspace, resolved.home, consoleOnly));
     if (allCandidates.length === 0) {
       return {
         status: 503,
@@ -370,9 +379,9 @@ export class AccountLeaseManager {
     const tried = new Set<string>();
     let sawCapped = false;
     let lastError: string | null = null;
-    const sharing = this.#deps.sharing();
 
     while (tried.size < serving.length) {
+      if (this.#closed) return { status: 503, body: { error: "station_stopping" } };
       const now = this.#now();
       const remaining = serving.filter((p) => !tried.has(p.id));
       const usableRem = remaining.filter((p) => {
@@ -405,18 +414,27 @@ export class AccountLeaseManager {
         if (borrowed && sharing) {
           try {
             const grant = await sharing.claimBorrowedSlot(picked, slotKey, false, resolved.workspace);
+            if (this.#closed) {
+              if (grant.ok) sharing.releaseBorrowedSlot(slotKey);
+              return { status: 503, body: { error: "station_stopping" } };
+            }
             if (!grant.ok) {
               sawCapped = true;
               continue;
             }
             slotClaimed = true;
           } catch (e) {
+            if (this.#closed) return { status: 503, body: { error: "station_stopping" } };
             lastError = (e as Error).message;
             continue;
           }
         }
 
         const fetched = await this.#fetchCredential(picked, runtime, undefined);
+        if (this.#closed) {
+          if (slotClaimed) sharing?.releaseBorrowedSlot(slotKey);
+          return { status: 503, body: { error: "station_stopping" } };
+        }
         const nowAfter = this.#now();
         const leaseExpiresAtMs = nowAfter + ttlSec * 1000;
         const entry: ActiveLease = {
@@ -429,7 +447,6 @@ export class AccountLeaseManager {
           slotKey,
           tokenExpiresAtMs: fetched.expiresAtMs,
           leaseExpiresAtMs,
-          lastToken: fetched.rawToken,
         };
         this.#leases.set(leaseId, entry);
         this.#pendingSlots.delete(slotKey);
@@ -479,10 +496,11 @@ export class AccountLeaseManager {
 
     const cfg = this.#deps.config();
     const sharing = this.#deps.sharing();
+    const consoleOnly = cfg?.profileMode === "console_only" || sharing?.isConsoleOnly?.() === true;
     const resolved = resolveLeaseWorkspace(this.#deps.cloud(), { workspace: lease.workspace });
     const home = resolved.ok ? resolved.home : null;
     const profile = cfg?.profiles.find((p) => p.id === lease.profileId) ?? null;
-    if (!profile || !isEligibleSubscription(profile, lease.runtime, lease.workspace, home)) {
+    if (!profile || !isEligibleSubscription(profile, lease.runtime, lease.workspace, home, consoleOnly)) {
       this.#leases.delete(leaseId);
       if (lease.borrowed) sharing?.releaseBorrowedSlot(lease.slotKey);
       this.#deps.onLeasesChanged?.();
@@ -514,8 +532,10 @@ export class AccountLeaseManager {
 
     try {
       const fetched = await this.#fetchCredential(profile, lease.runtime, rejected);
+      if (this.#closed || this.#leases.get(leaseId) !== lease) {
+        return { status: 404, body: { error: "lease_not_found" } };
+      }
       lease.tokenExpiresAtMs = fetched.expiresAtMs;
-      lease.lastToken = fetched.rawToken;
       return {
         status: 200,
         body: {
@@ -590,7 +610,7 @@ export class AccountLeaseManager {
     }
 
     // agy: never return refresh_token; single-flight local agyRenew or borrowed share.lend
-    const home = join(this.#deps.data, profile.home);
+    const home = resolve(this.#deps.data, profile.home);
     if (borrowed) {
       if (!sharing) throw new Error("sharing unavailable");
       await sharing.lendAgy(profile, rejected !== undefined);

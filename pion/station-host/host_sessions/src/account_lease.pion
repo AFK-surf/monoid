@@ -37,27 +37,24 @@ struct ExternalLease {
   slot_key : String
   mut token_expires_at_ms : Int64
   mut lease_expires_at_ms : Int64
-  mut last_token : String
 }
 
 struct AccountLeases {
   leases : Map[String, ExternalLease]
   // In-flight acquire slot reservations (`slot_key -> profile_id`) so concurrent acquires cannot race past maxSessions.
   pending : Map[String, String]
-  mut next_seq : Int64
 }
 
 fn AccountLeases::new() -> AccountLeases {
-  AccountLeases::{ leases: Map::new(), pending: Map::new(), next_seq: 0L }
+  AccountLeases::{ leases: Map::new(), pending: Map::new() }
 }
 
-fn AccountLeases::next_lease_id(self : AccountLeases) -> String {
-  self.next_seq += 1L
-  let hex = match station_sys::random_hex(12) {
-    Ok(h) => h
-    Err(_) => self.next_seq.to_string()
+fn AccountLeases::next_lease_id(self : AccountLeases) -> Result[String, String] {
+  let _ = self
+  match station_sys::random_hex(12) {
+    Ok(h) if h.length() >= 12 => Ok("al_" + h)
+    _ => Err("entropy_unavailable")
   }
-  "al_" + hex
 }
 
 /// Folds active and in-flight external leases into per-profile active counts.
@@ -124,8 +121,8 @@ fn AccountLeases::release_all(self : AccountLeases, share : Option[host_upkeep::
 }
 
 pub enum AccountLeaseJobKind {
-  Acquire(String, String, Option[String], Option[String], Option[String], Int, ImmArray[String], Bool, String, String, String)
-  Renew(String, Int, String)
+  Acquire(String, String, Option[String], Option[String], Option[String], Int, ImmArray[String], Bool, String)
+  Renew(String)
 }
 
 pub enum AccountLeaseFetchOutcome {
@@ -135,11 +132,21 @@ pub enum AccountLeaseFetchOutcome {
   Failed(String, Bool)
 }
 
+fn outcome_claimed_slot(outcome : AccountLeaseFetchOutcome) -> Bool {
+  match outcome {
+    ClaudeCred(_, _, claimed) => claimed
+    AgyCred(_, _, _, claimed) => claimed
+    Failed(_, claimed) => claimed
+    SlotCapped => false
+  }
+}
+
 pub struct AccountLeaseJobDone {
   kind : AccountLeaseJobKind
   slot_key : String
   profile_id : String
   outcome : AccountLeaseFetchOutcome
+  share : Option[host_upkeep::ShareHandle]
   done : host_http::Pending
 }
 
@@ -282,8 +289,15 @@ fn AccountLeaseFetchJob::run(self : AccountLeaseFetchJob, w : World) -> Unit {
     slot_key: self.slot_key,
     profile_id: self.profile_id,
     outcome: outcome,
+    share: self.share,
     done: self.done,
   })) {
+    if outcome_claimed_slot(outcome) {
+      match self.share {
+        Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(self.slot_key)) }
+        None => ()
+      }
+    }
     let _ = self.done.send_raw(503, [("Content-Type", "application/json")], "{\"error\":\"station_stopping\"}")
   } else {
     wake()
@@ -554,22 +568,37 @@ fn handle_account_lease_release(
   let is_b = match entry_opt { Some(e) => borrows_login(e); None => false }
 
   if outcome == "rate_limited" {
-    let snap = ProfileStatusSnapshot::load_one(db, lease.profile_id)
-    let acc_key = resolve_account_key_by_id(w_opt, db, cfg, owner.data, lease.profile_id, lease.runtime, snapshot=Some(snap))
-    let h = snap.health_at(lease.profile_id, Some(owner), now_ms, account_key=acc_key)
-    let has_ok_quota = match h.quota { Some(q) => q.state == "ok"; None => false }
-    let group = match entry_opt { Some(e) => spent_scope(entry_runs_agy(e), h.quota, lease.model); None => "" }
-    let msg = if detail != "" { detail } else { "rate limit reached" }
-    owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota, msg, now_ms, group=group)
-    cooldown_applied = true
-    if is_b {
-      match owner.borrow.share {
-        Some(sh) => {
-          let ch : Channel[Result[String, String]] = Channel::new(1)
-          let _ = sh.send(host_upkeep::ShareMsg::Status(lease.profile_id, false, msg, ch))
+    match entry_opt {
+      Some(entry) => {
+        let is_billed = match parse_profile_config(cfg, owner.data, lease.profile_id, lease.runtime) {
+          Ok(p) => station_drivers::billed_per_use(p)
+          Err(_) => false
         }
-        None => ()
+        if !is_billed {
+          let snap = ProfileStatusSnapshot::load_one(db, lease.profile_id)
+          let acc_key = resolve_account_key_by_id(w_opt, db, cfg, owner.data, lease.profile_id, lease.runtime, snapshot=Some(snap))
+          let h = snap.health_at(lease.profile_id, Some(owner), now_ms, account_key=acc_key)
+          let has_ok_quota = match h.quota { Some(q) => q.state == "ok"; None => false }
+          let eff_model = match lease.model {
+            Some(m) if m != "" => Some(m)
+            _ => optional(field(entry, "model"))
+          }
+          let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model)
+          let msg = if detail != "" { detail } else { "rate limit reached" }
+          owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota, msg, now_ms, group=group)
+          cooldown_applied = true
+          if is_b {
+            match owner.borrow.share {
+              Some(sh) => {
+                let ch : Channel[Result[String, String]] = Channel::new(1)
+                let _ = sh.send(host_upkeep::ShareMsg::Status(lease.profile_id, false, msg, ch))
+              }
+              None => ()
+            }
+          }
+        }
       }
+      None => ()
     }
   } else if outcome == "auth_failed" {
     if is_b {
@@ -620,8 +649,13 @@ fn fetch_lease_credential_worker(
     match ch.recv_timeout(15000L) {
       Ok(Some(Ok(ans_text))) => {
         match base_codec::json_parse(ans_text) {
+          Ok(ans) if prop(ans, "ok") is Bool(true) => { slot_claimed = true }
           Ok(ans) if (prop(ans, "ok") is Bool(false)) && (prop(ans, "capped") is Bool(true)) => return AccountLeaseFetchOutcome::SlotCapped
-          _ => { slot_claimed = true }
+          Ok(ans) => {
+            let reason = field(ans, "error")
+            return AccountLeaseFetchOutcome::Failed(if reason != "" { reason } else { "slot claim refused" }, false)
+          }
+          Err(_) => return AccountLeaseFetchOutcome::Failed("invalid slot claim response", false)
         }
       }
       Ok(Some(Err(e))) => return AccountLeaseFetchOutcome::Failed(e, false)
@@ -786,7 +820,7 @@ fn start_account_lease_acquire_step(
   }
 
   if remaining_ids.length() == 0 {
-    let reason = if saw_capped && !any_usable { "all_capped" } else if saw_capped { "all_capped" } else { "all_spent" }
+    let reason = if saw_capped { "all_capped" } else { "all_spent" }
     let retry = if reason == "all_capped" { 15 } else { lease_retry_after_from(snap, owner, serving, model, now_ms) }
     send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some(reason), retry_after=Some(retry), detail=if last_err_in == "" { None } else { Some(last_err_in) }), retry_after=Some(retry))
     return
@@ -804,7 +838,13 @@ fn start_account_lease_acquire_step(
 
   let entry = match profile_entry_of(cfg, picked.id) { Some(e) => e; None => base_codec::json_obj([]) }
   let borrowed = borrows_login(entry)
-  let lease_id = owner.failover.account_leases.next_lease_id()
+  let lease_id = match owner.failover.account_leases.next_lease_id() {
+    Ok(id) => id
+    Err(e) => {
+      send_lease_json(done, 503, lease_err_json(e))
+      return
+    }
+  }
   let slot_key = "lease:" + lease_id
   let resolved_model = match model {
     Some(m) => station_drivers::allowlist_spelling(picked, m).unwrap_or(m)
@@ -826,9 +866,7 @@ fn start_account_lease_acquire_step(
     ttl_sec,
     next_tried.to_imm(),
     saw_capped,
-    last_err_in,
     resolved_model,
-    picked.home,
   )
   let fetch_job = AccountLeaseFetchJob::{
     stop: owner.stop,
@@ -987,7 +1025,7 @@ fn handle_account_lease_command(
       slot_key: own_str(lease.slot_key),
       rejected: own_str(rejected),
       share: owner.borrow.share,
-      kind: AccountLeaseJobKind::Renew(own_str(lease.id), ttl_sec, own_str(rejected)),
+      kind: AccountLeaseJobKind::Renew(own_str(lease.id)),
       done: done,
       box: owner.box,
     }
@@ -1014,7 +1052,7 @@ fn handle_account_lease_done(
 ) -> Unit {
   let now_ms = owner.wall_ms(w)
   match job.kind {
-    Acquire(lease_id, runtime, model, ws, home, ttl_sec, tried, saw_capped, _last_err, resolved_model, _phome) => {
+    Acquire(lease_id, runtime, model, ws, home, ttl_sec, tried, saw_capped, resolved_model) => {
       let _ = owner.failover.account_leases.pending.remove(job.slot_key)
       match job.outcome {
         ClaudeCred(tok, exp_ms, slot_claimed) => {
@@ -1029,7 +1067,6 @@ fn handle_account_lease_done(
             slot_key: job.slot_key,
             token_expires_at_ms: exp_ms,
             lease_expires_at_ms: lease_exp,
-            last_token: tok,
           })
           owner.borrow.sync_local_active(owner)
           send_lease_json(job.done, 201, base_codec::json_obj([
@@ -1043,7 +1080,7 @@ fn handle_account_lease_done(
             ("env", lease_env_json(runtime)),
           ]))
         }
-        AgyCred(raw_tok, stripped_json, exp_ms, slot_claimed) => {
+        AgyCred(_raw_tok, stripped_json, exp_ms, slot_claimed) => {
           let lease_exp = now_ms + ttl_sec.to_int64() * 1000L
           owner.failover.account_leases.leases.set(lease_id, ExternalLease::{
             id: lease_id,
@@ -1055,7 +1092,6 @@ fn handle_account_lease_done(
             slot_key: job.slot_key,
             token_expires_at_ms: exp_ms,
             lease_expires_at_ms: lease_exp,
-            last_token: raw_tok,
           })
           owner.borrow.sync_local_active(owner)
           send_lease_json(job.done, 201, base_codec::json_obj([
@@ -1087,7 +1123,7 @@ fn handle_account_lease_done(
         }
       }
     }
-    Renew(lease_id, _ttl_sec, _rejected) => {
+    Renew(lease_id) => {
       let lease = match owner.failover.account_leases.leases.get(lease_id) {
         Some(l) => l
         None => {
@@ -1098,7 +1134,6 @@ fn handle_account_lease_done(
       match job.outcome {
         ClaudeCred(tok, exp_ms, _) => {
           lease.token_expires_at_ms = exp_ms
-          lease.last_token = tok
           send_lease_json(job.done, 200, base_codec::json_obj([
             ("lease_id", base_codec::json_str(lease.id)),
             ("lease_expires_at_ms", base_codec::json_int64(lease.lease_expires_at_ms)),
@@ -1107,9 +1142,8 @@ fn handle_account_lease_done(
             ("credential", base_codec::json_obj([("kind", base_codec::json_str("claude_oauth")), ("access_token", base_codec::json_str(tok))])),
           ]))
         }
-        AgyCred(raw_tok, stripped_json, exp_ms, _) => {
+        AgyCred(_raw_tok, stripped_json, exp_ms, _) => {
           lease.token_expires_at_ms = exp_ms
-          lease.last_token = raw_tok
           send_lease_json(job.done, 200, base_codec::json_obj([
             ("lease_id", base_codec::json_str(lease.id)),
             ("lease_expires_at_ms", base_codec::json_int64(lease.lease_expires_at_ms)),
