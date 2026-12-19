@@ -989,7 +989,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
   }
-  for (const flag of ["--core-only --without-comma-ws", "--linux-desktop-media", "--comma-ws", "--tail-only", "--read-lane-only"]) {
+  for (const flag of ["--core-part-a", "--core-part-b", "--linux-desktop-media", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-only"]) {
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the

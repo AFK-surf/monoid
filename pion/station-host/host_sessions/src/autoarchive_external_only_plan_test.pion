@@ -30,15 +30,12 @@ test "autoarchive(session_is_external_only): CROSS JOIN drives from thread_sessi
   }
 
   let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let mut i = 0
-    while i < 5000 {
-      let s = i.to_string()
-      let _ = t.run(
-        "INSERT INTO threads(surface, channel, thread_ts, created_at) VALUES(?1, 'CHAT', ?2, 1000)",
-        [base_codec::json_str(station_store::STILLFAIL_SURFACE), base_codec::json_str("bg-" + s)],
-      )?
-      i += 1
-    }
+    let _ = t.run(
+      "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4999) " +
+      "INSERT INTO threads(surface, channel, thread_ts, created_at) " +
+      "SELECT ?1, 'CHAT', 'bg-' || x, 1000 FROM cnt",
+      [base_codec::json_str(station_store::STILLFAIL_SURFACE)],
+    )?
 
     let _ = t.exec(
       "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES" +

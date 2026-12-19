@@ -1586,7 +1586,7 @@ jobs:
             set -o pipefail
             rc_u=0
             ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
+              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -1616,30 +1616,22 @@ jobs:
           rc=0
           if wait "$p_bhc"; then
             p_bhc=""
-            t_apt0=$(date +%s)
-            while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
-            apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
-            echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
-            if [ "$apt_rc" -ne 0 ]; then
-              cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
-              exit "$apt_rc"
-            fi
             (
               set -euo pipefail
               rc_hc=0
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
-              (
-                set -euo pipefail
-                bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
-                bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
-              ) & p_hc2=$!
-              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
+              # Launch all non-X11 I/O-bound contract lanes and host_connects unit tests immediately after p_bhc
+              # (none of these need Xvfb/xdotool/ffmpeg), splitting the 35-40s serial chains into balanced ~18-20s
+              # lanes so 4 vCPUs do not sit idle behind a single sleeping process.
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-a 2>&1 | sed -u 's/^/[connects-core-a] /' ) & p_hc1a=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-b 2>&1 | sed -u 's/^/[connects-core-b] /' ) & p_hc1b=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /' ) & p_hc2b=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only --without-x11 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3a=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
               (
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host \
+                  env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
@@ -1666,9 +1658,24 @@ jobs:
                 at "host_connects unit tests ended"
                 exit "$rc_u2"
               ) & p_u2=$!
-              wait "$p_hc1" || rc_hc=1
-              wait "$p_hc2" || rc_hc=1
-              wait "$p_hc3" || rc_hc=1
+              t_apt0=$(date +%s)
+              while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
+              apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
+              echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
+              p_hc2a="" p_hc3b=""
+              if [ "$apt_rc" -ne 0 ]; then
+                cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
+                rc_hc="$apt_rc"
+              else
+                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2a=$!
+                ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --x11-desktop-e2e 2>&1 | sed -u 's/^/[connects-x11] /' ) & p_hc3b=$!
+              fi
+              wait "$p_hc1a" || rc_hc=1
+              wait "$p_hc1b" || rc_hc=1
+              if [ -n "$p_hc2a" ]; then wait "$p_hc2a" || rc_hc=1; fi
+              wait "$p_hc2b" || rc_hc=1
+              wait "$p_hc3a" || rc_hc=1
+              if [ -n "$p_hc3b" ]; then wait "$p_hc3b" || rc_hc=1; fi
               wait "$p_hc4" || rc_hc=1
               wait "$p_u2" || rc_hc=1
               rm -f "$hc_bin"

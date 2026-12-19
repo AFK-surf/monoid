@@ -494,8 +494,12 @@ test "workspace-up-jobs-index parity: old-job rowid, same-port, and prepared wor
     wuji_exec(db, "CREATE TABLE jobs(state TEXT,port INTEGER); CREATE INDEX jobs_state ON jobs(state); CREATE TABLE workspace_up_meta(id INTEGER PRIMARY KEY,last_rowid INTEGER,running_end INTEGER,guard_last INTEGER,guard_end INTEGER);")
     wuji_run(db, "INSERT INTO workspace_up_meta VALUES(1,?1,?2,?1,?2)", [base_codec::json_int(count - 2), base_codec::json_int(count)])
     match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for _i in 0..<(count * 2) {
-        t.run("INSERT INTO jobs(state,port) VALUES('exited',NULL)", [])?
+      if count > 0 {
+        let _ = t.run(
+          "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x + 1 < ?1) " +
+          "INSERT INTO jobs(state,port) SELECT 'exited', NULL FROM cnt",
+          [base_codec::json_int(count * 2)],
+        )?
       }
       Ok(())
     }) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -523,8 +527,12 @@ test "workspace-up-jobs-index parity: old-job rowid, same-port, and prepared wor
     wuji_exec(db, "CREATE TABLE jobs(state TEXT,port INTEGER); CREATE INDEX jobs_up ON jobs(state,port); CREATE TABLE workspace_up_meta(id INTEGER PRIMARY KEY,last_port,last_rowid INTEGER);")
     wuji_run(db, "INSERT INTO workspace_up_meta VALUES(1,100,?1)", [base_codec::json_int(count - 2)])
     match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for _i in 0..<count {
-        t.run("INSERT INTO jobs(state,port) VALUES('running',100)", [])?
+      if count > 0 {
+        let _ = t.run(
+          "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x + 1 < ?1) " +
+          "INSERT INTO jobs(state,port) SELECT 'running', 100 FROM cnt",
+          [base_codec::json_int(count)],
+        )?
       }
       Ok(())
     }) { Ok(_) => (); Err(e) => panic(e.message) }

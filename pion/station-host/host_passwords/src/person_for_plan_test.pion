@@ -104,20 +104,14 @@ test "passwords(person_for): CROSS JOIN drives from thread_sessions_session with
   )
 
   let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let mut i = 0
-    while i < 5000 {
-      let s = i.to_string()
-      let _ = t.run(
-        "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(?1, 'chat', 'CHAT', ?2, 1000)",
-        [sql_db::int64_to_json((i + 1).to_int64()), base_codec::json_str("bg-" + s)],
-      )?
-      let sess = "bg-s-" + (i % 50).to_string()
-      let _ = t.run(
-        "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'ember', 1000)",
-        [sql_db::int64_to_json((i + 1).to_int64()), base_codec::json_str(sess)],
-      )?
-      i += 1
-    }
+    let _ = t.exec(
+      "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4999) " +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) " +
+      "SELECT x + 1, 'chat', 'CHAT', 'bg-' || x, 1000 FROM cnt;" +
+      "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4999) " +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) " +
+      "SELECT x + 1, 'bg-s-' || (x % 50), 'ember', 1000 FROM cnt;",
+    )?
 
     let _ = t.exec(
       "INSERT INTO sessions(key, connect, scope, created_by, runtime, profile, workspace, token, created_at, last_active_at) VALUES" +

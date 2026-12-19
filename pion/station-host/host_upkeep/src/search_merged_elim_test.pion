@@ -297,14 +297,28 @@ test "search merged: plans read the indexes alone, edits by their target, with n
 fn sme_seed_store(count : Int, size : Int, edited : Array[Int]) -> sql_db::Db {
   let db = spd_open_mem()
   let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for th in 1..=count {
-      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(?1,'ember','CHAT',?2,'t',1)", [base_codec::json_int(th), base_codec::json_str("ts" + th.to_string())])?
-      for n in 1..=size {
-        let text = if n % 7 == 0 { "needle " + th.to_string() + "." + n.to_string() } else { "plain " + th.to_string() + "." + n.to_string() }
-        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','p',?3,?2)", [base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(text)])?
+    if count > 0 {
+      let _ = t.run(
+        "WITH RECURSIVE ths(th) AS (SELECT 1 UNION ALL SELECT th + 1 FROM ths WHERE th < ?1) " +
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) " +
+        "SELECT th, 'ember', 'CHAT', 'ts' || th, 't', 1 FROM ths",
+        [base_codec::json_int(count)],
+      )?
+      if size > 0 {
+        let _ = t.run(
+          "WITH RECURSIVE ths(th) AS (SELECT 1 UNION ALL SELECT th + 1 FROM ths WHERE th < ?1), " +
+          "ns(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ns WHERE n < ?2) " +
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) " +
+          "SELECT th, n, 'message', 'person', 'p', " +
+          "CASE WHEN n % 7 = 0 THEN 'needle ' || th || '.' || n ELSE 'plain ' || th || '.' || n END, n " +
+          "FROM ths CROSS JOIN ns",
+          [base_codec::json_int(count), base_codec::json_int(size)],
+        )?
       }
-      if edited.contains(th) {
-        let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?1,?2,'edit',3,'person','p',?3,?2)", [base_codec::json_int(th), base_codec::json_int(size + 1), base_codec::json_str("needle edited " + th.to_string())])?
+      for th in edited {
+        if th >= 1 && th <= count {
+          let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?1,?2,'edit',3,'person','p',?3,?2)", [base_codec::json_int(th), base_codec::json_int(size + 1), base_codec::json_str("needle edited " + th.to_string())])?
+        }
       }
     }
     Ok(())
@@ -353,11 +367,14 @@ test "search merged: a store with no edit reads no merged, asks no thread for an
   // 10 long threads of 400 messages and 128 short ones of 20: no edit, no letter.
   let db = sme_seed_store(138, 20, [])
   let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for th in 1..=10 {
-      for n in 21..=400 {
-        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','p',?3,?2)", [base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(if n % 7 == 0 { "needle long" } else { "plain long" })])?
-      }
-    }
+    let _ = t.exec(
+      "WITH RECURSIVE ths(th) AS (SELECT 1 UNION ALL SELECT th + 1 FROM ths WHERE th < 10), " +
+      "ns(n) AS (SELECT 21 UNION ALL SELECT n + 1 FROM ns WHERE n < 400) " +
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) " +
+      "SELECT th, n, 'message', 'person', 'p', " +
+      "CASE WHEN n % 7 = 0 THEN 'needle long' ELSE 'plain long' END, n " +
+      "FROM ths CROSS JOIN ns",
+    )?
     Ok(())
   })
   debug_assert(ok.is_ok(), "long threads")

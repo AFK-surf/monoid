@@ -59,40 +59,41 @@ fn ot_store(dir : String) -> sql_db::Db {
   match read_indexes(db) { Ok(_) => (); Err(e) => panic("read indexes: " + e) }
   match builders_index::outflow_install(db) { Ok(_) => (); Err(_) => panic("outflow install") }
   let tx = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 1..<(OT_CHATS + 1) {
-      let n = i.to_string()
-      let ws = if i % 40 == 0 { "w2" } else { "w1" }
-      let by = if i % 4 == 0 { "NULL" } else { "'p" + (i % 6).to_string() + "@x.com'" }
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by,model) VALUES('s" + n + "','ember','s" + n + "','claude','cc','/w','s" + n + "',1,1,'" + ws + "'," + by + ",'m" + (i % 3).to_string() + "')", [])?
-      let title = if i % 9 == 0 { "NULL" } else { "'Chat " + n + "'" }
-      let surface = if i % 13 == 0 { "slack" } else { "chat" }
-      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at,created_by) VALUES(" + n + ",'" + surface + "','CHAT','" + n + ".1'," + title + ",'s" + n + "'," + i.to_string() + "," + by + ")", [])?
-      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + n + ",'s" + n + "','ember',1)", [])?
-      if i % 17 == 0 {
-        // (a second agent in the chat)
-        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + n + ",'s" + ((i % OT_CHATS) + 1).to_string() + "','ember',2)", [])?
-      }
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + n + ",1,'message','" + n + ".1','person','p" + (i % 6).to_string() + "@x.com','hi " + n + "'," + (i * 50).to_string() + ")", [])?
-      if i % 2 == 1 {
-        let card = if i % 5 == 0 { "'{\"type\":\"options\",\"assignee\":\"P2@x.com\"}'" } else { "NULL" }
-        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(" + n + ",2,'message','" + n + ".2','agent','s" + n + "','answer " + n + "'," + (i * 50 + 10).to_string() + "," + card + ")", [])?
-      }
-      let declared = if i % 5 == 0 && i % 2 == 1 { "'need_human'" } else if i % 3 == 0 { "'final'" } else if i % 7 == 0 { "NULL" } else { "'waiting'" }
-      let outcome = if i % 7 == 0 { "'failed'" } else if i % 11 == 0 && i != OT_ABOUT_OTHER { "NULL" } else { "'completed'" }
-      let ended = if i % 11 == 0 && i != OT_ABOUT_OTHER { "NULL" } else { (i * 50 + 20).to_string() }
-      let (about_t, about_n, about_ts) = if i == OT_ABOUT_OTHER {
-        ((OT_ABOUT_OTHER + 4).to_string(), "2", "'" + (OT_ABOUT_OTHER + 4).to_string() + ".2'")
-      } else if i % 5 == 0 && i % 2 == 1 {
-        (n, "2", "'" + n + ".2'")
-      } else {
-        ("NULL", "NULL", "NULL")
-      }
-      let decl = if i == OT_ABOUT_OTHER { "'need_human'" } else { declared }
-      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,need,about_thread,about_n,about_ts) VALUES('t" + n + "','s" + n + "','input'," + (i * 50 + 5).to_string() + "," + ended + "," + outcome + "," + decl + ",'rate_limit: slow\nmore','note " + n + "'," + about_t + "," + about_n + "," + about_ts + ")", [])?
-      if i % 6 == 3 {
-        let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES('p" + (i % 6).to_string() + "@x.com'," + n + ",1,1)", [])?
-      }
-    }
+    let nmax = OT_CHATS.to_string()
+    let ao = OT_ABOUT_OTHER.to_string()
+    let ao4 = (OT_ABOUT_OTHER + 4).to_string()
+    let cte = "WITH RECURSIVE cnt(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM cnt WHERE i < " + nmax + ") "
+    let _ = t.exec(
+      cte + "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by,model) " +
+      "SELECT 's' || i, 'ember', 's' || i, 'claude', 'cc', '/w', 's' || i, 1, 1, " +
+      "CASE WHEN i % 40 = 0 THEN 'w2' ELSE 'w1' END, " +
+      "CASE WHEN i % 4 = 0 THEN NULL ELSE 'p' || (i % 6) || '@x.com' END, " +
+      "'m' || (i % 3) FROM cnt;" +
+      cte + "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at,created_by) " +
+      "SELECT i, CASE WHEN i % 13 = 0 THEN 'slack' ELSE 'chat' END, 'CHAT', i || '.1', " +
+      "CASE WHEN i % 9 = 0 THEN NULL ELSE 'Chat ' || i END, 's' || i, i, " +
+      "CASE WHEN i % 4 = 0 THEN NULL ELSE 'p' || (i % 6) || '@x.com' END FROM cnt;" +
+      cte + "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i, 's' || i, 'ember', 1 FROM cnt;" +
+      cte + "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i, 's' || ((i % " + nmax + ") + 1), 'ember', 2 FROM cnt WHERE i % 17 = 0;" +
+      cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) " +
+      "SELECT i, 1, 'message', i || '.1', 'person', 'p' || (i % 6) || '@x.com', 'hi ' || i, i * 50 FROM cnt;" +
+      cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) " +
+      "SELECT i, 2, 'message', i || '.2', 'agent', 's' || i, 'answer ' || i, i * 50 + 10, " +
+      "CASE WHEN i % 5 = 0 THEN '{\"type\":\"options\",\"assignee\":\"P2@x.com\"}' ELSE NULL END FROM cnt WHERE i % 2 = 1;" +
+      cte + "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,need,about_thread,about_n,about_ts) " +
+      "SELECT 't' || i, 's' || i, 'input', i * 50 + 5, " +
+      "CASE WHEN i % 11 = 0 AND i != " + ao + " THEN NULL ELSE i * 50 + 20 END, " +
+      "CASE WHEN i % 7 = 0 THEN 'failed' WHEN i % 11 = 0 AND i != " + ao + " THEN NULL ELSE 'completed' END, " +
+      "CASE WHEN i = " + ao + " THEN 'need_human' WHEN i % 5 = 0 AND i % 2 = 1 THEN 'need_human' WHEN i % 3 = 0 THEN 'final' WHEN i % 7 = 0 THEN NULL ELSE 'waiting' END, " +
+      "'rate_limit: slow' || char(10) || 'more', 'note ' || i, " +
+      "CASE WHEN i = " + ao + " THEN " + ao4 + " WHEN i % 5 = 0 AND i % 2 = 1 THEN i ELSE NULL END, " +
+      "CASE WHEN i = " + ao + " OR (i % 5 = 0 AND i % 2 = 1) THEN 2 ELSE NULL END, " +
+      "CASE WHEN i = " + ao + " THEN '" + ao4 + ".2' WHEN i % 5 = 0 AND i % 2 = 1 THEN i || '.2' ELSE NULL END FROM cnt;" +
+      cte + "INSERT INTO reads(viewer,thread,n,at) " +
+      "SELECT 'p' || (i % 6) || '@x.com', i, 1, 1 FROM cnt WHERE i % 6 = 3;",
+    )?
     Ok(())
   }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
   match tx { Ok(_) => (); Err(e) => panic("fill: " + e.message) }
