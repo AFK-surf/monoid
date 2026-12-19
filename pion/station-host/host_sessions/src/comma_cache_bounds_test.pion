@@ -3,6 +3,7 @@ import "host_runtime"
 import "sql_db"
 import "station_sys"
 import "host_shim"
+import "sqlite_ffi"
 
 // The index keeper's answers to other stations (comma_chats_cache.pion, comma_usage_cache.pion) bounded by their bytes
 // as well as their count, what no ask can be answered by again let go at once, and what they keep told to
@@ -21,7 +22,23 @@ fn ccb_text(n : Int) -> String {
 }
 
 fn ccb_chats(key : String, size : Int) -> ChatsKept {
-  ChatsKept::{ path: "", conn_id: 0L, chat_gen: 0, at_ms: 0L, key, version: 0L, aux: "", answer: "a", size }
+  ChatsKept::{ path: "", conn_id: 0L, chat_gen: 0, at_ms: 0L, key, version: 0L, ext_token: None, aux: "", answer: "a", size }
+}
+
+// `sql` written by another process (a connection of no `sql_db::Db`: as a handover's other station or a tool writes).
+fn ccb_external(dir : String, sql : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(dir + "/stillfail.db", sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec(sql).is_ok(), sql)
+  let _ = raw.close()
+}
+
+// How many times `db` looked at its `PRAGMA data_version` since `mark`.
+fn ccb_data_versions(db : sql_db::Db, mark : sql_db::MeterMark) -> Int {
+  let (ran, whole) = db.ran_since(mark)
+  debug_assert(whole, "the meter told all of it")
+  let mut n = 0
+  for r in ran { if r.text.contains("data_version") { n += r.calls } }
+  n
 }
 
 fn ccb_keys_chats(c : ChatsCache) -> Array[String] {
@@ -76,16 +93,25 @@ test "comma-cache-bounds: chats no ask can be answered by again let go as the ne
   debug_assert(station_sys::write_file_atomic(dir + "/slack-names.json", "{}".to_bytes()), "slack-names.json")
   let _ = c.answer(reads, dir, "k2", OCC_NOW, fill)
   debug_assert(ccb_keys_chats(c) == ["k2"], "kept with other people files let go")
-  // (another version, within the window and past it)
+  // (this process's commit to a table no answer reads, within the window and past it: nothing let go, nothing looked at
+  // but the file's stamp)
   occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u1',1,'s1','claude',1,0,0,0,1)")
+  let mark = reads.meter_mark()
   let _ = c.answer(reads, dir, "k3", OCC_NOW + 14999L, fill)
-  debug_assert(ccb_keys_chats(c) == ["k2", "k3"], "another version within the window stays")
+  debug_assert(ccb_keys_chats(c) == ["k2", "k3"], "an unrelated commit within the window: kept")
   let _ = c.answer(reads, dir, "k4", OCC_NOW + 15000L, fill)
-  debug_assert(ccb_keys_chats(c) == ["k3", "k4"], "another version past the window let go, the version read now stays")
-  // (of the version read now: kept whatever its age)
-  let _ = c.answer(reads, dir, "k5", OCC_NOW + 600000L, fill)
-  debug_assert(ccb_keys_chats(c) == ["k3", "k4", "k5"], "of the version read now: no expiry")
-  debug_assert(c.bytes == 3 * "answer".length(), "bytes follow")
+  debug_assert(ccb_keys_chats(c) == ["k2", "k3", "k4"], "an unrelated commit past the window: kept")
+  let _ = c.answer(reads, dir, "k2", OCC_NOW + 600000L, fill)
+  debug_assert(ccb_keys_chats(c) == ["k3", "k4", "k2"], "past the window, the file unchanged: answered and used last")
+  debug_assert(ccb_data_versions(reads, mark) == 0, "no data_version looked at")
+  // (another process's commit: what was kept as of the stamp before it is let go as one of it is asked)
+  ccb_external(dir, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('ux',1,'s1','claude',1,0,0,0,1)")
+  let n = OccFills::{ n: 0 }
+  let _ = c.answer(reads, dir, "k3", OCC_NOW + 700000L, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("answer", false)) })
+  debug_assert(n.n == 1 && ccb_keys_chats(c) == ["k3"], "another process wrote: read again, the others of the old stamp let go")
+  let _ = c.answer(reads, dir, "k5", OCC_NOW + 700000L, fill)
+  debug_assert(ccb_keys_chats(c) == ["k3", "k5"], "then kept")
+  debug_assert(c.bytes == 2 * "answer".length(), "bytes follow")
   reads.close()
   writer.close()
   occ_rm(dir)
@@ -99,17 +125,24 @@ test "comma-cache-bounds: chats pruned as the keeper lets memory go, never one t
   let c = ChatsCache::new()
   let fill = fn() -> Result[(String, Bool), String] { Ok(("answer", false)) }
   let _ = c.answer(reads, dir, "old", OCC_NOW, fill)
+  let mark = reads.meter_mark()
   c.prune_stale(OCC_NOW + 3600000L, Some(reads))
-  debug_assert(ccb_keys_chats(c) == ["old"], "unchanged version and chats: kept however old")
+  debug_assert(ccb_keys_chats(c) == ["old"], "the file and chats unchanged: kept however old")
   c.prune_stale(OCC_NOW + 3600000L, None)
   debug_assert(ccb_keys_chats(c) == ["old"], "with no connection: only the chats looked at")
   occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u2',1,'s1','claude',1,0,0,0,1)")
   c.prune_stale(OCC_NOW + 1000L, Some(reads))
-  debug_assert(ccb_keys_chats(c) == ["old"], "another version within the window: kept")
-  c.prune_stale(OCC_NOW + 3600000L, None)
-  debug_assert(ccb_keys_chats(c) == ["old"], "another version, no connection to say it: kept")
+  debug_assert(ccb_keys_chats(c) == ["old"], "an unrelated commit of this process within the window: kept")
   c.prune_stale(OCC_NOW + 15000L, Some(reads))
-  debug_assert(c.kept.length() == 0 && c.bytes == 0, "another version past the window: let go")
+  debug_assert(ccb_keys_chats(c) == ["old"], "an unrelated commit of this process past the window: kept")
+  debug_assert(ccb_data_versions(reads, mark) == 0, "no data_version looked at")
+  ccb_external(dir, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u3',1,'s1','claude',1,0,0,0,1)")
+  c.prune_stale(OCC_NOW + 1000L, Some(reads))
+  debug_assert(ccb_keys_chats(c) == ["old"], "another process's commit within the window: kept")
+  c.prune_stale(OCC_NOW + 3600000L, None)
+  debug_assert(ccb_keys_chats(c) == ["old"], "another process's commit, no connection to say it: kept")
+  c.prune_stale(OCC_NOW + 15000L, Some(reads))
+  debug_assert(c.kept.length() == 0 && c.bytes == 0, "another process's commit past the window: let go")
   let _ = c.answer(reads, dir, "again", OCC_NOW, fill)
   occ_run(writer, "UPDATE threads SET title='Again' WHERE id=2")
   c.prune_stale(OCC_NOW, None)
