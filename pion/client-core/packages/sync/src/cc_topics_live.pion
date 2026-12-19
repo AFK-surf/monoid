@@ -404,35 +404,62 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
   self.read_history(st, key, false)
 }
 
+/// The last evaluation tick of `key` on `st`'s `history` topic, or 0 if not cached.
+pub fn ClientCore::history_used_at(self : ClientCore, st : String, key : String) -> Int64 {
+  self.transcripts.history_used.get(tk(st, key)).unwrap_or(0L)
+}
+
 fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped : Bool) -> base_codec::Json {
-  let detail = match self.session_value(st, key) { Some(Ok(d)) => d; _ => base_codec::Json::Null }
+  let detail = self.history_detail_value(st, key)
   let owner = tk(st, key)
-  let memo = match self.transcripts.histories.get(owner) {
+  let tr = self.transcripts
+  tr.history_clock += 1L
+  let memo = match tr.histories.get(owner) {
     Some(m) => m
     None => {
-      let kept = self.transcripts.histories
-      if kept.length() >= 8 { kept.remove(kept.keys()[0]) }
+      let kept = tr.histories
+      if kept.length() >= HISTORIES_KEPT {
+        let mut oldest = tr.history_clock + 1L
+        let mut evict = ""
+        for k in kept.keys() {
+          let used = tr.history_used.get(k).unwrap_or(0L)
+          if used < oldest { oldest = used; evict = k }
+        }
+        kept.remove(evict)
+      }
+      for k in tr.history_used.keys() { if !kept.contains(k) { tr.history_used.remove(k); tr.history_md_span.remove(k) } }
       let m = present::HistoryMemo::new(fixed_markdown=true)
       kept.set(owner, m)
       m
     }
   }
+  tr.history_used.set(owner, tr.history_clock)
   let cached = self.live_timeline_of(st, key)
+  let md = self.md_store_for(st)
+  let now_ms = self.choose_now()
+  // (kept as the session's own, `s:`, so a chat's cache let go of and a newer reading ahead both find them)
+  let of_ = "s:" + key
+  self.history_md_preload(owner, memo, cached, md)
+  let titles : Map[String, Option[String]] = Map::new()
   let value = present::history_topic_value(
     self.live_fields(st, key, cached, include_activity=false),
     detail,
     self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null),
     self.live_members_index(present::choose_scope_of(st)),
     self.station_names(present::choose_scope_of(st)),
-    self.choose_now().to_double(),
+    now_ms.to_double(),
     self.utc_offset_min,
     self.lang,
     self.host_brand(),
-    fn(link : String) -> Option[String] { self.chat_title_of_link(link, st) },
+    fn(link : String) -> Option[String] {
+      match titles.get(link) {
+        Some(t) => t
+        None => { let t = self.chat_title_of_link(link, st); titles.set(link, t); t }
+      }
+    },
     fn(path : String) -> Option[String] { self.agy_text_of(st, path) },
     fn(text : String) -> (base_codec::Json, String) {
-      let raw_tree = views::parse_md_ast(text)
-      let tree = views::md_for_origin(raw_tree, self.cloud_origin)
+      let tree = views::md_for_origin(views::md_of_exact(md, text, of_, now_ms), self.cloud_origin)
       (tree, present::md_line_of(tree, text))
     },
     slack_names=self.slack_names_of(st),
@@ -440,6 +467,50 @@ fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped
     log=Some(cached.log),
   )
   if shaped { memo.shaped_history(value) } else { value }
+}
+
+/// The most histories whose making is held (`histories`), the least recently shown let go of first.
+let HISTORIES_KEPT : Int = 32
+
+/// `session_detail`'s session and threads, all a history reads of it, held while the tables they come of stand.
+fn ClientCore::history_detail_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
+  let cache = self.transcripts.history_detail_cache
+  let owner = tk(st, key)
+  match cache.hit(self.db, owner) {
+    Some(d) => return d.unwrap_or(base_codec::Json::Null)
+    None => ()
+  }
+  let d = match store::session_detail_session_and_threads(self.db, st, key) {
+    Some((session, threads)) => Some(base_codec::json_obj([("session", session), ("threads", base_codec::json_arr(threads))]))
+    None => None
+  }
+  if cache.is_current(self.db) { cache.put(owner, d) }
+  d.unwrap_or(base_codec::Json::Null)
+}
+
+/// The kept trees of the words a history draws (its texts and thoughts) read in one statement before it is made, of
+/// the entries not read so for it yet alone: none on a refresh that brought no entry.
+fn ClientCore::history_md_preload(self : ClientCore, owner : String, memo : present::HistoryMemo, cached : LiveTimeline, md : store::MdStore) -> Unit {
+  let (lo, hi) = if memo.made == 0 { (cached.end, cached.end) } else { self.transcripts.history_md_span.get(owner).unwrap_or((cached.end, cached.end)) }
+  self.transcripts.history_md_span.set(owner, (cached.from, cached.end))
+  let hi = if hi > cached.from { hi } else { cached.from }
+  if cached.from >= lo && hi >= cached.end { return }
+  let entries = cached.log.snapshot()
+  let texts : Array[String] = []
+  for i in 0..<entries.length() {
+    let n = cached.from + i
+    if n >= lo && n < hi { continue }
+    let e = entries[i]
+    match (base_codec::json_get(e, "kind"), base_codec::json_get(e, "text")) {
+      (Some(base_codec::Json::Str("text")), Some(base_codec::Json::Str(t))) => texts.push(t)
+      (Some(base_codec::Json::Str("thinking")), Some(base_codec::Json::Str(t))) => {
+        let c = present::clean_thought_text(t)
+        if c.length() > 0 { texts.push(c) }
+      }
+      _ => ()
+    }
+  }
+  views::md_preload_texts(md, texts, older=false)
 }
 
 // ── calls ──
