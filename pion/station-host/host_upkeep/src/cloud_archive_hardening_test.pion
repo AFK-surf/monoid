@@ -115,14 +115,158 @@ test "cloud hardening: a missing manifest marks its receipt stale and is sealed 
   }
 }
 
+fn hr_put_u32_be(buf : Array[Byte], v : Int) -> Unit {
+  buf.push(((v >> 24) & 0xFF).to_byte())
+  buf.push(((v >> 16) & 0xFF).to_byte())
+  buf.push(((v >> 8) & 0xFF).to_byte())
+  buf.push((v & 0xFF).to_byte())
+}
+
+fn hr_crc32(data : Array[Byte], start : Int, end : Int) -> Int {
+  let mut crc : Int = -1
+  for i in start..<end {
+    crc = crc ^ (data[i].to_int() & 0xFF)
+    for _ in 0..<8 {
+      if (crc & 1) != 0 {
+        crc = ((crc >> 1) & 0x7FFFFFFF) ^ 0xEDB88320
+      } else {
+        crc = (crc >> 1) & 0x7FFFFFFF
+      }
+    }
+  }
+  crc ^ -1
+}
+
+fn hr_png_chunk(out : Array[Byte], name : String, payload : Array[Byte]) -> Unit {
+  hr_put_u32_be(out, payload.length())
+  let start = out.length()
+  let nb = name.to_bytes()
+  for i in 0..<4 { out.push(nb[i]) }
+  for b in payload { out.push(b) }
+  hr_put_u32_be(out, hr_crc32(out, start, out.length()))
+}
+
+fn hr_put_bits(out : Array[Byte], acc : Array[Int], bits : Int, nbits : Int) -> Unit {
+  acc[0] = acc[0] | (bits << acc[1])
+  acc[1] = acc[1] + nbits
+  while acc[1] >= 8 {
+    out.push((acc[0] & 0xFF).to_byte())
+    acc[0] = (acc[0] >> 8) & 0x00FFFFFF
+    acc[1] = acc[1] - 8
+  }
+}
+
+fn hr_put_rev_bits(out : Array[Byte], acc : Array[Int], code : Int, nbits : Int) -> Unit {
+  let mut rev = 0
+  for i in 0..<nbits {
+    if ((code >> (nbits - 1 - i)) & 1) != 0 {
+      rev = rev | (1 << i)
+    }
+  }
+  hr_put_bits(out, acc, rev, nbits)
+}
+
+/// Pure-Pion genuine 24-bit RGB PNG generator (`3840x2160` 4K or `1280x720` HD) with size > `bundle_item_max`
+/// (512 KiB) so every direct-object and 4K WebP preview invariant matches `station/test/cas-png.ts` without spawning Node.
+fn hr_synth_png(w : Int, h : Int) -> Bytes {
+  let stride = 1 + w * 3
+  // Emit enough stored-block gradient scanlines to exceed bundle_item_max (524,288 B), then compress the remaining
+  // scanlines with PNG Up filter (2) + RFC 1951 fixed-Huffman RLE so the image is exact WxH RGB while compact.
+  let raw_rows = {
+    let need = (536576 + stride - 1) / stride
+    if need > h { h } else { need }
+  }
+  let idat : Array[Byte] = [0x78.to_byte(), 0x01.to_byte()]
+  let mut a : Int = 1
+  let mut b : Int = 0
+  // Row template: horizontal RGB gradient with PNG filter 0 (None).
+  let row0 = Bytes::new(stride)
+  row0[0] = 0.to_byte()
+  for x in 0..<w {
+    let off = 1 + x * 3
+    row0[off] = ((x >> 2) & 0xFF).to_byte()
+    row0[off + 1] = ((x >> 3) & 0xFF).to_byte()
+    row0[off + 2] = (((x >> 2) + 64) & 0xFF).to_byte()
+  }
+  // Write `raw_rows` scanlines as RFC 1951 stored blocks (max 65535 bytes per block).
+  let mut rem_bytes = raw_rows * stride
+  let mut row_pos = 0
+  while rem_bytes > 0 {
+    let chunk = if rem_bytes > 65535 { 65535 } else { rem_bytes }
+    let is_final = rem_bytes == chunk && raw_rows == h
+    idat.push((if is_final { 1 } else { 0 }).to_byte())
+    idat.push((chunk & 0xFF).to_byte())
+    idat.push(((chunk >> 8) & 0xFF).to_byte())
+    let nlen = chunk ^ 0xFFFF
+    idat.push((nlen & 0xFF).to_byte())
+    idat.push(((nlen >> 8) & 0xFF).to_byte())
+    for _ in 0..<chunk {
+      let byte_val = row0[row_pos].to_int() & 0xFF
+      idat.push(row0[row_pos])
+      a = a + byte_val
+      if a >= 65521 { a = a - 65521 }
+      b = b + a
+      if b >= 65521 { b = b - 65521 }
+      row_pos = row_pos + 1
+      if row_pos == stride { row_pos = 0 }
+    }
+    rem_bytes = rem_bytes - chunk
+  }
+  // Remaining rows: PNG Up filter (byte 2) followed by `w * 3` zero bytes (exact copy of previous row).
+  let tail_rows = h - raw_rows
+  if tail_rows > 0 {
+    let acc : Array[Int] = [0, 0]
+    // BFINAL=1, BTYPE=01 (fixed Huffman) -> 3 bits: 1, 1, 0 = 0b011 = 3.
+    hr_put_bits(idat, acc, 3, 3)
+    for _ in 0..<tail_rows {
+      // Update Adler-32 for `[2, 0, 0, ..., 0]` (length = stride):
+      // `a` increases by 2 once; `b` adds `a_new` `stride` times.
+      a = a + 2
+      if a >= 65521 { a = a - 65521 }
+      b = (b + a * (stride % 65521)) % 65521
+      // Literal 2 (fixed Huffman 8-bit code 48 + 2 = 50), then literal 0 (code 48).
+      hr_put_rev_bits(idat, acc, 50, 8)
+      hr_put_rev_bits(idat, acc, 48, 8)
+      // Remaining `w * 3 - 1` zeros as (length=258, dist=1) back-references + literal 0 tail.
+      let mut z = w * 3 - 1
+      while z >= 258 {
+        // Symbol 285 (length 258): 8-bit code 192 + (285 - 280) = 197; dist 1: 5-bit code 0.
+        hr_put_rev_bits(idat, acc, 197, 8)
+        hr_put_bits(idat, acc, 0, 5)
+        z = z - 258
+      }
+      while z > 0 {
+        hr_put_rev_bits(idat, acc, 48, 8)
+        z = z - 1
+      }
+    }
+    // End-of-block symbol 256: 7-bit code 0.
+    hr_put_bits(idat, acc, 0, 7)
+    if acc[1] > 0 {
+      idat.push((acc[0] & 0xFF).to_byte())
+    }
+  }
+  hr_put_u32_be(idat, (b << 16) | a)
+  let out : Array[Byte] = [0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte(), 0x0D.to_byte(), 0x0A.to_byte(), 0x1A.to_byte(), 0x0A.to_byte()]
+  let ihdr : Array[Byte] = []
+  hr_put_u32_be(ihdr, w)
+  hr_put_u32_be(ihdr, h)
+  ihdr.push(8.to_byte())
+  ihdr.push(2.to_byte())
+  ihdr.push(0.to_byte())
+  ihdr.push(0.to_byte())
+  ihdr.push(0.to_byte())
+  hr_png_chunk(out, "IHDR", ihdr)
+  hr_png_chunk(out, "IDAT", idat)
+  hr_png_chunk(out, "IEND", [])
+  let res = Bytes::new(out.length())
+  for i in 0..<out.length() { res[i] = out[i] }
+  res
+}
+
 fn hr_preview_png(small : Bool = false) -> Bytes {
-  // Reuse the Node test's synthetic PNG so both engines exercise the same codec input.
-  let (code, png) = cc_run_bytes([
-    "node", "--input-type=module", "-e",
-    "import { png4k, gradientPng } from './station/test/cas-png.ts'; process.stdout.write(" +
-    (if small { "gradientPng(1280, 720)" } else { "png4k()" }) + ")",
-  ], sb_find_repo_root())
-  debug_assert(code == 0 && cas_image_type(png) == "image/png", "the shared PNG fixture")
+  let png = if small { hr_synth_png(1280, 720) } else { hr_synth_png(3840, 2160) }
+  debug_assert(cas_image_type(png) == "image/png", "the shared PNG fixture")
   png
 }
 

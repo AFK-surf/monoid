@@ -160,12 +160,28 @@ fn rgp_partial_clone(home : String, promisor_packs : Int, local_packs : Int) -> 
   "    printf 'M 100644 inline r%s.txt\\ndata %s\\n%s\\n\\n' \"$i\" \"$((${#i} + 1))\" \"$i\"\n" +
   "    i=$((i + 1))\n" +
   "  done | git -C \"$1\" fast-import --quiet\n" +
-  "  i=0\n" +
-  "  while [ \"$i\" -lt \"$3\" ]; do\n" +
-  "    cat \"$1/refs/tmp/p$i\" > \"$1/refs/heads/main\"\n" +
+  "  cat \"$1/refs/tmp/p$(($3 - 1))\" > \"$1/refs/heads/main\"\n" +
+  "  if [ \"$3\" -le 3 ]; then\n" +
+  "    i=0\n" +
+  "    while [ \"$i\" -lt \"$3\" ]; do\n" +
+  "      cat \"$1/refs/tmp/p$i\" > \"$1/refs/heads/main\"\n" +
+  "      git -C \"$2\" -c fetch.unpackLimit=1 fetch -q origin\n" +
+  "      i=$((i + 1))\n" +
+  "    done\n" +
+  "  else\n" +
+  "    before_packs=\" $(ls \"$2/.git/objects/pack\"/pack-*.pack 2>/dev/null) \"\n" +
   "    git -C \"$2\" -c fetch.unpackLimit=1 fetch -q origin\n" +
-  "    i=$((i + 1))\n" +
-  "  done\n" +
+  "    fetch_pack=\"\"\n" +
+  "    for p in \"$2/.git/objects/pack\"/pack-*.pack; do\n" +
+  "      case \"$before_packs\" in *\" $p \"*) ;; *) fetch_pack=\"${p%.pack}\" ;; esac\n" +
+  "    done\n" +
+  "    GIT_NO_LAZY_FETCH=1 git -C \"$2\" rev-list --reverse --format='%H %T' \"$base..origin/main\" | while read -r c t; do\n" +
+  "      case \"$c\" in commit) continue ;; esac\n" +
+  "      h=$(printf '%s\\n%s\\n' \"$c\" \"$t\" | GIT_NO_LAZY_FETCH=1 git -C \"$2\" pack-objects -q \"$2/.git/objects/pack/pack\")\n" +
+  "      : > \"$2/.git/objects/pack/pack-$h.promisor\"\n" +
+  "    done\n" +
+  "    if [ -n \"$fetch_pack\" ]; then rm -f \"$fetch_pack\".*; fi\n" +
+  "  fi\n" +
   "  rm -rf \"$1/refs/tmp\"\n" +
   "fi\n"
   rgp_sh(home, home, setup, [remote, repo, promisor_packs.to_string()])
