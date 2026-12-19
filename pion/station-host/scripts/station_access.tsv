@@ -460,6 +460,8 @@ spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressTcpProxy::start_with	po
 spawn	host_connects/src/pool_egress_proxy.pion	pool_egress_pipe_bridge	host_runtime::subscribe,host_runtime::cancelled	resource	1
 spawn	host_connects/src/pool_egress_proxy.pion	pool_egress_pipe_fds	host_runtime::subscribe,ptr_alloc	resource	1
 spawn	host_connects/src/pool_egress_proxy.pion	start_pool_egress_tcp_hub	run_pool_egress_tcp_hub	resident	1
+spawn	host_connects/src/pool_x11_browser.pion	run_pool_x11_in	Bytes::new,host_runtime::cancelled	resource	1
+spawn	host_connects/src/pool_x11_browser.pion	run_pool_x11_in	host_runtime::Reactor::open,Ok	resource	1
 spawn	host_connects/src/pool_x11_browser.pion	run_pool_x11_in	x11_pool_env_map,linux_desktop_options	resource	1
 spawn	host_connects/src/screen_stream.pion	run_screen_stream	run_screen_writer	resource	1
 spawn	host_connects/src/simulator_logs.pion	SimulatorDebug::run	follow_simulator_logs	resource	1
