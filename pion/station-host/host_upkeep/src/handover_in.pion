@@ -352,7 +352,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
     "handover.place" => self.place(w,id,m,request,flushing=flushing)
     // (one pass of its files, its chat held: nothing there that this one's lists no longer name)
     "handover.prune" => prune_carried(w,self.data,id,jstr(m,"carry"),strs(jget(m,"keys")),jget(m,"runtimeSessions"))
-    "handover.rows" => self.rows(id,m,request)
+    "handover.rows" => self.rows(id,m,request,req.raw)
     "handover.counts" => self.counts(id,m)
     "handover.show" => {
       let sends = match jget(request, "sends") { Arr(xs) => xs; _ => [] }
@@ -464,7 +464,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let (free,total) = match disk_space(self.data) { Some(ft) => { let (f,t) = ft; (base_codec::json_int64(f),base_codec::json_int64(t)) }; None => (base_codec::json_null(),base_codec::json_null()) }
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(git_available(w, self.stop))),("usage",base_codec::json_bool(true)),
-    ("rows",base_codec::json_str("batched")),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
+    ("rows",base_codec::json_str("batched")),("rowsBody",base_codec::json_bool(true)),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
     ("shownChats",base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("cutOffLetBe",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
   ]))
 }
@@ -518,7 +518,7 @@ fn HandIns::place(self : HandIns, w : World, id : String, meta : base_codec::Jso
   Ok(placed)
 }
 
-fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request : base_codec::Json) -> Result[base_codec::Json,String] {
+fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request : base_codec::Json, raw : Option[String]) -> Result[base_codec::Json,String] {
   let pages : Array[(String,Array[Map[String,base_codec::Json]])] = []
   let bad = why_in(self.lang,"badRequest",[("detail","not a page of a chat's rows")])
   let page_of = fn(t : base_codec::Json) -> Result[Unit,String] {
@@ -527,7 +527,17 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     if jstr(meta,"step") != "coming" && (jstr(meta,"step") != "shown" || !AFTER_SHOWN.contains(table)) { return Err(why_in(self.lang,"shownAlready",[])) }
     match rows_of(jget(t,"rows")) { Some(rs) => { pages.push((table,rs)); Ok(()) }; None => Err(bad) }
   }
-  match jget(request,"tables") { Arr(ts) => { for t in ts { page_of(t)? } }; _ => page_of(request)? }
+  if base_codec::json_get(request,"bodyRows") is Some(Bool(true)) {
+    match raw {
+      Some(body) => match base_codec::json_parse(body) {
+        Ok(Arr(ts)) => { for t in ts { page_of(t)? } }
+        _ => return Err(bad)
+      }
+      None => return Err(bad)
+    }
+  } else {
+    match jget(request,"tables") { Arr(ts) => { for t in ts { page_of(t)? } }; _ => page_of(request)? }
+  }
   let mut all = 0
   for p in pages { let (_,rs) = p; all += rs.length() }
   if pages.length() == 0 || all > HANDOVER_ROWS_MOST { return Err(bad) }
