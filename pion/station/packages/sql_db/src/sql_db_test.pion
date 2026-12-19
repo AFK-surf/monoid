@@ -1338,6 +1338,7 @@ fn ov_touch_eq(a : OpenedViewTouch, b : OpenedViewTouch) -> Bool {
     (OpenedViewTouch::Link(p1, c1, w1), OpenedViewTouch::Link(p2, c2, w2)) => p1 == p2 && c1 == c2 && w1 == w2
     (OpenedViewTouch::Session(k1, w1), OpenedViewTouch::Session(k2, w2)) => k1 == k2 && w1 == w2
     (OpenedViewTouch::SessionInserted(k1), OpenedViewTouch::SessionInserted(k2)) => k1 == k2
+    (OpenedViewTouch::Parent(p1, w1), OpenedViewTouch::Parent(p2, w2)) => p1 == p2 && w1 == w2
     _ => false
   }
 }
@@ -1399,8 +1400,106 @@ test "opened_view touches: whitelisted writers record exact touches and reject i
 
   expect(is_opened_view_session_sql("UPDATE sessions SET title=?1 WHERE key=?2", false), "session title with affects_waiting=false")
   expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", true), "session archived_at with affects_waiting=true")
+  expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1, archived_by=?2 WHERE key IN (?3) RETURNING key, conv", true), "session archived_at RETURNING with affects_waiting=true")
   expect(!is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", false), "reject session archived_at with affects_waiting=false")
   expect(!is_opened_view_session_sql("UPDATE sessions SET key=?1 WHERE key=?2", true), "reject session key update")
+}
+
+test "opened_view touches: Parent touch and all_opened_view_sessions returning rows" {
+  let writer = Db::mock_for_test(40L)
+
+  // Parent touch (tag 5) round-trips through ring
+  match ov_told(writer, [
+    ("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0", Some(OpenedViewTouch::Parent("p-unbind", true))),
+    ("UPDATE opened_chats SET title = ?1 WHERE parent_station = '' AND parent = ?2", Some(OpenedViewTouch::Parent("p-retitle", false))),
+  ]) {
+    Some(arr) => {
+      expect(arr.length() == 2, "2 parent touches recorded")
+      expect(ov_touch_eq(arr[0], OpenedViewTouch::Parent("p-unbind", true)), "parent unbind touch")
+      expect(ov_touch_eq(arr[1], OpenedViewTouch::Parent("p-retitle", false)), "parent retitle touch")
+    }
+    None => panic("expected Some parent touches")
+  }
+
+  // Restricted columns rejected for run_opened_view_parent
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0", true), "parent led update allowed with affects_waiting=true")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1", false), "parent led update rejected with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET parent = ?1 WHERE parent = ?2", true), "parent identity column rejected")
+
+  // all_opened_view_sessions: 0 returned rows => 0 touches, ring seq does not advance
+  let seq0 = opened_view_told_seq()
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", false)
+  writer.note_opened_view_returning_rows([], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_told_seq() == seq0, "0 returned rows must not advance ring seq")
+
+  // all_opened_view_sessions: multi-row with valid keys records exact Session touches
+  let seq1 = opened_view_told_seq()
+  let r1 : Map[String, base_codec::Json] = Map::new()
+  r1.set("key", base_codec::json_str("s-arch-1"))
+  let r2 : Map[String, base_codec::Json] = Map::new()
+  r2.set("key", base_codec::json_str("s-arch-2"))
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key IN (?2, ?3) RETURNING key", false)
+  writer.note_opened_view_returning_rows([r1, r2], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  match opened_view_touched_since(seq1) {
+    Some(arr) => {
+      expect(arr.length() == 2, "2 session touches recorded")
+      expect(ov_touch_eq(arr[0], OpenedViewTouch::Session("s-arch-1", true)), "first returning key")
+      expect(ov_touch_eq(arr[1], OpenedViewTouch::Session("s-arch-2", true)), "second returning key")
+    }
+    None => panic("expected exact returning session touches")
+  }
+
+  // Missing key column degrades conservatively to All
+  let seq2 = opened_view_told_seq()
+  let bad_missing : Map[String, base_codec::Json] = Map::new()
+  bad_missing.set("conv", base_codec::json_str("c-1"))
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING conv", false)
+  writer.note_opened_view_returning_rows([r1, bad_missing], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq2).is_none(), "missing key column must degrade to All")
+
+  // Empty string key degrades conservatively to All
+  let seq3 = opened_view_told_seq()
+  let bad_empty : Map[String, base_codec::Json] = Map::new()
+  bad_empty.set("key", base_codec::json_str(""))
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", false)
+  writer.note_opened_view_returning_rows([bad_empty], true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq3).is_none(), "empty key must degrade to All")
+
+  // >64 returned rows degrades conservatively to All
+  let seq4 = opened_view_told_seq()
+  let many : Array[Map[String, base_codec::Json]] = []
+  for i in 0..<(OPENED_VIEW_TOUCHES_MOST + 1) {
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("key", base_codec::json_str("s-over-" + i.to_string()))
+    many.push(row)
+  }
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 RETURNING key", false)
+  writer.note_opened_view_returning_rows(many, true)
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq4).is_none(), ">64 returned rows must degrade to All")
+
+  // Step failure degrades conservatively to All
+  let seq5 = opened_view_told_seq()
+  writer.opened_view_returning_sessions = Some(true)
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 RETURNING key", false)
+  writer.note_opened_view_returning_failed()
+  writer.opened_view_returning_sessions = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(seq5).is_none(), "returning step failure must degrade to All")
 }
 
 test "opened_view touches: >64 touches in one tx degrade to All and >256 ring overflow returns None" {

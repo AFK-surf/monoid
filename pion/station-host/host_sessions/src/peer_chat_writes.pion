@@ -158,9 +158,10 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?
     }
-    let _ = db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,opener_title,created_at,led) VALUES('',?1,?2,?3,?4,?5,?6,?7,?8,?9)",[
+    let parent_key = if peer == "" { parent } else { "" }
+    let _ = db.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,opener_title,created_at,led) VALUES('',?1,?2,?3,?4,?5,?6,?7,?8,?9)",[
       child_j,args[0],args[1],args[2],nullable_text(title),link,nullable_text(field(prop(ask,"from"),"title")),base_codec::json_int64(now),led,
-    ])?
+    ],parent_key,child,true)?
     if !(copy is Null) {
       let row = db.first("SELECT workspace FROM sessions WHERE key=?1",[child_j])?.unwrap_or(Map::new())
       let root = text_column(row,"workspace")
@@ -348,7 +349,7 @@ fn peer_configure_at(
         Some(row) if text_column(row,"parent_ws") != ws => return Err(reject("that chat is in another workspace"))
         _ => ()
       }
-      let _ = db_conn.run("UPDATE opened_chats SET led=0 WHERE child=?1 AND child_station=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=opened_chats.parent AND COALESCE(s.ws,?3)=?4)",[child_j,peer_j,home_j,ws_j])?
+      let _ = db_conn.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child=?1 AND child_station=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=opened_chats.parent AND COALESCE(s.ws,?3)=?4)",[child_j,peer_j,home_j,ws_j],child,true)?
       return Ok(peer_text("{\"updated\":true}"))
     }
     _ => ()
@@ -366,9 +367,11 @@ fn peer_configure_at(
         None => return Ok(peer_text("{\"updated\":false}"))
         _ => ()
       }
-      let changed = db_conn.run(
+      let changed = db_conn.run_opened_view_child(
         "UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND parent=?2 AND (parent_station=?3 OR parent_station='') AND led IS NOT 0",
         [child_j, base_codec::json_str(parent), base_codec::json_str(peer)],
+        child,
+        true,
       )? > 0
       if changed {
         match owner.copies { Some(c) => c.session(child); None => () }
@@ -434,16 +437,17 @@ fn peer_configure_at(
     let mode = field(lead,"mode")
     let mut changed = false
     if mode == "person" {
-      changed = db.run("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led IS NOT 0",[key_j])? > 0
+      changed = db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led IS NOT 0",[key_j],key,true)? > 0
     } else if mode == "me" {
       let parent = field(lead,"parent")
       if parent == "" || text_column(thread,"surface") != "chat" { return Err(reject("lead.parent and a still.fail chat are required")) }
       for a in values(prop(lead,"parentAncestors")) {
         if field(a,"station") == field(cloud,"station") && field(a,"session") == key { return Err(reject("cannot lead a chat that already leads this one")) }
       }
-      let _ = db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led,opener_title) VALUES('',?1,?2,?3,'adopt:'||?1,?4,1,?5) ON CONFLICT(child_station,child) DO UPDATE SET parent_station=excluded.parent_station,parent=excluded.parent,led=1,opener_title=excluded.opener_title",[
+      let parent_key = if peer == "" { parent } else { "" }
+      let _ = db.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led,opener_title) VALUES('',?1,?2,?3,'adopt:'||?1,?4,1,?5) ON CONFLICT(child_station,child) DO UPDATE SET parent_station=excluded.parent_station,parent=excluded.parent,led=1,opener_title=excluded.opener_title",[
         key_j,base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_int64(now),nullable_text(field(lead,"parentTitle")),
-      ])?
+      ],parent_key,key,true)?
       changed = true
     } else if !(lead is Null) { return Err(reject("for must be me or person")) }
     let after = describe(db,key_j)?

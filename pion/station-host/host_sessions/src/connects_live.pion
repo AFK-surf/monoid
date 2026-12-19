@@ -120,9 +120,11 @@ fn restore_session_conversation_in_tx(
   }
   if verified_ws == "" {
     // Cannot determine workspace ownership: restore only the target session itself, never siblings by conv.
-    let _ = t.run(
+    let _ = t.run_opened_view_session(
       "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE key=?2",
       [at, kj],
+      key,
+      true,
     )?
     let _ = t.run(
       "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home=?2",
@@ -131,9 +133,10 @@ fn restore_session_conversation_in_tx(
     return Ok(())
   }
   let vws = base_codec::json_str(verified_ws)
-  let _ = t.run(
-    "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2)))",
+  let _ = t.all_opened_view_sessions(
+    "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2))) RETURNING key",
     [at, kj, vws, hws],
+    true,
   )?
   let _ = t.run(
     "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home IN (SELECT key FROM sessions WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2))))",
