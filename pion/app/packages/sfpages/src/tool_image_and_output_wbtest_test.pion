@@ -134,11 +134,11 @@ test "tool_part_node image renders metadata and thumbnail when filePeek succeeds
   (asked[0].2)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), "PNG".to_bytes())))
   t.draw()
   t.draw()
-  if t.rect_of("image/png") is None {
-    panic("expected mime metadata after file.peek.picture arrives")
+  if t.rect_of("image/png · 24 KB") is None {
+    panic("expected mime and size metadata without filename after file.peek.picture arrives")
   }
-  if t.rect_of("24 KB") is None {
-    panic("expected formatted file size metadata")
+  if t.rect_of("win_screen.png") is Some(_) {
+    panic("image preview footer must not repeat filename")
   }
   steps_reset()
 }
