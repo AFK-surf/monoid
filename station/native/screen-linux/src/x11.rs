@@ -8,20 +8,27 @@ use crate::cursor_image;
 use crate::input_queue::{InputOp, MouseKind, SpareKeyPool};
 use crate::x11_key_leases::KeyLeases;
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::ptr;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::errors::ConnectionError;
 use x11rb::protocol::damage::{self, ConnectionExt as DamageExt, ReportLevel};
 use x11rb::protocol::shm::{self, ConnectionExt as ShmExt};
 use x11rb::protocol::xfixes::{ConnectionExt as XfixesExt, CursorNotifyMask};
 use x11rb::protocol::xproto::{
-    ConnectionExt as XprotoExt, ImageFormat, Screen, Window, BUTTON_PRESS_EVENT,
-    BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+    Atom, AtomEnum, ConnectionExt as XprotoExt, CreateWindowAux, EventMask, ImageFormat, PropMode,
+    Screen, SelectionNotifyEvent, Window, WindowClass, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as WrapperExt;
 use x11rb::CURRENT_TIME;
 
 pub struct CursorInfo {
@@ -639,7 +646,369 @@ fn map_xcursor_name(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Persistent XTest input driver with 16-slot LRU Unicode keycode pool.
+struct ClipState {
+    next_seq: u64,
+    pending_claim: Option<(u64, Vec<u8>)>,
+    claimed_seq: u64,
+    claimed_ok: bool,
+    delivered_seq: u64,
+    lost_seq: u64,
+    closed: bool,
+}
+
+struct ClipAtoms {
+    clipboard: Atom,
+    targets: Atom,
+    timestamp: Atom,
+    utf8_string: Atom,
+    string: Atom,
+    text: Atom,
+    utf8_mime: Atom,
+    plain_mime: Atom,
+}
+
+impl ClipAtoms {
+    fn intern(conn: &RustConnection) -> Option<Self> {
+        let get = |name: &[u8]| conn.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom);
+        Some(Self {
+            clipboard: get(b"CLIPBOARD")?,
+            targets: get(b"TARGETS")?,
+            timestamp: get(b"TIMESTAMP")?,
+            utf8_string: get(b"UTF8_STRING")?,
+            string: AtomEnum::STRING.into(),
+            text: get(b"TEXT")?,
+            utf8_mime: get(b"text/plain;charset=utf-8")?,
+            plain_mime: get(b"text/plain")?,
+        })
+    }
+
+    fn is_text_target(&self, target: Atom) -> bool {
+        target == self.utf8_string
+            || target == self.string
+            || target == self.text
+            || target == self.utf8_mime
+            || target == self.plain_mime
+    }
+}
+
+/// Self-contained ICCCM X11 `CLIPBOARD` selection owner running on its own dedicated X11 connection
+/// and event thread (polled via `libc::poll` alongside a non-blocking wake pipe).
+struct X11ClipboardOwner {
+    shared: Arc<(Mutex<ClipState>, Condvar)>,
+    wake_tx: UnixStream,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl X11ClipboardOwner {
+    fn start() -> Result<Self, String> {
+        let (conn, screen_num) =
+            RustConnection::connect(None).map_err(|e| format!("x11 clipboard connect: {e}"))?;
+        let root = conn.setup().roots[screen_num].root;
+        let clip_win = conn
+            .generate_id()
+            .map_err(|e| format!("x11 clipboard window id: {e}"))?;
+        conn.create_window(
+            0,
+            clip_win,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .map_err(|e| format!("x11 clipboard create_window: {e}"))?
+        .check()
+        .map_err(|e| format!("x11 clipboard create_window check: {e}"))?;
+        let atoms = ClipAtoms::intern(&conn).ok_or_else(|| "x11 clipboard intern atoms failed".to_string())?;
+        let (wake_rx, wake_tx) =
+            UnixStream::pair().map_err(|e| format!("x11 clipboard wake pipe: {e}"))?;
+        let _ = wake_rx.set_nonblocking(true);
+        let _ = wake_tx.set_nonblocking(true);
+
+        let shared = Arc::new((
+            Mutex::new(ClipState {
+                next_seq: 0,
+                pending_claim: None,
+                claimed_seq: 0,
+                claimed_ok: false,
+                delivered_seq: 0,
+                lost_seq: 0,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let shared_worker = Arc::clone(&shared);
+        let thread = thread::spawn(move || {
+            Self::run_loop(conn, clip_win, atoms, wake_rx, shared_worker);
+        });
+        Ok(Self {
+            shared,
+            wake_tx,
+            thread: Some(thread),
+        })
+    }
+
+    fn run_loop(
+        conn: RustConnection,
+        clip_win: Window,
+        atoms: ClipAtoms,
+        mut wake_rx: UnixStream,
+        shared: Arc<(Mutex<ClipState>, Condvar)>,
+    ) {
+        let mut current_seq: u64 = 0;
+        let mut current_text: Vec<u8> = Vec::new();
+        let mut drain = [0u8; 64];
+
+        'outer: loop {
+            while wake_rx.read(&mut drain).is_ok_and(|n| n > 0) {}
+
+            let (closed, pending) = {
+                let mut st = shared.0.lock().unwrap();
+                (st.closed, st.pending_claim.take())
+            };
+            if closed {
+                break;
+            }
+            if let Some((seq, bytes)) = pending {
+                let prev_seq = current_seq;
+                let prev_text = std::mem::replace(&mut current_text, bytes);
+                current_seq = seq;
+                let ok = conn
+                    .set_selection_owner(clip_win, atoms.clipboard, CURRENT_TIME)
+                    .is_ok()
+                    && conn.flush().is_ok()
+                    && conn
+                        .get_selection_owner(atoms.clipboard)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .is_some_and(|r| r.owner == clip_win);
+                if !ok {
+                    current_seq = prev_seq;
+                    current_text = prev_text;
+                }
+                let mut st = shared.0.lock().unwrap();
+                st.claimed_seq = seq;
+                st.claimed_ok = ok;
+                shared.1.notify_all();
+            }
+
+            loop {
+                match conn.poll_for_event() {
+                    Ok(Some(Event::SelectionRequest(req))) => {
+                        let send_notify = |property: Atom| {
+                            let notify = SelectionNotifyEvent {
+                                response_type: SELECTION_NOTIFY_EVENT,
+                                sequence: 0,
+                                time: req.time,
+                                requestor: req.requestor,
+                                selection: req.selection,
+                                target: req.target,
+                                property,
+                            };
+                            conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify)
+                        };
+                        if req.selection != atoms.clipboard {
+                            let _ = send_notify(0);
+                            let _ = conn.flush();
+                            continue;
+                        }
+                        let prop = if req.property == 0 { req.target } else { req.property };
+                        if req.target == atoms.targets {
+                            let list: [u32; 7] = [
+                                atoms.targets,
+                                atoms.timestamp,
+                                atoms.utf8_string,
+                                atoms.string,
+                                atoms.text,
+                                atoms.utf8_mime,
+                                atoms.plain_mime,
+                            ];
+                            let ok = conn
+                                .change_property32(
+                                    PropMode::REPLACE,
+                                    req.requestor,
+                                    prop,
+                                    AtomEnum::ATOM,
+                                    &list,
+                                )
+                                .is_ok()
+                                && send_notify(prop).is_ok()
+                                && conn.flush().is_ok();
+                            if !ok {
+                                let _ = send_notify(0);
+                                let _ = conn.flush();
+                            }
+                        } else if req.target == atoms.timestamp {
+                            let ok = conn
+                                .change_property32(
+                                    PropMode::REPLACE,
+                                    req.requestor,
+                                    prop,
+                                    AtomEnum::INTEGER,
+                                    &[0u32],
+                                )
+                                .is_ok()
+                                && send_notify(prop).is_ok()
+                                && conn.flush().is_ok();
+                            if !ok {
+                                let _ = send_notify(0);
+                                let _ = conn.flush();
+                            }
+                        } else if atoms.is_text_target(req.target) {
+                            let delivered = conn
+                                .change_property8(
+                                    PropMode::REPLACE,
+                                    req.requestor,
+                                    prop,
+                                    req.target,
+                                    &current_text,
+                                )
+                                .ok()
+                                .and_then(|c| c.check().ok())
+                                .is_some()
+                                && send_notify(prop)
+                                    .ok()
+                                    .and_then(|c| c.check().ok())
+                                    .is_some()
+                                && conn.flush().is_ok()
+                                && conn
+                                    .get_input_focus()
+                                    .ok()
+                                    .and_then(|c| c.reply().ok())
+                                    .is_some();
+                            if delivered && current_seq > 0 {
+                                let mut st = shared.0.lock().unwrap();
+                                if current_seq > st.delivered_seq {
+                                    st.delivered_seq = current_seq;
+                                }
+                                shared.1.notify_all();
+                            } else if !delivered {
+                                let _ = send_notify(0);
+                                let _ = conn.flush();
+                            }
+                        } else {
+                            let _ = send_notify(0);
+                            let _ = conn.flush();
+                        }
+                    }
+                    Ok(Some(Event::SelectionClear(_))) => {
+                        if current_seq > 0 {
+                            let mut st = shared.0.lock().unwrap();
+                            if current_seq > st.lost_seq {
+                                st.lost_seq = current_seq;
+                            }
+                            shared.1.notify_all();
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => break 'outer,
+                }
+            }
+
+            let mut fds = [
+                libc::pollfd {
+                    fd: conn.stream().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake_rx.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+        }
+
+        let mut st = shared.0.lock().unwrap();
+        st.closed = true;
+        shared.1.notify_all();
+    }
+
+    fn claim(
+        &mut self,
+        text: Vec<u8>,
+        timeout: Duration,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Option<u64> {
+        let seq = {
+            let mut st = self.shared.0.lock().unwrap();
+            if st.closed {
+                return None;
+            }
+            st.next_seq += 1;
+            let seq = st.next_seq;
+            st.pending_claim = Some((seq, text));
+            seq
+        };
+        let _ = self.wake_tx.write(&[1u8]);
+        let deadline = Instant::now() + timeout;
+        let mut st = self.shared.0.lock().unwrap();
+        while !st.closed && st.claimed_seq < seq {
+            if is_cancelled() || Instant::now() >= deadline {
+                return None;
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(25));
+            let (guard, _) = self.shared.1.wait_timeout(st, wait).unwrap();
+            st = guard;
+        }
+        if !st.closed && st.claimed_seq >= seq && st.claimed_ok {
+            Some(seq)
+        } else {
+            None
+        }
+    }
+
+    fn wait_delivered(
+        &self,
+        seq: u64,
+        timeout: Duration,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.shared.0.lock().unwrap();
+        while !st.closed && st.delivered_seq < seq && st.lost_seq < seq {
+            if is_cancelled() || Instant::now() >= deadline {
+                return false;
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(25));
+            let (guard, _) = self.shared.1.wait_timeout(st, wait).unwrap();
+            st = guard;
+        }
+        st.delivered_seq >= seq
+    }
+}
+
+impl Drop for X11ClipboardOwner {
+    fn drop(&mut self) {
+        {
+            let mut st = self.shared.0.lock().unwrap();
+            st.closed = true;
+            self.shared.1.notify_all();
+        }
+        let _ = self.wake_tx.write(&[1u8]);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Persistent XTest input driver with 16-slot LRU Unicode keycode pool and ICCCM clipboard owner.
 pub struct X11InputDriver {
     conn: RustConnection,
     root: Window,
@@ -647,6 +1016,7 @@ pub struct X11InputDriver {
     height: u32,
     pool: SpareKeyPool,
     leases: KeyLeases,
+    clipboard: Option<X11ClipboardOwner>,
 }
 
 impl X11InputDriver {
@@ -680,12 +1050,78 @@ impl X11InputDriver {
             height: height.max(1),
             pool: SpareKeyPool::new(&unused),
             leases,
+            clipboard: None,
         })
     }
 
     pub fn set_size(&mut self, width: u32, height: u32) {
         self.width = width.max(1);
         self.height = height.max(1);
+    }
+
+    /// Claims X11 `CLIPBOARD` with `text`, sends XTest `Ctrl+V` (preserving client-held Ctrl if
+    /// `ctrl_already_held` is true), and waits until the recipient actually requests and receives
+    /// the clipboard payload via ICCCM `SelectionRequest` -> `SelectionNotify`.
+    pub fn apply_paste(
+        &mut self,
+        text: &str,
+        timeout: Duration,
+        ctrl_already_held: bool,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> bool {
+        if text.is_empty() || is_cancelled() {
+            return false;
+        }
+        if self.clipboard.is_none() {
+            match X11ClipboardOwner::start() {
+                Ok(owner) => self.clipboard = Some(owner),
+                Err(_) => return false,
+            }
+        }
+        let owner = self.clipboard.as_mut().unwrap();
+        let seq = match owner.claim(
+            text.as_bytes().to_vec(),
+            Duration::from_millis(1000),
+            is_cancelled,
+        ) {
+            Some(seq) => seq,
+            None => return false,
+        };
+        // Send XTest Ctrl+V (evdev 29 = ControlLeft -> keycode 37, evdev 47 = KeyV -> keycode 55).
+        let ctrl_kc: u8 = 29 + 8;
+        let v_kc: u8 = 47 + 8;
+        let sent = (ctrl_already_held
+            || self
+                .conn
+                .xtest_fake_input(KEY_PRESS_EVENT, ctrl_kc, CURRENT_TIME, self.root, 0, 0, 0)
+                .is_ok())
+            && self
+                .conn
+                .xtest_fake_input(KEY_PRESS_EVENT, v_kc, CURRENT_TIME, self.root, 0, 0, 0)
+                .is_ok()
+            && self
+                .conn
+                .xtest_fake_input(KEY_RELEASE_EVENT, v_kc, CURRENT_TIME, self.root, 0, 0, 0)
+                .is_ok()
+            && (ctrl_already_held
+                || self
+                    .conn
+                    .xtest_fake_input(KEY_RELEASE_EVENT, ctrl_kc, CURRENT_TIME, self.root, 0, 0, 0)
+                    .is_ok())
+            && self.conn.flush().is_ok()
+            && self
+                .conn
+                .get_input_focus()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some();
+        if !sent {
+            return false;
+        }
+        self.clipboard
+            .as_ref()
+            .unwrap()
+            .wait_delivered(seq, timeout, is_cancelled)
     }
 
     fn point(&self, x: f64, y: f64) -> (i16, i16) {
@@ -833,6 +1269,9 @@ impl X11InputDriver {
                     }
                 }
             }
+            InputOp::Paste { text, .. } => {
+                let _ = self.apply_paste(text, Duration::from_millis(3000), false, is_cancelled);
+            }
         }
     }
 
@@ -891,6 +1330,36 @@ fn unicode_to_keysym(ch: char) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use x11rb::protocol::xproto::InputFocus;
+
+    static CLIP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn live_xvfb_test_enabled() -> bool {
+        std::env::var("STILLFAIL_SCREEN_LINUX_XVFB_TEST").as_deref() == Ok("1")
+            && !std::env::var("DISPLAY").unwrap_or_default().trim().is_empty()
+    }
+
+    fn read_clipboard_once(conn: &RustConnection, win: Window, clipboard: Atom, utf8: Atom, prop: Atom) -> Option<Vec<u8>> {
+        let _ = conn.delete_property(win, prop);
+        conn.convert_selection(win, clipboard, utf8, prop, CURRENT_TIME).ok()?;
+        conn.flush().ok()?;
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        while Instant::now() < deadline {
+            if let Ok(Some(Event::SelectionNotify(ev))) = conn.poll_for_event() {
+                if ev.property == 0 {
+                    return None;
+                }
+                let reply = conn
+                    .get_property(true, win, prop, AtomEnum::ANY, 0, 1024 * 64)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                return Some(reply.value);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
 
     #[test]
     fn dirty_rect_merges_clamps_and_triggers_partial_threshold() {
@@ -934,5 +1403,191 @@ mod tests {
     fn pointer_mapping_tracks_resized_root_window() {
         assert_eq!(scale_pointer_point(0.5, 0.5, 1920, 1080), (960, 540));
         assert_eq!(scale_pointer_point(0.5, 0.5, 1280, 720), (640, 360));
+    }
+
+    #[test]
+    fn paste_delayed_consumer_preserves_order_and_control_chars() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS | EventMask::PROPERTY_CHANGE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        let utf8 = conn.intern_atom(false, b"UTF8_STRING").unwrap().reply().unwrap().atom;
+        let prop = conn.intern_atom(false, b"STILLFAIL_TEST_PASTE").unwrap().reply().unwrap().atom;
+
+        let driver_thread = thread::spawn(|| {
+            let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+            let never = || false;
+            let ok1 = driver.apply_paste("A\r\n1\t\x08", Duration::from_millis(3000), false, &never);
+            let ok2 = driver.apply_paste("B\r\n2\t\x08", Duration::from_millis(3000), false, &never);
+            (ok1, ok2)
+        });
+
+        let mut received: Vec<String> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.len() < 2 && Instant::now() < deadline {
+            if let Ok(Some(Event::KeyPress(kp))) = conn.poll_for_event() {
+                // evdev 47 (KeyV) -> X11 keycode 55
+                if kp.detail == 47 + 8 {
+                    // Simulate delayed app processing Ctrl+V before requesting CLIPBOARD.
+                    thread::sleep(Duration::from_millis(120));
+                    if let Some(bytes) = read_clipboard_once(&conn, win, clipboard, utf8, prop) {
+                        received.push(String::from_utf8(bytes).expect("utf8"));
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let (ok1, ok2) = driver_thread.join().expect("join driver thread");
+        assert!(ok1, "first delayed paste must confirm delivery");
+        assert!(ok2, "second delayed paste must confirm delivery");
+        assert_eq!(
+            received,
+            vec!["A\r\n1\t\x08".to_string(), "B\r\n2\t\x08".to_string()]
+        );
+    }
+
+    #[test]
+    fn paste_timeout_returns_false_without_overwriting_pending_selection() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS | EventMask::PROPERTY_CHANGE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+        let never = || false;
+        let ok = driver.apply_paste("KEEP_A", Duration::from_millis(150), false, &never);
+        assert!(!ok, "paste with no clipboard consumer must time out as false");
+
+        // Owner must remain alive and still serve KEEP_A to a late reader.
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        let utf8 = conn.intern_atom(false, b"UTF8_STRING").unwrap().reply().unwrap().atom;
+        let prop = conn.intern_atom(false, b"STILLFAIL_TEST_LATE").unwrap().reply().unwrap().atom;
+        let bytes = read_clipboard_once(&conn, win, clipboard, utf8, prop).expect("late clipboard read");
+        assert_eq!(String::from_utf8(bytes).unwrap(), "KEEP_A");
+    }
+
+    #[test]
+    fn paste_preserves_client_held_ctrl() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS | EventMask::PROPERTY_CHANGE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        let utf8 = conn.intern_atom(false, b"UTF8_STRING").unwrap().reply().unwrap().atom;
+        let prop = conn.intern_atom(false, b"STILLFAIL_TEST_CTRL").unwrap().reply().unwrap().atom;
+
+        let driver_thread = thread::spawn(|| {
+            let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+            let never = || false;
+            driver.apply(&InputOp::Key { evdev: 29, down: true }, &never);
+            let ok = driver.apply_paste("CTRL_KEEP", Duration::from_millis(3000), true, &never);
+            let ctrl_still_held = driver
+                .conn
+                .query_keymap()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|r| r.keys[(37 / 8) as usize] & (1 << (37 % 8)) != 0);
+            driver.apply(&InputOp::Key { evdev: 29, down: false }, &never);
+            (ok, ctrl_still_held)
+        });
+
+        let mut received: Option<String> = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.is_none() && Instant::now() < deadline {
+            if let Ok(Some(Event::KeyPress(kp))) = conn.poll_for_event() {
+                if kp.detail == 47 + 8 {
+                    if let Some(bytes) = read_clipboard_once(&conn, win, clipboard, utf8, prop) {
+                        received = Some(String::from_utf8(bytes).expect("utf8"));
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let (ok, ctrl_still_held) = driver_thread.join().expect("join driver thread");
+        assert!(ok, "paste with held Ctrl must confirm delivery");
+        assert_eq!(received.as_deref(), Some("CTRL_KEEP"));
+        assert!(ctrl_still_held, "ControlLeft (keycode 37) must remain held after apply_paste(ctrl_already_held=true)");
     }
 }

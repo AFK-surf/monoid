@@ -10,7 +10,11 @@ import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
+import { HelperView } from "../screens/desktop.ts";
+import { LinuxInput } from "../screens/linux-input.ts";
+import { linuxScreenBinary, type LinuxNativeStart } from "../screens/linux-native.ts";
 import type { Clip, Frame, ScreenInput } from "../screens/source.ts";
+import { childPipe } from "../screens/win-desktop.ts";
 import { EVDEV } from "../screens/x11-desktop.ts";
 import { readAccountPasskeys } from "./account-browsers.ts";
 import { ACCOUNT_CHROME_ARGS } from "./chrome.ts";
@@ -353,15 +357,67 @@ async function stopChild(child: ChildProcess | null, gracefulMs: number, closeSt
   }
 }
 
-class X11PoolView implements PoolBrowserView {
+/// Builds the child environment for `stillfail-screen-linux view` against an isolated pool Xvfb.
+/// Explicitly deletes `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY` because `view.rs` probes Wayland first.
+export function x11PoolScreenLinuxEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  display: string,
+  xauthority: string,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv, DISPLAY: display, XAUTHORITY: xauthority };
+  delete env.XDG_SESSION_TYPE;
+  delete env.WAYLAND_DISPLAY;
+  return env;
+}
+
+/// Validates a CSS cursor shape for the pool browser wire (non-custom, 1..24 lowercase ASCII/hyphen).
+export function sanitizePoolCursorShape(shape: string | null | undefined): string {
+  if (typeof shape === "string" && /^[a-z-]{1,24}$/.test(shape)) return shape;
+  return "default";
+}
+
+export type X11PoolViewOptions = {
+  env: NodeJS.ProcessEnv;
+  display: string;
+  xauthority?: string;
+  screen: { width: number; height: number };
+  outSize: { width: number; height: number };
+  now: () => number;
+  used: () => void;
+  onClose: () => void;
+  /// Override `stillfail-screen-linux` binary path (`null` forces `ffmpeg` + `xdotool` fallback).
+  screenLinuxBinary?: string | null;
+  /// Override spawning `stillfail-screen-linux` (used by deterministic unit tests).
+  startScreenLinux?: LinuxNativeStart;
+  /// Override spawning `ffmpeg` fallback capture (used by deterministic unit tests).
+  spawnFfmpeg?: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
+  /// Override spawning `xclip` clipboard write (used by deterministic unit tests).
+  spawnXclip?: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
+};
+
+type QueuedX11Action =
+  | { t: "input"; event: ScreenInput; resolve: () => void }
+  | { t: "paste"; text: string; resolve: () => void; reject: (err: Error) => void };
+
+export class X11PoolView implements PoolBrowserView {
   readonly #env: NodeJS.ProcessEnv;
   readonly #display: string;
+  readonly #xauthority: string;
   readonly #now: () => number;
   readonly #used: () => void;
   readonly #onClose: () => void;
+  readonly #startScreenLinux: LinuxNativeStart;
+  readonly #spawnFfmpegProc: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
+  readonly #spawnXclipProc: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
   #screen: { width: number; height: number };
   #outSize: { width: number; height: number };
   #qualityIdx = 0;
+  #native: HelperView | null = null;
+  #nativePending: HelperView | null = null;
+  #nativeReady: Promise<HelperView | null> | null = null;
+  #nativeCursorOff: (() => void) | null = null;
+  #cursorShape: string | null = null;
+  #cursorListener: ((shape: string) => void) | null = null;
   #child: ChildProcess | null = null;
   #carry: Buffer = Buffer.alloc(0);
   #latest: { data: Buffer; ts: number } | null = null;
@@ -369,32 +425,120 @@ class X11PoolView implements PoolBrowserView {
   #needConfig = true;
   #lastTs = 0;
   #ended = false;
-  #inputQueue: Promise<void> = Promise.resolve();
+  readonly #pendingActions: QueuedX11Action[] = [];
+  #drainingActions = false;
+  #actionTail: Promise<void> = Promise.resolve();
   readonly #heldKeys = new Set<string>();
   readonly #heldButtons = new Set<number>();
   #wheel = { x: 0, y: 0 };
   #lastHumanAt = 0;
   #lastClip = "";
+  #pasteGen = 0;
+  #activeXclip: ChildProcess | null = null;
   #clipListener: ((clip: Clip) => void) | null = null;
   #clipTimer: (() => void) | null = null;
 
-  constructor(opts: {
-    env: NodeJS.ProcessEnv;
-    display: string;
-    screen: { width: number; height: number };
-    outSize: { width: number; height: number };
-    now: () => number;
-    used: () => void;
-    onClose: () => void;
-  }) {
+  constructor(opts: X11PoolViewOptions) {
     this.#env = opts.env;
     this.#display = opts.display;
+    this.#xauthority = opts.xauthority ?? opts.env.XAUTHORITY ?? "";
     this.#screen = { ...opts.screen };
     this.#outSize = { ...opts.outSize };
     this.#now = opts.now;
     this.#used = opts.used;
     this.#onClose = opts.onClose;
+    this.#startScreenLinux =
+      opts.startScreenLinux ?? ((binary, args, env) => spawn(binary, args, { env, stdio: ["pipe", "pipe", "ignore"] }));
+    this.#spawnFfmpegProc =
+      opts.spawnFfmpeg ?? ((args, env) => spawn("ffmpeg", args, { env, stdio: ["pipe", "pipe", "pipe"] }));
+    this.#spawnXclipProc =
+      opts.spawnXclip ?? ((args, env) => spawn("xclip", args, { env, stdio: ["pipe", "ignore", "ignore"] }));
+    const binary = opts.screenLinuxBinary !== undefined ? opts.screenLinuxBinary : linuxScreenBinary(opts.env);
+    if (binary !== null) {
+      this.#nativeReady = this.#startNative(binary);
+    } else {
+      this.#spawnFfmpeg();
+    }
+  }
+
+  #fallbackFromNative(reason: string): void {
+    if (this.#ended || this.#child !== null) return;
+    const oldNative = this.#native;
+    const oldPending = this.#nativePending;
+    this.#native = null;
+    this.#nativePending = null;
+    this.#nativeReady = null;
+    this.#nativeCursorOff?.();
+    this.#nativeCursorOff = null;
+    if (oldPending !== null && oldPending !== oldNative) {
+      oldPending.close();
+    }
+    if (oldNative !== null) {
+      oldNative.close();
+    }
+    log.warn("browser", "stillfail-screen-linux failed for pool X11 view; falling back to ffmpeg+xdotool", { reason });
     this.#spawnFfmpeg();
+  }
+
+  async #startNative(binary: string): Promise<HelperView | null> {
+    const env = x11PoolScreenLinuxEnv(this.#env, this.#display, this.#xauthority);
+    const askedW = this.#outSize.width;
+    const askedH = this.#outSize.height;
+    let helper: HelperView | null = null;
+    try {
+      const child = this.#startScreenLinux(binary, ["view"], env);
+      child.stdin?.on("error", (err: Error) => {
+        this.#fallbackFromNative(`stdin error: ${err.message}`);
+      });
+      const view = new HelperView(
+        "jpeg",
+        childPipe(child),
+        () => {
+          if (!this.#ended && (this.#native === view || this.#nativePending === view)) {
+            this.#fallbackFromNative("stillfail-screen-linux exited unexpectedly");
+          }
+        },
+        new LinuxInput(),
+        "X11 (MIT-SHM+XDamage)",
+        false,
+        false,
+      );
+      helper = view;
+      this.#nativePending = view;
+      this.#nativeCursorOff = view.watchCursor((cursor) => {
+        const shape = sanitizePoolCursorShape(cursor.shape);
+        if (shape === this.#cursorShape) return;
+        this.#cursorShape = shape;
+        this.#cursorListener?.(shape);
+      });
+      child.stdin?.write(
+        `${JSON.stringify({ codec: "jpeg", maxWidth: askedW, maxHeight: askedH, fps: 15 })}\n`,
+      );
+      await view.ready;
+      if (this.#ended || this.#child !== null) {
+        this.#nativeCursorOff?.();
+        this.#nativeCursorOff = null;
+        view.close();
+        return null;
+      }
+      this.#native = view;
+      if (this.#outSize.width !== askedW || this.#outSize.height !== askedH) {
+        view.bounds(this.#outSize.width, this.#outSize.height);
+      }
+      return view;
+    } catch (err) {
+      if (!this.#ended) {
+        this.#fallbackFromNative((err as Error).message);
+      } else {
+        this.#nativeCursorOff?.();
+        this.#nativeCursorOff = null;
+        helper?.close();
+      }
+      return null;
+    } finally {
+      if (this.#nativePending === helper) this.#nativePending = null;
+      this.#nativeReady = null;
+    }
   }
 
   #spawnFfmpeg(): void {
@@ -433,7 +577,7 @@ class X11PoolView implements PoolBrowserView {
       "image2pipe",
       "pipe:1",
     ];
-    const child = spawn("ffmpeg", args, { env: this.#env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = this.#spawnFfmpegProc(args, this.#env);
     this.#child = child;
     child.stdin?.end();
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -478,7 +622,7 @@ class X11PoolView implements PoolBrowserView {
     return { ...config, key: true, ts, data };
   }
 
-  next(): Promise<Frame | null> {
+  #nextFfmpeg(): Promise<Frame | null> {
     if (this.#ended) return Promise.resolve(null);
     if (this.#latest) {
       const { data, ts } = this.#latest;
@@ -488,8 +632,41 @@ class X11PoolView implements PoolBrowserView {
     return new Promise((resolve) => this.#waiting.push(resolve));
   }
 
+  async next(): Promise<Frame | null> {
+    if (this.#ended) return null;
+    if (this.#native !== null) {
+      const frame = await this.#native.next();
+      if (frame !== null) return frame;
+      if (!this.#ended && this.#child !== null) return this.#nextFfmpeg();
+      return null;
+    }
+    if (this.#nativeReady !== null) {
+      const helper = await this.#nativeReady;
+      if (this.#ended) return null;
+      if (helper !== null) {
+        const frame = await helper.next();
+        if (frame !== null) return frame;
+        if (!this.#ended && this.#child !== null) return this.#nextFfmpeg();
+        return null;
+      }
+      return this.#nextFfmpeg();
+    }
+    return this.#nextFfmpeg();
+  }
+
   reduceFrameSize(): void {
     if (this.#ended) return;
+    if (this.#native !== null) {
+      this.#outSize = clampX11PoolSize(Math.floor((this.#outSize.width * 4) / 5), Math.floor((this.#outSize.height * 4) / 5));
+      this.#native.bounds(this.#outSize.width, this.#outSize.height);
+      return;
+    }
+    if (this.#nativeReady !== null) {
+      // Native startup is still awaiting `view.ready`: shrink `#outSize` only so `#startNative` applies
+      // `view.bounds(...)` once ready without spawning a concurrent `ffmpeg` capture process.
+      this.#outSize = clampX11PoolSize(Math.floor((this.#outSize.width * 4) / 5), Math.floor((this.#outSize.height * 4) / 5));
+      return;
+    }
     if (this.#qualityIdx + 1 < QUALITY_STEPS.length) {
       this.#qualityIdx++;
     } else {
@@ -505,6 +682,15 @@ class X11PoolView implements PoolBrowserView {
       if (this.#clipListener === cb) this.#clipListener = null;
       this.#clipTimer?.();
       this.#clipTimer = null;
+    };
+  }
+
+  watchCursor(cb: (shape: string) => void): () => void {
+    if (this.#ended) return () => {};
+    this.#cursorListener = cb;
+    if (this.#cursorShape !== null) cb(this.#cursorShape);
+    return () => {
+      if (this.#cursorListener === cb) this.#cursorListener = null;
     };
   }
 
@@ -545,6 +731,137 @@ class X11PoolView implements PoolBrowserView {
     await runExec("xdotool", args, { env: this.#env, timeout });
   }
 
+  async #xdotoolInput(event: ScreenInput): Promise<void> {
+    const pt = (x: number, y: number) => [
+      String(Math.max(0, Math.min(this.#screen.width - 1, Math.round(x * (this.#screen.width - 1))))),
+      String(Math.max(0, Math.min(this.#screen.height - 1, Math.round(y * (this.#screen.height - 1))))),
+    ];
+    if (event.t === "pointer") {
+      await this.#xdotool(["mousemove", ...pt(event.x, event.y)]);
+      for (const { bit, button } of BUTTONS) {
+        const down = (event.buttons & bit) !== 0;
+        const was = this.#heldButtons.has(button);
+        if (down === was) continue;
+        await this.#xdotool([down ? "mousedown" : "mouseup", String(button)]);
+        if (down) this.#heldButtons.add(button);
+        else this.#heldButtons.delete(button);
+      }
+    } else if (event.t === "wheel") {
+      if (event.x >= 0) await this.#xdotool(["mousemove", ...pt(event.x, event.y)]);
+      this.#wheel.x += event.dx / 100;
+      this.#wheel.y += event.dy / 100;
+      for (const axis of ["x", "y"] as const) {
+        const whole = Math.trunc(this.#wheel[axis]);
+        if (!whole) continue;
+        const count = Math.min(20, Math.abs(whole));
+        this.#wheel[axis] -= Math.sign(whole) * count;
+        const button = axis === "y" ? (whole > 0 ? 5 : 4) : whole > 0 ? 7 : 6;
+        await this.#xdotool(["click", "--repeat", String(count), "--delay", "0", String(button)]);
+      }
+    } else if (event.t === "key") {
+      const key = keycodeOf(event.code);
+      if (!key) {
+        if (event.kind === "down" && Array.from(event.key).length === 1 && (event.mods & 6) === 0) {
+          await this.#xdotool(["type", "--delay", String(TYPE_DELAY_MS), "--", event.key], 5_000);
+        }
+        return;
+      }
+      if (event.kind === "up") {
+        await this.#xdotool(["keyup", key]);
+        this.#heldKeys.delete(key);
+        return;
+      }
+      const temp = MODS.filter((m) => (event.mods & m.bit) !== 0 && !m.keys.includes(key) && !m.keys.some((k) => this.#heldKeys.has(k))).map((m) => m.keys[0]!);
+      for (const mod of temp) {
+        await this.#xdotool(["keydown", mod]);
+        this.#heldKeys.add(mod);
+      }
+      await this.#xdotool(["keydown", key]);
+      this.#heldKeys.add(key);
+      for (const mod of temp.reverse()) {
+        await this.#xdotool(["keyup", mod]);
+        this.#heldKeys.delete(mod);
+      }
+    } else if (event.t === "text" && event.text !== "") {
+      await this.#xdotool(["type", "--delay", String(TYPE_DELAY_MS), "--", event.text], 5_000 + Array.from(event.text).length * TYPE_DELAY_MS * 3);
+    }
+  }
+
+  #kickActions(): void {
+    if (this.#drainingActions) return;
+    this.#drainingActions = true;
+    const run = (async () => {
+      try {
+        if (this.#nativeReady !== null && this.#native === null) {
+          await this.#nativeReady;
+        }
+        while (!this.#ended && this.#pendingActions.length > 0) {
+          const item = this.#pendingActions.shift()!;
+          if (item.t === "input") {
+            try {
+              if (this.#native !== null) await this.#native.input(item.event);
+              else await this.#xdotoolInput(item.event);
+            } catch {}
+            item.resolve();
+          } else {
+            const myPasteGen = this.#pasteGen;
+            try {
+              await new Promise<void>((resolve, reject) => {
+                if (this.#ended || myPasteGen !== this.#pasteGen) {
+                  resolve();
+                  return;
+                }
+                const child = this.#spawnXclipProc(["-selection", "clipboard", "-i"], this.#env);
+                this.#activeXclip = child;
+                let settled = false;
+                const stop = wall.after(3_000, () => {
+                  try { child.kill("SIGKILL"); } catch {}
+                  finish(new Error("xclip timed out"));
+                }); // timer: cap xclip clipboard write
+                const finish = (err?: Error) => {
+                  if (settled) return;
+                  settled = true;
+                  stop();
+                  if (this.#activeXclip === child) this.#activeXclip = null;
+                  if (!err || this.#ended || myPasteGen !== this.#pasteGen) resolve();
+                  else reject(err);
+                };
+                child.stdin?.on("error", (err: Error) => {
+                  try { child.kill("SIGKILL"); } catch {}
+                  finish(err);
+                });
+                child.once("error", (err: Error) => finish(err));
+                child.once("exit", (code) => {
+                  finish(code === 0 ? undefined : new Error(`xclip exited with ${code}`));
+                });
+                child.stdin?.end(item.text, "utf8");
+              });
+              if (this.#ended || myPasteGen !== this.#pasteGen) {
+                item.resolve();
+                continue;
+              }
+              this.#lastClip = item.text;
+              if (this.#native !== null) {
+                await this.#native.input({ t: "key", kind: "down", key: "v", code: "KeyV", mods: 2 });
+                await this.#native.input({ t: "key", kind: "up", key: "v", code: "KeyV", mods: 2 });
+              } else {
+                await this.#xdotool(["key", "--clearmodifiers", "ctrl+v"]);
+              }
+              item.resolve();
+            } catch (err) {
+              if (this.#ended || myPasteGen !== this.#pasteGen) item.resolve();
+              else item.reject(err as Error);
+            }
+          }
+        }
+      } finally {
+        this.#drainingActions = false;
+        if (!this.#ended && this.#pendingActions.length > 0) this.#kickActions();
+      }
+    })();
+    this.#actionTail = run.catch(() => {});
+  }
+
   input(event: ScreenInput): Promise<void> {
     if (this.#ended) return Promise.resolve();
     if (
@@ -556,102 +873,79 @@ class X11PoolView implements PoolBrowserView {
     } else {
       this.#used();
     }
-    const next = this.#inputQueue.then(async () => {
-      if (this.#ended) return;
-      const pt = (x: number, y: number) => [
-        String(Math.max(0, Math.min(this.#screen.width - 1, Math.round(x * (this.#screen.width - 1))))),
-        String(Math.max(0, Math.min(this.#screen.height - 1, Math.round(y * (this.#screen.height - 1))))),
-      ];
-      if (event.t === "pointer") {
-        await this.#xdotool(["mousemove", ...pt(event.x, event.y)]);
-        for (const { bit, button } of BUTTONS) {
-          const down = (event.buttons & bit) !== 0;
-          const was = this.#heldButtons.has(button);
-          if (down === was) continue;
-          await this.#xdotool([down ? "mousedown" : "mouseup", String(button)]);
-          if (down) this.#heldButtons.add(button);
-          else this.#heldButtons.delete(button);
-        }
-      } else if (event.t === "wheel") {
-        if (event.x >= 0) await this.#xdotool(["mousemove", ...pt(event.x, event.y)]);
-        this.#wheel.x += event.dx / 100;
-        this.#wheel.y += event.dy / 100;
-        for (const axis of ["x", "y"] as const) {
-          const whole = Math.trunc(this.#wheel[axis]);
-          if (!whole) continue;
-          const count = Math.min(20, Math.abs(whole));
-          this.#wheel[axis] -= Math.sign(whole) * count;
-          const button = axis === "y" ? (whole > 0 ? 5 : 4) : whole > 0 ? 7 : 6;
-          await this.#xdotool(["click", "--repeat", String(count), "--delay", "0", String(button)]);
-        }
-      } else if (event.t === "key") {
-        const key = keycodeOf(event.code);
-        if (!key) {
-          if (event.kind === "down" && Array.from(event.key).length === 1 && (event.mods & 6) === 0) {
-            await this.#xdotool(["type", "--delay", String(TYPE_DELAY_MS), "--", event.key], 5_000);
-          }
-          return;
-        }
-        if (event.kind === "up") {
-          await this.#xdotool(["keyup", key]);
-          this.#heldKeys.delete(key);
-          return;
-        }
-        const temp = MODS.filter((m) => (event.mods & m.bit) !== 0 && !m.keys.includes(key) && !m.keys.some((k) => this.#heldKeys.has(k))).map((m) => m.keys[0]!);
-        for (const mod of temp) {
-          await this.#xdotool(["keydown", mod]);
-          this.#heldKeys.add(mod);
-        }
-        await this.#xdotool(["keydown", key]);
-        this.#heldKeys.add(key);
-        for (const mod of temp.reverse()) {
-          await this.#xdotool(["keyup", mod]);
-          this.#heldKeys.delete(mod);
-        }
-      } else if (event.t === "text" && event.text !== "") {
-        await this.#xdotool(["type", "--delay", String(TYPE_DELAY_MS), "--", event.text], 5_000 + Array.from(event.text).length * TYPE_DELAY_MS * 3);
+    if (this.#native !== null && !this.#drainingActions && this.#pendingActions.length === 0) {
+      return this.#native.input(event);
+    }
+    return new Promise<void>((resolve) => {
+      const isAbsMove = event.t === "pointer" && event.kind === "move" && !event.relative;
+      const tail = this.#pendingActions.at(-1);
+      if (isAbsMove && tail?.t === "input" && tail.event.t === "pointer" && tail.event.kind === "move" && !tail.event.relative) {
+        const prevResolve = tail.resolve;
+        tail.event = event;
+        tail.resolve = () => {
+          prevResolve();
+          resolve();
+        };
+      } else {
+        this.#pendingActions.push({ t: "input", event, resolve });
       }
+      this.#kickActions();
     });
-    this.#inputQueue = next.catch(() => {});
-    return next;
   }
 
   paste(text: string): Promise<void> {
     if (this.#ended || text === "") return Promise.resolve();
     this.#noteHumanGesture();
-    const next = this.#inputQueue.then(async () => {
-      if (this.#ended) return;
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn("xclip", ["-selection", "clipboard", "-i"], { env: this.#env, stdio: ["pipe", "ignore", "ignore"] });
-        const stop = wall.after(3_000, () => {
-          try { child.kill("SIGKILL"); } catch {}
-          reject(new Error("xclip timed out"));
-        }); // timer: cap xclip clipboard write
-        child.once("error", (err) => { stop(); reject(err); });
-        child.once("exit", (code) => {
-          stop();
-          if (code === 0) resolve();
-          else reject(new Error(`xclip exited with ${code}`));
-        });
-        child.stdin?.end(text, "utf8");
-      });
-      this.#lastClip = text;
-      await this.#xdotool(["key", "--clearmodifiers", "ctrl+v"]);
+    return new Promise<void>((resolve, reject) => {
+      this.#pendingActions.push({ t: "paste", text, resolve, reject });
+      this.#kickActions();
     });
-    this.#inputQueue = next.catch(() => {});
-    return next;
+  }
+
+  cancelPaste(): void {
+    this.#pasteGen++;
+    const active = this.#activeXclip;
+    this.#activeXclip = null;
+    if (active) {
+      try { active.kill("SIGKILL"); } catch {}
+    }
+    for (let i = this.#pendingActions.length - 1; i >= 0; i--) {
+      const item = this.#pendingActions[i]!;
+      if (item.t === "paste") {
+        this.#pendingActions.splice(i, 1);
+        item.resolve();
+      }
+    }
   }
 
   cursorShape(): Promise<string | null> {
-    return Promise.resolve(null);
+    return Promise.resolve(this.#cursorShape);
   }
 
   close(): void {
     if (this.#ended) return;
     this.#ended = true;
+    this.cancelPaste();
     this.#clipTimer?.();
     this.#clipTimer = null;
     this.#clipListener = null;
+    this.#cursorListener = null;
+    this.#nativeCursorOff?.();
+    this.#nativeCursorOff = null;
+    for (const item of this.#pendingActions.splice(0)) {
+      if (item.t === "input") item.resolve();
+      else item.resolve();
+    }
+    const pending = this.#nativePending;
+    this.#nativePending = null;
+    const native = this.#native;
+    this.#native = null;
+    if (pending !== null && pending !== native) {
+      pending.close();
+    }
+    if (native !== null) {
+      native.close();
+    }
     const child = this.#child;
     this.#child = null;
     if (child) {
@@ -660,12 +954,14 @@ class X11PoolView implements PoolBrowserView {
     }
     this.#latest = null;
     for (const waiter of this.#waiting.splice(0)) waiter(null);
-    void this.#inputQueue.then(async () => {
-      for (const key of this.#heldKeys) await this.#xdotool(["keyup", key], 1_000).catch(() => {});
-      for (const button of this.#heldButtons) await this.#xdotool(["mouseup", String(button)], 1_000).catch(() => {});
-      this.#heldKeys.clear();
-      this.#heldButtons.clear();
-    });
+    if (native === null && pending === null) {
+      void this.#actionTail.then(async () => {
+        for (const key of this.#heldKeys) await this.#xdotool(["keyup", key], 1_000).catch(() => {});
+        for (const button of this.#heldButtons) await this.#xdotool(["mouseup", String(button)], 1_000).catch(() => {});
+        this.#heldKeys.clear();
+        this.#heldButtons.clear();
+      });
+    }
     this.#onClose();
   }
 }
@@ -889,6 +1185,7 @@ export class X11PoolBrowser implements PoolBrowserLike {
     const view = new X11PoolView({
       env: this.#childEnv,
       display: this.#display,
+      xauthority: this.#xauthPath,
       screen: this.#size,
       outSize,
       now: this.#o.now,

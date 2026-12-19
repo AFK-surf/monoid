@@ -163,3 +163,168 @@ test "pool x11 browser backend selection, zero-CDP command lines, xauth framing,
   debug_assert(x11_pool_clamp_size(900, 900) == (900, 632))
   debug_assert(x11_pool_clamp_size(100, 100) == (360, 252))
 }
+
+test "x11_pool_sanitize_screen_env strips Wayland vars, native input translates ops, and bounded drain prevents frame starvation" (w : World) {
+  station_sys::set_world(w)
+  let base : Map[String, String] = Map::new()
+  base.set("PATH", "/usr/bin")
+  base.set("XDG_SESSION_TYPE", "wayland")
+  base.set("WAYLAND_DISPLAY", "wayland-0")
+  base.set("DISPLAY", ":0")
+  base.set("XAUTHORITY", "/old/xauth")
+  let clean = x11_pool_sanitize_screen_env(base, ":105", "/tmp/run/xauth")
+  debug_assert(clean.get("DISPLAY") == Some(":105"), "DISPLAY must point to isolated Xvfb")
+  debug_assert(clean.get("XAUTHORITY") == Some("/tmp/run/xauth"), "XAUTHORITY must point to pool xauth")
+  debug_assert(clean.get("XDG_SESSION_TYPE").is_none(), "XDG_SESSION_TYPE must be stripped")
+  debug_assert(clean.get("WAYLAND_DISPLAY").is_none(), "WAYLAND_DISPLAY must be stripped")
+  debug_assert(clean.get("PATH") == Some("/usr/bin"), "PATH preserved")
+
+  // Cursor shape sanitization for OUT_CURSOR forwarding.
+  debug_assert(cursor_css("pointer") == "pointer")
+  debug_assert(cursor_css("text") == "text")
+  debug_assert(cursor_css("not-allowed") == "not-allowed")
+  debug_assert(cursor_css("custom:0123456789abcdef") == "default")
+  debug_assert(cursor_css("") == "default")
+
+  // Direct Bytes wire framing via blit_to preserves exact header and payload bytes without intermediate jpg.to_string().
+  let jpg = Bytes::new(4)
+  jpg[0] = 255.to_byte()
+  jpg[1] = 216.to_byte()
+  jpg[2] = 171.to_byte()
+  jpg[3] = 217.to_byte()
+  let wire = x11_pool_bytes_frame(2, jpg).unwrap_or("")
+  let wb = wire.to_bytes()
+  debug_assert(wb.length() == 9 && (wb[0].to_int() & 255) == 2 && (wb[4].to_int() & 255) == 4)
+  debug_assert((wb[5].to_int() & 255) == 255 && (wb[6].to_int() & 255) == 216 && (wb[7].to_int() & 255) == 171 && (wb[8].to_int() & 255) == 217)
+
+  // Generation-guarded X11PoolCapState rejects stale-gen writes and persists Ready/Fallback state without dropping.
+  let cap = X11PoolCapState::new()
+  let g1 = cap.bump_gen()
+  debug_assert(g1 == 1)
+  debug_assert(cap.set_ready(g1) && cap.ready)
+  debug_assert(cap.set_cursor(g1, "pointer") && cap.cursor == Some("pointer"))
+  debug_assert(cap.set_config(g1, 1280, 900) && cap.config == Some((1280, 900)))
+  debug_assert(cap.set_frame(g1, jpg) && cap.frame.is_some())
+  debug_assert(cap.set_fallback(g1) && cap.fallback)
+  let g2 = cap.bump_gen()
+  debug_assert(g2 == 2 && !cap.ready && !cap.fallback && cap.frame.is_none() && cap.cursor.is_none() && cap.config.is_none())
+  // Stale generation writes must be ignored completely.
+  debug_assert(!cap.set_ready(g1) && !cap.ready)
+  debug_assert(!cap.set_fallback(g1) && !cap.fallback)
+  debug_assert(!cap.set_frame(g1, jpg) && cap.frame.is_none())
+  debug_assert(!cap.set_cursor(g1, "text") && cap.cursor.is_none())
+  debug_assert(!cap.set_config(g1, 640, 480) && cap.config.is_none())
+  // Current generation writes succeed.
+  debug_assert(cap.set_ready(g2) && cap.ready)
+  debug_assert(cap.set_fallback(g2) && cap.fallback)
+
+  // X11PoolNativeInput translates pointer/key/text and releases held buttons/keys.
+  let st = X11PoolNativeInput::new()
+  let mv = st.ops(base_codec::json_obj([input_word("t", "pointer"), input_word("kind", "move"), ("x", base_codec::json_num(0.25)), ("y", base_codec::json_num(0.75)), input_int("buttons", 0)]))
+  debug_assert(mv.length() == 1 && tab_string(mv[0], "op") == "mouse" && tab_string(mv[0], "type") == "move")
+  let dn = st.ops(base_codec::json_obj([input_word("t", "pointer"), input_word("kind", "down"), ("x", base_codec::json_num(0.25)), ("y", base_codec::json_num(0.75)), input_int("buttons", 1)]))
+  debug_assert(dn.length() == 1 && tab_string(dn[0], "type") == "down" && station_common::json_int_field(dn[0], "button") == Some(0))
+  let rel = st.release()
+  debug_assert(rel.length() == 1 && tab_string(rel[0], "type") == "up" && station_common::json_int_field(rel[0], "button") == Some(0))
+
+  // Bounded command drain + coalescing: 20 rapid moves + 1 ack drain in one bounded batch and coalesce to 1 move + 1 ack.
+  let box_opened : Result[host_runtime::Mailbox[PoolBrowserCommand], String] = host_runtime::Mailbox::new(64)
+  let box = match box_opened { Ok(b) => b; Err(e) => panic(e) }
+  for i in 0..<20 {
+    let raw = "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0." + (i + 10).to_string() + ",\"y\":0.5,\"buttons\":0}"
+    debug_assert(box.try_send(PoolBrowserCommand::Input(1, 16, raw)))
+  }
+  debug_assert(box.try_send(PoolBrowserCommand::Input(1, 17, "")))
+  let drained = x11_pool_drain_commands(box, 32)
+  debug_assert(drained.length() == 2, "20 rapid moves + 1 ack must coalesce to 2 commands")
+  match drained[0] {
+    PoolBrowserCommand::Input(1, 16, raw) => debug_assert(raw.contains("0.29"), "must keep latest move: " + raw)
+    _ => panic("expected coalesced move first")
+  }
+  match drained[1] {
+    PoolBrowserCommand::Input(1, 17, "") => ()
+    _ => panic("expected ack second")
+  }
+  // Native Nav packets join atomically into one packet; literal Paste with CRLF/Tab/BS routes via InputOp::Paste (never InputOp::Text).
+  let nav_in = X11PoolNativeInput::new()
+  let back_pkts = x11_pool_native_nav_packets(nav_in, "back")
+  debug_assert(back_pkts.length() == 4, "Alt+Left produces 4 evdev key ops (Alt down, Left down, Alt up, Left up)")
+  debug_assert(back_pkts[0].contains("\"evdev\":56") && back_pkts[0].contains("\"down\":true"))
+  debug_assert(back_pkts[1].contains("\"evdev\":105") && back_pkts[1].contains("\"down\":true"))
+  debug_assert(back_pkts[2].contains("\"evdev\":56") && back_pkts[2].contains("\"down\":false"))
+  debug_assert(back_pkts[3].contains("\"evdev\":105") && back_pkts[3].contains("\"down\":false"))
+  let back_wire = x11_pool_join_packets(back_pkts)
+  debug_assert(back_wire.length() == back_pkts[0].length() + back_pkts[1].length() + back_pkts[2].length() + back_pkts[3].length())
+  let fwd_pkts = x11_pool_native_nav_packets(nav_in, "forward")
+  debug_assert(fwd_pkts.length() == 4 && fwd_pkts[0].contains("\"evdev\":56") && fwd_pkts[1].contains("\"evdev\":106"))
+  let rel_pkts = x11_pool_native_nav_packets(nav_in, "reload")
+  debug_assert(rel_pkts.length() == 4 && rel_pkts[0].contains("\"evdev\":29") && rel_pkts[1].contains("\"evdev\":19"))
+
+  // ICCCM Paste packet, X11PoolCapState::mark_paste gen isolation, and uncertain-completion skip guard.
+  let paste_pkt = x11_pool_paste_packet(42L, "a\r\nb\tc\x08")
+  debug_assert(paste_pkt.code_unit_at(0) == 3 && paste_pkt.contains("\"op\":\"paste\"") && paste_pkt.contains("\"id\":42") && !paste_pkt.contains("\"op\":\"text\""))
+  let cs : Mutex[X11PoolCapState] = Mutex::new(X11PoolCapState::new())
+  let g_live = cs.with_lock(fn(st) { st.bump_gen() })
+  debug_assert(cs.with_lock(fn(st) { st.mark_paste(g_live, 5L, true) }))
+  debug_assert(!cs.with_lock(fn(st) { st.mark_paste(g_live - 1, 99L, false) }), "stale gen mark_paste must be rejected")
+  debug_assert(cs.with_lock(fn(st) { st.paste_id == 5L && st.paste_ok }))
+  debug_assert(cs.with_lock(fn(st) { st.mark_paste(g_live, 6L, false) }))
+  debug_assert(cs.with_lock(fn(st) { st.paste_id == 6L && !st.paste_ok }))
+  debug_assert(!x11_pool_should_skip_paste(100L, 0L))
+  debug_assert(x11_pool_should_skip_paste(100L, 200L), "queued paste enqueued before uncertain timeout must be skipped")
+  debug_assert(!x11_pool_should_skip_paste(201L, 200L), "new paste after uncertain timeout proceeds")
+
+  // 3-state x11_pool_send_native_op distinguishes healthy Sent, helper fault Fallback, and true saturation Full.
+  let wb_opened : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(2)
+  let wb = match wb_opened { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet(back_wire), false) is X11PoolWriteRes::Sent)
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Paste("a\r\nb\tc\x08", 100L), false) is X11PoolWriteRes::Sent)
+  // Mailbox is full (2/2) with fallback == false: hover move -> Sent (dropped safely), non-hover -> Full (fail closed).
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet("hover-move"), true) is X11PoolWriteRes::Sent, "overflow hover move must return Sent")
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet("drag-move"), false) is X11PoolWriteRes::Full, "overflow drag move must return Full")
+  // When helper has faulted (cap_state.fallback == true and wb.stop()), must return Fallback rather than Full!
+  let _ = cs.with_lock(fn(st) { st.set_fallback(g_live) })
+  wb.stop()
+  debug_assert(x11_pool_send_native_op(wb, cs, X11PoolWriteOp::Packet("after-fault"), false) is X11PoolWriteRes::Fallback, "faulted helper must return Fallback, not Full")
+  wb.release(w)
+
+  // Outbound clipboard polling must stay suppressed while any native paste is in flight (Paste A, Paste B, KeyDown).
+  let cs_paste = Mutex::new(X11PoolCapState::new())
+  let gp1 = cs_paste.with_lock(fn(st) { st.bump_gen() })
+  let wb_p_res : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(8)
+  let wb_p = match wb_p_res { Ok(b) => b; Err(_) => panic("wb_p") }
+  debug_assert(x11_pool_clipboard_poll_allowed(cs_paste, true), "poll allowed with 0 in-flight pastes")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Paste("A", 100L), false) is X11PoolWriteRes::Sent, "Paste A enqueued")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Paste("B", 101L), false) is X11PoolWriteRes::Sent, "Paste B enqueued")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Packet("key-down"), false) is X11PoolWriteRes::Sent, "KeyDown enqueued")
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 2, "2 pastes in flight")
+  debug_assert(!x11_pool_clipboard_poll_allowed(cs_paste, true), "outbound clipboard poll suppressed while 2 pastes in flight")
+  debug_assert(x11_pool_clipboard_poll_allowed(cs_paste, false), "poll allowed when native is inactive")
+  cs_paste.with_lock(fn(st) { st.finish_paste(gp1 - 1) })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 2, "stale gen finish_paste ignored")
+  cs_paste.with_lock(fn(st) { st.finish_paste(gp1) })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 1, "1 paste remains after Paste A finishes")
+  debug_assert(!x11_pool_clipboard_poll_allowed(cs_paste, true), "poll still suppressed while Paste B in flight")
+  cs_paste.with_lock(fn(st) { st.finish_paste(gp1) })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 0, "0 pastes remain after Paste B finishes")
+  debug_assert(x11_pool_clipboard_poll_allowed(cs_paste, true), "poll re-enabled after all pastes finish")
+  debug_assert(x11_pool_send_native_op(wb_p, cs_paste, X11PoolWriteOp::Paste("C", 102L), false) is X11PoolWriteRes::Sent, "Paste C enqueued")
+  let _ = cs_paste.with_lock(fn(st) { st.bump_gen() })
+  debug_assert(cs_paste.with_lock(fn(st) { st.pastes_inflight }) == 0, "bump_gen resets pastes_inflight")
+  wb_p.stop()
+  wb_p.release(w)
+
+  // File-based xclip cleans up its temp file even when xclip binary is missing on PATH.
+  let empty_env : Map[String, String] = Map::new()
+  empty_env.set("PATH", "/nonexistent-xclip-dir")
+  let tmp_dir = "/tmp/sf-xclip-test-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(tmp_dir), "tmp dir creation must succeed")
+  let stop_x = host_runtime::CancelToken::new()
+  let res_x = x11_pool_run_xclip_set(w, stop_x, empty_env, tmp_dir, "paste-fb-g1-1", "literal\r\n\ttext")
+  debug_assert(res_x.is_err(), "missing xclip must return Err")
+  debug_assert(!fs_exists(w, tmp_dir + "/paste-fb-g1-1"), "temp paste file must be removed on spawn error")
+  let _ = fs_remove(w, tmp_dir)
+
+  box.stop()
+  box.release(w)
+}

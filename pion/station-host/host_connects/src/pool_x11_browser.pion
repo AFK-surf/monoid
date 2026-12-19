@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_runtime"
 import "js_json"
+import "net"
 import "proc"
 import "station_common"
 import "station_sys"
@@ -379,30 +380,439 @@ fn x11_pool_env_map(w : World, display : String, xauth : String) -> Map[String, 
   m
 }
 
-fn x11_pool_run_xclip_paste(w : World, env : Map[String, String], text : String) -> Result[Unit, String] {
-  let stop = host_runtime::CancelToken::new()
-  let env_list : Array[String] = []
-  for k in env.keys() { env_list.push(k + "=" + env[k]) }
-  let opts = station_sys::SpawnOptions::{
-    program: "xclip",
-    args: ["-selection", "clipboard", "-i"],
-    cwd: "/tmp",
-    env: Some(env_list),
-    new_pgid: true,
-    strip_malloc_space_efficient: false,
-    pipe_stdin: true,
-    pipe_stdout: false,
-    pipe_stderr: false,
+/// Builds the child environment for `stillfail-screen-linux view` against an isolated pool Xvfb.
+/// Explicitly strips `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY` because `view.rs` probes Wayland first.
+fn x11_pool_sanitize_screen_env(base : Map[String, String], display : String, xauth : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for key in base.keys() {
+    if key == "XDG_SESSION_TYPE" || key == "WAYLAND_DISPLAY" { continue }
+    out.set(key, base[key])
   }
-  let child = station_sys::proc_spawn(0L, opts)?
-  let _ = child.write_stdin(text.to_bytes())
-  let _ = child.close_stdin()
+  out.set("DISPLAY", display)
+  out.set("XAUTHORITY", xauth)
+  out
+}
+
+/// Resolves `stillfail-screen-linux` from `STILLFAIL_SCREEN_LINUX` or beside the station executable.
+fn x11_pool_screen_linux_binary(w : World) -> Option[String] {
+  match env_get(w, "STILLFAIL_SCREEN_LINUX") {
+    Some(p) if p.trim() != "" && fs_exists(w, p.trim()) => return Some(p.trim())
+    _ => ()
+  }
+  match term_exe_dir() {
+    Some(dir) => {
+      let sibling = dir + "/stillfail-screen-linux"
+      if fs_exists(w, sibling) { return Some(sibling) }
+      let nested = dir + "/../station/stillfail-screen-linux"
+      if fs_exists(w, nested) { return Some(nested) }
+    }
+    None => ()
+  }
+  None
+}
+
+/// Encodes a pool browser wire frame directly from `Bytes` without intermediate `jpg.to_string()` copies.
+fn x11_pool_bytes_frame(kind : Int, payload : Bytes) -> Result[String, String] {
+  let n = payload.length()
+  let most = if kind == 7 { POOL_BROWSER_PASTE } else { POOL_BROWSER_OUT }
+  if n > most { return Err("pool browser frame too large") }
+  let out = Bytes::new(5 + n)
+  out[0] = kind.to_byte()
+  out[1] = ((n >> 24) & 255).to_byte()
+  out[2] = ((n >> 16) & 255).to_byte()
+  out[3] = ((n >> 8) & 255).to_byte()
+  out[4] = (n & 255).to_byte()
+  if n > 0 { payload.blit_to(out, 0, 5, n) }
+  Ok(out.to_string())
+}
+
+/// Tracks held buttons, modifiers, and fractional wheel ticks for persistent `stillfail-screen-linux` `IN_INPUT`.
+struct X11PoolNativeInput {
+  mut buttons : Int
+  mut last_x : Double
+  mut last_y : Double
+  mut wheel_x : Double
+  mut wheel_y : Double
+  held_keys : Map[Int, Bool]
+}
+
+fn X11PoolNativeInput::new() -> X11PoolNativeInput {
+  X11PoolNativeInput::{ buttons: 0, last_x: 0.0, last_y: 0.0, wheel_x: 0.0, wheel_y: 0.0, held_keys: Map::new() }
+}
+
+fn x11_pool_btn_of_bit(bit : Int) -> Int {
+  if bit == 2 { 2 } else if bit == 4 { 1 } else { 0 }
+}
+
+fn x11_pool_is_mod_evdev(evdev : Int) -> Bool {
+  evdev == 56 || evdev == 100 || evdev == 29 || evdev == 97 || evdev == 125 || evdev == 126 || evdev == 42 || evdev == 54
+}
+
+fn X11PoolNativeInput::ops(self : X11PoolNativeInput, ev : base_codec::Json) -> Array[base_codec::Json] {
+  let key_op = fn(evdev : Int, down : Bool) -> base_codec::Json {
+    base_codec::json_obj([input_word("op", "key"), input_int("evdev", evdev), ("down", base_codec::json_bool(down))])
+  }
+  match tab_string(ev, "t") {
+    "pointer" => {
+      let before = self.buttons
+      let next_btns = station_common::json_int_field(ev, "buttons").unwrap_or(0) & 7
+      self.buttons = next_btns
+      let x = member_num(ev, "x").unwrap_or(0.0)
+      let y = member_num(ev, "y").unwrap_or(0.0)
+      self.last_x = x
+      self.last_y = y
+      let kind = tab_string(ev, "kind")
+      if kind == "move" {
+        return [base_codec::json_obj([input_word("op", "mouse"), input_word("type", "move"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("button", 0)])]
+      }
+      if kind == "down" {
+        let added = next_btns & (7 ^ before)
+        let bit = if added != 0 { added & (-added) } else { 1 }
+        self.buttons = self.buttons | bit
+        return [base_codec::json_obj([input_word("op", "mouse"), input_word("type", "down"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("button", x11_pool_btn_of_bit(bit))])]
+      }
+      let gone = before & (7 ^ next_btns)
+      let bit = if gone != 0 { gone & (-gone) } else if before != 0 { before & (-before) } else { 1 }
+      self.buttons = self.buttons & (7 ^ bit)
+      [base_codec::json_obj([input_word("op", "mouse"), input_word("type", "up"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("button", x11_pool_btn_of_bit(bit))])]
+    }
+    "wheel" => {
+      let x = member_num(ev, "x").unwrap_or(0.0)
+      let y = member_num(ev, "y").unwrap_or(0.0)
+      self.wheel_x += member_num(ev, "dx").unwrap_or(0.0) / 100.0
+      self.wheel_y += member_num(ev, "dy").unwrap_or(0.0) / 100.0
+      let dx = self.wheel_x.to_int()
+      let dy = self.wheel_y.to_int()
+      self.wheel_x -= dx.to_double()
+      self.wheel_y -= dy.to_double()
+      if dx == 0 && dy == 0 { [] } else {
+        [base_codec::json_obj([input_word("op", "wheel"), ("x", base_codec::json_num(x)), ("y", base_codec::json_num(y)), input_int("dx", dx), input_int("dy", dy)])]
+      }
+    }
+    "key" => {
+      let kind = tab_string(ev, "kind")
+      let code = tab_string(ev, "code")
+      let key = tab_string(ev, "key")
+      let mods = station_common::json_int_field(ev, "mods").unwrap_or(0) & 15
+      match desktop_keycodes(code) {
+        None => {
+          if kind == "down" && (mods & 6) == 0 && js_json::points(key).length() == 1 {
+            return [base_codec::json_obj([input_word("op", "text"), input_word("text", key)])]
+          }
+          []
+        }
+        Some((_, evdev)) => {
+          let down = kind == "down"
+          if x11_pool_is_mod_evdev(evdev) {
+            if down { self.held_keys.set(evdev, true) } else { let _ = self.held_keys.remove(evdev) }
+            return [key_op(evdev, down)]
+          }
+          if !down {
+            let _ = self.held_keys.remove(evdev)
+            return [key_op(evdev, false)]
+          }
+          let temp = linux_temp_mods(self.held_keys, evdev, mods)
+          let ops : Array[base_codec::Json] = []
+          for m in temp { ops.push(key_op(m, true)) }
+          self.held_keys.set(evdev, true)
+          ops.push(key_op(evdev, true))
+          let mut i = temp.length() - 1
+          while i >= 0 { ops.push(key_op(temp[i], false)); i -= 1 }
+          ops
+        }
+      }
+    }
+    "text" => {
+      let text = tab_string(ev, "text")
+      if text == "" { [] } else { [base_codec::json_obj([input_word("op", "text"), input_word("text", text)])] }
+    }
+    _ => []
+  }
+}
+
+fn X11PoolNativeInput::release(self : X11PoolNativeInput) -> Array[base_codec::Json] {
+  let ops : Array[base_codec::Json] = []
+  for bit in [1, 2, 4] {
+    if (self.buttons & bit) != 0 {
+      ops.push(base_codec::json_obj([input_word("op", "mouse"), input_word("type", "up"), ("x", base_codec::json_num(self.last_x)), ("y", base_codec::json_num(self.last_y)), input_int("button", x11_pool_btn_of_bit(bit))]))
+    }
+  }
+  for evdev in self.held_keys.keys() {
+    ops.push(base_codec::json_obj([input_word("op", "key"), input_int("evdev", evdev), ("down", base_codec::json_bool(false))]))
+  }
+  self.buttons = 0
+  self.held_keys.clear()
+  ops
+}
+
+/// Operations queued on the dedicated native writer thread so every input, Nav, and ICCCM
+/// clipboard Paste executes strictly in FIFO order across `stillfail-screen-linux`'s single Rust `input_queue`.
+enum X11PoolWriteOp {
+  Packet(String)
+  Paste(String, Int64)
+}
+
+/// Result of enqueueing an op to the native `stillfail-screen-linux` writer mailbox:
+/// distinguishes healthy enqueue (`Sent`), helper already faulted (`Fallback`), and true queue saturation (`Full`).
+enum X11PoolWriteRes {
+  Sent
+  Fallback
+  Full
+}
+
+fn x11_pool_join_packets(pkts : Array[String]) -> String {
+  let sb = StringBuilder()
+  for p in pkts { sb.write_string(p) }
+  sb.to_string()
+}
+
+/// Builds an `IN_INPUT` (kind=3) `InputOp::Paste` packet for `stillfail-screen-linux`'s ICCCM clipboard owner.
+fn x11_pool_paste_packet(id : Int64, text : String) -> String {
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    input_word("op", "paste"),
+    ("id", base_codec::json_int(id.to_int())),
+    input_word("text", text),
+  ]))
+  screen_packet(3, payload)
+}
+
+fn x11_pool_should_skip_paste(enqueued_us : Int64, drop_before_us : Int64) -> Bool {
+  drop_before_us > 0L && enqueued_us <= drop_before_us
+}
+
+fn x11_pool_native_combo_packets(input : X11PoolNativeInput, code : String, key : String, mods : Int) -> Array[String] {
+  let pkts : Array[String] = []
+  let down = base_codec::json_obj([
+    input_word("t", "key"), input_word("kind", "down"), input_word("code", code), input_word("key", key), input_int("mods", mods),
+  ])
+  let up = base_codec::json_obj([
+    input_word("t", "key"), input_word("kind", "up"), input_word("code", code), input_word("key", key), input_int("mods", mods),
+  ])
+  for op in input.ops(down) { pkts.push(screen_packet(3, base_codec::json_stringify(op))) }
+  for op in input.ops(up) { pkts.push(screen_packet(3, base_codec::json_stringify(op))) }
+  pkts
+}
+
+fn x11_pool_native_nav_packets(input : X11PoolNativeInput, dir : String) -> Array[String] {
+  if dir == "back" {
+    x11_pool_native_combo_packets(input, "ArrowLeft", "ArrowLeft", 1)
+  } else if dir == "forward" {
+    x11_pool_native_combo_packets(input, "ArrowRight", "ArrowRight", 1)
+  } else {
+    x11_pool_native_combo_packets(input, "KeyR", "r", 2)
+  }
+}
+
+/// Coalesces consecutive pointer-move commands with matching `buttons` state for the same viewer within a drained batch.
+fn x11_pool_coalesce_commands(batch : Array[PoolBrowserCommand]) -> Array[PoolBrowserCommand] {
+  let out : Array[PoolBrowserCommand] = []
+  for cmd in batch {
+    match cmd {
+      PoolBrowserCommand::Input(id, kind, raw) => {
+        if let Some(btns) = pool_stream_pointer_move_buttons(kind, raw) {
+          let mut replaced = false
+          if out.length() > 0 {
+            if let PoolBrowserCommand::Input(prev_id, prev_kind, prev_raw) = out[out.length() - 1] {
+              if prev_id == id && pool_stream_pointer_move_buttons(prev_kind, prev_raw) == Some(btns) {
+                out[out.length() - 1] = cmd
+                replaced = true
+              }
+            }
+          }
+          if !replaced { out.push(cmd) }
+        } else {
+          out.push(cmd)
+        }
+      }
+      _ => out.push(cmd)
+    }
+  }
+  out
+}
+
+/// Enqueues a native `stillfail-screen-linux` writer op without blocking the main loop.
+/// Returns `Fallback` when the helper has already faulted (`cap_state.fallback`), `Sent` when enqueued or
+/// dropping an overflow hover move (`buttons == 0`), and `Full` on true non-hover queue saturation.
+fn x11_pool_send_native_op(wb : host_runtime::Mailbox[X11PoolWriteOp], cap_state : Mutex[X11PoolCapState], op : X11PoolWriteOp, is_hover_move : Bool) -> X11PoolWriteRes {
+  let paste_gen : Option[Int] = if op is X11PoolWriteOp::Paste(_, _) {
+    Some(cap_state.with_lock(fn(st) {
+      st.pastes_inflight += 1
+      st.gen
+    }))
+  } else {
+    None
+  }
+  if wb.try_send(op) { return X11PoolWriteRes::Sent }
+  let has_fb = cap_state.with_lock(fn(st) {
+    if let Some(g) = paste_gen { st.finish_paste(g) }
+    st.fallback
+  })
+  if has_fb { return X11PoolWriteRes::Fallback }
+  if is_hover_move { return X11PoolWriteRes::Sent }
+  X11PoolWriteRes::Full
+}
+
+fn x11_pool_clipboard_poll_allowed(cap_state : Mutex[X11PoolCapState], native_active : Bool) -> Bool {
+  !(native_active && cap_state.with_lock(fn(st) { st.pastes_inflight > 0 }))
+}
+
+/// Bounded command drain so continuous input bursts never starve frame delivery.
+fn x11_pool_drain_commands(box : host_runtime::Mailbox[PoolBrowserCommand], limit : Int) -> Array[PoolBrowserCommand] {
+  let batch : Array[PoolBrowserCommand] = []
+  let cap = if limit < 1 { 1 } else { limit }
+  while batch.length() < cap {
+    match box.receive() {
+      Some(cmd) => batch.push(cmd)
+      None => break
+    }
+  }
+  x11_pool_coalesce_commands(batch)
+}
+
+enum X11PoolFd { Cmd; Cap }
+enum X11PoolWriteFd { Box }
+
+/// Generation-guarded persistent capture state shared between capture/writer threads and the main loop.
+/// All authoritative state lives here under one `Mutex`; the separate `cap_wake` mailbox is wake-only so
+/// dropping redundant wake notifications can never lose `ready`, `fallback`, `frame`, `cursor`, or `config`.
+struct X11PoolCapState {
+  mut gen : Int
+  mut ready : Bool
+  mut fallback : Bool
+  mut paste_id : Int64
+  mut paste_ok : Bool
+  mut pastes_inflight : Int
+  mut frame : Option[Bytes]
+  mut cursor : Option[String]
+  mut config : Option[(Int, Int)]
+}
+
+fn X11PoolCapState::new() -> X11PoolCapState {
+  X11PoolCapState::{ gen: 0, ready: false, fallback: false, paste_id: 0L, paste_ok: false, pastes_inflight: 0, frame: None, cursor: None, config: None }
+}
+
+fn X11PoolCapState::bump_gen(self : X11PoolCapState) -> Int {
+  self.gen += 1
+  self.ready = false
+  self.fallback = false
+  self.paste_id = 0L
+  self.paste_ok = false
+  self.pastes_inflight = 0
+  self.frame = None
+  self.cursor = None
+  self.config = None
+  self.gen
+}
+
+fn X11PoolCapState::finish_paste(self : X11PoolCapState, gen : Int) -> Unit {
+  if self.gen == gen && self.pastes_inflight > 0 { self.pastes_inflight -= 1 }
+}
+
+fn X11PoolCapState::mark_paste(self : X11PoolCapState, gen : Int, id : Int64, ok : Bool) -> Bool {
+  if self.gen != gen { return false }
+  if id >= self.paste_id {
+    self.paste_id = id
+    self.paste_ok = ok
+  }
+  true
+}
+
+fn x11_pool_wait_paste(w : World, cap_state : Mutex[X11PoolCapState], gen : Int, id : Int64, stop : host_runtime::CancelToken, timeout_ms : Int64) -> Option[Bool] {
+  let until = clock_monotonic_us() + timeout_ms * 1000L
+  while !host_runtime::cancelled(stop) {
+    let status = cap_state.with_lock(fn(st) {
+      if st.gen != gen || st.fallback { -1 } else if st.paste_id >= id { if st.paste_ok { 2 } else { 1 } } else { 0 }
+    })
+    if status == 2 { return Some(true) }
+    if status == 1 { return Some(false) }
+    if status == -1 || clock_monotonic_us() >= until { return None }
+    // timer: bounded wait for ICCCM clipboard paste delivery acknowledgement from stillfail-screen-linux.
+    let _ = sleep_ms(w, 5)
+  }
+  None
+}
+
+fn X11PoolCapState::set_ready(self : X11PoolCapState, gen : Int) -> Bool {
+  if self.gen != gen { return false }
+  self.ready = true
+  true
+}
+
+fn X11PoolCapState::set_fallback(self : X11PoolCapState, gen : Int) -> Bool {
+  if self.gen != gen { return false }
+  self.fallback = true
+  true
+}
+
+fn X11PoolCapState::set_frame(self : X11PoolCapState, gen : Int, jpg : Bytes) -> Bool {
+  if self.gen != gen { return false }
+  self.frame = Some(jpg)
+  true
+}
+
+fn X11PoolCapState::set_cursor(self : X11PoolCapState, gen : Int, shape : String) -> Bool {
+  if self.gen != gen { return false }
+  self.cursor = Some(shape)
+  true
+}
+
+fn X11PoolCapState::set_config(self : X11PoolCapState, gen : Int, w : Int, h : Int) -> Bool {
+  if self.gen != gen { return false }
+  self.config = Some((w, h))
+  true
+}
+
+/// Writes `text` to an atomic `0600` file inside `run_dir` and loads it into X11 clipboard via `xclip -i <file>`
+/// with `Stdio::Null` (zero blocking pipe writes) and a bounded 3s + cancel wait. Always removes the temp file.
+/// Returns `Ok(true)` on `Exited(0)`, `Ok(false)` if cancelled, `Err(...)` on error/timeout.
+fn x11_pool_run_xclip_set(w : World, stop : host_runtime::CancelToken, env : Map[String, String], run_dir : String, fname : String, text : String) -> Result[Bool, String] {
+  if host_runtime::cancelled(stop) { return Ok(false) }
+  let full = run_dir + "/" + fname
+  if station_sys::write_atomic_under_nofollow(run_dir, fname, text.to_bytes()).is_err() {
+    let _ = fs_remove(w, full)
+    return Err("could not write pool paste temp file")
+  }
+  let opts = proc::SpawnOptions::{
+    ..linux_desktop_options(env),
+    stdin: proc::Stdio::Null,
+    stdout: proc::Stdio::Null,
+    stderr: proc::Stdio::Null,
+  }
+  let child = match proc::start(w, ["xclip", "-selection", "clipboard", "-i", full], opts) {
+    Ok(c) => c
+    Err(e) => {
+      let _ = fs_remove(w, full)
+      return Err(e.to_string())
+    }
+  }
   let until = clock_monotonic_us() + 3000000L
-  // timer: waiting for xclip stdin write to finish.
-  while host_proc_is_live(child.pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 15) }
-  if host_proc_is_live(child.pid) == 1 { let _ = child.kill(9, true) }
-  let _ = child.close()
-  linux_x11_run_xdotool(w, stop, "xdotool", env, ["key", "--clearmodifiers", "ctrl+v"])
+  let mut ok = false
+  // timer: waiting for xclip exit status with cancellation bound.
+  while clock_monotonic_us() < until && !host_runtime::cancelled(stop) {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(Exited(0))) => { ok = true; break }
+      Ok(Some(_)) => break
+      Ok(None) => { let _ = sleep_ms(w, 15) }
+      Err(_) => break
+    }
+  }
+  if !ok {
+    linux_x11_kill_child(w, child)
+    let _ = fs_remove(w, full)
+    return if host_runtime::cancelled(stop) { Ok(false) } else { Err("xclip did not exit 0") }
+  }
+  let _ = fs_remove(w, full)
+  // Release parent-side PionProc handle without killing xclip's forked clipboard owner.
+  proc::child_close(w, child)
+  Ok(true)
+}
+
+fn x11_pool_run_xclip_paste(w : World, stop : host_runtime::CancelToken, env : Map[String, String], run_dir : String, gen : Int, seq : Int64, text : String) -> Result[Unit, String] {
+  let fname = "paste-fb-g" + gen.to_string() + "-" + seq.to_string()
+  match x11_pool_run_xclip_set(w, stop, env, run_dir, fname, text)? {
+    true => linux_x11_run_xdotool(w, stop, "xdotool", env, ["key", "--clearmodifiers", "ctrl+v"])
+    false => Ok(())
+  }
 }
 
 fn x11_pool_read_clipboard(w : World, env : Map[String, String]) -> Option[String] {
@@ -582,22 +992,59 @@ fn run_pool_x11_in(
     }
   }
 
+  let cap_wake_opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
+  let cap_wake = match cap_wake_opened {
+    Ok(b) => b
+    Err(e) => {
+      x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
+      x11_pool_stop_child(w, openbox, 1500L)
+      x11_pool_stop_child(w, xvfb, 1500L)
+      proxy.close(w)
+      x11_pool_release_display(display_num)
+      let _ = fs_remove(w, xauth_path)
+      let _ = fs_remove(w, egress_sock)
+      let _ = fs_remove(w, run_dir)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("could not open pool capture wake mailbox: " + e))
+      return
+    }
+  }
+  let reactor_opened : Result[host_runtime::Reactor[X11PoolFd], String] = host_runtime::Reactor::open(w, ask.life.stop)
+  let reactor : Option[host_runtime::Reactor[X11PoolFd]] = match reactor_opened {
+    Ok(r) => {
+      let _ = r.add(w, browser.commands.fd, X11PoolFd::Cmd, net::EV_READ)
+      let _ = r.add(w, cap_wake.fd, X11PoolFd::Cap, net::EV_READ)
+      Some(r)
+    }
+    Err(_) => None
+  }
+
   let init_tabs = x11_pool_tabs_json("")
   browser.tabs.set(init_tabs)
   ask.life.notify_pool_browser()
   let _ = ready.send(Ok("browser:" + X11_POOL_PRIMARY_TAB))
 
   let input_state = LinuxX11InputState::new()
+  let native_input = X11PoolNativeInput::new()
+  let screen_linux_bin = x11_pool_screen_linux_binary(w)
+  let mut use_native = screen_linux_bin.is_some()
+  let mut native_child : Option[proc::Child] = None
+  let mut native_write_box : Option[host_runtime::Mailbox[X11PoolWriteOp]] = None
+  let mut native_ready = false
+  let mut native_asked = false
+  let mut last_cursor = "default"
   let mut viewer : Option[PoolBrowserViewer] = None
   let mut sent = 0
   let mut quality_idx = 0
   let mut out_w = width
   let mut out_h = height
   let mut last_clip = ""
+  let mut fb_paste_seq = 0L
   let mut clip_gesture = 0L
   let mut clip_due = 0L
-  let mut ffmpeg_stop : Option[host_runtime::CancelToken] = None
-  let latest_frame : Mutex[String] = Mutex::new("")
+  let mut cap_stop : Option[host_runtime::CancelToken] = None
+  let cap_state : Mutex[X11PoolCapState] = Mutex::new(X11PoolCapState::new())
 
   let send_frame = fn(v : Option[PoolBrowserViewer], kind : Int, payload : String) -> Bool {
     match v {
@@ -609,7 +1056,18 @@ fn run_pool_x11_in(
     }
   }
 
-  let start_capture = fn(cap_w : Int, cap_h : Int, scale_w : Int, scale_h : Int, q_idx : Int) -> host_runtime::CancelToken {
+  let write_native_op = fn(op : X11PoolWriteOp, is_hover_move : Bool) -> X11PoolWriteRes {
+    match native_write_box {
+      Some(wb) => x11_pool_send_native_op(wb, cap_state, op, is_hover_move)
+      None => X11PoolWriteRes::Fallback
+    }
+  }
+
+  let write_native = fn(pkt : String, is_hover_move : Bool) -> X11PoolWriteRes {
+    write_native_op(X11PoolWriteOp::Packet(pkt), is_hover_move)
+  }
+
+  let start_ffmpeg_capture = fn(gen : Int, cap_w : Int, cap_h : Int, scale_w : Int, scale_h : Int, q_idx : Int) -> host_runtime::CancelToken {
     let tok = host_runtime::CancelToken::new()
     let q_levels = [5, 9, 14, 20, 28]
     let q = q_levels[if q_idx >= q_levels.length() { q_levels.length() - 1 } else { q_idx }]
@@ -636,7 +1094,10 @@ fn run_pool_x11_in(
             if scanner.push(chunk).is_err() { break }
             while true {
               match scanner.take_frame() {
-                Some(jpg) => latest_frame.set(jpg.to_string())
+                Some(jpg) => {
+                  let updated = cap_state.with_lock(fn(st) { st.set_frame(gen, jpg) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
                 None => break
               }
             }
@@ -650,21 +1111,263 @@ fn run_pool_x11_in(
     tok
   }
 
-  let stop_capture = fn(tok : Option[host_runtime::CancelToken]) -> Unit {
-    if let Some(t) = tok { host_runtime::cancel(t) }
+  let start_native_capture = fn(gen : Int, bin : String, scale_w : Int, scale_h : Int) -> Option[(host_runtime::CancelToken, proc::Child, host_runtime::Mailbox[X11PoolWriteOp])] {
+    let wb_opened : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(512)
+    let wb = match wb_opened { Ok(b) => b; Err(_) => return None }
+    let cap_env = x11_pool_sanitize_screen_env(env_map, display, xauth_path)
+    let opts = linux_desktop_options(cap_env)
+    let child = match proc::child_spawn(w, [bin, "view"], opts) {
+      Ok(c) => c
+      Err(_) => {
+        wb.stop()
+        wb.release(w)
+        return None
+      }
+    }
+    let ask_json = base_codec::json_stringify(base_codec::json_obj([
+      input_word("codec", "jpeg"), input_int("maxWidth", scale_w), input_int("maxHeight", scale_h), input_int("fps", 15),
+    ])) + "\n"
+    if !wb.try_send(X11PoolWriteOp::Packet(ask_json)) {
+      wb.stop()
+      wb.release(w)
+      linux_x11_kill_child(w, child)
+      return None
+    }
+    let tok = host_runtime::CancelToken::new()
+    // Dedicated FIFO writer thread for stdin packets and ICCCM clipboard pastes (zero xclip on native path).
+    spawn(s, fn() -> Unit {
+      let wr_opened : Result[host_runtime::Reactor[X11PoolWriteFd], String] = host_runtime::Reactor::open(w, tok)
+      let wr : Option[host_runtime::Reactor[X11PoolWriteFd]] = match wr_opened {
+        Ok(r) => {
+          let _ = r.add(w, wb.fd, X11PoolWriteFd::Box, net::EV_READ)
+          Some(r)
+        }
+        Err(_) => None
+      }
+      let mut paste_seq = 0L
+      let mut drop_pastes_before_us = 0L
+      while !host_runtime::cancelled(tok) {
+        let mut wrote_any = false
+        let mut failed = false
+        while !host_runtime::cancelled(tok) {
+          match wb.receive() {
+            Some(X11PoolWriteOp::Packet(pkt)) => {
+              wrote_any = true
+              let ok = match proc::child_write_stdin_str(w, child, pkt) {
+                Ok(n) => n == pkt.to_bytes().length()
+                Err(_) => false
+              }
+              if !ok {
+                failed = true
+                break
+              }
+            }
+            Some(X11PoolWriteOp::Paste(text, enqueued_us)) => {
+              wrote_any = true
+              // Never overwrite an unconfirmed previous clipboard selection with a queued back-to-back paste.
+              if x11_pool_should_skip_paste(enqueued_us, drop_pastes_before_us) {
+                cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                continue
+              }
+              paste_seq += 1L
+              let pid = paste_seq
+              let pkt = x11_pool_paste_packet(pid, text)
+              let ok = match proc::child_write_stdin_str(w, child, pkt) {
+                Ok(n) => n == pkt.to_bytes().length()
+                Err(_) => false
+              }
+              if !ok {
+                cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                failed = true
+                break
+              }
+              match x11_pool_wait_paste(w, cap_state, gen, pid, tok, 4000L) {
+                Some(true) => cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                Some(false) => {
+                  drop_pastes_before_us = clock_monotonic_us()
+                  cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                }
+                None => {
+                  cap_state.with_lock(fn(st) { st.finish_paste(gen) })
+                  if !host_runtime::cancelled(tok) { failed = true }
+                  break
+                }
+              }
+            }
+            None => break
+          }
+        }
+        if failed {
+          if !host_runtime::cancelled(tok) {
+            let updated = cap_state.with_lock(fn(st) { st.set_fallback(gen) })
+            if updated { let _ = cap_wake.try_send(()) }
+            host_runtime::cancel(tok)
+          }
+          break
+        }
+        if !wrote_any {
+          match wr {
+            Some(r) => { let _ = r.wait(w, 250) }
+            None => {
+              // timer: fallback writer wait when reactor could not open.
+              let _ = sleep_ms(w, 10)
+            }
+          }
+        }
+      }
+      if let Some(r) = wr { r.close(w) }
+      wb.stop()
+      wb.release(w)
+    })
+    // Reader thread for 5-byte framed messages on `stillfail-screen-linux` stdout.
+    spawn(s, fn() -> Unit {
+      let mut buf = Bytes::new(0)
+      while !host_runtime::cancelled(tok) {
+        // timer: stillfail-screen-linux stdout read with cancellation bound.
+        match proc::child_read_stdout_timeout(w, child, 32768, 100) {
+          Ok(Data(chunk)) => {
+            buf = linux_x11_concat(buf, chunk)
+            while buf.length() >= 5 {
+              let kind = buf[0].to_int() & 255
+              let plen = screen_u32(buf, 1).to_int()
+              if plen < 0 || plen > MAX_X11_FRAME_BYTES {
+                buf = Bytes::new(0)
+                break
+              }
+              if buf.length() < 5 + plen { break }
+              let payload = buf.slice(5, 5 + plen)
+              buf = buf.slice(5 + plen, buf.length())
+              if kind == 1 {
+                if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
+                  if station_common::json_str_field(doc, "error").is_some() {
+                    let updated = cap_state.with_lock(fn(st) { st.set_fallback(gen) })
+                    if updated { let _ = cap_wake.try_send(()) }
+                    host_runtime::cancel(tok)
+                    break
+                  }
+                  let updated = cap_state.with_lock(fn(st) { st.set_ready(gen) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
+              } else if kind == 2 && payload.length() >= 8 {
+                let cw = screen_u32(payload, 0).to_int()
+                let ch = screen_u32(payload, 4).to_int()
+                if cw > 0 && ch > 0 {
+                  let updated = cap_state.with_lock(fn(st) { st.set_config(gen, cw, ch) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
+              } else if kind == 3 && payload.length() >= 9 {
+                let updated = cap_state.with_lock(fn(st) { st.set_frame(gen, payload.slice(9, payload.length())) })
+                if updated { let _ = cap_wake.try_send(()) }
+              } else if kind == 4 {
+                if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
+                  if tab_string(doc, "op") == "paste" {
+                    if let Some(Num(n, _)) = base_codec::json_get(doc, "id") {
+                      if n >= 0.0 {
+                        let ok = station_common::json_bool_field(doc, "ok").unwrap_or(false)
+                        let _ = cap_state.with_lock(fn(st) { st.mark_paste(gen, n.to_int64(), ok) })
+                      }
+                    }
+                  }
+                }
+              } else if kind == 6 {
+                if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
+                  let shape = cursor_css(tab_string(doc, "shape"))
+                  let updated = cap_state.with_lock(fn(st) { st.set_cursor(gen, shape) })
+                  if updated { let _ = cap_wake.try_send(()) }
+                }
+              }
+            }
+          }
+          Ok(Timeout) => ()
+          _ => {
+            if !host_runtime::cancelled(tok) {
+              let updated = cap_state.with_lock(fn(st) { st.set_fallback(gen) })
+              if updated { let _ = cap_wake.try_send(()) }
+              host_runtime::cancel(tok)
+            }
+            break
+          }
+        }
+      }
+      linux_x11_kill_child(w, child)
+    })
+    Some((tok, child, wb))
+  }
+
+  let stop_capture = fn() -> Unit {
+    let _ = cap_state.with_lock(fn(st) { st.bump_gen() })
+    if let Some(wb) = native_write_box {
+      let rel_pkts : Array[String] = []
+      for op in native_input.release() {
+        rel_pkts.push(screen_packet(3, base_codec::json_stringify(op)))
+      }
+      if rel_pkts.length() > 0 {
+        let _ = wb.try_send(X11PoolWriteOp::Packet(x11_pool_join_packets(rel_pkts)))
+      }
+      wb.stop()
+      native_write_box = None
+    }
+    if let Some(t) = cap_stop {
+      host_runtime::cancel(t)
+      cap_stop = None
+    }
+    if let Some(nc) = native_child {
+      // Closing stdin & killing unblocks both reader and writer threads immediately.
+      proc::child_close_stdin(w, nc)
+      native_child = None
+      native_ready = false
+      native_asked = false
+    }
+  }
+
+  let start_capture = fn(scale_w : Int, scale_h : Int, q_idx : Int) -> Unit {
+    stop_capture()
+    let gen = cap_state.with_lock(fn(st) { st.bump_gen() })
+    if use_native {
+      if let Some(bin) = screen_linux_bin {
+        if let Some((tok, child, wb)) = start_native_capture(gen, bin, scale_w, scale_h) {
+          cap_stop = Some(tok)
+          native_child = Some(child)
+          native_write_box = Some(wb)
+          native_ready = false
+          native_asked = false
+          return
+        }
+      }
+      use_native = false
+    }
+    cap_stop = Some(start_ffmpeg_capture(gen, width, height, scale_w, scale_h, q_idx))
+  }
+
+  let fallback_native = fn() -> Unit {
+    if use_native {
+      use_native = false
+      if viewer.is_some() { start_capture(out_w, out_h, quality_idx) }
+    }
+  }
+
+  let abort_native_overflow = fn() -> Unit {
+    stop_capture()
+    if let Some(cur) = viewer { cur.end("error") }
+    viewer = None
+    clip_due = 0L
   }
 
   while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && host_proc_is_live(chromium_child.pid) == 1 {
-    if let Some(cmd) = browser.commands.receive() {
+    // Bounded command drain + move coalescing: never `continue` past frame delivery below.
+    let cmds = x11_pool_drain_commands(browser.commands, 32)
+    for cmd in cmds {
       match cmd {
         PoolBrowserCommand::Join(v) => {
           if let Some(old) = viewer { old.end("replaced") }
-          stop_capture(ffmpeg_stop)
+          stop_capture()
           viewer = Some(v)
           sent = 0
           quality_idx = 0
           out_w = width
           out_h = height
+          last_cursor = "default"
+          clip_due = 0L
           let title = x11_pool_window_title(w, env_map)
           let _ = send_frame(viewer, 6, x11_pool_tabs_json(title))
           let _ = send_frame(viewer, 3, x11_pool_state_json(title))
@@ -672,14 +1375,15 @@ fn run_pool_x11_in(
             input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
           ])))
           let _ = send_frame(viewer, 4, base_codec::json_stringify(base_codec::json_obj([input_word("shape", "default")])))
-          ffmpeg_stop = Some(start_capture(width, height, out_w, out_h, quality_idx))
+          start_capture(out_w, out_h, quality_idx)
         }
         PoolBrowserCommand::Leave(id) => {
           if let Some(cur) = viewer {
             if cur.id == id {
-              stop_capture(ffmpeg_stop)
-              ffmpeg_stop = None
-              input_state.release_all(w, "xdotool", env_map)
+              let had_native = native_child.is_some()
+              stop_capture()
+              if !had_native { input_state.release_all(w, "xdotool", env_map) }
+              clip_due = 0L
               viewer = None
             }
           }
@@ -691,27 +1395,67 @@ fn run_pool_x11_in(
               Some(PoolBrowserAction::Ack) => { if sent > 0 { sent -= 1 } }
               Some(PoolBrowserAction::Paste(text)) => {
                 if text != "" {
-                  clip_gesture = clock_monotonic_us()
+                  let enqueued_us = clock_monotonic_us()
+                  clip_due = 0L
+                  clip_gesture = enqueued_us
                   last_clip = text
-                  let _ = x11_pool_run_xclip_paste(w, env_map, text)
+                  if native_child.is_some() {
+                    match write_native_op(X11PoolWriteOp::Paste(text, enqueued_us), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => {
+                        fallback_native()
+                        fb_paste_seq += 1L
+                        let cur_gen = cap_state.with_lock(fn(st) { st.gen })
+                        let _ = x11_pool_run_xclip_paste(w, ask.life.stop, env_map, run_dir, cur_gen, fb_paste_seq, text)
+                      }
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  } else {
+                    fb_paste_seq += 1L
+                    let cur_gen = cap_state.with_lock(fn(st) { st.gen })
+                    let _ = x11_pool_run_xclip_paste(w, ask.life.stop, env_map, run_dir, cur_gen, fb_paste_seq, text)
+                  }
                 }
               }
               Some(PoolBrowserAction::Nav(dir)) => {
-                let combo = if dir == "back" { "alt+Left" } else if dir == "forward" { "alt+Right" } else { "ctrl+r" }
-                let _ = linux_x11_run_xdotool(w, ask.life.stop, "xdotool", env_map, ["key", "--clearmodifiers", combo])
+                if native_child.is_some() {
+                  let wire = x11_pool_join_packets(x11_pool_native_nav_packets(native_input, dir))
+                  if wire != "" {
+                    match write_native(wire, false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => {
+                        fallback_native()
+                        let combo = if dir == "back" { "alt+Left" } else if dir == "forward" { "alt+Right" } else { "ctrl+r" }
+                        let _ = linux_x11_run_xdotool(w, ask.life.stop, "xdotool", env_map, ["key", "--clearmodifiers", combo])
+                      }
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  }
+                } else {
+                  let combo = if dir == "back" { "alt+Left" } else if dir == "forward" { "alt+Right" } else { "ctrl+r" }
+                  let _ = linux_x11_run_xdotool(w, ask.life.stop, "xdotool", env_map, ["key", "--clearmodifiers", combo])
+                }
               }
               Some(PoolBrowserAction::Resize(fit)) => {
                 // Keep Xvfb framebuffer and Chromium window fixed at 1280x900 so normalized coordinates never drift;
-                // scale output frames via ffmpeg `-vf scale=out_w:out_h`.
+                // scale output frames via `stillfail-screen-linux` `IN_BOUNDS` or ffmpeg `-vf scale=out_w:out_h`.
                 let (nw, nh) = x11_pool_clamp_size(fit.width, fit.height)
                 if nw != out_w || nh != out_h {
                   out_w = nw
                   out_h = nh
-                  stop_capture(ffmpeg_stop)
                   let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
                     input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
                   ])))
-                  ffmpeg_stop = Some(start_capture(width, height, out_w, out_h, quality_idx))
+                  if native_child.is_some() {
+                    let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
+                    match write_native(screen_packet(8, bounds_json), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => fallback_native()
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  } else {
+                    start_capture(out_w, out_h, quality_idx)
+                  }
                 }
               }
               Some(PoolBrowserAction::Open(raw_url)) => {
@@ -727,56 +1471,155 @@ fn run_pool_x11_in(
                 let k = tab_string(ev, "kind")
                 if (t == "pointer" && (k == "down" || k == "up")) || (t == "key" && k == "down") || (t == "text" && tab_string(ev, "text") != "") {
                   clip_gesture = clock_monotonic_us()
-                  clip_due = clip_gesture + 400000L
+                  if let Some(cur) = viewer {
+                    if cur.clipboard && x11_pool_clipboard_poll_allowed(cap_state, native_child.is_some()) {
+                      clip_due = clip_gesture + 400000L
+                    } else {
+                      clip_due = 0L
+                    }
+                  }
                 }
-                let wrapped = base_codec::json_stringify(base_codec::json_obj([input_word("op", "input"), ("event", ev)]))
-                let _ = linux_x11_handle_input(w, ask.life.stop, "xdotool", env_map, width, height, input_state, wrapped)
+                if native_child.is_some() {
+                  // Compute pure hover-move BEFORE `native_input.ops(ev)` mutates `native_input.buttons`.
+                  let ev_btns = station_common::json_int_field(ev, "buttons").unwrap_or(0) & 7
+                  let is_hover_move = t == "pointer" && k == "move" && native_input.buttons == 0 && ev_btns == 0
+                  let op_pkts : Array[String] = []
+                  for op in native_input.ops(ev) {
+                    op_pkts.push(screen_packet(3, base_codec::json_stringify(op)))
+                  }
+                  if op_pkts.length() > 0 {
+                    match write_native(x11_pool_join_packets(op_pkts), is_hover_move) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => {
+                        fallback_native()
+                        let wrapped = base_codec::json_stringify(base_codec::json_obj([input_word("op", "input"), ("event", ev)]))
+                        let _ = linux_x11_handle_input(w, ask.life.stop, "xdotool", env_map, width, height, input_state, wrapped)
+                      }
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  }
+                } else {
+                  let wrapped = base_codec::json_stringify(base_codec::json_obj([input_word("op", "input"), ("event", ev)]))
+                  let _ = linux_x11_handle_input(w, ask.life.stop, "xdotool", env_map, width, height, input_state, wrapped)
+                }
               }
               _ => ()
             }
           }
         }
       }
-      continue
     }
+    // Drain pure wake notifications; authoritative state is read atomically from `cap_state`.
+    while cap_wake.receive().is_some() {}
+    let mut got_ready = false
+    let mut got_fallback = false
+    let mut got_cursor : Option[String] = None
+    let mut got_config : Option[(Int, Int)] = None
+    cap_state.with_lock(fn(st) {
+      if st.ready { got_ready = true; st.ready = false }
+      if st.fallback { got_fallback = true; st.fallback = false }
+      if st.cursor.is_some() { got_cursor = st.cursor; st.cursor = None }
+      if st.config.is_some() { got_config = st.config; st.config = None }
+    })
+    if got_ready && native_child.is_some() { native_ready = true }
+    if let Some((cw, ch)) = got_config {
+      if cw != out_w || ch != out_h {
+        out_w = cw
+        out_h = ch
+        let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
+          input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
+        ])))
+      }
+    }
+    if let Some(shape) = got_cursor {
+      if shape != last_cursor {
+        last_cursor = shape
+        let _ = send_frame(viewer, 4, base_codec::json_stringify(base_codec::json_obj([input_word("shape", shape)])))
+      }
+    }
+    if got_fallback { fallback_native() }
+
     if let Some(cur) = viewer {
+      if !cur.clipboard { clip_due = 0L }
       if sent < 2 {
-        let mut jpg = ""
-        latest_frame.update(fn(cur) {
-          jpg = cur
-          ""
+        let mut jpg_opt : Option[Bytes] = None
+        cap_state.with_lock(fn(st) {
+          if st.frame.is_some() {
+            jpg_opt = st.frame
+            st.frame = None
+          }
         })
-        if jpg != "" {
+        if let Some(jpg) = jpg_opt {
+          // Always clear `native_asked` on frame consumption so a dropped wake notification never deadlocks `IN_NEXT`.
+          if native_child.is_some() { native_asked = false }
           if jpg.length() > POOL_BROWSER_OUT {
-            if quality_idx < 4 { quality_idx += 1 }
-            else {
+            if native_child.is_some() {
               let (sw, sh) = x11_pool_clamp_size(out_w * 4 / 5, out_h * 4 / 5)
               out_w = sw
               out_h = sh
+              let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
+              match write_native(screen_packet(8, bounds_json), false) {
+                X11PoolWriteRes::Sent => ()
+                X11PoolWriteRes::Fallback => fallback_native()
+                X11PoolWriteRes::Full => abort_native_overflow()
+              }
+            } else {
+              if quality_idx < 4 { quality_idx += 1 }
+              else {
+                let (sw, sh) = x11_pool_clamp_size(out_w * 4 / 5, out_h * 4 / 5)
+                out_w = sw
+                out_h = sh
+              }
+              start_capture(out_w, out_h, quality_idx)
             }
-            stop_capture(ffmpeg_stop)
-            ffmpeg_stop = Some(start_capture(width, height, out_w, out_h, quality_idx))
-          } else if send_frame(Some(cur), 2, jpg) {
-            sent += 1
+          } else if let Ok(wire) = x11_pool_bytes_frame(2, jpg) {
+            if cur.out.try_send(wire) { sent += 1 }
           }
+        }
+      }
+      if native_child.is_some() && native_ready && sent < 2 && !native_asked {
+        match write_native(screen_packet(1, ""), false) {
+          X11PoolWriteRes::Sent => native_asked = true
+          X11PoolWriteRes::Fallback => fallback_native()
+          X11PoolWriteRes::Full => abort_native_overflow()
         }
       }
       if cur.clipboard && clip_due > 0L && clock_monotonic_us() >= clip_due {
         clip_due = 0L
-        if let Some(clip) = x11_pool_read_clipboard(w, env_map) {
-          if clip != last_clip && pool_clipboard_accept(true, clip_gesture, clock_monotonic_us(), clip) {
-            last_clip = clip
-            let _ = send_frame(Some(cur), 7, clip)
+        if x11_pool_clipboard_poll_allowed(cap_state, native_child.is_some()) {
+          if let Some(clip) = x11_pool_read_clipboard(w, env_map) {
+            if clip != last_clip && pool_clipboard_accept(true, clip_gesture, clock_monotonic_us(), clip) {
+              last_clip = clip
+              let _ = send_frame(Some(cur), 7, clip)
+            }
           }
         }
       }
+    } else {
+      clip_due = 0L
     }
-    // timer: poll interval for X11 capture frames and mailbox commands.
-    let _ = sleep_ms(w, 20)
+    if !browser.commands.waiting() && !cap_wake.waiting() {
+      let mut wait_ms = 250
+      if clip_due > 0L {
+        let rem = ((clip_due - clock_monotonic_us() + 999L) / 1000L).to_int()
+        wait_ms = if rem <= 1 { 1 } else if rem < wait_ms { rem } else { wait_ms }
+      }
+      match reactor {
+        Some(r) => { let _ = r.wait(w, wait_ms) }
+        None => {
+          // timer: fallback liveness wait if reactor could not open.
+          let _ = sleep_ms(w, 50)
+        }
+      }
+    }
   }
 
-  stop_capture(ffmpeg_stop)
-  input_state.release_all(w, "xdotool", env_map)
+  let had_native_end = native_child.is_some()
+  stop_capture()
+  if !had_native_end { input_state.release_all(w, "xdotool", env_map) }
+  if let Some(r) = reactor { r.close(w) }
+  cap_wake.stop()
+  cap_wake.release(w)
   browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if host_proc_is_live(chromium_child.pid) != 1 { "tab_closed" } else { "error" })
   if let Some(cur) = viewer { cur.end(browser.reason()) }
   x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)

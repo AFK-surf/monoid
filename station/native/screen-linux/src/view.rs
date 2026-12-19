@@ -6,7 +6,7 @@ use crate::input_queue::{InputOp, InputQueue};
 use crate::pace::{self, Gate, StillRefiner};
 use crate::protocol::{
     self, Out, IN_BOUNDS, IN_INPUT, IN_KEYFRAME, IN_NEXT, IN_RATE, MAX_IN_MESSAGE, OUT_CONFIG,
-    OUT_CURSOR, OUT_CURSOR_IMAGE, OUT_FRAME, OUT_INFO, OUT_REGION,
+    OUT_CURSOR, OUT_CURSOR_IMAGE, OUT_EVENT, OUT_FRAME, OUT_INFO, OUT_REGION,
 };
 use crate::region::{self, Region};
 use crate::wayland::{self, WaylandCapture, WaylandInputDriver, WaylandProbe};
@@ -240,13 +240,18 @@ pub fn run(request: &Value, out: Out) {
     // cancels pending text + releases held keys/buttons on exit.
     let input_q_worker = Arc::clone(&input_queue);
     let input_dims_worker = Arc::clone(&input_dims);
+    let out_input = out.clone();
     let input_thread = thread::spawn(move || {
         if is_wayland {
             if let Ok(mut driver) = WaylandInputDriver::open(src_w, src_h) {
                 while let Some(op) = input_q_worker.pop_blocking() {
                     let (w, h) = unpack_dims(input_dims_worker.load(Ordering::Relaxed));
                     driver.set_size(w, h);
-                    driver.apply(&op);
+                    if let InputOp::Paste { id, .. } = op {
+                        out_input.json(OUT_EVENT, json!({ "op": "paste", "id": id, "ok": false }));
+                    } else {
+                        driver.apply(&op);
+                    }
                 }
                 let (keys, buttons) = input_q_worker.take_held();
                 driver.release(&keys, &buttons);
@@ -256,7 +261,13 @@ pub fn run(request: &Value, out: Out) {
             while let Some(op) = input_q_worker.pop_blocking() {
                 let (w, h) = unpack_dims(input_dims_worker.load(Ordering::Relaxed));
                 driver.set_size(w, h);
-                driver.apply(&op, &cancelled);
+                if let InputOp::Paste { id, text } = op {
+                    let ctrl_held = input_q_worker.is_key_held(29) || input_q_worker.is_key_held(97);
+                    let ok = driver.apply_paste(&text, Duration::from_millis(3000), ctrl_held, &cancelled);
+                    out_input.json(OUT_EVENT, json!({ "op": "paste", "id": id, "ok": ok }));
+                } else {
+                    driver.apply(&op, &cancelled);
+                }
             }
             let (keys, buttons) = input_q_worker.take_held();
             driver.release(&keys, &buttons);
