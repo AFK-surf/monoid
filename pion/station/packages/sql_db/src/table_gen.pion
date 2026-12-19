@@ -589,15 +589,25 @@ fn is_plain_insert_sessions_sql(sql : String) -> Bool {
   w0 == "insert" && w1 == "into" && !sql_has_on_conflict_or_comment(sql)
 }
 
-/// Whether `sql` is a plain `UPDATE opened_chats SET ...` allowed for `Db::run_opened_view_child`.
-fn is_opened_view_child_sql(sql : String, affects_waiting : Bool) -> Bool {
-  if sql_write_target_table(sql) != Some("opened_chats") { return false }
+let OPENED_VIEW_LINK_IDENTITY_COLUMNS : ImmArray[String] = ["parent", "child", "rowid", "_rowid_", "oid"]
+
+/// Whether `sql` is a plain `DELETE FROM <table> ...` (no `OR`, no comment).
+fn is_plain_delete_sql(sql : String, table : String) -> Bool {
+  if sql_write_target_table(sql) != Some(table) { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, p1) = tg_next_word(sql, p0)
+  let (w2, _) = tg_next_word(sql, p1)
+  w0 == "delete" && w1 == "from" && w2 == table && !sql_has_on_conflict_or_comment(sql)
+}
+
+/// Whether `sql`'s `SET` list (a plain `UPDATE <table> SET ...`, never `UPDATE OR ...`) names none of `forbidden`.
+fn is_plain_update_without(sql : String, table : String, forbidden : ImmArray[String]) -> Bool {
+  if sql_write_target_table(sql) != Some(table) { return false }
   let (w0, p0) = tg_next_word(sql, 0)
   let (w1, _) = tg_next_word(sql, p0)
-  if w0 != "update" || w1 != "opened_chats" { return false }
+  if w0 != "update" || w1 != table { return false }
   match update_set_columns(sql) {
     Some(cols) => {
-      let forbidden = if affects_waiting { OPENED_VIEW_CHILD_IDENTITY_COLUMNS } else { OPENED_VIEW_CHILD_WAITING_COLUMNS }
       for c in cols {
         if forbidden.contains(c) { return false }
       }
@@ -607,29 +617,34 @@ fn is_opened_view_child_sql(sql : String, affects_waiting : Bool) -> Bool {
   }
 }
 
-/// Whether `sql` is an `INSERT` into `opened_chats` allowed for `Db::run_opened_view_link`.
-fn is_opened_view_link_sql(sql : String) -> Bool {
+/// Whether `sql` is allowed for `Db::run_opened_view_child` and `Db::run_opened_view_parent`: a plain
+/// `UPDATE opened_chats SET ...` moving no row to another parent or child (nor, with `!affects_waiting`, its `state` or
+/// `led`), or with `affects_waiting` a plain `DELETE FROM opened_chats`. Never one moving `child_station` or
+/// `parent_station`: a row a parent's list leaves out (a local child with no session here) could become one it shows,
+/// under a parent the touch does not name (`Db::run_opened_view_link` names it).
+fn is_opened_view_child_sql(sql : String, affects_waiting : Bool) -> Bool {
+  if affects_waiting && is_plain_delete_sql(sql, "opened_chats") { return true }
+  let forbidden = if affects_waiting { OPENED_VIEW_CHILD_IDENTITY_COLUMNS } else { OPENED_VIEW_CHILD_WAITING_COLUMNS }
+  is_plain_update_without(sql, "opened_chats", forbidden)
+}
+
+/// Whether `sql` is allowed for `Db::run_opened_view_link`: an `INSERT` into `opened_chats`, or with `affects_waiting`
+/// a plain `UPDATE opened_chats SET ...` naming neither `parent`, `child` nor a rowid alias (it may move `child_station`
+/// or `parent_station`: the touch names the row's parent and child, by `(child_station, child)` one row).
+fn is_opened_view_link_sql(sql : String, affects_waiting : Bool) -> Bool {
   if sql_write_target_table(sql) != Some("opened_chats") { return false }
   let (w0, _) = tg_next_word(sql, 0)
-  w0 == "insert"
+  if w0 == "insert" { return true }
+  affects_waiting && is_plain_update_without(sql, "opened_chats", OPENED_VIEW_LINK_IDENTITY_COLUMNS)
 }
 
-/// Whether `sql` is a plain `UPDATE sessions SET ...` allowed for `Db::run_opened_view_session`.
+/// Whether `sql` is allowed for `Db::run_opened_view_session` and `Db::all_opened_view_sessions`: a plain
+/// `UPDATE sessions SET ...` not moving `key` (nor, with `!affects_waiting`, `archived_at`), or with `affects_waiting` a
+/// plain `DELETE FROM sessions` (what it changes of the view is what the session's `Session` touch drops).
 fn is_opened_view_session_sql(sql : String, affects_waiting : Bool) -> Bool {
-  if sql_write_target_table(sql) != Some("sessions") { return false }
-  let (w0, p0) = tg_next_word(sql, 0)
-  let (w1, _) = tg_next_word(sql, p0)
-  if w0 != "update" || w1 != "sessions" { return false }
-  match update_set_columns(sql) {
-    Some(cols) => {
-      let forbidden = if affects_waiting { OPENED_VIEW_SESSION_IDENTITY_COLUMNS } else { OPENED_VIEW_SESSION_WAITING_COLUMNS }
-      for c in cols {
-        if forbidden.contains(c) { return false }
-      }
-      true
-    }
-    None => false
-  }
+  if affects_waiting && is_plain_delete_sql(sql, "sessions") { return true }
+  let forbidden = if affects_waiting { OPENED_VIEW_SESSION_IDENTITY_COLUMNS } else { OPENED_VIEW_SESSION_WAITING_COLUMNS }
+  is_plain_update_without(sql, "sessions", forbidden)
 }
 
 // The cards answered of some threads (readops_chats answers_cache.pion) read, of each thread, its own `entries` (and

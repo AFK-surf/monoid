@@ -45,7 +45,7 @@ fn handoff_chat_put_opened(
   } else {
     return Ok(0)
   }
-  t.run(
+  t.run_opened_view_link(
     "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,state,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
     [
       base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
@@ -53,6 +53,9 @@ fn handoff_chat_put_opened(
       handoff_json_opt_val(r, "state"), handoff_json_opt_val(r, "created_at"), handoff_json_opt_val(r, "opener_title"),
       handoff_json_opt_val(r, "led"),
     ],
+    parent,
+    child,
+    true,
   )
 }
 
@@ -62,11 +65,14 @@ fn handoff_chat_put_opened(
 fn handoff_chat_home_opened(t : sql_db::Db, session_key : String, from : String) -> Result[Unit, sql_db::SqlError] {
   let k = base_codec::json_str(session_key)
   if from != "" {
-    let _ = t.run(
+    let _ = t.run_opened_view_child(
       "DELETE FROM opened_chats WHERE child_station=?1 AND child=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child_station='' AND o.child=?2 AND o.parent_station='' AND o.parent=opened_chats.parent)",
       [base_codec::json_str(from), k],
+      session_key,
+      true,
     )?
   }
+  // (left every entry at once: these children were kept as a remote parent's, so no touch of `session_key` finds them)
   let _ = t.run("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND parent=?1 AND parent_station<>''", [k])?
   Ok(())
 }
@@ -306,7 +312,7 @@ fn handoff_handle_chat_prepare(
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
-      match t.run(
+      match t.run_opened_view_session(
         "UPDATE sessions SET ws=?1, runtime_session_id=NULL, afresh=1, came_from=?2, began_on=COALESCE(began_on,?3), archived_at=NULL, last_active_at=?4, title=COALESCE(?5,title), speed=?6 WHERE key=?7",
         [
           base_codec::json_str(coming_ws),
@@ -315,6 +321,8 @@ fn handoff_handle_chat_prepare(
           if speed != "" { base_codec::json_str(speed) } else { base_codec::json_null() },
           base_codec::json_str(session_key),
         ],
+        session_key,
+        true,
       ) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
@@ -781,7 +789,7 @@ fn handoff_chat_cleanup_prepared(
           optional(field(prev, "effort")), prev_fast, prev_ctx, allow_pinned=true,
         )
       }
-      let _ = t.run(
+      let _ = t.run_opened_view_session(
         "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, context=?9 WHERE key=?10",
         [
           base_codec::json_str(prev_ws),
@@ -795,6 +803,8 @@ fn handoff_chat_cleanup_prepared(
           handoff_json_opt_val(prev, "context"),
           k,
         ],
+        session_key,
+        true,
       )
       let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
       let _ = t.run("DELETE FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
@@ -818,10 +828,11 @@ fn handoff_chat_cleanup_prepared(
     let _ = t.run("DELETE FROM pins WHERE session=?1", [k])
     // (what was staged of it alone: nothing here named it before it came)
     let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
-    let _ = t.run("DELETE FROM opened_chats WHERE (child_station='' AND child=?1) OR (parent_station='' AND parent=?1)", [k])
+    let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1", [k], session_key, true)
+    let _ = t.run_opened_view_parent("DELETE FROM opened_chats WHERE parent_station='' AND parent=?1", [k], session_key, true)
     let _ = t.run("DELETE FROM thread_sessions WHERE session=?1", [k])
     let _ = t.run("DELETE FROM session_stations WHERE session=?1", [k])
-    let _ = t.run("DELETE FROM sessions WHERE key=?1", [k])
+    let _ = t.run_opened_view_session("DELETE FROM sessions WHERE key=?1", [k], session_key, true)
     if tid > 0L {
       let tid_j = sql_db::int64_to_json(tid)
       let still_used = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 LIMIT 1", [tid_j]) {

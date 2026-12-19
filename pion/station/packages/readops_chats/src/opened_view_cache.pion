@@ -165,6 +165,8 @@ fn add_to_rev(rev : Map[String, Array[String]], k : String, v : String) -> Unit 
   }
 }
 
+/// Sets a new array under `k`, never changing the one there: `apply_opened_view_touches` walks a reverse index's array
+/// while the drops it makes remove from that same entry.
 fn remove_from_rev(rev : Map[String, Array[String]], k : String, v : String) -> Unit {
   match rev.get(k) {
     Some(arr) => {

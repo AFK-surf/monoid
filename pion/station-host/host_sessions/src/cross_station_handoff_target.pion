@@ -51,7 +51,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
     let _ = t.run("DELETE FROM thread_sessions WHERE session=?1", [k])
     let _ = t.run("DELETE FROM deliveries WHERE session=?1", [k])
-    let _ = t.run("DELETE FROM sessions WHERE key=?1", [k])
+    let _ = t.run_opened_view_session("DELETE FROM sessions WHERE key=?1", [k], session_key, true)
     for tid in tids {
       let tid_j = sql_db::int64_to_json(tid)
       let has_refs = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 UNION ALL SELECT 1 FROM entries WHERE thread=?1 LIMIT 1", [tid_j]) {

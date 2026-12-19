@@ -120,9 +120,9 @@ fn step_follow_opener(
 ) -> Unit {
   let here = moved == note.own
   // A slow answer cannot overwrite a newer change of leader.
-  let changed = match db.run("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3 AND parent_station=?4 AND (led IS NULL OR led!=0)",[
+  let changed = match db.run_opened_view_link("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3 AND parent_station=?4 AND (led IS NULL OR led!=0)",[
     base_codec::json_str(if here { "" } else { moved }),base_codec::json_str(note.child),base_codec::json_str(note.parent),base_codec::json_str(was),
-  ]) {
+  ],note.parent,note.child,true) {
     Ok(n) => n
     Err(e) => { on_not_told(e.message); return }
   }
