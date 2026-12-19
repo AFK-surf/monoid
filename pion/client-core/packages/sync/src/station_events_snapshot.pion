@@ -1400,19 +1400,29 @@ pub fn StationEvents::apply_shared_changed_delta(
   shared_fence : Option[String] = None,
   shared_tag : Option[(String, String)] = None,
   archive_epoch : Option[Int] = None,
+  raw_rows : Option[(String, Array[RawSharedRow])] = None,
 ) -> sql::SqlResult[Int] {
   self.cancel_shared_slice()
   let waiting = self.marks_pending || self.shared_viewer.is_none()
   if waiting {
     self.staged_shared = None
     self.woke.staged_shared_tag = None
-    self.woke.staged_delta_changed = Some(changed_rows)
+    self.woke.staged_delta_raw = raw_rows
+    self.woke.staged_delta_changed = if raw_rows.is_some() { None } else { Some(changed_rows) }
     self.woke.staged_delta_gone = gone_ids
     self.woke.staged_delta_fence = shared_fence.unwrap_or("")
     self.woke.staged_delta_reading = self.heard_epoch()
     self.woke.staged_archive_epoch = archive_epoch
     self.woke.staged_delta_tag = shared_tag
-    return sql::SqlResult::Ok(changed_rows.length() + gone_ids.length())
+    let count = match raw_rows { Some((_, rs)) => rs.length(); None => changed_rows.length() }
+    return sql::SqlResult::Ok(count + gone_ids.length())
+  }
+  let rows = match raw_rows {
+    Some((raw, rs)) => match parse_raw_shared_rows(self.rd.hot_chats.texts, raw, rs) {
+      Some(xs) => xs
+      None => return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chats_snapshot" })
+    }
+    None => changed_rows
   }
   let viewer = self.shared_viewer.unwrap_or(SharedViewer::{
     me: self.viewer_email, selves: [], hidden_known: false, muted_known: false,
@@ -1420,7 +1430,7 @@ pub fn StationEvents::apply_shared_changed_delta(
   let affected : Array[String] = []
   self.rows_told_clear()
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    let n = match self.apply_shared_delta_in_burst(b, changed_rows, gone_ids, viewer, affected) {
+    let n = match self.apply_shared_delta_in_burst(b, rows, gone_ids, viewer, affected) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(c) => c
     }
