@@ -94,21 +94,20 @@ fi
 # Fit test step seconds against the sum of test seconds and the seven models' share across 40 slices.
 # The slopes were 0.333 and -0.097. Count model seconds at (0.333 - 0.097) / 0.333 = 0.71 because the
 # other files already include time waiting for the models' workers. Exclude these weights from drift warnings.
-# Recalibrated (2026-12-18) after store-template/pooling (#13976) and usage-page/timeline/dirsync/cloud-archive/agy
-# speedups: 4-core Linux x64 sweep across all 8 slices, keeping >= 5 s non-core files at measured seconds, dropping
-# files shrunk below 5 s back to 2, and scaling the 7 LOCK_FORK_WORKERS=4 core_weighted files at 1.5x wall so all five
-# heavy 4-worker files land on separate slices.
+# Recalibrated (2026-12-19, Wave 182) from MQ run 50426697657 `[timing]` and 4-core A/B/B/A after fixing the Wasm
+# lock-handle leak in rules-fork-check/lock-roster4-model (-49%..-60% wall/CPU across rules-fork* and lock-roster4),
+# memoizing rules-lock (-78%), and speeding up repo-branch-cleanup (-52%): updated top stale non-core weights to
+# MQ 50426697657 seconds and scaled the 7 sped-up files proportionally (keeping the 5 heavy 4-worker core_weighted
+# files on separate shards).
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/rules-fork.test.ts:74 test/lock-roster4.test.ts:41 test/rules-fork-person-b.test.ts:38"
-long="$long test/rules-fork-person-c.test.ts:38 test/chat-handover.test.ts:35"
-long="$long test/chat-handover-back.test.ts:32 test/replica-retire.test.ts:32 test/agy.test.ts:29"
-long="$long test/replica-heap-bounded.test.ts:27 test/cloud-archive-upkeep.test.ts:25"
-long="$long test/replica-stations.test.ts:25 test/rules-fork-person-a.test.ts:24 test/hub.test.ts:23"
-long="$long test/cloud-archive.test.ts:22 test/memory-sync-random-2.test.ts:22"
-long="$long test/memory-sync-random.test.ts:20 test/move-accounts.test.ts:19"
-long="$long test/move-plan-bounded.test.ts:19 test/chat-handover-moves.test.ts:18 test/dirsync.test.ts:18"
-long="$long test/repo-branch-cleanup.test.ts:18 test/usage-cache.test.ts:18"
-long="$long test/chat-handover-steps.test.ts:17 test/agy-lifecycle.test.ts:16 test/hub-tools.test.ts:15"
+long="test/replica-heap-bounded.test.ts:62 test/chat-handover-steps.test.ts:60 test/hub.test.ts:55"
+long="$long test/chat-handover-moves.test.ts:54 test/chat-handover.test.ts:53 test/rules-fork.test.ts:42"
+long="$long test/cloud-archive.test.ts:42 test/memory-sync-random-2.test.ts:38 test/memory-sync-random.test.ts:34"
+long="$long test/replica-retire.test.ts:32 test/agy.test.ts:29 test/chat-handover-back.test.ts:26"
+long="$long test/cloud-archive-upkeep.test.ts:25 test/replica-stations.test.ts:25 test/rules-fork-person-b.test.ts:25"
+long="$long test/rules-fork-person-a.test.ts:24 test/repo-branch-cleanup.test.ts:23 test/rules-fork-person-c.test.ts:22"
+long="$long test/lock-roster4.test.ts:21 test/move-accounts.test.ts:19 test/move-plan-bounded.test.ts:19"
+long="$long test/dirsync.test.ts:18 test/usage-cache.test.ts:18 test/agy-lifecycle.test.ts:16 test/hub-tools.test.ts:15"
 long="$long test/lock-world-3.test.ts:15 test/mb-reader-timeline.test.ts:15 test/mb-dirsync.test.ts:14"
 long="$long test/cold-hub.test.ts:12 test/replica-s3.test.ts:12 test/scale-propagate.test.ts:12"
 long="$long test/updates.test.ts:12 test/mb-replica-fold.test.ts:11 test/override-replace.test.ts:11"
@@ -120,10 +119,10 @@ long="$long test/usage-15m.test.ts:9 test/builders-replica.test.ts:8"
 long="$long test/chat-list-home-interleaved.test.ts:8 test/codex.test.ts:8"
 long="$long test/legacy-said-write-bounded.test.ts:8 test/lock-world-1.test.ts:8"
 long="$long test/lock-world-2.test.ts:8 test/mb-legacy.test.ts:8 test/new-account-cap.test.ts:8"
-long="$long test/replica-transcript.test.ts:8 test/rules-lock.test.ts:8"
-long="$long test/vault-mine-authors-bounded.test.ts:8 test/agent-start-errors.test.ts:7"
-long="$long test/hub-e2e.test.ts:7 test/json-startup.test.ts:7 test/reader-serve.test.ts:7"
-long="$long test/workspace-connects.test.ts:7 test/claude-setup-token.test.ts:6 test/comma-cmft-v2.test.ts:6"
+long="$long test/replica-transcript.test.ts:8 test/vault-mine-authors-bounded.test.ts:8"
+long="$long test/agent-start-errors.test.ts:7 test/hub-e2e.test.ts:7 test/json-startup.test.ts:7"
+long="$long test/reader-serve.test.ts:7 test/rules-lock.test.ts:7 test/workspace-connects.test.ts:7"
+long="$long test/claude-setup-token.test.ts:6 test/comma-cmft-v2.test.ts:6"
 long="$long test/comma-router-once.test.ts:6 test/hub-routes.test.ts:6 test/jobs-logs.test.ts:6"
 long="$long test/lock-moved-model.test.ts:6 test/mb-packed.test.ts:6"
 long="$long test/mb-reader-shared-rows-perf.test.ts:6 test/mb-reader-threads.test.ts:6"
