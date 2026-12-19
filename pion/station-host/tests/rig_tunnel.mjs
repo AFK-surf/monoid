@@ -393,8 +393,10 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
 
   try {
     let wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
-    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true);
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+    });
 
     const httpPost = async (path, body, token) => {
       const r = await fetch("http://127.0.0.1:" + wholePort + path, {
@@ -453,13 +455,16 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
     assert.equal(shown.rigAsk?.session, sessA.key);
     assert.equal(shown.rigAsk?.chat, reqA.chat);
 
-    // `GET /rigs` returns full client/core-ts shape (`known: typeof open === "boolean"`, `reached: true`, `requests.length >= 1`)!
-    const rigsBefore = await adminCall(adminConn, "GET", "/rigs");
-    assert.equal(rigsBefore.status, 200);
-    const rigRow = JSON.parse(rigsBefore.body).rigs.find((r) => r.id === rigId);
-    assert.ok(rigRow, `GET /rigs missing pion-rig: ${rigsBefore.body}`);
-    assert.equal(rigRow.reached, true, `rig must be reached: ${JSON.stringify(rigRow)}`);
-    assert.equal(typeof rigRow.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(rigRow)}`);
+    // The first GET can return a cached snapshot before rig.describe completes.
+    const rigRow = await until(async () => {
+      const rigsBefore = await adminCall(adminConn, "GET", "/rigs");
+      assert.equal(rigsBefore.status, 200);
+      const row = JSON.parse(rigsBefore.body).rigs.find((r) => r.id === rigId);
+      assert.ok(row, `GET /rigs missing pion-rig: ${rigsBefore.body}`);
+      assert.equal(row.reached, true, `rig must be reached: ${JSON.stringify(row)}`);
+      assert.equal(typeof row.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(row)}`);
+      return row;
+    }, 10000, 100);
     assert.equal(rigRow.open, false);
     const shortCodeOf = (id) => {
       const h = sha256(Buffer.from(`stillfail-lock-code/1\0${id}`, "utf8"));
