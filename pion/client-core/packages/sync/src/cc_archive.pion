@@ -413,6 +413,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     sql::SqlResult::Ok(put) => {
       let chat_after = opened_chat_gen(self.db)
       if chat_after > chat_before && named_guard.is_current(self.db) {
+        self.rows_memo.advance_overlays_over_chat_writes(self.db, r.station, chat_before, chat_after, preserve_listed_sessions=true)
         let agent_after = chat_agent_gen(self.db)
         self.opened_meta.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
         self.opened_pack.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)

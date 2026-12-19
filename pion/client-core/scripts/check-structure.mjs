@@ -466,7 +466,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/station_opened_write.pion": 1,
   "packages/sync/src/station_session_hot.pion": 3,
   "packages/sync/src/station_shared_row.pion": 12,
-  "packages/views/src/chat_list_overlays.pion": 4,
+  "packages/views/src/chat_list_overlays.pion": 1,
   "packages/views/src/chat_list_reuse.pion": 1,
   "packages/views/src/chat_view_params.pion": 2,
   "packages/views/src/chats_groups.pion": 2,
