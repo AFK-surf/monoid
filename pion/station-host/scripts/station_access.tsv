@@ -456,7 +456,11 @@ spawn	host_connects/src/live_connects.pion	start_live_connects	run_group_worker,
 spawn	host_connects/src/live_connects.pion	start_live_connects	sup_b.reconcile_ver.load,scope	resident	1
 spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressProxy::start	Some,l.note_asked	resource	1
 spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressProxy::start	host_runtime::subscribe,host_runtime::cancelled	resource	1
+spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressTcpProxy::start_with	host_runtime::subscribe,host_runtime::cancelled	resource	1
+spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressTcpProxy::start_with	pool_egress_tcp_handle_client,hosts_imm.to_array	resource	1
 spawn	host_connects/src/pool_egress_proxy.pion	pool_egress_pipe_bridge	host_runtime::subscribe,host_runtime::cancelled	resource	1
+spawn	host_connects/src/pool_egress_proxy.pion	pool_egress_pipe_fds	host_runtime::subscribe,ptr_alloc	resource	1
+spawn	host_connects/src/pool_egress_proxy.pion	start_pool_egress_tcp_hub	run_pool_egress_tcp_hub	resident	1
 spawn	host_connects/src/pool_x11_browser.pion	run_pool_x11_in	x11_pool_env_map,linux_desktop_options	resource	1
 spawn	host_connects/src/screen_stream.pion	run_screen_stream	run_screen_writer	resource	1
 spawn	host_connects/src/simulator_logs.pion	SimulatorDebug::run	follow_simulator_logs	resource	1

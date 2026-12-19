@@ -19,11 +19,60 @@ pub let POOL_PROFILE_OPS_KEPT : Int = 256
 pub let POOL_PROFILE_NAME_MOST : Int = 200
 pub let POOL_APPLIED_OPS_STATE_MOST : Int = 64
 pub let POOL_ACCOUNT_EGRESS_MOST : Int = 512
+pub let POOL_ACCOUNT_EGRESS_HOSTS_MOST : Int = 32
 
 pub enum PoolEgressRoute {
   EgressDefault
-  EgressBind(String, Option[String])
+  EgressBind(String, Option[String], Array[String])
   EgressRefused(String)
+}
+
+pub fn pool_is_egress_host(s : String) -> Bool {
+  let n = s.length()
+  if n < 1 || n > 253 { return false }
+  let first = s.code_unit_at(0)
+  let last = s.code_unit_at(n - 1)
+  if first == 46 || first == 45 || last == 46 || last == 45 { return false }
+  let mut prev_dot = false
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 45
+    if !ok { return false }
+    if c == 46 {
+      if prev_dot { return false }
+      prev_dot = true
+    } else {
+      prev_dot = false
+    }
+  }
+  true
+}
+
+fn pool_egress_entry_hosts(entry : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match jget(entry, "hosts") {
+    Arr(items) => {
+      for item in items {
+        if out.length() >= POOL_ACCOUNT_EGRESS_HOSTS_MOST { break }
+        match item {
+          Str(h) if pool_is_egress_host(h) && !out.contains(h) => out.push(h)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn pool_egress_same_hosts(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let ha = pool_egress_entry_hosts(a)
+  let hb = pool_egress_entry_hosts(b)
+  if ha.length() != hb.length() { return false }
+  for i in 0..<ha.length() {
+    if ha[i] != hb[i] { return false }
+  }
+  true
 }
 
 let POOL_EGRESS_LIVE : Mutex[Map[String, String]] = Mutex::new(Map::new())
@@ -53,12 +102,13 @@ pub fn pool_egress_unpublish(data : String) -> Unit {
   POOL_EGRESS_LIVE.with_lock(fn(m) { let _ = m.remove(data) })
 }
 
-/// Resolves outbound `source_ip` (and optional `dns_server`) binding for a pool profile.
+/// Resolves outbound `source_ip` (and optional `dns_server` and `hosts` filter) binding for a profile.
 /// Prefers the live in-memory `Sharing.pool` snapshot (preserving `pool_meet` recovery state after write failures);
 /// falls back to `<data>/share/pool.json` when unregistered, failing closed (`EgressRefused`) if `pool.json` exists
-/// on disk but is unreadable or corrupted.
-pub fn pool_egress_for(w : Option[World], data : String, profile_id : String) -> PoolEgressRoute {
-  if data == "" || profile_id == "" { return PoolEgressRoute::EgressDefault }
+/// on disk but is unreadable or corrupted. Supports all roles (pool, consumer, none) and falls back from `profile_id`
+/// to `share_id` when provided.
+pub fn pool_egress_for(w : Option[World], data : String, profile_id : String, share_id~ : String = "") -> PoolEgressRoute {
+  if data == "" || (profile_id == "" && share_id == "") { return PoolEgressRoute::EgressDefault }
   let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
   let pool = match live {
     Some(raw) => match base_codec::json_parse(raw) {
@@ -71,21 +121,30 @@ pub fn pool_egress_for(w : Option[World], data : String, profile_id : String) ->
       Err(e) => return PoolEgressRoute::EgressRefused("pool.json is unreadable or corrupted: " + e)
     }
   }
-  if jstr(pool, "role") != "pool" { return PoolEgressRoute::EgressDefault }
   let strict = jtrue(pool, "egress_strict")
-  match base_codec::json_get(jget(pool, "account_egress"), profile_id) {
-    Some(Obj(_)) => {
-      let entry = jget(jget(pool, "account_egress"), profile_id)
-      let ip = jstr(entry, "source_ip")
-      if pool_is_ip_literal(ip) {
-        let dns = jstr(entry, "dns_server")
-        let dns_opt = if dns != "" && pool_is_ip_literal(dns) { Some(dns) } else { None }
-        return PoolEgressRoute::EgressBind(ip, dns_opt)
+  let egress_map = jget(pool, "account_egress")
+  let keys : Array[String] = []
+  if profile_id != "" { keys.push(profile_id) }
+  if share_id != "" && share_id != profile_id { keys.push(share_id) }
+  for k in keys {
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        let ip = jstr(entry, "source_ip")
+        if pool_is_ip_literal(ip) {
+          let dns = jstr(entry, "dns_server")
+          let dns_opt = if dns != "" && pool_is_ip_literal(dns) { Some(dns) } else { None }
+          let hosts = pool_egress_entry_hosts(entry)
+          return PoolEgressRoute::EgressBind(ip, dns_opt, hosts)
+        }
       }
+      _ => ()
     }
-    _ => ()
   }
-  if strict { return PoolEgressRoute::EgressRefused("egress_strict: pool profile " + profile_id + " has no source_ip configured") }
+  if strict {
+    let label = if profile_id != "" { profile_id } else { share_id }
+    return PoolEgressRoute::EgressRefused("egress_strict: pool profile " + label + " has no source_ip configured")
+  }
   PoolEgressRoute::EgressDefault
 }
 
@@ -405,15 +464,12 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
       if entries.length() > POOL_ACCOUNT_EGRESS_MOST {
         return Err("account_egress must have at most " + POOL_ACCOUNT_EGRESS_MOST.to_string() + " entries")
       }
-      if role != "pool" && entries.length() > 0 {
-        return Err("account_egress is only for a pool station")
-      }
       let parsed_egress : Array[(String, base_codec::Json)] = []
       for kv in entries {
         let (pid, raw) = kv
         if !pool_is_id(pid, true) { return Err("account_egress: key must be a profile id") }
         match raw { Obj(_) => (); _ => return Err("account_egress: entry must be an object") }
-        pool_only(raw, ["source_ip", "dns_server"], "account_egress")?
+        pool_only(raw, ["source_ip", "dns_server", "hosts"], "account_egress")?
         let src_ip = match jget(raw, "source_ip") {
           Str(ip) if pool_is_ip_literal(ip) => ip
           _ => return Err("account_egress: source_ip must be a valid IPv4 or IPv6 literal")
@@ -428,6 +484,27 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
             efields.push(("dns_server", base_codec::json_str(dns)))
           }
           _ => return Err("account_egress: dns_server must be a valid IPv4 or IPv6 literal")
+        }
+        match jget(raw, "hosts") {
+          Null => ()
+          Arr(items) => {
+            if items.length() > POOL_ACCOUNT_EGRESS_HOSTS_MOST {
+              return Err("account_egress: hosts must have at most " + POOL_ACCOUNT_EGRESS_HOSTS_MOST.to_string() + " entries")
+            }
+            let kept_hosts : Array[String] = []
+            for item in items {
+              match item {
+                Str(h) if pool_is_egress_host(h) => {
+                  if !kept_hosts.contains(h) { kept_hosts.push(h) }
+                }
+                _ => return Err("account_egress: hosts entries must be lowercase DNS hostnames")
+              }
+            }
+            if kept_hosts.length() > 0 {
+              efields.push(("hosts", station_common::json_str_arr(kept_hosts)))
+            }
+          }
+          _ => return Err("account_egress: hosts must be an array of hostnames")
         }
         parsed_egress.push((pid, base_codec::json_obj(efields)))
       }
@@ -755,14 +832,12 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     ("paused", base_codec::json_bool(paused)),
     ("applied_profile_ops", station_common::json_str_arr(capped_applied)),
   ])
-  if role == "pool" {
-    match jget(given, "account_egress") {
-      Obj(entries) if entries.length() > 0 => base_codec::json_obj_set(obj_fields(next), "account_egress", pool_clone(jget(given, "account_egress")))
-      _ => ()
-    }
-    if jtrue(given, "egress_strict") {
-      base_codec::json_obj_set(obj_fields(next), "egress_strict", base_codec::json_bool(true))
-    }
+  match jget(given, "account_egress") {
+    Obj(entries) if entries.length() > 0 => base_codec::json_obj_set(obj_fields(next), "account_egress", pool_clone(jget(given, "account_egress")))
+    _ => ()
+  }
+  if jtrue(given, "egress_strict") {
+    base_codec::json_obj_set(obj_fields(next), "egress_strict", base_codec::json_bool(true))
   }
   pool_keep_legacy(next, pool_legacy_of(self.pool, home))
   // (a target taken off, named or of a whole workspace: owed a `gone`, refused from now, its slots let go)
@@ -960,32 +1035,30 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
     ("paused", base_codec::json_bool(jtrue(before, "paused") || jtrue(next, "paused"))),
     ("applied_profile_ops", station_common::json_str_arr(pool_applied_ops_of(before))),
   ])
-  if role == "pool" {
-    let both : Array[(String, base_codec::Json)] = []
-    match (jget(before, "account_egress"), jget(next, "account_egress")) {
-      (Obj(b_entries), Obj(_)) => {
-        let next_map = jget(next, "account_egress")
-        for kv in b_entries {
-          let (pid, b_val) = kv
-          match base_codec::json_get(next_map, pid) {
-            Some(Obj(_)) => {
-              let n_val = jget(next_map, pid)
-              if jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") {
-                both.push((pid, pool_clone(b_val)))
-              }
+  let both : Array[(String, base_codec::Json)] = []
+  match (jget(before, "account_egress"), jget(next, "account_egress")) {
+    (Obj(b_entries), Obj(_)) => {
+      let next_map = jget(next, "account_egress")
+      for kv in b_entries {
+        let (pid, b_val) = kv
+        match base_codec::json_get(next_map, pid) {
+          Some(Obj(_)) => {
+            let n_val = jget(next_map, pid)
+            if jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && pool_egress_same_hosts(b_val, n_val) {
+              both.push((pid, pool_clone(b_val)))
             }
-            _ => ()
           }
+          _ => ()
         }
       }
-      _ => ()
     }
-    if both.length() > 0 {
-      base_codec::json_obj_set(obj_fields(out), "account_egress", base_codec::json_obj(both))
-    }
-    if jtrue(before, "egress_strict") || jtrue(next, "egress_strict") {
-      base_codec::json_obj_set(obj_fields(out), "egress_strict", base_codec::json_bool(true))
-    }
+    _ => ()
+  }
+  if both.length() > 0 {
+    base_codec::json_obj_set(obj_fields(out), "account_egress", base_codec::json_obj(both))
+  }
+  if jtrue(before, "egress_strict") || jtrue(next, "egress_strict") {
+    base_codec::json_obj_set(obj_fields(out), "egress_strict", base_codec::json_bool(true))
   }
   pool_keep_legacy(out, pool_array(next, "legacyHosts"))
   // (nothing borrowed where either is a pool or one before was, until a config is written: index.ts `poolMeet`)
@@ -1116,7 +1189,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let home = if self.rosters.removed { "" } else { self.rosters.home }
   let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),

@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
-import { keepLocal } from "../ops/agent-env.ts";
+import { keepLocal, withPoolEgressProfile } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../tools/mcp.ts";
@@ -316,6 +316,7 @@ export class CopilotDriver extends OwnProcessDriver<CopilotSession> {
     token: string,
     api?: string,
   ): Promise<{ ok: true; models: Json[] } | { ok: false; error: string; status: number | null; authError: boolean }> {
+    const boundProfile = await withPoolEgressProfile(profile);
     const runDir = join(this.data, "run");
     await mkdir(runDir, { recursive: true });
     const home = await mkdtemp(join(runDir, "copilot-models-"));
@@ -325,7 +326,7 @@ export class CopilotDriver extends OwnProcessDriver<CopilotSession> {
     try {
       await new Promise<void>((resolve) => {
         const child = startCommand(this.node, [this.bridge, "--models"], {
-          env: this.modelsEnv(profile, sdk),
+          env: this.modelsEnv(boundProfile, sdk),
           stdio: ["pipe", "pipe", "pipe"],
         });
         const maxStdout = 4 * 1024 * 1024;

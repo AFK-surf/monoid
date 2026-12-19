@@ -467,13 +467,18 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
   const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
   const role = next.role === before.role ? next.role : "none";
   const profile_mode: ProfileMode = role !== "pool" && (before.profile_mode === "console_only" || next.profile_mode === "console_only") ? "console_only" : "standard";
-  const egressStrict = role === "pool" && (before.egress_strict === true || next.egress_strict === true);
+  const egressStrict = before.egress_strict === true || next.egress_strict === true;
   let accountEgress: PoolKept["account_egress"];
-  if (role === "pool" && before.account_egress !== undefined && next.account_egress !== undefined) {
+  if (before.account_egress !== undefined && next.account_egress !== undefined) {
     const both: NonNullable<PoolKept["account_egress"]> = {};
     for (const [pid, b] of Object.entries(before.account_egress)) {
       const n = next.account_egress[pid];
-      if (n !== undefined && n.source_ip === b.source_ip && n.dns_server === b.dns_server) both[pid] = { ...b };
+      const bh = b.hosts ?? [];
+      const nh = n?.hosts ?? [];
+      const sameHosts = bh.length === nh.length && bh.every((h, i) => h === nh[i]);
+      if (n !== undefined && n.source_ip === b.source_ip && n.dns_server === b.dns_server && sameHosts) {
+        both[pid] = { ...b, ...(b.hosts !== undefined ? { hosts: [...b.hosts] } : {}) };
+      }
     }
     if (Object.keys(both).length > 0) accountEgress = both;
   }
@@ -4890,8 +4895,8 @@ export class Sharing {
       }
     }
     const profileMode: ProfileMode = given.profile_mode ?? "standard";
-    const accountEgress = given.role === "pool" && given.account_egress !== undefined && Object.keys(given.account_egress).length > 0 ? structuredClone(given.account_egress) : undefined;
-    const egressStrict = given.role === "pool" && given.egress_strict === true;
+    const accountEgress = given.account_egress !== undefined && Object.keys(given.account_egress).length > 0 ? structuredClone(given.account_egress) : undefined;
+    const egressStrict = given.egress_strict === true;
     const next: PoolKept = { revision: given.revision, role: given.role, profile_mode: profileMode, leases, hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
@@ -5133,6 +5138,7 @@ export class Sharing {
       workspace_targets_supported: true,
       profile_mode_supported: true,
       egress_bind_supported: true,
+      consumer_egress_bind_supported: true,
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,

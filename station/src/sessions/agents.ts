@@ -44,7 +44,8 @@ import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
-import { readPoolEgressFrom } from "../ops/agent-env.ts";
+import { readPoolEgressFrom, setPoolEgressTcpProxyEnsurer } from "../ops/agent-env.ts";
+import { closeAllPoolEgressTcpProxies, ensurePoolEgressTcpProxy } from "../ops/pool-egress-tcp-proxy.ts";
 import { log } from "../ops/log.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
@@ -981,6 +982,11 @@ export const AgentsLive = (control: Control) =>
       });
       hub.setSlotCoordinator(sharing);
       readPoolEgressFrom(() => sharing?.poolEgressConfig() ?? null);
+      setPoolEgressTcpProxyEnsurer((sourceIp, hosts) => ensurePoolEgressTcpProxy(sourceIp, hosts));
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        setPoolEgressTcpProxyEnsurer(null);
+        await closeAllPoolEgressTcpProxies();
+      }));
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
       sharing.start();
       // (the program that reads its skills' files, idle, let go when the station is short of memory)

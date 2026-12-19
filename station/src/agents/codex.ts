@@ -9,7 +9,7 @@ import type { ModelSpeed } from "../../../shared/model-speed.ts";
 // - threads need sandbox "danger-full-access" with approvalPolicy "never", or MCP tool calls are refused.
 import { access, mkdir, open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { agentEnv, keepLocal } from "../ops/agent-env.ts";
+import { agentEnv, keepLocal, withPoolEgressProfile } from "../ops/agent-env.ts";
 import { log } from "../ops/log.ts";
 import { walkBounded, type WalkOptions } from "../ops/walk.ts";
 import { rememberCodexRolloutSoon } from "../read/transcript-soon.ts";
@@ -1160,7 +1160,8 @@ export class CodexDriver implements AgentDriver {
 
   /// `work` on a profile's app-server, which is not idle meanwhile (`opening`): it ends only once idle WARM_MS after.
   private async lease<T>(profile: Profile, work: (host: Host) => Promise<T>, session?: string, cwd?: string, mcpUrl?: string): Promise<T> {
-    const host = await this.host(profile, session, cwd, mcpUrl);
+    const bound = await withPoolEgressProfile(profile);
+    const host = await this.host(bound, session, cwd, mcpUrl);
     try {
       this.checkRunning();
       const result = await work(host);
