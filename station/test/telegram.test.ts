@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duration } from "effect";
-import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient } from "../src/telegram/client.ts";
+import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient, retryAfterHeader, tokenRefused } from "../src/telegram/client.ts";
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
 import { TelegramState } from "../src/telegram/state.ts";
@@ -1406,6 +1406,211 @@ describe("telegram posting", () => {
       assert.deepEqual([...(await w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }))], [7]);
       await assert.rejects(() => w.surface().download({ id: "u", name: "big.zip", size: 1, url: null }), /big\.zip/);
     });
+  });
+});
+
+describe("telegram refused tokens and Retry-After headers", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  const badToken = tr("zh", "station.telegram.badToken");
+  const refuse = (w: World, status: number, description = "Unauthorized") => {
+    w.fake.handlers.sendMessage = () => w.fake.fail(status, description) as unknown as Json;
+  };
+  const html = (status: number, headers: Record<string, string> = {}) => new Response("<html>nope</html>", { status, headers });
+
+  it("a 401 for a send halts the connect at once, ends the long poll, and asks nothing more", async () => {
+    await withWorld({}, async (w) => {
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      refuse(w, 401);
+      await assert.rejects(() => w.surface().post(thread, "hi", []), (e: Error) => e.message === badToken && !w.surface().undeliverable(e));
+      await settle();
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+      assert.deepEqual(w.parts.state("mybot"), { state: "error", error: badToken });
+      await w.time.adjust(120_000);
+      await settle();
+      assert.equal(w.fake.of("getUpdates").length, 1);
+    });
+  });
+
+  it("halts for a getFile that is refused, not for a file's download that is a 404", async () => {
+    const fake = makeFake();
+    const told: string[] = [];
+    const client = new TelegramClient({ token: TOKEN, fetch: fake.fetch, onTokenRefused: (m) => told.push(m) });
+    await assert.rejects(() => client.download("gone"), /download refused/);
+    assert.deepEqual([...told], []);
+    fake.handlers.getFile = () => fake.fail(404, "Not Found") as unknown as Json;
+    await assert.rejects(() => client.download("f1"), (e: unknown) => e instanceof TelegramApiError && e.status === 404);
+    assert.deepEqual([...told], ["getFile"]);
+    // a long poll's own refusal is its caller's to decide
+    const polling = new TelegramClient({ token: `999999:${"C".repeat(35)}`, fetch: fake.fetch, onTokenRefused: (m) => told.push(m) });
+    await assert.rejects(() => polling.getUpdates(null), (e: unknown) => e instanceof TelegramApiError && e.status === 401);
+    assert.deepEqual([...told], ["getFile"]);
+    await withWorld({}, async (w) => {
+      await assert.rejects(() => w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }), /download refused/);
+      assert.notEqual(w.surface().socket().halted, true);
+      assert.equal(w.fake.of("getUpdates").length, 1);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.getFile = () => w.fake.fail(404, "Not Found") as unknown as Json;
+      await assert.rejects(() => w.surface().download({ id: "u", name: "a", size: 1, url: "tg-file:f9" }), /404/);
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+    });
+  });
+
+  it("halts for no other failure of a send: not a missing chat, a block, a limit, a server error or a lost network", async () => {
+    const failures: Array<() => Json> = [];
+    await withWorld({}, async (w) => {
+      failures.push(() => w.fake.fail(400, "Bad Request: chat not found"), () => w.fake.fail(403, "Forbidden: bot was blocked by the user"), () => w.fake.fail(429, "Too Many Requests", { retry_after: 99 }), () => w.fake.fail(500, "Internal Server Error"), () => { throw new Error("socket hang up"); });
+      for (const make of failures) {
+        w.fake.handlers.sendMessage = make as never;
+        await assert.rejects(() => w.surface().post(thread, "hi", []));
+        assert.notEqual(w.surface().socket().halted, true);
+      }
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      assert.notEqual(w.surface().socket().lastError, badToken);
+    });
+  });
+
+  it("starts polling again when the bot answers after an outbound halt, and stays halted while its token is bad", async () => {
+    await withWorld({}, async (w) => {
+      refuse(w, 401);
+      await assert.rejects(() => w.surface().post(thread, "hi", []));
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+      w.fake.handlers.getMe = () => w.fake.fail(401, "Unauthorized") as unknown as Json;
+      await assert.rejects(() => w.surface().refreshIdentity(), (e: unknown) => e instanceof TelegramApiError && e.status === 401);
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      w.fake.handlers.getMe = undefined as never;
+      await w.surface().refreshIdentity();
+      await settle();
+      assert.equal(w.fake.of("getUpdates").length, 2);
+      assert.notEqual(w.surface().socket().halted, true);
+      assert.equal((w.parts.state("mybot") as Json).state, "reconnecting");
+    });
+  });
+
+  it("a 401 that comes after a stop halts nothing, and one in the middle of a batch is not cleared by the batch's end", async () => {
+    await withWorld({}, async (w) => {
+      let release: (v: Json) => void = () => {};
+      w.fake.handlers.sendMessage = () => new Promise<Json>((resolve) => (release = resolve));
+      const sending = w.surface().post(thread, "hi", []).catch(() => {});
+      await settle();
+      await w.surface().stop();
+      release(w.fake.fail(401, "Unauthorized") as unknown as Json);
+      await sending;
+      assert.deepEqual(w.surface().socket(), { connected: false, lastError: null });
+    });
+    const ref: { w: World | null } = { w: null };
+    await withWorld(
+      {
+        receive: async () => {
+          refuse(ref.w!, 401);
+          await ref.w!.surface().post(thread, "x", []).catch(() => {});
+        },
+      },
+      async (w) => {
+        ref.w = w;
+        w.fake.push([update(41, message(10, "one")), update(42, message(11, "two"))]);
+        await settle();
+        assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+        await w.time.adjust(120_000);
+        await settle();
+        assert.equal(w.fake.of("getUpdates").length, 1);
+        assert.deepEqual(w.surface().socket(), { connected: false, lastError: badToken, halted: true });
+      },
+    );
+  });
+
+  it("reads a Retry-After header only from a 429, after the JSON's retry_after, as plain seconds", async () => {
+    const asked = async (res: Response) => {
+      const client = new TelegramClient({ token: TOKEN, fetch: async () => res });
+      return client.getMe().then(
+        () => "ok",
+        (e: unknown) => (e instanceof TelegramApiError ? `${e.status} ${e.description} ${e.retryAfter}` : "other"),
+      );
+    };
+    const json = (status: number, parameters: Json | undefined, headers: Record<string, string>) => new Response(JSON.stringify({ ok: false, error_code: status, description: "Too Many Requests", ...(parameters ? { parameters } : {}) }), { status, headers });
+    assert.equal(await asked(html(429, { "Retry-After": "7" })), "429 invalid response 7");
+    assert.equal(await asked(json(429, undefined, { "Retry-After": "5" })), "429 Too Many Requests 5");
+    assert.equal(await asked(json(429, { retry_after: 3 }, { "Retry-After": "9" })), "429 Too Many Requests 3");
+    assert.equal(await asked(html(429, { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" })), "429 invalid response null");
+    assert.equal(await asked(html(503, { "Retry-After": "7" })), "503 invalid response null");
+    assert.equal(await asked(json(503, undefined, { "Retry-After": "7" })), "503 Too Many Requests null");
+    assert.equal(await asked(html(502)), "502 invalid response null");
+  });
+
+  it("waits a Retry-After of a few seconds once, and says a long one", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMessage = () => (++tries === 1 ? html(429, { "Retry-After": "3" }) : { message_id: 9 });
+      const sending = w.surface().post(thread, "hi", []);
+      await w.time.begun(1);
+      await w.time.adjust(3000);
+      assert.equal(await sending, "9");
+      assert.equal(w.fake.of("sendMessage").length, 2);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.handlers.sendMessage = () => html(429, { "Retry-After": "45" });
+      await assert.rejects(() => w.surface().post(thread, "hi", []), (e: Error) => e.message === tr("zh", "station.telegram.rateLimited", { seconds: 45 }));
+      assert.equal(w.fake.of("sendMessage").length, 1);
+    });
+  });
+
+  it("a long poll's 429 without JSON waits as its Retry-After says", async () => {
+    const time = testClock();
+    const slept: number[] = [];
+    const clock = { ...time.clock, sleep: (d: Duration.Duration) => (slept.push(Duration.toMillis(d)), time.clock.sleep(d)) };
+    const fake = makeFake();
+    let first = true;
+    const limited: FetchLike = async (input, init) => {
+      if (String(input).endsWith("/getUpdates") && first) {
+        first = false;
+        return html(429, { "Retry-After": "7" });
+      }
+      return fake.fetch(input, init);
+    };
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state: new TelegramState(join(makeTemp(), "s.json")), users: () => new Set(), fetch: limited, clock });
+    await surface.start(async () => {});
+    await settle();
+    assert.deepEqual(slept, [7000]);
+    assert.deepEqual(surface.socket(), { connected: false, lastError: tr("zh", "station.telegram.rateLimited", { seconds: 7 }) });
+    await time.adjust(7000);
+    await settle();
+    assert.equal(fake.of("getUpdates").length, 1);
+    await surface.stop();
+  });
+
+  it("a 401 while the poll waits out a 429 ends the wait at once, and a reconnect then polls without waiting", async () => {
+    const time = testClock();
+    const fake = makeFake();
+    let first = true;
+    const limited: FetchLike = async (input, init) => {
+      if (String(input).endsWith("/getUpdates") && first) {
+        first = false;
+        return html(429, { "Retry-After": "300" });
+      }
+      return fake.fetch(input, init);
+    };
+    const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state: new TelegramState(join(makeTemp(), "s.json")), users: () => new Set(), fetch: limited, clock: time.clock });
+    await surface.start(async () => {});
+    await settle();
+    fake.handlers.sendMessage = () => fake.fail(401, "Unauthorized") as unknown as Json;
+    await assert.rejects(() => surface.post(thread, "hi", []));
+    await settle();
+    assert.equal(surface.socket().halted, true);
+    // (no time passed: the wait of 300 s was cut, not waited out)
+    await surface.refreshIdentity();
+    await settle();
+    assert.equal(fake.of("getUpdates").length, 1);
+    assert.notEqual(surface.socket().halted, true);
+    await surface.stop();
+  });
+
+  it("reads Retry-After headers and token refusals as the vectors say (shared with the Pion station)", () => {
+    for (const v of vectors.retryAfterHeaders) assert.equal(retryAfterHeader(v.input), v.out, v.name);
+    assert.equal(retryAfterHeader(null), null);
+    for (const v of vectors.tokenRefusals) assert.equal(tokenRefused(v.method, v.status), v.out, `${v.method} ${v.status}`);
   });
 });
 

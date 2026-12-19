@@ -87,7 +87,7 @@ fn tg_photo_one(
     }
     None => ()
   }
-  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendPhoto", fields, [("photo", file.name, file.data)], cancel_fd=fd) }) {
+  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendPhoto", fields, [("photo", file.name, file.data)], cancel_fd=fd, stop=Some(stop)) }) {
     Ok(sent) => Ok((tg_first_id(sent), chat))
     Err(Api(e)) => match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, true, caption.is_some() && !plain, false, false, chat) {
       PlainRetry => tg_photo_one(w, stop, words, token, chat, topic, file, caption, true, reply_to, moved)
@@ -138,7 +138,7 @@ fn tg_album(
   fields.push(("media", station_connects::tg_media_group_json(files.length(), said, plain, true)))
   let parts : Array[(String, String, Bytes)] = []
   for i in 0..<files.length() { parts.push(("photo" + i.to_string(), files[i].name, files[i].data)) }
-  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendMediaGroup", fields, parts, cancel_fd=fd) }) {
+  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendMediaGroup", fields, parts, cancel_fd=fd, stop=Some(stop)) }) {
     Ok(sent) => Ok((tg_first_id(sent), chat))
     Err(Api(e)) => match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, true, caption.is_some() && !plain, false, false, chat) {
       PlainRetry => tg_album(w, stop, words, token, chat, topic, files, caption, true, reply_to, moved)
@@ -183,7 +183,7 @@ pub fn tg_send_document(
   moved : Bool,
 ) -> Result[(String, String), TgPostError] {
   let fields = tg_media_fields(chat, topic, false, None)
-  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendDocument", fields, [("document", name, data)], cancel_fd=fd) }) {
+  match tg_media_call(w, stop, words, fn(fd) { tg_send_multipart(token, "sendDocument", fields, [("document", name, data)], cancel_fd=fd, stop=Some(stop)) }) {
     Ok(sent) => Ok((tg_first_id(sent), chat))
     Err(Api(e)) => match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, true, false, false, false, chat) {
       Migrate(to) => if moved { Err(tg_fail_error(TgFail::Api(e))) } else { tg_send_document(w, stop, words, token, to, topic, name, data, true) }

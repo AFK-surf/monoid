@@ -3575,5 +3575,139 @@
     ]
    }
   }
+ ],
+ "retryAfterHeaders": [
+  {
+   "name": "plain seconds",
+   "input": "7",
+   "out": 7
+  },
+  {
+   "name": "padded",
+   "input": "  12 ",
+   "out": 12
+  },
+  {
+   "name": "zero",
+   "input": "0",
+   "out": 0
+  },
+  {
+   "name": "nine digits",
+   "input": "999999999",
+   "out": 999999999
+  },
+  {
+   "name": "ten digits",
+   "input": "1000000000",
+   "out": null
+  },
+  {
+   "name": "http date",
+   "input": "Wed, 21 Oct 2026 07:28:00 GMT",
+   "out": null
+  },
+  {
+   "name": "negative",
+   "input": "-3",
+   "out": null
+  },
+  {
+   "name": "fraction",
+   "input": "1.5",
+   "out": null
+  },
+  {
+   "name": "empty",
+   "input": "",
+   "out": null
+  },
+  {
+   "name": "blank",
+   "input": "   ",
+   "out": null
+  },
+  {
+   "name": "two values",
+   "input": "5, 7",
+   "out": null
+  },
+  {
+   "name": "plus sign",
+   "input": "+5",
+   "out": null
+  },
+  {
+   "name": "hex",
+   "input": "0x10",
+   "out": null
+  }
+ ],
+ "tokenRefusals": [
+  {
+   "method": "getMe",
+   "status": 401,
+   "out": true
+  },
+  {
+   "method": "sendMessage",
+   "status": 401,
+   "out": true
+  },
+  {
+   "method": "getMe",
+   "status": 404,
+   "out": true
+  },
+  {
+   "method": "getFile",
+   "status": 404,
+   "out": true
+  },
+  {
+   "method": "getUpdates",
+   "status": 401,
+   "out": true
+  },
+  {
+   "method": "sendMediaGroup",
+   "status": 404,
+   "out": true
+  },
+  {
+   "method": "download",
+   "status": 404,
+   "out": false
+  },
+  {
+   "method": "download",
+   "status": 401,
+   "out": false
+  },
+  {
+   "method": "sendMessage",
+   "status": 400,
+   "out": false
+  },
+  {
+   "method": "sendMessage",
+   "status": 403,
+   "out": false
+  },
+  {
+   "method": "sendMessage",
+   "status": 429,
+   "out": false
+  },
+  {
+   "method": "sendMessage",
+   "status": 500,
+   "out": false
+  },
+  {
+   "method": "sendMessage",
+   "status": 0,
+   "out": false
+  }
  ]
 }

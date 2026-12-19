@@ -121,6 +121,9 @@ fn tg_message_id(sent : base_codec::Json) -> String {
 
 /// How a refusal is told to people: a blocked bot, a limit that asks too long a wait.
 pub fn tg_refused_text(words : host_upkeep::Words, e : TgApiError) -> String {
+  if station_connects::tg_token_refused(e.method, e.status) {
+    return words.tr("station.telegram.badToken", [])
+  }
   if e.status == 403 {
     return words.tr("station.telegram.blocked", [("error", e.description)])
   }
@@ -155,6 +158,7 @@ fn tg_sending(
           if host_runtime::cancelled(stop) { return Err(TgFail::Said(tg_stopped_error())) }
           tg_sending(w, stop, words, call, true)
         }
+        _ if station_connects::tg_token_refused(e.method, e.status) => Err(TgFail::Said(tg_refused_text(words, e)))
         Blocked => Err(TgFail::Never(tg_refused_text(words, e)))
         RateLimited(_) => Err(TgFail::Said(tg_refused_text(words, e)))
         _ => Err(TgFail::Api(e))
@@ -189,7 +193,7 @@ fn tg_attempt(
 ) -> Result[(String, String, String), TgPostError] {
   if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
   let cancel_fd = host_runtime::subscribe(stop)
-  let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params), cancel_fd=cancel_fd) }
+  let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params), cancel_fd=cancel_fd, stop=Some(stop)) }
   let sent_res = tg_sending(w, stop, words, call, false)
   if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
   match sent_res {
@@ -495,7 +499,7 @@ pub fn tg_api_stop(w : World, stop : host_runtime::CancelToken, token : String, 
   let stopped = TgApiError::{ method: method, status: 0, description: tg_stopped_error(), retry_after: None, migrate_to: None }
   if tg_stop_gate(stop) is Err(_) { return Err(stopped) }
   let cancel_fd = host_runtime::subscribe(stop)
-  let res = tg_api(token, method, params, cancel_fd=cancel_fd)
+  let res = tg_api(token, method, params, cancel_fd=cancel_fd, stop=Some(stop))
   if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
   if res is Err(_) && host_runtime::cancelled(stop) { return Err(stopped) }
   res
@@ -685,7 +689,7 @@ pub fn telegram_download_with(words : host_upkeep::Words, token : String, name :
     return Err(words.tr("station.telegram.fileTooBigIn", [("name", name)]))
   }
   let id = url.slice(station_connects::TG_FILE_SCHEME.length(), url.length())
-  match tg_download(token, id, station_connects::TG_MAX_DOWNLOAD_BYTES, cancel_fd) {
+  match tg_download(token, id, station_connects::TG_MAX_DOWNLOAD_BYTES, cancel_fd, stop=Some(stop)) {
     // (a stop that came as the file did: the connect is stopping, its caller is told so and takes no file)
     Ok(b) => if host_runtime::cancelled(stop) { Err(tg_stopped_error()) } else { Ok(b) }
     Err(e) => if host_runtime::cancelled(stop) { Err(tg_stopped_error()) } else { Err(tg_refused_text(words, e)) }

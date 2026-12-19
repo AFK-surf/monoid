@@ -89,6 +89,20 @@ fn tg_vectors_mediagroups() -> base_codec::Json {
   }
 }
 
+fn tg_vectors_retryafterheaders() -> base_codec::Json {
+  match base_codec::json_parse("[{\"name\":\"plain seconds\",\"input\":\"7\",\"out\":7},{\"name\":\"padded\",\"input\":\"  12 \",\"out\":12},{\"name\":\"zero\",\"input\":\"0\",\"out\":0},{\"name\":\"nine digits\",\"input\":\"999999999\",\"out\":999999999},{\"name\":\"ten digits\",\"input\":\"1000000000\",\"out\":null},{\"name\":\"http date\",\"input\":\"Wed, 21 Oct 2026 07:28:00 GMT\",\"out\":null},{\"name\":\"negative\",\"input\":\"-3\",\"out\":null},{\"name\":\"fraction\",\"input\":\"1.5\",\"out\":null},{\"name\":\"empty\",\"input\":\"\",\"out\":null},{\"name\":\"blank\",\"input\":\"   \",\"out\":null},{\"name\":\"two values\",\"input\":\"5, 7\",\"out\":null},{\"name\":\"plus sign\",\"input\":\"+5\",\"out\":null},{\"name\":\"hex\",\"input\":\"0x10\",\"out\":null}]") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("telegram vectors retryAfterHeaders: " + e)
+  }
+}
+
+fn tg_vectors_tokenrefusals() -> base_codec::Json {
+  match base_codec::json_parse("[{\"method\":\"getMe\",\"status\":401,\"out\":true},{\"method\":\"sendMessage\",\"status\":401,\"out\":true},{\"method\":\"getMe\",\"status\":404,\"out\":true},{\"method\":\"getFile\",\"status\":404,\"out\":true},{\"method\":\"getUpdates\",\"status\":401,\"out\":true},{\"method\":\"sendMediaGroup\",\"status\":404,\"out\":true},{\"method\":\"download\",\"status\":404,\"out\":false},{\"method\":\"download\",\"status\":401,\"out\":false},{\"method\":\"sendMessage\",\"status\":400,\"out\":false},{\"method\":\"sendMessage\",\"status\":403,\"out\":false},{\"method\":\"sendMessage\",\"status\":429,\"out\":false},{\"method\":\"sendMessage\",\"status\":500,\"out\":false},{\"method\":\"sendMessage\",\"status\":0,\"out\":false}]") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("telegram vectors tokenRefusals: " + e)
+  }
+}
+
 fn tgv_arr(j : base_codec::Json) -> Array[base_codec::Json] {
   match j {
     base_codec::Json::Arr(xs) => xs
@@ -331,4 +345,30 @@ test "telegram: requests carry no more than the API asks, and a file path is saf
   debug_assert(!tg_safe_file_path("../x"), "climbing path refused")
   debug_assert(!tg_safe_file_path("a b"), "space refused")
   debug_assert(tg_is_photo("A.PNG", 10L) && !tg_is_photo("a.txt", 10L) && !tg_is_photo("a.png", TG_MAX_PHOTO_BYTES + 1L), "photo choice")
+}
+
+test "telegram parity: Retry-After header vectors" {
+  for v in tgv_arr(tg_vectors_retryafterheaders()) {
+    let out = tgv_get(v, "out")
+    let want = match out {
+      base_codec::Json::Null => "none"
+      _ => station_common::json_int64_field(v, "out").unwrap_or(-1L).to_string()
+    }
+    let got = match tg_retry_after_header(tgv_s(v, "input")) {
+      Some(n) => n.to_string()
+      None => "none"
+    }
+    assert_eq_str(got, want, "retry-after " + tgv_s(v, "name"))
+  }
+}
+
+test "telegram parity: token refusal vectors" {
+  for v in tgv_arr(tg_vectors_tokenrefusals()) {
+    let want = match tgv_get(v, "out") {
+      base_codec::Json::Bool(b) => b
+      _ => false
+    }
+    let status = station_common::json_int_field(v, "status").unwrap_or(0)
+    assert_eq_str(tg_token_refused(tgv_s(v, "method"), status).to_string(), want.to_string(), "refused " + tgv_s(v, "method") + " " + status.to_string())
+  }
 }
