@@ -90,11 +90,59 @@ pub struct ArcApartRow {
   pub run : Int
 }
 
-/// What a pin of the Arc top names, read of its record (`arc_chat_of`'s): its place among the keys asked, its columns and its record.
+/// What `arc_top_named` judges a pin of the Arc top by, of its record: the keys it names (`thread`, else `session`,
+/// "" where none), whether it is unread (its `unread` column, else its JSON's), its `project` where a string and its
+/// `tags` (an array, else `Null`): all `views::chat_row_matches` reads of it.
+pub struct ArcTopSlim {
+  pub thread : Option[Int64]
+  pub session : String
+  pub unread : Bool
+  pub project : Option[String]
+  pub tags : base_codec::Json
+}
+
+/// What a pin of the Arc top names, read of its record (`arc_chat_of`'s): its place among the keys asked, its columns,
+/// what is judged of it (`slim`, none where its record is no JSON, which nothing shows) and whether its keys name the
+/// row read (`named_here`). Its record's JSON is kept only where they do not (`arc_shown` reads it again then).
 pub struct ArcTopHit {
   pub at : Int
   pub row : ArcApartRow
   pub rec : ChatRecord
+  pub slim : Option[ArcTopSlim]
+  pub named_here : Bool
+}
+
+let ARC_TOP_KEYS : Array[String] = ["thread", "session", "unread", "project", "tags"]
+
+/// A record's `ArcTopSlim` of its JSON (`row`, its selected fields), as `arc_top_named` read them of it whole.
+fn arc_top_slim_of(row : base_codec::Json, unread : Option[Int]) -> ArcTopSlim {
+  let thread = match base_codec::json_get(row, "thread") {
+    Some(base_codec::Json::Num(n, repr)) => if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
+      match base_codec::parse_int64_str(repr) { Some(v) => Some(v); None => Some(n.to_int64()) }
+    } else { Some(n.to_int64()) }
+    _ => None
+  }
+  ArcTopSlim::{
+    thread,
+    session: match base_codec::json_get(row, "session") { Some(base_codec::Json::Str(s)) => s; _ => "" },
+    unread: match unread { Some(u) => u != 0; None => base_codec::json_get(row, "unread") is Some(base_codec::Json::Bool(true)) },
+    project: match base_codec::json_get(row, "project") { Some(base_codec::Json::Str(p)) => Some(p); _ => None },
+    tags: base_codec::json_get(row, "tags").unwrap_or(base_codec::Json::Null),
+  }
+}
+
+/// A hit of record `rec` read whole (one this core did not make): judged of its fields once, as it is read.
+fn arc_top_hit_of(at : Int, row : ArcApartRow, rec : ChatRecord) -> ArcTopHit {
+  let fields = match base_codec::json_parse_fields(rec.json, ARC_TOP_KEYS) {
+    Some(j) => j
+    None => match base_codec::json_parse(rec.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return ArcTopHit::{ at, row, rec: ChatRecord::{ ..rec, json: "" }, slim: None, named_here: false }
+    }
+  }
+  let slim = arc_top_slim_of(fields, rec.unread)
+  let named_here = match slim.thread { Some(n) => row.thread == Some(n); None => row.thread.is_none() && row.session == Some(slim.session) }
+  ArcTopHit::{ at, row, rec: if named_here { ChatRecord::{ ..rec, json: "" } } else { rec }, slim: Some(slim), named_here }
 }
 
 fn arc_cols(folder : String) -> String {
@@ -132,9 +180,11 @@ pub fn query_personal_folder_rows(db : sql::Sql, stations : Array[String]) -> sq
 }
 
 /// The listed chats an Arc top's pins name (`[station, id]` each): by their ids, else every listed chat of their
-/// sessions (of which the first in the list's order is taken, as `sql_chat_by_session` takes it).
+/// sessions (of which the first in the list's order is taken, as `sql_chat_by_session` takes it). A record this core
+/// made (`chat_fresh`) with its unread and a key said by its columns has its JSON left unread (`NULL`, its tags beside).
 pub fn sql_arc_top_rows(by_session : Bool) -> String {
-  "SELECT j.key, " + arc_cols("''") + ", c.archived, c.json, c.unread FROM json_each(?1) AS j CROSS JOIN chat AS c WHERE c.station = j.value->>0 AND c.archived = 0 AND " +
+  let fresh = chat_fresh("c")
+  "SELECT j.key, " + arc_cols("''") + ", c.archived, CASE WHEN " + fresh + " AND c.unread IS NOT NULL AND (c.thread IS NOT NULL OR c.session IS NOT NULL) THEN NULL ELSE c.json END, c.unread, CASE WHEN " + fresh + " THEN c.tags_json END FROM json_each(?1) AS j CROSS JOIN chat AS c WHERE c.station = j.value->>0 AND c.archived = 0 AND " +
   (if by_session { "c.session = j.value->>1" } else { "c.id = j.value->>1" })
 }
 
@@ -143,7 +193,7 @@ pub fn sql_arc_top_rows(by_session : Bool) -> String {
 pub fn query_arc_top_rows(db : sql::Sql, keys : Array[(String, String)]) -> sql::SqlResult[Array[ArcTopHit]] {
   let out : Array[ArcTopHit] = []
   if keys.length() == 0 { return sql::SqlResult::Ok(out) }
-  let found : Map[Int, ArcTopHit] = Map::new()
+  let found : Map[Int, (ArcApartRow, ChatRecord, Option[String], Bool)] = Map::new()
   let ask = fn(by_session : Bool, which : Array[Int]) -> sql::SqlResult[Unit] {
     let arr : Array[base_codec::Json] = []
     for i in which { arr.push(base_codec::json_arr([base_codec::json_str(keys[i].0), base_codec::json_str(keys[i].1)])) }
@@ -151,10 +201,11 @@ pub fn query_arc_top_rows(db : sql::Sql, keys : Array[(String, String)]) -> sql:
       let at = which[r.col_int(0)]
       let row = arc_row_of(r, 1, 0L)
       match found.get(at) {
-        Some(was) if was.row.ord < row.ord || (was.row.ord == row.ord && binary_before(was.row.id, row.id) <= 0) => return true
+        Some(was) if was.0.ord < row.ord || (was.0.ord == row.ord && binary_before(was.0.id, row.id) <= 0) => return true
         _ => ()
       }
-      found.set(at, ArcTopHit::{ at, row, rec: ChatRecord::{ station: row.station, archived: r.col_int(17), id: row.id, json: r.col_text(18), unread: r.col_opt_int(19) } })
+      let json = r.col_opt_text(18)
+      found.set(at, (row, ChatRecord::{ station: row.station, archived: r.col_int(17), id: row.id, json: json.unwrap_or(""), unread: r.col_opt_int(19) }, r.col_opt_text(20), json.is_none()))
       true
     })
   }
@@ -166,7 +217,21 @@ pub fn query_arc_top_rows(db : sql::Sql, keys : Array[(String, String)]) -> sql:
   if missed.length() > 0 {
     match ask(true, missed) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
   }
-  for i in all { match found.get(i) { Some(h) => out.push(h); None => () } }
+  for i in all {
+    match found.get(i) {
+      // (a fresh record's keys are its columns, written of the same JSON by `sql_chat_upsert`)
+      Some((row, rec, tags, true)) => {
+        let tag_json = match tags {
+          Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::Json::Null }
+          None => base_codec::Json::Null
+        }
+        let slim = ArcTopSlim::{ thread: row.thread, session: row.session.unwrap_or(""), unread: rec.unread.unwrap_or(0) != 0, project: row.project, tags: tag_json }
+        out.push(ArcTopHit::{ at: i, row, rec, slim: Some(slim), named_here: true })
+      }
+      Some((row, rec, _, _)) => out.push(arc_top_hit_of(i, row, rec))
+      None => ()
+    }
+  }
   sql::SqlResult::Ok(out)
 }
 

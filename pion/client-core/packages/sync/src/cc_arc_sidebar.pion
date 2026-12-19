@@ -567,31 +567,61 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
   }
   let asked : Array[String] = []
   for h in hits { if !asked.contains(h.row.station) { asked.push(h.row.station) } }
-  // (each station's changes from here read once, as `arc_overlay` reads them one chat at a time)
+  // (each station's changes from here read once and made overlays once, as `arc_overlay` makes them a chat at a time)
   let changing = match store::changing_for_chat_rows(self.db,asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+  let overlays : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] = Map::new()
   let mut taken = 0
   for h in hits {
     if taken >= window { break }
-    let row = match base_codec::json_parse(h.rec.json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+    let slim = match h.slim { Some(s) => s; None => continue }
     let st = h.row.station
-    let (th,se) = match j_opt_int64(row,"thread") {
+    let (th,se) = match slim.thread {
       Some(n) => ([st + "\u{1}" + n.to_string()],[])
-      None => ([],[st + "\u{1}" + j_str(row,"session")])
+      None => ([],[st + "\u{1}" + slim.session])
     }
     // (its keys naming the row read, judged of its columns; any other, read by them as `arc_shown` reads them)
-    let named_here = match j_opt_int64(row,"thread") { Some(n) => h.row.thread == Some(n); None => h.row.thread.is_none() && h.row.session == Some(j_str(row,"session")) }
-    let shown = if named_here {
+    let shown = if h.named_here {
       let q = store::ChatWindowQuery::{ stations: [st], mine: a.mine_only, hidden: a.hidden_mode, watching: a.watching_only, apart_threads: th, apart_sessions: se, limit: 0 }
-      let overlay = match changing { Some(m) => arc_overlay_of(m.get(st).unwrap_or([]),h.rec.id,row); None => views::empty_change_overlay() }
-      store::arc_overlaid_keeps(h.row,q) && arc_classed(a,flat,h.rec,row,overlay,true)
-    } else { self.arc_shown(a,flat,st,h.rec,row,th,se,personal=true) }
+      let overlay = match changing {
+        Some(m) => {
+          let rows = m.get(st).unwrap_or([])
+          if rows.length() == 0 { views::empty_change_overlay() } else {
+            if !overlays.contains(st) { overlays.set(st,views::collect_changing_overlays(rows)) }
+            match overlays.get(st) { Some((by_id,by_thread)) => arc_overlay_in(by_id,by_thread,h.rec.id,slim.thread); None => views::empty_change_overlay() }
+          }
+        }
+        None => views::empty_change_overlay()
+      }
+      store::arc_overlaid_keeps(h.row,q) && arc_classed_slim(a.unread_only,flat,slim,overlay,true)
+    } else {
+      match base_codec::json_parse(h.rec.json) { base_codec::JsonParseResult::Ok(row) => self.arc_shown(a,flat,st,h.rec,row,th,se,personal=true); _ => false }
+    }
     if !shown { continue }
     for t in th { threads.push(t) }
     for t in se { sessions.push(t) }
-    if named_here { pre.push(h.row) }
+    if h.named_here { pre.push(h.row) }
     taken += 1
   }
   sql::SqlResult::Ok(())
+}
+
+/// `arc_overlay_of` of its station's overlays made already: by `id`, else its record's `thread`.
+fn arc_overlay_in(by_id : Map[String, views::ChatChangeOverlay], by_thread : Map[Int, views::ChatChangeOverlay], id : String, thread : Option[Int64]) -> views::ChatChangeOverlay {
+  match by_id.get(id) {
+    Some(o) => o
+    None => match thread { Some(n) => by_thread.get(n.to_int()).unwrap_or(views::empty_change_overlay()); None => views::empty_change_overlay() }
+  }
+}
+
+/// `arc_classed` of what `slim` holds of a record: all `views::chat_row_matches` reads of it, its unread first (over a
+/// classification's), then what is asked here over its project and tags.
+fn arc_classed_slim(unread_only : Bool, filter : views::ChatFilter, slim : store::ArcTopSlim, overlay : views::ChatChangeOverlay, personal : Bool) -> Bool {
+  let over = overlay.classify
+  let fields : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(slim.unread))]
+  for c in over { fields.push(c) }
+  if base_codec::json_obj_get(over, "project") is None { match slim.project { Some(p) => fields.push(("project", base_codec::json_str(p))); None => () } }
+  if base_codec::json_obj_get(over, "tags") is None { fields.push(("tags", slim.tags)) }
+  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: !personal, unread: filter.unread || unread_only })
 }
 
 /// Every listed chat in a personal folder of `stations` (`store::query_personal_folder_rows`), kept by `chat`'s

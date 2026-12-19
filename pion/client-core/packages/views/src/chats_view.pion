@@ -1479,7 +1479,7 @@ pub fn project_chats(
   list.group_window = next_groups
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
   list.made = if trusted {
-    let (o_in, o_out) = if list.opener_keys.length() > 0 { (opener_in, opener_out) } else { ([], []) }
+    let (o_in, o_out) = if list.opener_keys.length() > 0 { keep_opener_pairs(opener_in, opener_out) } else { ([], []) }
     Some(ListMade::{ db, gens: made_gens, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
   } else { None }
   list.moves = moves
