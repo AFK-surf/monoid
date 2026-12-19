@@ -787,9 +787,8 @@ fn StationEvents::write_chat_listing_in_burst(
 fn StationEvents::mark_chats_listed_in_burst(self : StationEvents, b : sql::Burst, wrote : Bool) -> sql::SqlResult[Unit] {
   let changed = if wrote { 1 } else { 0 }
   let marks = list_marks_before(b.db)
-  match b.run_typed("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[
+  match b.run_typed("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + excluded.rev WHERE excluded.rev <> 0", params=[
     sql::SqlParam::Text(self.station),
-    sql::SqlParam::Int(changed),
     sql::SqlParam::Int(changed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

@@ -2,7 +2,7 @@ import "base_codec"
 import "sql"
 
 let JOBS_JOIN : String = " LEFT JOIN session_detail_jobs sdj ON sdj.station=s.station AND sdj.key=s.key"
-let JOBS_INSERT : String = "INSERT OR REPLACE INTO session_detail_jobs (station, key, jobs) VALUES (?, ?, ?)"
+let JOBS_INSERT : String = "INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET jobs = excluded.jobs WHERE session_detail_jobs.jobs IS NOT excluded.jobs"
 let JOBS_LOOKUP : String = "SELECT jobs FROM session_detail_jobs WHERE station=?1 AND key=?2"
 let JOBS_MANY_LOOKUP : String = "SELECT k.value, sdj.jobs FROM json_each(?1) AS k CROSS JOIN main.session_detail_jobs AS sdj ON sdj.station=?2 AND sdj.key=k.value"
 
