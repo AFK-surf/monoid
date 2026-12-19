@@ -51,6 +51,7 @@ Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shad
 from __future__ import annotations
 
 import argparse
+import fnmatch
 from functools import cache
 from datetime import datetime, timezone
 import json
@@ -812,13 +813,82 @@ def checkouts(text: str) -> dict[str, list[str]]:
     return out
 
 
+@cache
+def _glob_re(pat: str) -> re.Pattern[str]:
+    """Translate a gitignore-style glob (`*` / `?` stay inside a path segment; `**` crosses `/`) to a full-match regex."""
+    out: list[str] = ["^"]
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                body = pat[i + 1 : j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
 def visible(path: str, sparse: list[str] | None) -> bool:
-    """Whether a cone-mode sparse checkout of these entries (actions/checkout's) holds the path: what is under an
-    entry, and the files beside each directory on the way to one (the root's too). None: a whole checkout."""
+    """Whether a sparse checkout of these entries holds the path: cone mode (what is under an entry, plus files beside
+    each ancestor directory) or non-cone mode when any entry starts with `/` or `!` (last-match-wins gitignore rules).
+    None: a whole checkout."""
     if sparse is None:
         return True
+    if any(e.startswith(("/", "!")) for e in sparse):
+        matched = False
+        base = path.rsplit("/", 1)[-1]
+        for e in sparse:
+            neg = e.startswith("!")
+            pat = (e[1:] if neg else e).rstrip("/")
+            if not pat:
+                continue
+            has_glob = any(ch in pat for ch in "*?[")
+            if pat.startswith("/"):
+                p = pat[1:]
+                if has_glob:
+                    hit = bool(_glob_re(p).match(path))
+                else:
+                    hit = path == p or path.startswith(p + "/")
+            elif has_glob:
+                hit = bool(_glob_re(pat).match(path)) or fnmatch.fnmatchcase(base, pat)
+            else:
+                hit = path == pat or path.startswith(pat + "/")
+            if hit:
+                matched = not neg
+        return matched
     d = path.rsplit("/", 1)[0] if "/" in path else ""
     for e in sparse:
+        e = e.rstrip("/")
         if path == e or path.startswith(e + "/"):
             return True
         parts = e.split("/")

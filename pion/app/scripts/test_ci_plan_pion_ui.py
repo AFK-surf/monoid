@@ -1705,9 +1705,10 @@ class MainPlanTest(unittest.TestCase):
         for p in ("package.json", "pnpm-lock.yaml"):
             out, _ = plan_main([p], self.sparse, ok)
             self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"}, p)
-        # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
+        # (what no rule maps runs the jobs whose checkout holds it: cone-mode jobs hold root files, while non-cone
+        # host_win does not check out arbitrary root files)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
-        self.assertEqual(out, {k: True for k in ALL_KEYS})
+        self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS) - {"host_win"})
         # (every pion-ui.yml job checks out scripts/ or a file inside it in cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
@@ -1724,6 +1725,31 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(out, {k: True for k in ALL_KEYS})
         self.assertIn("pion/app/TOOLCHAIN ", why["ui_check"])
         self.assertIn("' x'", why["client_core_test"])
+        # (non-cone exclusions on host_win hide *_test.pion, e2e/, screens/, android/, ios/, client-core/test/)
+        self.assertFalse(visible("pion/app/packages/sfapp/src/foo_test.pion", self.sparse["pion-app-host-windows"]))
+        self.assertTrue(visible("pion/app/packages/sfapp/src/foo.pion", self.sparse["pion-app-host-windows"]))
+        self.assertTrue(visible("pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c", self.sparse["pion-app-host-windows-arm64"]))
+        self.assertFalse(visible("pion/app/e2e/traces/foo.trace", self.sparse["pion-app-host-windows"]))
+        # (visible() edge cases: trailing slash, anchored globs, and last-match-wins re-inclusion)
+        self.assertTrue(visible("pion/app/foo.pion", ["/pion/app/"]))
+        self.assertFalse(visible("pion/app_extra/foo.pion", ["/pion/app/"]))
+        self.assertTrue(visible("foo.txt", ["/*.txt"]))
+        self.assertFalse(visible("dir/foo.txt", ["/*.txt"]))
+        self.assertTrue(visible("dir/foo.txt", ["/**/*.txt"]))
+        self.assertTrue(visible("pion/app/src/a.pion", ["/pion/*/src/*.pion"]))
+        self.assertFalse(visible("pion/a/b/src/a.pion", ["/pion/*/src/*.pion"]))
+        self.assertTrue(
+            visible(
+                "pion/updater/packages/up/src/foo_test.pion",
+                ["/pion/updater/", "!*_test.pion", "/pion/updater/packages/**"],
+            )
+        )
+        self.assertFalse(
+            visible(
+                "pion/updater/other/foo_test.pion",
+                ["/pion/updater/", "!*_test.pion", "/pion/updater/packages/**"],
+            )
+        )
 
     def test_plan_main_ignores_unreferenced_docs_workflows_and_github_scripts(self) -> None:
         ok = {k: None for k in ALL_KEYS}
