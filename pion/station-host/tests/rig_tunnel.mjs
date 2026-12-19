@@ -21,6 +21,7 @@ import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 import { psField } from "../../../station/test/child-processes.ts";
+import { freePort } from "../../../station/test/free-port.ts";
 
 // station_use tells its agent its request in words (rigs/tool.ts `said`), the request id among them: the request is
 // read from the asking station's store, as it keeps it.
@@ -198,16 +199,6 @@ async function freeUdpAddr() {
   sock.close();
   await once(sock, "close");
   return addr;
-}
-
-async function freeTcpPort() {
-  const srv = createNetServer();
-  srv.listen(0, "127.0.0.1");
-  await once(srv, "listening");
-  const port = srv.address().port;
-  srv.close();
-  await once(srv, "close");
-  return port;
 }
 
 function isPidAlive(pid) {
@@ -1013,7 +1004,7 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   const echoPort = echo.address().port;
   const adbServerPort = adbServer.address().port;
   const decoyPort = decoyTcp.address().port;
-  const closedTvPort = await freeTcpPort();
+  const closedTvPort = await freePort();
 
   // R2 P1-1: Real POSIX PTY echo helper for `kind: "serial"` E2E verification.
   const ptyChild = spawn("python3", ["-u", "-c", `

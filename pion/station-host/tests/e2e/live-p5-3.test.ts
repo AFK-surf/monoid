@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { childProcesses } from "../../../../station/test/child-processes.ts";
+import { freePort } from "../../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 const mbHarnessBinary = (): string | null => null;
 import { Store, newMessage } from "../../../../station/src/store/store.ts";
@@ -172,14 +173,6 @@ const alive = (pid: number, group = false) => {
   }
 };
 
-const freePort = () => new Promise<number>((resolve) => {
-  const s = createServer();
-  s.listen(0, "127.0.0.1", () => {
-    const port = (s.address() as AddressInfo).port;
-    s.close(() => resolve(port));
-  });
-});
-
 const python = ["/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"].find((p) => existsSync(p) && spawnSync(p, ["-c", "import http.server"]).status === 0) ?? null;
 
 test("jobs: job_start, stillfail-job notify, job_list, job_log, job_stop and a web service through the agents' door, under a PATH with no Node", { skip }, async () => {
@@ -257,7 +250,10 @@ test("jobs: job_start, stillfail-job notify, job_list, job_log, job_stop and a w
       });
       assert.equal(up.state, "running");
       const page = await http(door, `/preview/${port}/index.html`);
-      assert.equal(page.status, 200);
+      if (page.status !== 200) {
+        const log = (await tool(door, "t1", "job_log", { id: svc.id, lines: 40 })).text;
+        assert.fail(`preview of port ${port} answered ${page.status}: ${page.body}\njob ${svc.id} (${JSON.stringify(up)}) log:\n${log}`);
+      }
       assert.equal(page.body, "<h1>served here</h1>\n");
       const taken = await tool(door, "t1", "job_start", { command: "true", port });
       assert.equal(taken.text, `port ${port} is Service "site" (${svc.id}, port ${port})'s already`);
