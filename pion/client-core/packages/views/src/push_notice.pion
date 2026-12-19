@@ -1,0 +1,80 @@
+// A push's words said in the reader's language from the station's code it carries (cloud/src/push.ts `withCode`), as
+// still.fail cloud says the text it sends beside the code (cloud/src/noticeText.ts `noticeBody`). The one rule every end
+// that says a push holds to, with its vectors `client/i18n/push-notice-vectors.json`: kind, code, language and origin in,
+// the words a notification shows out, or none where they cannot be said (the notification then shows the text the cloud
+// sent, which is always right, only not in this reader's language).
+
+import "base_codec"
+import "i18n"
+
+/// A notification's words as `noticeBody` makes them, at most 140 characters: one line, whitespace collapsed, a cut one
+/// ending in an ellipsis (`noticeText.ts` `line`: its characters are code points, its `trimEnd` JavaScript's).
+fn push_line(text : String) -> String {
+  let s = fv_squeeze_space(text)
+  let n = s.length()
+  let mut points = 0
+  let mut i = 0
+  // (the byte after the 139th code point, where there are more than 140)
+  let mut cut = n
+  while i < n {
+    if points == 139 {
+      cut = i
+    }
+    let (_, next) = fv_decode_at(s, i, n)
+    i = next
+    points += 1
+  }
+  if points <= 140 {
+    return s
+  }
+  js_trim(jc_slice_bytes_str(s.to_bytes(), 0, cut)) + "…"
+}
+
+/// `words.split("\n\n")[0].trim()`: the words before the first blank line, which say what the station means (what it
+/// quotes of what failed follows, for the chat).
+fn push_first_paragraph(words : String) -> String {
+  let at = fv_index_of_from(words, "\n\n", 0)
+  js_trim(if at < 0 { words } else { jc_slice_bytes_str(words.to_bytes(), 0, at) })
+}
+
+/// Whether `code` carries a member a push does not: only `key` and `args` come in one (a station's `failed` and `restAt`
+/// are for the chat's own row), and a nested code the same.
+fn push_code_bare(code : base_codec::Json) -> Bool {
+  match code {
+    base_codec::Json::Obj(fields) => {
+      for f in fields {
+        if f.0 != "key" && f.0 != "args" {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// The words a notification of `kind` (`block` or `failed`: the station's own, the only ones that carry a code) shows for
+/// the code in `code_text`, in `lang`, said as the product whose cloud is at `origin` says them; none where `kind` is
+/// another, the text is not a valid code of the catalog (its key not there, its values not those its words name, a
+/// member a push does not carry) or nothing is left to say.
+pub fn push_notice_body(kind : String, code_text : String, lang : String, origin : String) -> Option[String] {
+  if kind != "block" && kind != "failed" {
+    return None
+  }
+  let code = match base_codec::json_parse(code_text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  if !push_code_bare(code) || !i18n::code_valid(code) {
+    return None
+  }
+  let said = i18n::code_said(code, lang, origin)
+  let words = if kind == "failed" { push_first_paragraph(said) } else { said }
+  let plain = plain_text(words, lang)
+  // (each wrapper's key whole, never put together: the catalog's words are found by what the source names)
+  let out = match kind {
+    "block" => push_line(i18n::tr(lang, "cloud.notice.block", [("text", plain)]))
+    _ => push_line(i18n::tr(lang, "cloud.notice.failed", [("text", plain)]))
+  }
+  if out == "" { None } else { Some(out) }
+}

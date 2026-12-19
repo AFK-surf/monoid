@@ -4,8 +4,9 @@ import { execFileSync } from "node:child_process";
 import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adminPlugins } from "./admin-build.ts";
+import { adminPlugins, LANGS } from "./admin-build.ts";
 import { appPackage, buildJson } from "./build-assets.ts";
+import { pushWords, pushWordsLang } from "./push-words.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
 
@@ -24,6 +25,8 @@ function buildNumber(): string | null {
 // Worker stillfail-web's assets (the desktop app carries it too); `pnpm dev:web` serves it. --mode cloud-admin: the admin's
 // console (admin/index.html), at / on its own host, into dist/cloud-admin (stillfail-admin's). A station serves no page.
 // The pages are Preact's (its compat layer stands in for React where a library asks for it: Radix).
+
+export { pushWords };
 
 export default defineConfig(({ command, mode }) => {
   const consoleBuild = mode === "cloud-admin";
@@ -49,6 +52,24 @@ export default defineConfig(({ command, mode }) => {
           if (!consoleBuild && build) {
             this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app) });
           }
+        },
+      },
+      // The words a service worker says a push in (web/src/push-notice.ts): /push-words/<lang>.json, one file a language,
+      // built here and never kept in git; the dev server answers the same. The console says no push.
+      {
+        name: "stillfail-push-words",
+        apply: (_config, env) => !consoleBuild && (env.command === "build" || env.command === "serve"),
+        generateBundle() {
+          for (const lang of LANGS) this.emitFile({ type: "asset", fileName: `push-words/${lang}.json`, source: JSON.stringify(pushWords(lang)) });
+        },
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const lang = pushWordsLang((req.url ?? "").split("?")[0]!);
+            if (lang === undefined) return next();
+            res.setHeader("content-type", "application/json; charset=utf-8");
+            res.setHeader("cache-control", "no-cache");
+            res.end(JSON.stringify(pushWords(lang)));
+          });
         },
       },
       // The app's page is the built index.html, what every page of the app's answers with (the Worker's

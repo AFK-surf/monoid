@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { isRetryableNotifyError, Notifier } from "../src/cloud/notify.ts";
+import { isRetryableNotifyError, Notifier, ProfileLoginCooldown } from "../src/cloud/notify.ts";
 import { parseRetryAfterMs, signedPost } from "../src/cloud/signed.ts";
+import { code } from "../src/ops/notice-code.ts";
 import type { Notice } from "../src/read/notices.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -249,6 +250,11 @@ test("what a login's card asks says how long is left to log in; another card's, 
     [4, "要你登录 gh"],
     [5, "要你登录 gh（1 分钟内完成登录）"],
   ]);
+  // The countdown is a code too, for each device to say in its language: beside `text`, before `at`; no other notice has one.
+  const one = posted.find((n) => n.thread === 1)!;
+  assert.deepEqual(one.noticeCode, { key: "station.notice.loginWithin", args: { text: "要你登录 gh", minutes: "15" } });
+  assert.deepEqual(Object.keys(one), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "noticeCode", "at"]);
+  assert.deepEqual(posted.filter((n) => "noticeCode" in n).map((n) => n.thread).sort(), [1, 5]);
   notifier.close();
 });
 
@@ -615,6 +621,7 @@ test("isRetryableNotifyError classifies transient vs non-retryable errors", () =
   assert.equal(isRetryableNotifyError(new Error("still.fail cloud answered 413: too_large")), false);
   assert.equal(isRetryableNotifyError(new Error("this station is not in still.fail cloud")), false);
   assert.equal(isRetryableNotifyError(new Error("this station is not in Comma")), false);
+  assert.equal(isRetryableNotifyError(new Error("enrollment changed during notify")), false);
   assert.equal(isRetryableNotifyError(new Error("this station was removed from its workspace")), false);
   assert.equal(isRetryableNotifyError(new Error("this station has no identity key")), false);
   assert.equal(isRetryableNotifyError(new Error("cancelled")), false);
@@ -671,6 +678,24 @@ test("Notifier retries transient errors with bounded backoff, skips 4xx, and can
     await settle();
     assert.equal(calls, 1, `HTTP ${status} must not retry`);
     notifier4xx.close();
+  }
+
+  // 2b) A station enrolled elsewhere between two posts of one notify, or in no plane, is never retried: a retry would send
+  // every batch again, the first included, by the new enrollment.
+  for (const message of ["enrollment changed during notify", "this station is not in Comma"]) {
+    let calls = 0;
+    const notifierMoved = new Notifier(store, readers, cloud, async () => {
+      calls++;
+      throw new Error(message);
+    }, { clock });
+    told({ type: "thread", id: 7, entries: [{ n: 20 + message.length, kind: "message", authorKind: "person", text: "hi", at: clock.currentTimeMillisUnsafe() + 1 }] });
+    await settle();
+    await Effect.runPromise(clock.adjust("1 second"));
+    await settle();
+    await Effect.runPromise(clock.adjust("10 seconds"));
+    await settle();
+    assert.equal(calls, 1, `"${message}" must not retry`);
+    notifierMoved.close();
   }
 
   // 3) Persistent 503 retries twice (3 attempts total) then drops.
@@ -946,4 +971,184 @@ test("Notifier carries the latest 50 dismissals to the next batch when a workspa
   await drained.promise;
   assert.deepEqual(batches[1], Array.from({ length: 50 }, (_, i) => String(i + 1)));
   assert.deepEqual(batches.slice(2).flat(), Array.from({ length: 63 }, (_, i) => String(i + 51)));
+});
+
+test("a chat's ⚠️ goes with its code, trimmed for a push, beside its text; one with none goes as it did", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"));
+  const store = Store.open(join(dir, "stillfail.db"), join(dir, "archive"));
+  const reader = openStore(dir);
+  const readers: any = { read: async (op: string, a: any) => JSON.stringify(ops[op]!(reader, a)) };
+  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+    state: { origin: "http://x", station: "s", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    lock: null,
+  });
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const notifier = new Notifier(store, readers, cloud, null as any, { clock });
+  const posted: any[] = [];
+  notifier.post = async (n) => void posted.push(...n);
+  store.insertSession({ key: "k", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: "t", createdAt: 1, lastActiveAt: 1, createdBy: "ada@x.com" } as any);
+  const chat = store.openThread("ember", "CHAT", "1.1", null, "ada@x.com");
+  store.joinThread(chat.id, "k", "ember");
+  const settle = () => new Promise((r) => setImmediate(r));
+  const gather = async (until: number) => {
+    for (let i = 0; i < 100 && posted.length < until; i++) {
+      await Effect.runPromise(clock.adjust("1 second"));
+      for (let j = 0; j < 5; j++) await settle();
+    }
+  };
+  // The code a chat keeps: `failed`, `restAt` and a long value; a push keeps neither member and cuts the value.
+  const why = "错".repeat(300);
+  const kept = { ...code("station.notice.failedWhy", { why }), failed: true as const };
+  store.insertMessage({ ...newMessage(chat.id, "1.2", "station", "station", "⚠️ 本轮出错：x\n\n原文"), notice: kept } as any);
+  await gather(1);
+  assert.equal(posted.length, 1);
+  const failed = posted[0];
+  assert.equal(failed.kind, "failed");
+  assert.equal(failed.text, "本轮出错：x");
+  assert.deepEqual(failed.noticeCode, { key: "station.notice.failedWhy", args: { why: "错".repeat(279) + "…" } });
+  assert.deepEqual(Object.keys(failed), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "noticeCode", "at"]);
+  // A code with a `restAt` (a quoted tail a push cannot carry) is void whole: the text alone goes.
+  store.insertMessage({ ...newMessage(chat.id, "1.3", "station", "station", "⚠️ 引用"), notice: { ...code("station.notice.failedWhy", { why: "x" }), restAt: 7 } } as any);
+  await gather(2);
+  assert.equal(posted.length, 2);
+  assert.deepEqual(Object.keys(posted[1]), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "at"]);
+  // A ⚠️ of no code (from before codes, or whose code was not valid): as before, no `noticeCode`, not even a null.
+  store.insertMessage(newMessage(chat.id, "1.4", "station", "station", "⚠️ 没能启动"));
+  await gather(3);
+  assert.equal(posted.length, 3);
+  assert.deepEqual(Object.keys(posted[2]), ["to", "kind", "session", "thread", "seq", "title", "by", "text", "at"]);
+  assert.equal(posted[2].text, "没能启动");
+  notifier.close();
+});
+
+test("a profile's login over is told with its code, in the order its text gives; restricted or not", () => {
+  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+    state: { origin: "http://x", station: "s", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    lock: null,
+  });
+  const notifier = new Notifier({ subscribe: () => () => {}, sessionWs: () => null } as any, { read: async () => "[]" } as any, cloud, null as any, {});
+  const queued: any[] = [];
+  (notifier as any).queue = (n: any[]) => void queued.push(...n);
+  const info = { workspaces: ["ws"], profileId: "p1", profile: "work", runtimeTitle: "Claude Code", stationName: "willow", at: 5 };
+  assert.equal(notifier.notifyProfileLogin(info, new ProfileLoginCooldown()), 1);
+  assert.equal(notifier.notifyProfileLogin({ ...info, profileId: "p2", restricted: true }, new ProfileLoginCooldown()), 1);
+  assert.deepEqual(queued.map((n) => n.noticeCode), [
+    { key: "station.notice.profileLogin", args: { profile: "work", runtime: "Claude Code", station: "willow" } },
+    { key: "station.notice.profileRestricted", args: { profile: "work", runtime: "Claude Code", station: "willow" } },
+  ]);
+  assert.deepEqual(Object.keys(queued[0]), ["to", "audience", "kind", "session", "thread", "seq", "title", "by", "text", "noticeCode", "at", "ws"]);
+  notifier.close();
+});
+
+function bigNotices(n: number, text: string) {
+  return Array.from({ length: n }, (_, i) => ({ to: ["u@example.com"], kind: "message", session: `s${i}`, thread: 7, seq: i + 1, title: "t", by: "Bob", text, at: 5 }));
+}
+
+async function bigNotifier(t: import("node:test").TestContext, post: (notices: any[], ws?: string, dismiss?: any[]) => Promise<void>) {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told!: (change: any) => void;
+  const store: any = { subscribe: (f: any) => ((told = f), () => {}), sessionWs: () => "ws", threadSessions: () => [] };
+  // 50 notices of about 6 KiB: over 256 KiB all told, so more than one post.
+  const readers: any = { read: async () => JSON.stringify(bigNotices(50, "x".repeat(6000))) };
+  const cloud: any = { state: { origin: "https://cloud.example.test", station: "st", workspace: "ws", removed_at: null }, provider: () => "stillfail", home: () => "ws", membership: () => ({}), removed: () => false };
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  };
+  const notifier = new Notifier(store, readers, cloud, post, { clock });
+  t.after(() => notifier.close());
+  told({ type: "thread", id: 7, entries: [{ n: 1, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await settle();
+  await Effect.runPromise(clock.adjust("1 second"));
+  await settle();
+  return { notifier, cloud, clock, settle };
+}
+
+test("Notifier queues a still.fail batch over 256 KiB as posts of their own: a 503 retries the failed post alone", async (t) => {
+  const calls: string[][] = [];
+  let failed = false;
+  const { clock, settle } = await bigNotifier(t, async (notices) => {
+    calls.push(notices.map((n) => n.session));
+    if (calls.length === 2 && !failed) {
+      failed = true;
+      throw new Error("still.fail cloud answered 503: unavailable");
+    }
+  });
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]!.length < 50 && calls[0]!.length + calls[1]!.length === 50, "split by bytes, nothing lost");
+  await Effect.runPromise(clock.adjust("1500 millis"));
+  await settle();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2], calls[1], "the second post alone, the first not sent again");
+});
+
+test("Notifier tells of the posts that reached the plane though a later one is refused", async (t) => {
+  const calls: string[][] = [];
+  const { notifier, clock } = await bigNotifier(t, async (notices) => {
+    calls.push(notices.map((n) => n.session));
+    if (calls.length === 2) throw new Error("still.fail cloud answered 400: refused");
+  });
+  assert.equal(calls.length, 2);
+  const at = clock.currentTimeMillisUnsafe();
+  assert.equal(notifier.pushedRecently.take("ws", calls[0]![0]!, "u@example.com", at), true, "the delivered post's chats may be taken off phones");
+  assert.equal(notifier.pushedRecently.take("ws", calls[1]![0]!, "u@example.com", at), false, "the refused post's are not");
+});
+
+test("Notifier never retries a post to a plane the station was enrolled in elsewhere since it was made", async (t) => {
+  const calls: number[] = [];
+  const { cloud, clock, settle } = await bigNotifier(t, async (notices) => {
+    calls.push(notices.length);
+    if (calls.length === 1) throw new Error("still.fail cloud answered 503: unavailable");
+  });
+  assert.equal(calls.length, 1);
+  cloud.state = { ...cloud.state, origin: "https://elsewhere.example.test" };
+  await Effect.runPromise(clock.adjust("1500 millis"));
+  await settle();
+  await Effect.runPromise(clock.adjust("10 seconds"));
+  await settle();
+  assert.equal(calls.length, 1, "no post to the new enrollment, the rest of the queue too");
+});
+
+test("Notifier drops the dismissals of an overflowed post made for another enrollment, and carries those of the same one", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const store: any = { subscribe: () => () => {}, sessionWs: () => "ws" };
+  const cloud: any = { state: { origin: "https://one.example.test", station: "s", workspace: "ws", removed_at: null }, provider: () => "stillfail", home: () => "ws", membership: () => ({}), removed: () => false };
+  const held = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  const batches: string[][] = [];
+  const notifier = new Notifier(store, {} as Readers, cloud, async (_, _ws, dismiss) => {
+    batches.push((dismiss ?? []).map((d) => d.session));
+    if (batches.length === 1) {
+      started.resolve();
+      await held.promise;
+      throw new Error("still.fail cloud answered 400: refused");
+    }
+    if (batches.length === 65) drained.resolve();
+  }, { clock });
+  t.after(() => notifier.close());
+  const enqueue = (id: string) => {
+    notifier.pushedRecently.pushed("ws", id, ["a@example.com"], clock.currentTimeMillisUnsafe());
+    notifier.seen(id, "a@example.com");
+  };
+  enqueue("first");
+  await Effect.runPromise(clock.adjust("1 second"));
+  await started.promise;
+  // a post of the old enrollment waits behind the one in flight; then the station is enrolled elsewhere
+  enqueue("old");
+  await Effect.runPromise(clock.adjust("1 second"));
+  cloud.state = { ...cloud.state, origin: "https://two.example.test" };
+  for (let i = 0; i < 70; i++) {
+    enqueue(`n${i}`);
+    await Effect.runPromise(clock.adjust("1 second"));
+  }
+  held.resolve();
+  await drained.promise;
+  assert.equal(batches.flat().includes("old"), false, "the old enrollment's dismissals never go to the new one");
+  assert.deepEqual(batches[1], Array.from({ length: 7 }, (_, i) => `n${i}`), "those of the same enrollment are carried on");
 });

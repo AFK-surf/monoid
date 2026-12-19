@@ -469,6 +469,8 @@ test("sw.js refuses to cache full WASM with mismatched SHA-256 and retains 2 WAS
 });
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+/** The other modules the worker inlines (scripts/build-sw.mjs INLINED): the push words' renderer and what it imports. */
+const SW_MODULES = ["web/src/push-notice.ts", "shared/plain.ts", "client/i18n/brand.ts"];
 const buildSw = (cwd: string, ...args: string[]) =>
   spawnSync(process.execPath, [join(cwd, "scripts/build-sw.mjs"), ...args], { encoding: "utf8" });
 
@@ -481,7 +483,7 @@ test("web/public/sw.js is what build-sw.mjs makes of web/src/sw.js and the vendo
 
   const dir = mkdtempSync(join(tmpdir(), "sf-build-sw-"));
   try {
-    for (const f of ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js"]) {
+    for (const f of ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js", ...SW_MODULES]) {
       mkdirSync(join(dir, f, ".."), { recursive: true });
       copyFileSync(join(ROOT, f), join(dir, f));
     }
@@ -508,7 +510,7 @@ test("web/public/sw.js is what build-sw.mjs makes of web/src/sw.js and the vendo
 test("build-sw.mjs refuses --check with --sync-from and a decoder its rewrite would change, and then writes nothing", () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-build-sw-"));
   try {
-    const files = ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js"];
+    const files = ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js", ...SW_MODULES];
     for (const f of files) {
       mkdirSync(join(dir, f, ".."), { recursive: true });
       copyFileSync(join(ROOT, f), join(dir, f));
@@ -541,6 +543,35 @@ test("build-sw.mjs refuses --check with --sync-from and a decoder its rewrite wo
     assert.equal(made.status, 1, made.stderr);
     assert.match(made.stderr, /web\/public\/sw\.js as made is not a classic script/);
     assert.equal(readFileSync(join(dir, "web/public/sw.js"), "utf8"), kept[3], "nothing written");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("build-sw.mjs inlines the push words' renderer and its imports as the worker's own, sees one's change as drift, and refuses an import it does not list", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-build-sw-"));
+  try {
+    for (const f of ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js", ...SW_MODULES]) {
+      mkdirSync(join(dir, f, ".."), { recursive: true });
+      copyFileSync(join(ROOT, f), join(dir, f));
+    }
+    const sw = readFileSync(join(ROOT, "web/public/sw.js"), "utf8");
+    assert.match(sw, /function pushBody\(/);
+    assert.match(sw, /function plainText\(/);
+    assert.match(sw, /function branded\(/);
+    assert.doesNotMatch(sw, /:\s*(?:string|Record<)|\bas string\b|export type|interface Product/, "types stripped");
+    // a change to a module the worker inlines is drift until the worker is made again
+    writeFileSync(join(dir, "shared/plain.ts"), `${readFileSync(join(ROOT, "shared/plain.ts"), "utf8")}// changed\n`);
+    const drift = buildSw(dir, "--check");
+    assert.equal(drift.status, 1);
+    assert.match(drift.stderr, /web\/public\/sw\.js is not what/);
+    assert.equal(buildSw(dir).status, 0);
+    assert.equal(buildSw(dir, "--check").status, 0);
+    // an import of a module the script does not list is refused
+    writeFileSync(join(dir, "web/src/sw.js"), `import { x } from "./other.ts";\n${readFileSync(join(ROOT, "web/src/sw.js"), "utf8")}`);
+    const refused = buildSw(dir);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /imports "\.\/other\.ts", which this script does not inline/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

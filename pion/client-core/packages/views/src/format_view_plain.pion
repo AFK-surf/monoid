@@ -662,14 +662,24 @@ fn fv_squeeze_space(s : String) -> String {
   sb.to_string()
 }
 
-/// Convert raw message Markdown text into single-line plain preview text
-/// (1:1 port of `format.cleanText(format.plainText(text))`).
-pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
+fn fv_plain_marks(text : String, lang : String) -> String {
   let joined = fv_preview_lines(text)
   let kept : Array[String] = []
   let part = if fv_may_hold_code(joined) { fv_hold_code(joined, kept) } else { joined }
   let stripped = fv_strip_inline_marks(part, lang)
-  let restored = fv_restore_code(stripped, kept)
+  fv_restore_code(stripped, kept)
+}
+
+/// Raw message Markdown text as `shared/plain.ts` `plainText` says it, whitespace collapsed: a bare `<@U12345>` stays
+/// (a push's words keep it, as the web's do; a list row's preview drops it: `plain_text_preview`).
+pub fn plain_text(text : String, lang : String = "zh") -> String {
+  fv_squeeze_space(fv_plain_marks(text, lang))
+}
+
+/// Convert raw message Markdown text into single-line plain preview text
+/// (1:1 port of `format.cleanText(format.plainText(text))`).
+pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
+  let restored = fv_plain_marks(text, lang)
   let no_mentions = if fv_index_of_from(restored, "<@", 0) >= 0 { fv_slack(restored, FvSlack::Mention, "") } else { restored }
   fv_squeeze_space(no_mentions)
 }
