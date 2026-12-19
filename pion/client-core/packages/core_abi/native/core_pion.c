@@ -3,7 +3,8 @@
 //
 // Threading & lifecycle invariants:
 // - `mb_core_send` copies JSON + optional bytes onto the queue and returns immediately (never blocks UI). The queue is
-//   first in, first out, but for one rule (`queue_locked`): a chat's subscription goes before the other topics'
+//   first in, first out, but for one rule (`queue_locked`): a chat subscription can take its preceding `chat.window`
+//   with it when it goes before the other topics'
 //   subscriptions queued last before it (a page's bars and lists, sent with it as the workspace mounts) and the calls
 //   whose writes no chat reads (`inbox.keep`, a `prefs.set` of `CORE_PREFS_UI_KEYS` alone), each passed over at most
 //   `CORE_SUB_BYPASS_CAP` times, and never before anything else (any other call, an unsubscribe, bytes, one of the
@@ -172,12 +173,12 @@ typedef struct core_msg_node {
 //
 // Opening a chat sends its `chat` subscription with the page's other ones (`chats`, `stations`, `longJobs`, …) as the
 // workspace's pages mount: in arrival order, the chat's first view waited for all of them. A chat's subscription goes
-// before the other subscriptions queued last before it (and the calls read as one, `CORE_MSG_PRIO_OTHER_SUB`), and
-// nothing else ever moves: a message this bridge cannot read for certain stays where it came, and so does everything
-// queued before it.
+// before the other subscriptions queued last before it (and the calls read as one, `CORE_MSG_PRIO_OTHER_SUB`).
+// Only an adjacent `chat.window` can move with it. Messages the bridge cannot read for certain stay in place.
 #define CORE_MSG_PRIO_BARRIER 0
 #define CORE_MSG_PRIO_OTHER_SUB 1
 #define CORE_MSG_PRIO_CHAT_SUB 2
+#define CORE_MSG_PRIO_CHAT_WINDOW 3
 // Times one subscription is passed over, so a stream of chats opened never holds the others for ever.
 #define CORE_SUB_BYPASS_CAP 4
 // Nesting a message's JSON may have for this bridge to read it (deeper: it keeps its place).
@@ -204,6 +205,7 @@ typedef char core_prefs_ui_keys_fit[CORE_PREFS_UI_KEY_COUNT <= 64 ? 1 : -1];
 // The call a message names, as the queue reads it.
 #define CORE_CALL_INBOX_KEEP 1
 #define CORE_CALL_PREFS_SET 2
+#define CORE_CALL_CHAT_WINDOW 3
 
 typedef struct core_scan {
     const char *p;
@@ -539,7 +541,8 @@ static int scan_prefs_params(core_scan_t *s, int *ui_only) {
 // where its whole JSON is one object read for certain with an integer `id`, a `subscribe` naming its `topic` and no
 // `call`, `unsubscribe` or `cancel`, no key said twice or spelt with an escape, and no bytes beside it; a call no chat
 // reads the writes of (`CORE_CALL_INBOX_KEEP`, `CORE_CALL_PREFS_SET` of `scan_prefs_params`'s UI keys alone) as an other
-// topic's subscription, read as strictly, with no `subscribe` or `from`; anything else is `CORE_MSG_PRIO_BARRIER`.
+// topic's subscription, read as strictly, with no `subscribe` or `from`. A `chat.window` with object params can
+// move only with the next chat subscription. All other calls are barriers.
 // `*out_from` is a keyed subscription's `from` where it says one.
 static uint8_t classify_core_msg(
     const char *json,
@@ -568,6 +571,7 @@ static uint8_t classify_core_msg(
     int seen_sub = 0;
     int call = 0;
     int seen_params = 0;
+    int params_object = 0;
     int params_ui = 0;
     int64_t id = 0;
     int64_t from = 0;
@@ -602,10 +606,13 @@ static uint8_t classify_core_msg(
                 call = CORE_CALL_INBOX_KEEP;
             } else if (key_is(v, vn, "prefs.set")) {
                 call = CORE_CALL_PREFS_SET;
+            } else if (key_is(v, vn, "chat.window")) {
+                call = CORE_CALL_CHAT_WINDOW;
             } else {
                 return CORE_MSG_PRIO_BARRIER;
             }
         } else if (key_is(k, kn, "params")) {
+            params_object = s.p < s.end && *s.p == '{';
             if (seen_params || !scan_prefs_params(&s, &params_ui)) {
                 return CORE_MSG_PRIO_BARRIER;
             }
@@ -660,7 +667,10 @@ static uint8_t classify_core_msg(
         if (seen_sub || seen_from || (call == CORE_CALL_PREFS_SET && !(seen_params && params_ui))) {
             return CORE_MSG_PRIO_BARRIER;
         }
-        prio = CORE_MSG_PRIO_OTHER_SUB;
+        if (call == CORE_CALL_CHAT_WINDOW && (!seen_params || !params_object)) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        prio = call == CORE_CALL_CHAT_WINDOW ? CORE_MSG_PRIO_CHAT_WINDOW : CORE_MSG_PRIO_OTHER_SUB;
     } else if (!seen_sub) {
         return CORE_MSG_PRIO_BARRIER;
     }
@@ -671,7 +681,7 @@ static uint8_t classify_core_msg(
     return prio;
 }
 
-// Whether `node` (a chat's subscription) may go before `cur`, queued: an other topic's subscription passed over fewer
+// Whether `node` (a chat subscription or its window) may go before `cur`, a queued subscription passed over fewer
 // than `CORE_SUB_BYPASS_CAP` times, naming none of its ids.
 static int may_pass(const core_msg_node_t *cur, const core_msg_node_t *node) {
     if (cur->prio != CORE_MSG_PRIO_OTHER_SUB || cur->bypass_count >= CORE_SUB_BYPASS_CAP) {
@@ -1252,27 +1262,41 @@ int64_t mb_core_taken_wait_ms(void) {
     return g_taken_wait_ms;
 }
 
-// Puts `node` in the queue (holding `g_lock`): last, but a chat's subscription goes before the other topics'
-// subscriptions queued last (those after the last message it may not pass), each of them passed over once more.
+// Under `g_lock`, a window stays at the tail until a chat subscription arrives next. Move the pair, window first,
+// only past messages both can pass. Each chat open counts once against each message it passes.
 static void queue_locked(core_msg_node_t *node) {
     node->next = NULL;
     core_msg_node_t *anchor = NULL;
     if (node->prio == CORE_MSG_PRIO_CHAT_SUB) {
-        for (core_msg_node_t *cur = g_head; cur != NULL; cur = cur->next) {
-            if (!may_pass(cur, node)) {
+        core_msg_node_t *win = NULL;
+        core_msg_node_t *prev_win = NULL;
+        if (g_tail != NULL && g_tail->prio == CORE_MSG_PRIO_CHAT_WINDOW && g_tail->msg_id != node->msg_id &&
+            (!node->has_from || g_tail->msg_id != node->from_id)) {
+            win = g_tail;
+        }
+        for (core_msg_node_t *cur = g_head; cur != win; cur = cur->next) {
+            prev_win = cur;
+            if (!may_pass(cur, node) || (win != NULL && !may_pass(cur, win))) {
                 anchor = cur;
             }
         }
         core_msg_node_t *first = anchor != NULL ? anchor->next : g_head;
-        if (first != NULL) {
+        if (first != win) {
+            core_msg_node_t *lead = node;
+            if (win != NULL) {
+                prev_win->next = NULL;
+                g_tail = prev_win;
+                win->next = node;
+                lead = win;
+            }
             for (core_msg_node_t *cur = first; cur != NULL; cur = cur->next) {
                 cur->bypass_count += 1;
             }
             node->next = first;
             if (anchor != NULL) {
-                anchor->next = node;
+                anchor->next = lead;
             } else {
-                g_head = node;
+                g_head = lead;
             }
             return;
         }

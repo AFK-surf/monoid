@@ -225,8 +225,129 @@ static void q_expect(const char *want) {
 #define KEEP(id) "{\"id\":" #id ",\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"w\",\"key\":\"chat:w/s/c-1\"}}"
 #define UI_PREFS(id) PREFS(id, "{\"listFilter\":{\"w\":\"all\"},\"sidebars\":{\"w\":true}}")
 
+#define WINDOW(id) "{\"id\":" #id ",\"call\":\"chat.window\",\"params\":{\"station\":\"w/s\"," \
+                   "\"session\":\"chat:c-1\",\"rows\":30},\"auth\":{\"conn\":1,\"authGen\":1,\"workspace\":\"w\"}}"
+
+static void test_window_class(void) {
+    assert(prio_of(WINDOW(29), 0) == CORE_MSG_PRIO_CHAT_WINDOW);
+    assert(prio_of(WINDOW(29), 1) == CORE_MSG_PRIO_BARRIER);
+    assert(prio_of("{\"id\":30,\"params\":{\"station\":\"w/s\",\"thread\":7,\"rows\":30},"
+                   "\"auth\":{\"conn\":1,\"authGen\":1,\"workspace\":\"w\"},\"call\":\"chat.window\"}", 0)
+           == CORE_MSG_PRIO_CHAT_WINDOW);
+    const char *const barriers[] = {
+        "{\"id\":1,\"call\":\"chat.window\"}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":null}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":[]}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"subscribe\":{\"topic\":\"chat\"}}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"from\":1}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"unsubscribe\":1}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"cancel\":1}",
+        "{\"id\":1,\"call\":\"chat.window\",\"par\\u0061ms\":{}}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"params\":{}}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"id\":2}",
+        "{\"id\":1,\"call\":\"chat.window\",\"params\":{},\"call\":\"chat.window\"}",
+        "{\"id\":1,\"call\":\"chat.\\u0077indow\",\"params\":{}}",
+        "{\"id\":-1,\"call\":\"chat.window\",\"params\":{}}",
+        "{\"call\":\"chat.window\",\"params\":{}}",
+    };
+    for (size_t i = 0; i < sizeof(barriers) / sizeof(barriers[0]); ++i) {
+        assert(prio_of(barriers[i], 0) == CORE_MSG_PRIO_BARRIER);
+    }
+}
+
+static void four_opens(void) {
+    q_send(SUB(1, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    q_send(SUB(3, "chat"), 0);
+    q_send(WINDOW(4), 0);
+    q_send(SUB(5, "chat"), 0);
+    q_send(WINDOW(6), 0);
+    q_send(SUB(7, "chat"), 0);
+    q_send(WINDOW(8), 0);
+    q_send(SUB(9, "chat"), 0);
+    assert(g_tail->msg_id == 1 && g_tail->bypass_count == CORE_SUB_BYPASS_CAP);
+}
+
+static void test_window_order(void) {
+    q_send(SUB(1, "stations"), 0);
+    q_send(SUB(2, "chatJobs"), 0);
+    q_send(WINDOW(3), 0);
+    q_send(SUB(4, "chat"), 0);
+    assert(g_head->next->next->bypass_count == 1 && g_tail->bypass_count == 1);
+    q_expect("3,4,1,2");
+
+    q_send(SUB(1, "stations"), 0);
+    q_send(UI_PREFS(2), 0);
+    q_send(KEEP(3), 0);
+    q_send(WINDOW(4), 0);
+    q_send(SUB(5, "chat"), 0);
+    q_expect("4,5,1,2,3");
+
+    q_send(SUB(1, "stations"), 0);
+    core_msg_node_t *stations = g_tail;
+    q_send(WINDOW(2), 0);
+    q_send(SUB(3, "chat"), 0);
+    q_send(SUB(4, "chatJobs"), 0);
+    q_send(WINDOW(5), 0);
+    q_send(SUB(6, "chat"), 0);
+    assert(stations->bypass_count == 2 && g_tail->bypass_count == 1);
+    q_expect("2,3,5,6,1,4");
+
+    four_opens();
+    q_send(WINDOW(10), 0);
+    q_send(SUB(11, "chat"), 0);
+    q_expect("2,3,4,5,6,7,8,9,1,10,11");
+    four_opens();
+    q_send(SUB(10, "chatJobs"), 0);
+    q_send(WINDOW(11), 0);
+    q_send(SUB(12, "chat"), 0);
+    assert(g_tail->bypass_count == 1);
+    q_expect("2,3,4,5,6,7,8,9,1,11,12,10");
+
+    q_send(SUB(1, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    assert(g_head->bypass_count == 0);
+    q_expect("1,2");
+    q_send(WINDOW(1), 0);
+    q_send(SUB(2, "stations"), 0);
+    q_send(SUB(3, "chat"), 0);
+    q_expect("1,3,2");
+    q_send(WINDOW(1), 0);
+    q_send(WINDOW(2), 0);
+    q_send(SUB(3, "chat"), 0);
+    q_expect("1,2,3");
+    q_send(SUB(1, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    q_send("{\"id\":3,\"unsubscribe\":7}", 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("1,2,3,4");
+
+    // Either member's id or keyed dependency can keep the pair in place.
+    q_send(SUB(2, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    q_send(SUB(3, "chat"), 0);
+    q_expect("2,2,3");
+    q_send("{\"id\":1,\"subscribe\":{\"topic\":\"stations\"},\"keyed\":true,\"from\":2}", 0);
+    q_send(WINDOW(2), 0);
+    q_send(SUB(3, "chat"), 0);
+    q_expect("1,2,3");
+    q_send(SUB(1, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    q_send(SUB(2, "chat"), 0);
+    q_expect("1,2,2");
+    q_send(SUB(1, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    q_send("{\"id\":3,\"subscribe\":{\"topic\":\"chat\"},\"keyed\":true,\"from\":2}", 0);
+    q_expect("1,2,3");
+    q_send(SUB(1, "stations"), 0);
+    q_send(WINDOW(2), 0);
+    q_send("{\"id\":3,\"subscribe\":{\"topic\":\"chat\"},\"keyed\":true,\"from\":1}", 0);
+    q_expect("1,2,3");
+}
+
 static void test_order(void) {
     q_open();
+    test_window_order();
     // a burst as a workspace mounts: the chat first, the rest as they came
     q_send(SUB(1, "stations"), 0);
     q_send(SUB(2, "chats"), 0);
@@ -424,6 +545,8 @@ static void run_worker(const char *held, const char *const *msgs, int n, const c
 }
 
 static void test_worker(void) {
+    const char *const open_chat[] = {SUB(1, "stations"), SUB(2, "chatJobs"), WINDOW(3), SUB(4, "chat")};
+    run_worker("{\"id\":100,\"call\":\"client.focus\"}", open_chat, 4, "3,4,1,2");
     const char *const page[] = {SUB(1, "stations"), SUB(2, "chats"), "{\"id\":3,\"call\":\"prefs.set\"}",
                                 SUB(4, "longJobs"), SUB(5, "chat")};
     run_worker("{\"id\":100,\"call\":\"client.focus\"}", page, 5, "1,2,3,5,4");
@@ -438,6 +561,7 @@ static void test_worker(void) {
 int main(void) {
     test_classify();
     test_classify_calls();
+    test_window_class();
     test_order();
     test_worker();
     return 0;
