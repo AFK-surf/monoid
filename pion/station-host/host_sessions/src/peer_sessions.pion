@@ -153,6 +153,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
               let target_tid = handoff_json_i64(v, "thread", 0L)
               let evs : Array[base_codec::Json] = []
               if target_key != "" {
+                settle_moved_cards(self.db, self.system_cards(self.passwords, self.vault_door()), target_key, owner.wall_ms(w))
                 self.events.invalidate_session_ws(target_key)
                 evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(target_key))]))
               }

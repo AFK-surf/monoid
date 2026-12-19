@@ -730,6 +730,7 @@ fn handoff_chat_self_activate(
   }
   match remoting {
     Some(r) => {
+      settle_moved_cards(db, r.system_cards(r.passwords, r.vault_door()), session_key, owner.wall_ms(w))
       r.events.invalidate_session_ws(session_key)
       let evs : Array[base_codec::Json] = [base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))])]
       if tid > 0L { evs.push(shared_thread_event(tid)) }

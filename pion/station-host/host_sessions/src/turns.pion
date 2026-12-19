@@ -903,7 +903,10 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
   let wrote : Array[(Int64, Int64)] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
-    let tid = row_id(row,"thread")?
+    let tid = match row_id(row,"thread") {
+      Ok(id) if id > 0L => id
+      _ => match session_notice_thread(t,key)? { Some(id) => id; None => return Ok(()) }
+    }
     let (n, ts) = station_says_in_tx(t,key,tid,text,at,notice=notice)?
     if bind_retry {
       let _ = t.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)],key)?
