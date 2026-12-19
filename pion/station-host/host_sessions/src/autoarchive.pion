@@ -9,6 +9,11 @@ import "station_store"
 
 let AUTO_ARCHIVE_PER_PASS : Int = 8
 let AUTO_ARCHIVE_CONTINUE_MS : Int64 = 5000L
+// The next pass after one that left nothing more to do (Node `lifecycle.ts` `startAutoArchiveTimer`'s 600_000).
+let AUTO_ARCHIVE_IDLE_MS : Int64 = 600000L
+// The most sessions a pass keeps that only this process's memory held back (`AutoArchiveTimer::mem_wait_keys`):
+// past it the schedule looks again every `auto_iv`.
+let AUTO_ARCHIVE_MEM_WAIT_CAP : Int = 64
 let AUTO_ARCHIVE_PREP_STREAK : Int = 3
 let AUTO_ARCHIVE_PAGE_SIZE : Int = 32
 let AUTO_ARCHIVE_MAX_PAGES : Int = 16
@@ -112,9 +117,13 @@ fn session_has_up_job_for_archive(
   jobs : station_jobs::JobManager,
   key : String,
   on_need_up_jobs : (String) -> Unit = fn(_k : String) -> Unit {},
+  on_mem_blocked~ : (String) -> Unit = fn(_k : String) -> Unit {},
 ) -> Bool {
   for j in jobs.list(Some(key)) {
-    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { return true }
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+      on_mem_blocked(key)
+      return true
+    }
   }
   match job_runs::schedules_paused_of(db, key) {
     Ok(n) if n > 0 => return true
@@ -228,8 +237,13 @@ fn autoarchive_member_eligible(
   has_cutoff~ : Bool = true,
   slack_cutoff~ : Option[Int64] = None,
   on_need_up_jobs : (String) -> Unit = fn(_k : String) -> Unit {},
+  on_mem_blocked~ : (String) -> Unit = fn(_k : String) -> Unit {},
 ) -> Bool {
-  if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return false }
+  if key == "" { return false }
+  if autoarchive_mem_held(owner, key) {
+    on_mem_blocked(key)
+    return false
+  }
   let k = base_codec::json_str(key)
   let (quiet_done, quiet_slack) = match session_idle_past_cutoffs(db, k, cutoff, has_cutoff, slack_cutoff) {
     Ok(pair) => pair
@@ -241,7 +255,7 @@ fn autoarchive_member_eligible(
     Ok(false) => ()
     _ => return false
   }
-  if session_has_up_job_for_archive(db, jobs, key, on_need_up_jobs=on_need_up_jobs) { return false }
+  if session_has_up_job_for_archive(db, jobs, key, on_need_up_jobs=on_need_up_jobs, on_mem_blocked=on_mem_blocked) { return false }
   match autoarchive_has_pending_delivery(db, k) {
     Ok(false) => ()
     _ => return false
@@ -279,9 +293,18 @@ fn archive_last_at_for_autoarchive(db : sql_db::Db, tid : Int64) -> (Bool, Optio
 /// Node `lifecycle.ts` `busy(key)` predicate for own-chat member checks:
 /// an already-archived (or deleted) session is not busy; an active/warm/held, running,
 /// up-job, unended/blocked-turn, or pending-delivery live session blocks hiding.
-fn autoarchive_session_busy(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Bool {
+fn autoarchive_session_busy(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  key : String,
+  on_mem_blocked~ : (String) -> Unit = fn(_k : String) -> Unit {},
+) -> Bool {
   if key == "" { return false }
-  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return true }
+  if autoarchive_mem_held(owner, key) {
+    on_mem_blocked(key)
+    return true
+  }
   let k = base_codec::json_str(key)
   match db.first("SELECT running, archived_at FROM sessions WHERE key = ?1", [k]) {
     Ok(None) => return false
@@ -294,7 +317,7 @@ fn autoarchive_session_busy(db : sql_db::Db, jobs : station_jobs::JobManager, ow
     }
     Err(_) => return true
   }
-  if session_has_up_job_for_archive(db, jobs, key) { return true }
+  if session_has_up_job_for_archive(db, jobs, key, on_mem_blocked=on_mem_blocked) { return true }
   match autoarchive_turn_blocks(db, k) {
     Ok(false) => ()
     _ => return true
@@ -313,6 +336,7 @@ fn autoarchive_hide_own_threads(
   now : Int64,
   start_count : Int,
   on_need_archive_last : (Int64) -> Unit = fn(_tid : Int64) -> Unit {},
+  on_mem_blocked~ : (String) -> Unit = fn(_k : String) -> Unit {},
 ) -> (Int, Bool) {
   let surf_param = base_codec::json_str(station_store::STILLFAIL_SURFACE)
   let first_page_sql = "SELECT id, surface, created_by, created_at, shown_at FROM threads WHERE surface = ?1 AND home IS NULL AND hidden_at IS NULL AND NOT EXISTS (SELECT 1 FROM archive_keep_rows k WHERE k.thread = threads.id) ORDER BY created_at ASC, id ASC LIMIT 32"
@@ -364,7 +388,7 @@ fn autoarchive_hide_own_threads(
       let mut blocked = false
       for tr in ts_rows {
         let sk = text_column(tr, "session")
-        if sk != "" && (session_is_pinned_for_archive(db, sk) || autoarchive_session_busy(db, jobs, owner, sk)) {
+        if sk != "" && (session_is_pinned_for_archive(db, sk) || autoarchive_session_busy(db, jobs, owner, sk, on_mem_blocked=on_mem_blocked)) {
           blocked = true
           break
         }
@@ -411,6 +435,10 @@ pub struct AutoArchiveTimer {
   mut prep_streak : Int
   mut stopped : Bool
   cancel : host_runtime::CancelToken
+  // The sessions the last pass let be for this process's memory alone (`autoarchive_mem_blocked`), at most
+  // `AUTO_ARCHIVE_MEM_WAIT_CAP`; `mem_wait_overflow` when it met more. Their end is no write to the store.
+  mut mem_wait_keys : Array[String]
+  mut mem_wait_overflow : Bool
 }
 
 pub fn AutoArchiveTimer::new() -> AutoArchiveTimer {
@@ -421,6 +449,8 @@ pub fn AutoArchiveTimer::new() -> AutoArchiveTimer {
     prep_streak: 0,
     stopped: false,
     cancel: host_runtime::CancelToken::new(),
+    mem_wait_keys: [],
+    mem_wait_overflow: false,
   }
 }
 
@@ -437,17 +467,33 @@ pub fn AutoArchiveTimer::fire(
   if self.stopped { return }
   self.next_delay_ms = None
   let mut needed = false
-  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true }, slack_days=slack_days)
+  let mem_keys : Array[String] = []
+  let mem_seen : Map[String, Bool] = Map::new()
+  let mut mem_overflow = false
+  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true }, slack_days=slack_days, on_mem_blocked=fn(k : String) -> Unit {
+    if k == "" || mem_seen.contains(k) { return }
+    if mem_keys.length() >= AUTO_ARCHIVE_MEM_WAIT_CAP {
+      mem_overflow = true
+      return
+    }
+    mem_seen.set(k, true)
+    mem_keys.push(k)
+  })
+  self.mem_wait_keys = mem_keys
+  self.mem_wait_overflow = mem_overflow
   if !needed { self.prep_in_flight = false }
   if needed && !self.prep_in_flight {
     if start_prep(self.cancel) {
       self.prep_in_flight = true
       self.prep_calls += 1
+    } else {
+      // (no prep under way to wake the pass: try again soon, never after the idle wait)
+      self.next_delay_ms = Some(AUTO_ARCHIVE_CONTINUE_MS)
     }
   }
   self.prep_streak = if needed && !more { self.prep_streak + 1 } else { 0 }
   if !self.stopped && self.next_delay_ms.is_none() {
-    self.next_delay_ms = Some(if more { AUTO_ARCHIVE_CONTINUE_MS } else { 600000L })
+    self.next_delay_ms = Some(if more { AUTO_ARCHIVE_CONTINUE_MS } else { AUTO_ARCHIVE_IDLE_MS })
   }
 }
 
@@ -478,6 +524,216 @@ pub fn AutoArchiveTimer::stop(self : AutoArchiveTimer) -> Unit {
   self.stopped = true
   self.next_delay_ms = None
   host_runtime::cancel(self.cancel)
+}
+
+/// Whether this process's memory alone holds `key` back from archiving: a turn, a warm runner, a room or a stopped
+/// arrival, a suspended turn (`autoarchive_member_eligible`, `autoarchive_session_busy`).
+fn autoarchive_mem_held(owner : TurnOwner, key : String) -> Bool {
+  owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key)
+}
+
+/// `autoarchive_mem_held`, or a job of `key` up or due to restart in the job manager (`session_has_up_job_for_archive`).
+fn autoarchive_mem_blocked(jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Bool {
+  if autoarchive_mem_held(owner, key) { return true }
+  for j in jobs.list(Some(key)) {
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { return true }
+  }
+  false
+}
+
+fn autoarchive_any_mem_unblocked(jobs : station_jobs::JobManager, owner : TurnOwner, keys : Array[String]) -> Bool {
+  for k in keys {
+    if !autoarchive_mem_blocked(jobs, owner, k) { return true }
+  }
+  false
+}
+
+/// When the sessions actor runs the next auto-archive pass. A pass that left nothing more waits
+/// `AUTO_ARCHIVE_IDLE_MS`, as Node's timer does, while every `auto_iv` (5 s) the store file's stamp is looked at
+/// (`sql_db::Db::external_unchanged`: no SQL, no lock): another process's write (a hand-over's other station, a tool)
+/// runs the pass at once, this process's own commits do not. The token is taken before the pass, so a write landing
+/// while it runs is told by the next look. What only this process's memory held back (a room, a turn, a warm runner, a
+/// job: `AutoArchiveTimer::mem_wait_keys`) ends with no write: a room let go (`RoomUses::release_gen`) runs the pass at
+/// the next wake, any other end at the next look, both read from memory alone. With no token (a store with no file
+/// stamp), more held back than `AUTO_ARCHIVE_MEM_WAIT_CAP`, the 500 ms interval, a pass with more to do, a prep failed
+/// or not begun, a config read again, or the clock gone back, the pass runs on `auto_iv` or sooner, as before.
+pub struct AutoArchiveSchedule {
+  mut next_at : Int64
+  mut probe_at : Int64
+  mut probe_armed_at : Int64
+  mut probe_token : Option[(String, Int)]
+  mut config_rev : Int
+  mut last_iv : Int64
+  mut mem_wait_keys : Array[String]
+  mut seen_release_gen : Int
+  // Stamp looks and passes run, for tests and benches.
+  mut probes : Int
+  mut fires : Int
+}
+
+pub fn AutoArchiveSchedule::new(start_at : Int64) -> AutoArchiveSchedule {
+  AutoArchiveSchedule::{
+    next_at: start_at,
+    probe_at: start_at,
+    probe_armed_at: start_at,
+    probe_token: None,
+    config_rev: -1,
+    last_iv: -1L,
+    mem_wait_keys: [],
+    seen_release_gen: 0,
+    probes: 0,
+    fires: 0,
+  }
+}
+
+/// `AutoArchiveTimer::on_bindings_gen` on the schedule: a pass moved by a prep's end looks at no stale stamp.
+pub fn AutoArchiveSchedule::on_bindings_gen(self : AutoArchiveSchedule, timer : AutoArchiveTimer, now_tick : Int64) -> Unit {
+  let prev = self.next_at
+  self.next_at = timer.on_bindings_gen(now_tick, self.next_at)
+  if self.next_at != prev {
+    self.probe_token = None
+    self.mem_wait_keys = []
+  }
+}
+
+/// `AutoArchiveTimer::on_bindings_failed` on the schedule: a pass that waited on the failed prep tries again within
+/// `AUTO_ARCHIVE_CONTINUE_MS`, never after the idle wait.
+pub fn AutoArchiveSchedule::on_bindings_failed(self : AutoArchiveSchedule, timer : AutoArchiveTimer, now_tick : Int64, auto_iv : Int64) -> Unit {
+  let was_waiting = timer.prep_in_flight
+  timer.on_bindings_failed()
+  if was_waiting && auto_iv > 0L {
+    let retry_at = now_tick + (if auto_iv < AUTO_ARCHIVE_CONTINUE_MS { auto_iv } else { AUTO_ARCHIVE_CONTINUE_MS })
+    if retry_at < self.next_at {
+      self.next_at = retry_at
+      self.probe_token = None
+      self.mem_wait_keys = []
+    }
+  }
+}
+
+/// The actor's wait (ms) until the next pass or stamp look; `-1L` while not serving or turned off; 0 when a room was
+/// let go (`release_gen`) since the pass that held sessions back for memory alone.
+pub fn AutoArchiveSchedule::wait_delay_ms(self : AutoArchiveSchedule, serving : Bool, auto_iv : Int64, now_tick : Int64, release_gen~ : Option[Int] = None) -> Int64 {
+  if !serving || auto_iv <= 0L { return -1L }
+  match release_gen {
+    Some(g) if self.mem_wait_keys.length() > 0 && g != self.seen_release_gen => return 0L
+    _ => ()
+  }
+  let due_at = match self.probe_token {
+    Some(_) => if self.probe_at < self.next_at { self.probe_at } else { self.next_at }
+    None => self.next_at
+  }
+  if due_at > now_tick { due_at - now_tick } else { 0L }
+}
+
+/// Runs `run_fire` (the pass, answering the timer's next delay, or `None` with archiving off, and the sessions it let
+/// be for memory alone with whether there were more: `AutoArchiveTimer::mem_wait_keys`) when due; true only when it
+/// ran.
+pub fn AutoArchiveSchedule::tick(
+  self : AutoArchiveSchedule,
+  serving : Bool,
+  auto_iv : Int64,
+  config_rev : Int,
+  now_tick : Int64,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  run_fire : () -> (Option[Int64], Array[String], Bool),
+) -> Bool {
+  if !serving || auto_iv <= 0L {
+    if auto_iv <= 0L {
+      self.probe_token = None
+      self.mem_wait_keys = []
+      self.last_iv = auto_iv
+      self.config_rev = config_rev
+    }
+    return false
+  }
+  if config_rev != self.config_rev || self.last_iv != auto_iv {
+    let first_init = self.config_rev < 0
+    self.config_rev = config_rev
+    self.last_iv = auto_iv
+    self.probe_token = None
+    self.mem_wait_keys = []
+    // (turned on, a shorter interval, an edit to config.json: a pass at once; the first keeps its start)
+    if !first_init { self.next_at = now_tick }
+  }
+  // (the clock gone back past the token's arming: look again at once rather than wait out a stale deadline)
+  if self.probe_token is Some(_) && now_tick < self.probe_armed_at {
+    self.probe_token = None
+    self.mem_wait_keys = []
+    self.next_at = now_tick
+  }
+  // (a room let go: a pass at once if it held back a session the last pass let be, none for another's)
+  if self.mem_wait_keys.length() > 0 {
+    let cur_rgen = owner.rooms.release_gen()
+    if cur_rgen != self.seen_release_gen {
+      self.seen_release_gen = cur_rgen
+      if autoarchive_any_mem_unblocked(jobs, owner, self.mem_wait_keys) {
+        self.mem_wait_keys = []
+        self.probe_token = None
+        self.next_at = now_tick
+      }
+    }
+  }
+  if now_tick < self.next_at {
+    match self.probe_token {
+      Some((fk, eg)) if now_tick >= self.probe_at => {
+        self.probes += 1
+        if self.mem_wait_keys.length() > 0 && autoarchive_any_mem_unblocked(jobs, owner, self.mem_wait_keys) {
+          // (a turn, a warm runner or a job ended: told by memory, as no write tells it)
+          self.mem_wait_keys = []
+        } else if db.external_unchanged(fk, eg) {
+          let next_p = now_tick + auto_iv
+          self.probe_at = if next_p < self.next_at { next_p } else { self.next_at }
+          return false
+        }
+        self.probe_token = None
+        self.next_at = now_tick
+      }
+      _ => return false
+    }
+  }
+  self.probe_token = None
+  self.mem_wait_keys = []
+  // (taken before the pass: a write landing while it runs moves the stamp past this token)
+  let ext_before = if auto_iv >= AUTO_ARCHIVE_CONTINUE_MS { db.external_write_token() } else { None }
+  self.fires += 1
+  let (next_d_opt, mem_keys, mem_overflow) = run_fire()
+  if auto_iv < AUTO_ARCHIVE_CONTINUE_MS {
+    let next_d = match next_d_opt {
+      Some(d) => if d < auto_iv { d } else { auto_iv }
+      None => auto_iv
+    }
+    self.next_at = now_tick + next_d
+    return true
+  }
+  match next_d_opt {
+    Some(d) if d > auto_iv => {
+      // (the release count read before the sessions are looked at: a room let go after the look moves it past this)
+      let rgen_after = owner.rooms.release_gen()
+      if mem_overflow {
+        self.next_at = now_tick + auto_iv
+      } else if mem_keys.length() > 0 && autoarchive_any_mem_unblocked(jobs, owner, mem_keys) {
+        self.next_at = now_tick
+      } else {
+        match ext_before {
+          Some(tok) => {
+            self.next_at = now_tick + d
+            self.probe_armed_at = now_tick
+            self.probe_at = now_tick + auto_iv
+            self.probe_token = Some(tok)
+            self.mem_wait_keys = mem_keys
+            self.seen_release_gen = rgen_after
+          }
+          None => self.next_at = now_tick + auto_iv
+        }
+      }
+    }
+    Some(d) => self.next_at = now_tick + d
+    None => self.next_at = now_tick + auto_iv
+  }
+  true
 }
 
 fn autoarchive_commit_tx(t : sql_db::Db, anchor : String, members : Array[String], cutoff : Int64, now : Int64, has_cutoff~ : Bool = true, slack_cutoff~ : Option[Int64] = None) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
