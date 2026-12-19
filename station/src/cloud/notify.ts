@@ -397,7 +397,11 @@ export class Notifier {
         this.wsQueues.set(wsKey, q);
       }
       for (let i = 0; i < chunks.length; i++) {
-        if (q.length >= MAX_WS_QUEUE) q.shift();
+        if (q.length >= MAX_WS_QUEUE) {
+          const dropped = q.shift()!;
+          const next = q[0]!;
+          if (dropped.dismiss?.length) next.dismiss = [...dropped.dismiss, ...(next.dismiss ?? [])].slice(-MAX_BATCH);
+        }
         q.push({ notices: chunks[i]!, ws, dismiss: i === 0 ? dismiss : undefined, home });
       }
       if (!this.wsDraining.has(wsKey)) {

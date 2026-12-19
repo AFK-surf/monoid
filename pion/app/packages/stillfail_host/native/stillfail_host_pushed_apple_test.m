@@ -25,9 +25,22 @@ static void schedule(dispatch_time_t when, dispatch_queue_t queue, dispatch_bloc
   if (intercept) expiry = block;
   else dispatch_after(when, queue, block);
 }
+// Advance both clocks together inside the stand-in core. No real wait or scheduling assumptions.
+#include <stdatomic.h>
+static _Atomic long long test_ms = 1700000000000LL;
+@interface PushTestDate : NSObject
++ (NSDate *)date;
+@end
+@implementation PushTestDate
++ (NSDate *)date { return [NSDate dateWithTimeIntervalSince1970:atomic_load(&test_ms) / 1000.0]; }
+@end
+#define NSDate PushTestDate
+#define clock_gettime_nsec_np(clock) ((uint64_t)atomic_load(&test_ms) * 1000000ULL)
 #define dispatch_after schedule
 #include "stillfail_host_pushed_apple.m"
 #undef dispatch_after
+#undef clock_gettime_nsec_np
+#undef NSDate
 
 #include <stdio.h>
 #include <sys/stat.h>
@@ -95,6 +108,7 @@ void mb_core_start(const char *dir, const char *origin, int beta, stillfail_core
   pthread_create(&core_thread, NULL, core_run, NULL);
   static const char auth[] = "{\"id\":0,\"auth\":{}}";
   on_message(auth, sizeof auth - 1, NULL, 0, ctx);
+  atomic_fetch_add(&test_ms, 60);
 }
 
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
@@ -244,6 +258,11 @@ int main(void) {
     CHECK([pushed containsString:@"\"call\":\"notice.pushed\""] && [pushed containsString:@"\"provider\":\"apns\""] &&
           [pushed containsString:@"\"observed\":true"] && [pushed containsString:@"\"core_acquire_ms\":"] &&
           [pushed containsString:@"\"received_at\":"], "notice.pushed reports apns observed telemetry: %s", pushed.UTF8String);
+    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:[pushed dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    NSDictionary *params = request[@"params"];
+    long long received = [params[@"received_at"] longLongValue];
+    CHECK([params[@"core_acquire_ms"] longLongValue] == 60, "core acquisition includes startup");
+    CHECK(received > 0 && received < atomic_load(&test_ms), "receipt precedes core startup completion");
     CHECK([wake containsString:@"\"call\":\"client.wake\""] && [wake containsString:@"\"station\":\"ws\\/st\""], "wake scoped to pushed station: %s", wake.UTF8String);
     CHECK([bring containsString:@"\"id\":2147483"] && [bring containsString:@"\"station\":\"ws\\/st\""] && [bring containsString:@"\"seq\":7"], "its id a push's, what it is about: %s", bring.UTF8String);
     pthread_mutex_lock(&g_asks_lock);
