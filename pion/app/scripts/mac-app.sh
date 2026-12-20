@@ -163,15 +163,24 @@ with open(sys.argv[1], "wb") as f:
   codesign --verify --deep --strict --verbose=2 "$APPDIR" 2>&1 | sed 's/^/codesign: /'
   codesign -dvv "$APPDIR" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Format)=' | sed 's/^/codesign: /'
   rm -f "$ZIP" "$DMG"
+  # Neither notarization path staples the app. Both readers can start after signing.
+  local zip_pid zip_status=0 dmg_status=0
+  (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$NAME.app" "$(basename "$ZIP")") &
+  zip_pid=$!
   if [ -z "${STILLFAIL_SKIP_DMG:-}" ]; then
     # Single-pass Apple notarization: mac-dmg.sh builds, signs, and submits the .dmg (containing the signed .app)
     # to notarytool once, which notarizes both the .dmg and inner .app by CDHash in one round-trip, then staples the .dmg.
-    SF_SRC="$SF_SRC" bash "$D/mac-dmg.sh" "$APPDIR" "$DMG" "$NAME"
+    SF_SRC="$SF_SRC" bash "$D/mac-dmg.sh" "$APPDIR" "$DMG" "$NAME" || dmg_status=$?
   else
-    case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) python3 "$SF_SRC/.github/mac_signing.py" notarize "$APPDIR" --no-staple ;; esac
+    case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) python3 "$SF_SRC/.github/mac_signing.py" notarize "$APPDIR" --no-staple || dmg_status=$? ;; esac
   fi
   spctl --assess --type execute -vv "$APPDIR" 2>&1 | sed 's/^/spctl: /' || true
-  (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$NAME.app" "$(basename "$ZIP")")
+  wait "$zip_pid" || zip_status=$?
+  if [ "$zip_status" != 0 ]; then
+    rm -f "$ZIP"
+    return "$zip_status"
+  fi
+  [ "$dmg_status" = 0 ] || return "$dmg_status"
   echo "mac-app.sh: $(basename "$ZIP") $(wc -c < "$ZIP" | tr -d ' ') bytes, signed and zipped in $(secs $t) s"
 }
 if [ "${1:-build}" = sign ]; then
