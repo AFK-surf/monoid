@@ -255,6 +255,8 @@ test "pool callback error classification and whitelist words match Node" {
   debug_assert(pool_callback_error_word(None).is_none(), "none")
   debug_assert(pool_login_word(Some(POOL_WORD_ACCOUNT_ON_HOLD)) == Some(POOL_WORD_ACCOUNT_ON_HOLD), "whitelist account on hold")
   debug_assert(pool_login_word(Some(POOL_WORD_ACCESS_DENIED)) == Some(POOL_WORD_ACCESS_DENIED), "whitelist access denied")
+  debug_assert(POOL_WORD_CLI_MISSING == "runtime CLI is not installed on this station", "golden cliMissing phrase")
+  debug_assert(pool_login_word(Some("runtime CLI is not installed on this station")) == Some("runtime CLI is not installed on this station"), "whitelist cli missing")
   debug_assert(pool_login_word(Some("access_denied: account_on_hold")) == Some(POOL_WORD_FAILED), "raw callback rejected")
   debug_assert(pool_login_word(Some("arbitrary provider text")) == Some(POOL_WORD_FAILED), "arbitrary text rejected")
 }
