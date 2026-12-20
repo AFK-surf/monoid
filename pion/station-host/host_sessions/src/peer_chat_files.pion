@@ -9,6 +9,16 @@ import "crypto"
 
 let PEER_FILE_LEGACY_CHUNK : Int64 = 262144L
 let PEER_FILE_BINARY_CHUNK : Int64 = 1048576L
+let PEER_FILE_BINARY_CHUNK_MAX : Int64 = 8388608L
+
+// Older binary clients omit chunk and reject replies over 1 MiB. New clients ask for 8 MiB
+// and accept the 1 MiB chunks that older servers return when they ignore the request field.
+fn peer_file_binary_chunk(request : base_codec::Json) -> Int64 {
+  match station_common::json_strict_int64_field(request, "chunk") {
+    Some(n) if n > 0L => if n > PEER_FILE_BINARY_CHUNK_MAX { PEER_FILE_BINARY_CHUNK_MAX } else { n }
+    _ => PEER_FILE_BINARY_CHUNK
+  }
+}
 
 fn peer_file(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer,sql_db::SqlError] {
   let chat = field(request,"chat").trim()
@@ -18,12 +28,12 @@ fn peer_file(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : Stri
 }
 
 // A file of conversation `row` read for another station (peer-files.ts), a piece at a time.
-// Clients that pass `"binary": true` receive raw QUIC payload bytes (up to 1 MiB/chunk, zero base64/JSON string
-// overhead); legacy clients omit `"binary"` and continue to receive 256 KiB base64 chunks in `"data"`.
+// Clients that pass `"binary": true` receive raw QUIC payload bytes.
+// Legacy clients omit `"binary"` and continue to receive 256 KiB base64 chunks in `"data"`.
 // Why `"binary"` instead of Node's `"whole"` (peer-files.ts:204): Node expects `"whole": true` to stream the entire
 // remaining file in a single answer and errors if truncated, whereas Pion's non-spooled `PeerAnswer` is bounded by
 // `MAX_BODY` (17 MiB) while explicit `chat_read(fetch)` supports attachments up to 50 MiB. A distinct opt-in field
-// gives Pion-to-Pion bounded 1 MiB raw chunks while keeping two-way compatibility with Node (`whole: true` from Node
+// gives Pion-to-Pion bounded raw chunks while keeping two-way compatibility with Node (`whole: true` from Node
 // still receives 256 KiB base64 chunks, and Pion-to-Node falls back to base64).
 // `include_handed`: as `peer_thread`'s, for the files of a chat this workspace handed to another station.
 fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, row : Map[String,base_codec::Json], request : base_codec::Json, include_handed~ : Bool = false) -> Result[host_mesh::PeerAnswer,sql_db::SqlError] {
@@ -38,7 +48,7 @@ fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : S
   if base == "" || base == "." || base == ".." || base.contains("/") || base.contains("\\") || base.contains("\x00") { return Err(refusal) }
   let offset = station_common::json_strict_int64_field(request,"offset").unwrap_or(0L)
   let binary = prop(request,"binary") is Bool(true)
-  let chunk_max = if binary { PEER_FILE_BINARY_CHUNK } else { PEER_FILE_LEGACY_CHUNK }
+  let chunk_max = if binary { peer_file_binary_chunk(request) } else { PEER_FILE_LEGACY_CHUNK }
   for room in rooms {
     let skey = text_column(room,"key")
     let dir = text_column(room,"workspace")
