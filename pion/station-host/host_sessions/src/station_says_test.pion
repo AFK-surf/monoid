@@ -153,3 +153,80 @@ test "a session failure is said in no thread of a durable-cursor transport: WeCh
   debug_assert(session_failed_unsaid("slack", "slack:T1", ""), "no channel: not said")
   debug_assert(!session_failed_unsaid("slack-edit", "slack:T1", "C1") && !session_failed_unsaid("slack", "slack:T1", "C1") && !session_failed_unsaid("feishu", "feishu:a", "c1"), "the others are said")
 }
+
+test "station notes T2 leave unrelated generations alone and drain without SQL" {
+  let db = ss_db()
+  let g = sql_db::profile_status_write_gen()
+  let p = sql_db::session_paths_write_gen()
+  let u = sql_db::usage_15m_hist_gen()
+  fst_ok(db.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    station_says_in_tx(t, "s-slack", 1L, "notice", 1700000000111L)
+  }), "notice")
+  let seen : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit { seen.push(sql) }))
+  debug_assert(take_station_said(db).length() == 1 && seen.length() == 0, "no SQL")
+  debug_assert(g == sql_db::profile_status_write_gen() && p == sql_db::session_paths_write_gen() && u == sql_db::usage_15m_hist_gen(), "unrelated generations")
+  db.close()
+}
+
+test "station notes T3 discard explicit and automatic rollbacks and close" {
+  let db = ss_db()
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.record_tx_note(1L, 1L, "rollback")
+    Err(sql_db::sql_error(1, "rollback"))
+  })
+  debug_assert(r.is_err(), "transaction failed")
+  fst_ok(db.exec("BEGIN"), "begin")
+  fst_ok(db.exec("COMMIT"), "next commit")
+  debug_assert(take_station_said(db).length() == 0, "rolled back")
+  fst_ok(db.exec("CREATE TABLE uq(x UNIQUE ON CONFLICT ROLLBACK); INSERT INTO uq VALUES(1); BEGIN"), "seed")
+  let _ = db.record_tx_note(1L, 2L, "constraint")
+  debug_assert(db.run("INSERT INTO uq VALUES(1)", []).is_err() && db.autocommit(), "automatic rollback")
+  fst_ok(db.exec("BEGIN; END"), "empty commit")
+  debug_assert(take_station_said(db).length() == 0, "no stale note")
+  let _ = db.record_tx_note(1L, 3L, "committed")
+  fst_ok(db.exec("BEGIN"), "begin")
+  let _ = db.record_tx_note(1L, 4L, "pending")
+  db.close()
+  debug_assert(!db.record_tx_note(1L, 5L, "") && take_station_said(db).length() == 0, "closed")
+}
+
+test "station notes T4 rollback to keeps the savepoint and release follows SQLite" {
+  let db = ss_db()
+  fst_ok(db.exec("/* c */ SAVEPOINT \"Sp1\""), "outer")
+  let _ = db.record_tx_note(1L, 1L, "one")
+  fst_ok(db.run("SAVEPOINT [B]", []), "inner")
+  let _ = db.record_tx_note(1L, 2L, "two")
+  fst_ok(db.exec("ROLLBACK TRANSACTION TO SAVEPOINT 'b'"), "truncate")
+  let _ = db.record_tx_note(1L, 4L, "four")
+  fst_ok(db.exec("ROLLBACK TO b"), "retain")
+  let _ = db.record_tx_note(1L, 3L, "three")
+  fst_ok(db.run("RELEASE `B`", []), "release")
+  debug_assert(take_station_said(db).length() == 0, "still open")
+  fst_ok(db.exec("RELEASE SAVEPOINT sp1;"), "commit")
+  let out = take_station_said(db)
+  debug_assert(out.length() == 2 && out[0].1 == 1L && out[1].1 == 3L, "ordered")
+  fst_ok(db.exec("BEGIN; SAVEPOINT s"), "begin")
+  let _ = db.record_tx_note(1L, 5L, "five")
+  fst_ok(db.exec("RELEASE s; ROLLBACK"), "rollback")
+  debug_assert(take_station_said(db).length() == 0, "outer rollback")
+  db.close()
+}
+
+test "station notes T5 only enabled connections drain their own committed notes" {
+  let a = ss_db()
+  let b = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!b.record_tx_note(1L, 1L, "disabled"), "disabled")
+  fst_ok(open_station_said(b), "enable")
+  let _ = a.record_tx_note(1L, 2L, "a")
+  let _ = b.record_tx_note(1L, 3L, "b")
+  fst_ok(a.exec("BEGIN"), "begin")
+  let _ = a.record_tx_note(1L, 4L, "pending")
+  let got = take_station_said(a)
+  debug_assert(got.length() == 1 && got[0].2 == "a" && take_station_said(a).length() == 0, "committed only")
+  debug_assert(take_station_said(b)[0].2 == "b", "private")
+  fst_ok(a.exec("END"), "commit")
+  debug_assert(take_station_said(a)[0].2 == "pending", "pending preserved")
+  a.close()
+  b.close()
+}

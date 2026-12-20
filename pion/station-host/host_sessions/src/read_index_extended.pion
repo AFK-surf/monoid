@@ -462,8 +462,8 @@ fn ReadIndexBuilder::fail_all_waiters(self : ReadIndexBuilder, err_msg : String)
 }
 
 /// One worker step for `ReadIndexBuilder::run_worker_loop`:
-/// - Reuses `db_opt[0]` across consecutive requests (`stats.starts == 1`);
-/// - On `SQLITE_BUSY` during attach or step, closes `db_opt[0]`, increments `stats.exits`, preserves
+/// - Reuses `db_opt[0]` except for upjobs steps, which open and close their own connection;
+/// - On `SQLITE_BUSY` during attach or step, drops the affected connection, increments `stats.exits`, preserves
 ///   all pending keys and in-flight waiters, and returns `RecoverableDrop` so the loop re-attaches
 ///   and completes the same in-flight request without needing a second request;
 /// - On permanent non-BUSY attach error, fails all waiters immediately and returns `FatalAttach`.
@@ -485,14 +485,17 @@ fn ReadIndexBuilder::step_worker_session(
     NoneWork if !has_stale => return WorkerStepOutcome::Idle
     _ => ()
   }
-  let db = match db_opt[0] {
+  // upjobs creates temporary tables. Keep those off the worker's long-lived connection.
+  let temporary = match work { WorkspaceUp | JobNameFirst(_, _) => true; _ => false }
+  let slot = if temporary { [None] } else { db_opt }
+  let db = match slot[0] {
     Some(d) => d
     None => {
       match sql_db::Db::attach(self.db_path, wait_ms=50) {
         Ok(d) => {
           let _ = d.set_writer_wal_pragmas()
-          match stats { Some(st) => { let _ = st.starts.fetch_add(1) }; None => () }
-          db_opt[0] = Some(d)
+          if !temporary { match stats { Some(st) => { let _ = st.starts.fetch_add(1) }; None => () } }
+          slot[0] = Some(d)
           d
         }
         Err(e) => {
@@ -512,12 +515,14 @@ fn ReadIndexBuilder::step_worker_session(
       None => ()
     }
   }
-  match self.run_work_with(db, work, cc, said_scans=Some(said_scans), turn_scans=Some(turn_scans), on_err=Some(log_err)) {
+  let result = self.run_work_with(db, work, cc, said_scans=Some(said_scans), turn_scans=Some(turn_scans), on_err=Some(log_err))
+  if temporary { db.close(); slot[0] = None }
+  match result {
     Ok(_) => WorkerStepOutcome::Progressed
     Err(e) => {
       if is_step_busy(e) {
-        match db_opt[0] {
-          Some(d) => { d.close(); db_opt[0] = None }
+        match slot[0] {
+          Some(d) => { d.close(); slot[0] = None }
           None => ()
         }
         match stats { Some(st) => { let _ = st.exits.fetch_add(1) }; None => () }
