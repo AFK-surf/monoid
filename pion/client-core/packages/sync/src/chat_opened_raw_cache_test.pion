@@ -463,3 +463,107 @@ test "chat_opened rejects a failed child patch and reads the list again" {
   om_must(pack_array(next) != pack_array(first) && pack_array(next) == w140_cold(rt, sh, c, "split-failure", row), "recovered")
   sh.dispose()
 }
+
+fn split_seed(c : ClientCore, n : Int) -> Unit {
+  let _ = dns_ok(store::upsert_workspace(c.db, CO_WS, co_workspace(), confirmed=Some(1000L)))
+  let rows = [co_parent("parent-0", 7, w140_list(n))]
+  for i in 0..<(n + 1) { rows.push(oi_sub(i, "live", false)) }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  let row = w140_row(c, 7)
+  let _ = c.chat_opened_cached(CO_ST, row, "en")
+  c.flush_all_md_stores()
+  let _ = dns_ok(c.db.flush_soon())
+  om_must(w140_entry(c, opened_raw_cache_key(CO_ST, row)).pack_persisted, "persisted split list")
+}
+
+fn raw_split_archive(c : ClientCore, id : String, all : Bool = false) -> Unit {
+  let before = c.chat_gen_now()
+  let start = c.db.table_generation("chat")
+  om_run(c.db, "UPDATE chat SET archived=1 WHERE station='ws/a' AND archived=0 AND id='" + id + "'")
+  let told = ArchivedTold::{ touched: true, all, keys: if all { [] } else { [id] } }
+  c.opened_chats_committed(CO_ST, [], before, c.chat_gen_now(), told, (start, c.db.table_generation("chat")))
+}
+
+test "chat_opened split append and archive read only one named child and keep the pack" {
+  let rt = effect::Runtime::new()
+  for append in [true, false] {
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let name = "split-one"
+    let calls : Array[String] = []
+    let c = pack_traced(rt, sh, name, calls)
+    split_seed(c, 40)
+    let key = opened_raw_cache_key(CO_ST, w140_row(c, 7))
+    let entry = w140_entry(c, key)
+    let first = pack_array(entry.items)
+    if append {
+      w140_put(c.events, "parent-0", 7, w140_list(41))
+      om_must(entry.opened_gen != opened_table_gen(c.db), "must reread split row")
+    } else {
+      raw_split_archive(c, "sub-0")
+      om_must(c.opened_kept.raw_rows.contains(key) && entry.chat_gen == c.chat_gen_now(), "parent kept")
+      om_must(entry.dirty_targets.length() == 1 && entry.dirty_targets.contains(CO_ST + "\u{1}sub-0"), "only archived child dirty")
+    }
+    let row = w140_row(c, 7)
+    calls.clear()
+    let start = sh.ran.length()
+    let got = c.chat_opened_cached(CO_ST, row, "en")
+    let hit = sh.ran.length()
+    let again = c.chat_opened_cached(CO_ST, row, "en")
+    om_must(sh.ran.length() == hit && physical_equal(got.0, again.0), "next read has no SQL")
+    om_must(co_ran(sh, start, RAW_SELECT) == (if append { 1 } else { 0 }), oi_ran(sh, start))
+    let id = if append { "sub-40" } else { "sub-0" }
+    let ids = base_codec::json_arr([base_codec::json_str(id)])
+    let targets = base_codec::json_obj([(CO_ST, ids)])
+    om_must(calls == [
+      pack_array([base_codec::json_str(CO_ST), base_codec::json_str(base_codec::json_stringify(ids)), base_codec::json_int(0)]),
+      pack_array([base_codec::json_str(base_codec::json_stringify(targets))]),
+    ], "one child: " + calls.join(";"))
+    c.flush_all_md_stores()
+    om_must(co_ran(sh, start, "FROM chat_opened_pack") == 0 && co_ran(sh, start, "INSERT INTO chat_opened_pack") == 0, oi_ran(sh, start))
+    om_must(pack_array(got.0) != first && pack_array(got.0) == w140_cold(rt, sh, c, name, row), "cold after child change")
+    if !append {
+      raw_split_archive(c, "sub-1", all=true)
+      om_must(!c.opened_kept.raw_rows.contains(key) && entry.chat_gen != c.chat_gen_now(), "unknown archive drops station")
+      let at = sh.ran.length()
+      let rebuilt = c.chat_opened_cached(CO_ST, row, "en")
+      om_must(co_ran(sh, at, RAW_SELECT) == 1 && pack_array(rebuilt.0) == w140_cold(rt, sh, c, name, row), "cold after unknown archive")
+    }
+    sh.dispose()
+  }
+}
+
+test "chat_opened split edits reuse live and restored entries until order, length or trust changes" {
+  let rt = effect::Runtime::new()
+  for restored in [false, true] {
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let name = "split-edit"
+    let seed = opb_core(rt, sh, name)
+    split_seed(seed, 40)
+    let c = if restored { om_core_again(rt, sh, name) } else { seed }
+    let row = w140_row(c, 7)
+    let key = opened_raw_cache_key(CO_ST, row)
+    let _ = c.chat_opened_cached(CO_ST, row, "en")
+    om_must(w140_entry(c, key).from_pack == restored, "pack origin")
+    for mode in ["edit", "reorder", "shorten", "dirty"] {
+      let before = w140_entry(c, key)
+      let items = w140_list(if mode == "shorten" { 39 } else { 40 })
+      items[0] = oi_item(0, "changed", true)
+      if mode == "reorder" || mode == "shorten" {
+        let tmp = items[1]
+        items[1] = items[2]
+        items[2] = tmp
+      }
+      if mode == "dirty" { c.opened_kept_dirty_prefix(CO_ST) }
+      w140_put(c.events, "parent-0", 7, items)
+      let next = w140_row(c, 7)
+      let start = sh.ran.length()
+      let got = c.chat_opened_cached(CO_ST, next, "en")
+      om_must(physical_equal(before, w140_entry(c, key, items=Some(got.0))) == (mode == "edit"), mode)
+      if mode == "edit" || mode == "dirty" { om_must(co_ran(sh, start, "FROM chat_opened_pack") == 0, mode) }
+      c.flush_all_md_stores()
+      if mode == "edit" { om_must(co_ran(sh, start, "INSERT INTO chat_opened_pack") == 0 && before.pack_tail == 1, "one edit held") }
+      om_must(pack_array(got.0) == w140_cold(rt, sh, c, name, next), "cold " + mode)
+    }
+    sh.dispose()
+  }
+}
