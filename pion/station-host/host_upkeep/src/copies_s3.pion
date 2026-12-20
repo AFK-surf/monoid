@@ -352,6 +352,9 @@ fn S3Backup::sync(
   let prior = state.live
   state.live = None
   let publish = fn() -> Result[Int,S3Failure] {
+    if target.kind == "broker" {
+      return Err(s3_failed("Cloud Broker targets are not supported for live S3 sync"))
+    }
     match w {
       Some(world) => return live_sync(world,real,level,head,stamp,exports,fn(to : Int64) -> Unit {
         state.to = to

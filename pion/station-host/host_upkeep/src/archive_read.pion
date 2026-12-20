@@ -38,7 +38,7 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
   let make = fn(m : station_replica::CloudManifest) -> Result[CloudSource,String] {
     if m.ws != r.ws || m.origin != sealer || (!m.members.contains(r.conversation_key) && !owners.contains(r.conversation_key)) { return Err(catalog_bad) }
     if let Some(c) = cat { c.check_members(m.members)? }
-    Ok(CloudSource::{ client:client, key:key, manifest:m, origin:sealer, catalog:cat, reopened:replay_key!="",replay_owners:owners })
+    Ok(CloudSource::{ client:client, sink:eff_sink, key:key, manifest:m, origin:sealer, catalog:cat, reopened:replay_key!="",replay_owners:owners })
   }
   match cat {
     Some(c) => {
@@ -79,8 +79,9 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
 fn CloudArchive::read_source(self : CloudArchive, db : sql_db::Db, t : station_replica::NormalizedS3Target,
   r : station_store::CloudReceipt, eviction : Bool = false) -> Result[CloudSource,String] {
   assert_receipt_target(db,r,t,self.cfg.origin)?
-  if eviction { return archive_open_once(db,self.client_of(t),r,self.cfg.origin) }
-  archive_source(db,self.client_of(t),r,self.cfg.origin)
+  let sink = self.sink_of(t)?
+  if eviction { return archive_open_once(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink)) }
+  archive_source(db,self.client_of(t),r,self.cfg.origin,sink=Some(sink))
 }
 
 fn archive_small(key : String) -> Bool {
@@ -88,10 +89,7 @@ fn archive_small(key : String) -> Bool {
 }
 
 fn CloudSource::eff_sink(self : CloudSource) -> station_replica::ReplicaSink {
-  match self.catalog {
-    Some(c) => c.sink
-    None => self.client.to_sink()
-  }
+  self.sink
 }
 
 fn CloudSource::check_read(self : CloudSource) -> Result[Unit,String] {
@@ -255,7 +253,7 @@ fn replay_archive_owners(db : sql_db::Db,r : station_store::CloudReceipt,cat : C
     }
   }
   if !pending() { return Err(catalog_bad) }
-  let domain = crypto::sha256_hex((target.bucket+"\n"+cat.fence.base).to_bytes())
+  let domain = crypto::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.fence.base).to_bytes())
   let pin = catalog_sql(read_catalog_pin(db,domain,binding,r.ws,r.origin))?
   let tags = cat.get("m:"+r.archive_id)?.unwrap_or("").split(" ")
   let verified = catalog_s3(cat.fence.read(pin,fn(events) {

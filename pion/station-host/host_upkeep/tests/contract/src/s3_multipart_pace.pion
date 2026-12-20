@@ -7,9 +7,12 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   let target = station_replica::NormalizedS3Target::{
     id: "mp-http",
     name: "mp-http",
+    kind: "s3",
     endpoint: endpoint,
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",

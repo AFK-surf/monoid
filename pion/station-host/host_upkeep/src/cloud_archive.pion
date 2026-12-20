@@ -201,7 +201,8 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
   match self.clients.get(t.id) {
     Some(c) => {
       let old = c.target
-      if old.endpoint == t.endpoint && old.region == t.region && old.bucket == t.bucket && old.prefix == t.prefix &&
+      if old.kind == t.kind && old.endpoint == t.endpoint && old.region == t.region && old.bucket == t.bucket &&
+      old.broker_domain == t.broker_domain && old.broker_token == t.broker_token && old.prefix == t.prefix &&
       old.force_path_style == t.force_path_style && old.access_key_id == t.access_key_id && old.secret_access_key == t.secret_access_key &&
       old.encryption_key == t.encryption_key && old.include_transcripts == t.include_transcripts { return c }
     }
@@ -210,6 +211,10 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
   let c = station_replica::S3Client::new(t,self.cfg.now,self.cfg.send,pace=(self.cfg.pace)(),abort_send=self.cfg.abort_send)
   self.clients.set(t.id,c)
   c
+}
+
+fn CloudArchive::sink_of(self : CloudArchive, t : station_replica::NormalizedS3Target) -> Result[station_replica::ReplicaSink, String] {
+  station_replica::sink_for_target(t, self.client_of(t), self.cfg.now, self.cfg.send)
 }
 
 fn ca_key_bytes(t : station_replica::NormalizedS3Target) -> Result[Bytes, String] {
@@ -557,7 +562,8 @@ fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, ancho
 fn CloudArchive::catalog(self : CloudArchive, db : sql_db::Db, t : station_replica::NormalizedS3Target,
   ws : String, origin : String) -> Result[Catalog,String] {
   let access = catalog_access(db,t,ws,origin,self.cfg.origin,(self.cfg.formerly)(),self.cfg.backup)?
-  Catalog::open(self.client_of(t),ws,origin,Some(access))
+  let sink = self.sink_of(t)?
+  Catalog::open(self.client_of(t),ws,origin,Some(access),sink=Some(sink))
 }
 
 struct ArchiveWriter {

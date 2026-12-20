@@ -248,7 +248,7 @@ test "S3 resolves absolute source paths on Windows and Unix" {
 
 test "S3 settings version matches Node and covers every target in order" {
   let a = station_replica::NormalizedS3Target::{
-    id:"r2",name:"R2",endpoint:"https://r2.example",region:"auto",bucket:"bkt",prefix:"pfx",
+    id:"r2",name:"R2",kind:"s3",endpoint:"https://r2.example",region:"auto",bucket:"bkt",broker_domain:"",broker_token:"",prefix:"pfx",
     force_path_style:true,include_transcripts:true,access_key_id:"AK",secret_access_key:"SK",encryption_key:rep("1",64),
   }
   let rotated = station_replica::NormalizedS3Target::{..a,encryption_key:rep("2",64)}

@@ -15,6 +15,9 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
   match jget(outcome,"missing") { Num(n,_) if n == 0.0 => (); _ => return Ok(()) }
   let source = jget(outcome,"liveSource")
   let target = client.target
+  if target.kind == "broker" {
+    return Err("Cloud Broker targets are not supported for former Live S3 retirement")
+  }
   let binding = delete_target_scope(target)
   let origin = jstr(source,"origin")
   let gen = jstr(source,"gen")

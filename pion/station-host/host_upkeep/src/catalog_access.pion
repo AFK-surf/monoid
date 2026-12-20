@@ -33,7 +33,11 @@ fn catalog_sql[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] {
 }
 
 pub fn delete_target_scope(t : station_replica::NormalizedS3Target) -> String {
-  crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+  if t.kind == "broker" {
+    crypto::sha256_hex(("broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+  } else {
+    crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+  }
 }
 
 // One writer at a time per physical fence in this process (catalog-access.ts `withCatalogWriteLock`). A commit deletes
@@ -111,11 +115,13 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
 }
 
 pub fn local_fence(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Result[station_replica::S3Fence, String] {
-  let client = station_replica::S3Client::new(t, fn() -> Int64 { 0L },
-    fn(_ : String, _ : String, _ : Map[String, String], _ : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      Err("Local replay cannot make S3 requests.")
-  })
-  match station_replica::S3Fence::new(client, ws, origin, ca_nonce) {
+  let no_send = fn(_ : String, _ : String, _ : Map[String, String], _ : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    Err("Local replay cannot make S3 requests.")
+  }
+  let now0 = fn() -> Int64 { 0L }
+  let client = station_replica::S3Client::new(t, now0, no_send)
+  let sink = station_replica::sink_for_target(t, client, now0, no_send)?
+  match station_replica::S3Fence::from_sink(sink, ws, origin, ca_nonce) {
     Ok(f) => Ok(f)
     Err(_) => Err("Invalid backup domain.")
   }
@@ -319,7 +325,7 @@ fn CatalogRead::allowed(self : CatalogRead, members : Array[String]) -> Bool {
 fn catalog_read(db : Option[sql_db::Db], target : station_replica::NormalizedS3Target, ws : String, origin : String,
   data : String = "") -> Result[CatalogRead,String] {
   let fence = local_fence(target,ws,origin)?
-  let domain = crypto::sha256_hex((target.bucket + "\n" + fence.base).to_bytes())
+  let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let binding = delete_target_scope(target)
   let load = fn() -> Result[Option[station_replica::FencePin],String] {
     if let Some(d) = db { return catalog_sql(read_catalog_pin(d,domain,binding,ws,origin)) }
@@ -399,7 +405,7 @@ fn submit_catalog_matches(db : sql_db::Db, ws : String, fence : station_replica:
 pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Target, ws : String, origin : String,
   owner : String, formerly : Array[String], backup : () -> station_replica::NormalizedBackupConfig) -> Result[CatalogAccess, String] {
   let fence = local_fence(target, ws, origin)?
-  let domain = crypto::sha256_hex((target.bucket + "\n" + fence.base).to_bytes())
+  let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let prior = formerly.contains(origin)
   let initial = catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))?
   let mut expected = initial
