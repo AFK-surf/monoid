@@ -20,7 +20,8 @@ import "view"
 /// it shows, as tall as it was last measured meanwhile (`est` where it never was), scrolling up and down in itself as a
 /// page's list does on its platform (Scroll::list), its bar along its right, faded out towards an end it goes on past
 /// (as far as it does, at most panel_list_fade: as capped_node's, so a panel shows there is more past what it cuts;
-/// a page's own list is not, Scroll::list). It reaches out across the room the panel
+/// a page's own list is not, Scroll::list). `est_of` can provide a height estimate for individual keys whose rows are
+/// known to be taller before they are mounted. It reaches out across the room the panel
 /// leaves its rows (rows_out: what scrolls cuts what it holds to itself), its rows' words that much further in, so a
 /// row's ground reaches the panel's sides as it does outside a list. As tall as its rows laid end to end where there is
 /// the room, giving way where there is not; `fills`: the room the panel gives it, whatever it holds (one gone about in,
@@ -29,7 +30,7 @@ import "view"
 /// its end and kept there as what it holds grows or more comes while it is there, not once scrolled off it; followed
 /// again once scrolled back to it (panel_list's `stick_end`, an old list's). Its node (what scrolls).
 
-pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent : view::View, keys : () -> Array[K], row : (view::View, K) -> Unit, est~ : Double, est_by? : () -> Double, fills? : Bool, most? : () -> Double, place? : view::ListPlace[K], stick_end? : Bool, bleed? : Bool, gap? : Double, at_once? : Bool, goes_by? : (K) -> Bool, loc~ : String = "") -> view::View {
+pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent : view::View, keys : () -> Array[K], row : (view::View, K) -> Unit, est~ : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], fills? : Bool, most? : () -> Double, place? : view::ListPlace[K], stick_end? : Bool, bleed? : Bool, gap? : Double, at_once? : Bool, goes_by? : (K) -> Bool, loc~ : String = "") -> view::View {
   let fills = match fills { Some(x) => x, None => false }
   let stick_end = match stick_end { Some(x) => x, None => false }
   let do_bleed = match bleed { Some(x) => x, None => true }
@@ -67,7 +68,7 @@ pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent 
         panel_in_lend(b, look, at.words + out, sides=at.sides - out, small=at.small, clear=at.clear, listed=true, round_foot=at.round_foot, round_across=at.round_across)
       }
       row(b, k)
-    }, est=est, est_by?=est_by, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place?=place, follows=fn() { stick_end }, holds=fn(_) { !stick_end }, comes=fn(_) { !instant && !other.v }, goes=fn(k) { match goes_by { Some(g) => g(k), Option::None => !instant && !other.v } })
+    }, est=est, est_by?=est_by, est_of?=est_of, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place?=place, follows=fn() { stick_end }, holds=fn(_) { !stick_end }, comes=fn(_) { !instant && !other.v }, goes=fn(k) { match goes_by { Some(g) => g(k), Option::None => !instant && !other.v } })
     |> ignore
     // (towards its top and its foot where it goes on past them, as drawn: a fling's moment too; bound once it scrolls,
     // how far it can go read as its layout says it from then)

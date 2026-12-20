@@ -176,6 +176,59 @@ test "wide, short names: the model's panel as wide as what it holds, not as wide
 }
 
 ///|
+test "a spent model's note stays inside its virtualized row after searching and scrolling to the end" {
+  let spent = codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("quota exhausted"))]))
+  let marker = "virtual-row"
+  let t = sfapptest::screen_in("newchat-providers-model", sfapptest::corner_windows[0], "zh", source=Some(fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name != "pick" {
+        return got
+      }
+      match got.value {
+        Some(codec::Json::Object(o)) => {
+          let out = o.copy()
+          match o.get("options") {
+            Some(codec::Json::Array(xs)) => {
+              out.set("options", codec::Json::Array(collections::arr_map(xs, fn(x) {
+                match x {
+                  codec::Json::Object(m) => {
+                    let row = m.copy()
+                    row.set("name", codec::Json::String(marker + " " + settings::text(Some(x), "name")))
+                    if settings::text(Some(x), "model") == "gpt-oss-2" {
+                      row.set("spent", spent)
+                    }
+                    codec::Json::Object(row)
+                  }
+                  other => other
+                }
+              })))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)) }
+        }
+        _ => got
+      }
+    } }
+  }), loc="src/sfapp_pages_test/model_pop_test.mbt:179:11-179:102@stillfail")
+  t.run_for(sfapptest::squeeze_opening)
+  t.click(.TextField, label="搜索模型")
+  t.type_text(marker)
+  t.run_for(sfapptest::squeeze_opening)
+  t.scroll_to_end()
+  t.run_for(sfapptest::squeeze_opening)
+  if !t.at_end() {
+    panic("assertion failed at model_pop_test.mbt:222: virtualized picker did not reach its measured end")
+  }
+  let note = collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == "quota exhausted" })))
+  let row = t.get(.Button, label=marker + " gpt-oss 2").rect
+  if !(note.2 >= row.1 && note.2 + note.4 <= row.1 + row.3 + 0.5) {
+    panic("assertion failed at model_pop_test.mbt:220: spent note escaped its row: note=\{repr_tuple([dmath::format_double_shortest(note.1), dmath::format_double_shortest(note.2), dmath::format_double_shortest(note.3), dmath::format_double_shortest(note.4)])}, row=\{repr_tuple([dmath::format_double_shortest(row.0), dmath::format_double_shortest(row.1), dmath::format_double_shortest(row.2), dmath::format_double_shortest(row.3)])}")
+  }
+}
+
+///|
 test "choosing a frequent model fades the model words with the panel" {
   let t = model_pop("newchat-crowded-model")
   let (x, y, w, h) = t.get(view::Role::Dialog).rect
