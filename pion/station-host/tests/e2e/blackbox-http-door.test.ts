@@ -66,7 +66,19 @@ test("blackbox QUIC door: backpressured control-stream write-queue drain, deaf-p
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const eps = [await bound(), await bound(), await bound(), await bound(), await bound()];
-  const within = <T>(p: Promise<T>, what: string) => Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${what} not within 10s`)), 10000))]);
+  const within = async <T>(p: Promise<T>, what: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${what} not within 10s`)), 10000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);

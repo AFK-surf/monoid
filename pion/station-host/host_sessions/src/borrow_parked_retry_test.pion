@@ -43,7 +43,7 @@ fn bpr_station(name : String, sessions : Array[String]) -> (String, SessionEngin
 // The sessions actor's owner, borrowing through `share` and launching runners in process (each launch told `launches`).
 fn bpr_owner(dir : String, share : host_upkeep::ShareHandle, launches : Channel[ActorRunnerRequest]) -> TurnOwner {
   let base = wt_test_owner(dir)
-  TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches) }) }
+  TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
 }
 
 // Each runner launch asked, answered as started: what it was (`key:runtime:compact:prompt`).

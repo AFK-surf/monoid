@@ -14,7 +14,7 @@ fn tgp_station(tag : String, boom : String) -> (sql_db::Db, TurnOwner, ActorCloc
   let (db, base) = tgi_station("passed-" + tag, tgi_connect(connect, "claude"), CAS_WEST_FIRST)
   sched_must(db.exec("CREATE TRIGGER tgi_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, '" + boom + "'); END") is Ok(_), "a store that fails")
   let clock = ActorClock::new(TGP_T0, 1000L)
-  let owner = TurnOwner::{ ..base, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None }) }
+  let owner = TurnOwner::{ ..base, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
   let pool = WaitPool::new(1, 8)
   owner.cmft.pool = Some(pool)
   (db, owner, clock, pool, connect)

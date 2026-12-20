@@ -34,7 +34,7 @@ test "profile status batch T1 deadline, transaction and bounded refresh" (w : Wo
   let d = pcg_door(dir)
   sched_must(pspc_rows(db) == "", "warm empty cache")
   let clock = ActorClock::new(10000L, 0L)
-  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None }) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
   let seq = sql_db::profile_status_told_seq()
   let seen = batch_sql(db)
   sched_must(d.flush_status_writes(db, 0L) is Ok(0) && seen.length() == 0, "empty flush")
@@ -138,7 +138,7 @@ test "profile status batch T6 idle skips reads and active sees overage" (w : Wor
   on_quota_updated_at(Some(w), db, idle, "cx-over", now)
   sched_must(seen.length() == 0, "idle read SQL")
   db.set_query_observer(None)
-  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 10L)), runner_launches: None }) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 10L)), runner_launches: None, suppress_host_daemons: false }) }
   let cfg = "{\"profiles\":[{\"id\":\"cx-over\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cx-over\"}]}"
   sched_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config")
   fo_seed_session(db, "s-over", "codex", "cx-over", 0, "NULL", "gpt-6.2-astra")

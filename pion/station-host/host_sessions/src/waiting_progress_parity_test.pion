@@ -203,6 +203,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   let hooks = ActorHooks::{
     clock: Some(ActorClock::new(1700000000000L, 500000L)),
     runner_launches: None,
+    suppress_host_daemons: false,
   }
   let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(hooks) }
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)

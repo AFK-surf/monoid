@@ -28,6 +28,20 @@ async function ask(conn: Connection, method: string, path: string, body?: unknow
   return { status: head.status as number, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
 }
 
+async function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error(msg)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 test("a workspace's projects and presets over the member door: kept where Node keeps them, a person's alone", { skip, timeout: 90000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -269,7 +283,7 @@ test("retired project_manage, proposals/resolve, projects/rename|merge, and pres
     assert.equal((await ask(member, "PUT", "/projects/info", { name: "HoldX", note: "hx" })).status, 200);
     holdNextProjectsNames = true;
     const localRenameP = ask(member, "POST", "/projects/rename", { from: "HoldX", to: "HoldZ" }).catch((e) => ({ status: 0, text: String(e), json: null }));
-    await Promise.race([peerHeld, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for peerHeld")), 5000))]);
+    await withTimeout(peerHeld, 5000, "timed out waiting for peerHeld");
     const peerConn = await peerEp.connect({ id: a.id, ips: [`127.0.0.1:${port}`] }, Buffer.from("stillfail/station/2"));
     const peerRenameP = (async () => {
       const s = await peerConn.openBi();
