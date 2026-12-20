@@ -2065,17 +2065,49 @@ jobs:
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pipeline-station-win-arm64-paths |
-            .github
-            scripts
-            station
-            shared
-            client/i18n
-            cloud
-            bin
-            pion/rules/js
-            pion/station-host/tests
+        with: &station-bundle-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/actions/natives/
+            /.github/actions/node/
+            /.github/actions/setup/
+            /.gitignore
+            /.node-version
+            /bin/
+            /client/i18n/
+            /cloud/pnpm-lock.yaml
+            /cloud/src/here.ts
+            /cloud/src/i18n.ts
+            /cloud/src/install*.ts
+            /cloud/src/release-names.ts
+            /package.json
+            /pion/rules/js/
+            /pion/station-host/tests/windows_lifecycle.mjs
+            /pnpm-lock.yaml
+            /scripts/delta-fast.c
+            /scripts/delta.ts
+            /scripts/download-artifact.sh
+            /scripts/git-history.sh
+            /scripts/installers.ts
+            /scripts/native-handoff.mjs
+            /scripts/native.ts
+            /scripts/station-bundle.sh
+            /scripts/with-timeout.sh
+            /shared/
+            /station/.gitignore
+            /station/assets/
+            /station/native/screen*/.gitignore
+            /station/package.json
+            /station/pnpm-lock.yaml
+            /station/pnpm-workspace.yaml
+            /station/src/
+            /station/test/left-running.ts
+            /station/test/pion-pinned.ts
+            /station/test/setup-env.mjs
+            /station/test/station-bundle-builders.test.ts
+            /station/test/store-template.ts
+            /station/tsconfig.json
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2083,8 +2115,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pipeline-station-win-arm64-paths
+        with: *station-bundle-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -2184,15 +2215,45 @@ jobs:
       # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pipeline-station-win-arm64-tests-paths |
-            .github
-            scripts
-            station
-            shared
-            client/i18n
-            bin
-            pion/rules/js
+        with: &station-win-tests-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/actions/natives/
+            /.github/actions/node/
+            /.github/actions/setup/
+            /.gitignore
+            /.node-version
+            /bin/
+            /client/i18n/
+            /cloud/pnpm-lock.yaml
+            /package.json
+            /pion/rules/js/
+            /pnpm-lock.yaml
+            /scripts/delta-fast.c
+            /scripts/delta.ts
+            /scripts/download-artifact.sh
+            /scripts/native-handoff.mjs
+            /scripts/native.ts
+            /shared/
+            /station/.gitignore
+            /station/assets/
+            /station/package.json
+            /station/pnpm-lock.yaml
+            /station/pnpm-workspace.yaml
+            /station/src/
+            /station/test/hub-fakes.ts
+            /station/test/job-cli.test.ts
+            /station/test/left-running.ts
+            /station/test/pion-pinned.ts
+            /station/test/prereq.ts
+            /station/test/reference/
+            /station/test/runner-windows.test.ts
+            /station/test/runners-kept.ts
+            /station/test/setup-env.mjs
+            /station/test/store-template.ts
+            /station/test/terminals.test.ts
+            /station/tsconfig.json
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2200,8 +2261,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pipeline-station-win-arm64-tests-paths
+        with: *station-win-tests-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -2738,33 +2798,36 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &check-station-paths |
-            .github
-            scripts
-            shared
-            station
-            libs
-            vendor
-            bin
-            cloud
-            client
-            test
-            pion/app/native
-            pion/app/scripts
-            pion/station
-            pion/station-main
-            pion/station-host
-            pion/station-test-harness
-            pion/cli
-            pion/runner
-            pion/launcher
-            pion/base
-            pion/rules
-            pion/sched
-            pion/plugin_registry
-            pion/plugin_sdk
-            pion/tools
+        with: &check-station-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /.github/actions/natives/
+            /.github/actions/node/
+            /.github/actions/setup/
+            /.github/workflows/pion-station-main.yml
+            /.gitignore
+            /.node-version
+            /bin/
+            /client/i18n/
+            /client/whitespace.ts
+            /cloud/pnpm-lock.yaml
+            /cloud/src/
+            /libs/mesh-transport/tests/fixtures/
+            /package.json
+            /pion/app/native/station_uninstall.h
+            /pion/app/native/station_uninstall_test.c
+            /pion/app/scripts/check-hygiene.sh
+            /pion/rules/js/
+            /pion/rules/packages/
+            /pion/station-host/**/*.pion
+            !/pion/station-host/**/*_test.pion
+            /pion/station-main/
+            /pion/station/
+            /pnpm-lock.yaml
+            /scripts/
+            /shared/
+            /station/
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2772,8 +2835,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *check-station-paths
+        with: *check-station-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -2803,8 +2865,7 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *check-station-paths
+        with: *check-station-checkout
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2812,8 +2873,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *check-station-paths
+        with: *check-station-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - run: bash scripts/git-history.sh main
@@ -3002,8 +3062,7 @@ jobs:
             sudo mdutil -a -i off >/dev/null 2>&1 || true
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *check-station-paths
+        with: *station-bundle-checkout
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3011,8 +3070,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *check-station-paths
+        with: *station-bundle-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - run: bash scripts/git-history.sh
