@@ -798,7 +798,7 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : 
       if notify {
         self.device_touch("workspaceMarks")
         // The runtime drains the device touch for both sets of subscribers. Standalone callers push here.
-        if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
+        if !(defer_marks_push || self.inbox_memo.defer_marks_push) { self.push_topic_changes("workspaceMarks") }
         self.inbox_arm_wake()
       }
       Ok(())
@@ -1117,7 +1117,7 @@ fn ClientCore::call_inbox_dismiss(self : ClientCore, id : Int64, params : base_c
     self.inbox_take_out(cur, [key])
   }
   if !undo && inbox_handled_key(key) {
-    match self.inbox_handled_remove(ws, [key]) {
+    match self.inbox_handled_remove(ws, [key], defer_marks_push=self.inbox_memo.defer_marks_push) {
       Ok(_) => ()
       Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
     }
@@ -1355,7 +1355,7 @@ fn ClientCore::call_inbox_clear_read(self : ClientCore, id : Int64, params : bas
       Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
     }
   }
-  match self.inbox_handled_remove(ws, sys_keys) {
+  match self.inbox_handled_remove(ws, sys_keys, defer_marks_push=self.inbox_memo.defer_marks_push) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }

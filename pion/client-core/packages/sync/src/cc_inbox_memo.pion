@@ -94,6 +94,7 @@ struct InboxRootHeld {
 }
 
 struct InboxMemo {
+  mut defer_marks_push : Bool
   records : store::DbKeyedCache[(String, InboxHeld)]
   shown : Map[String, InboxShownHeld]
   marks : Map[String, InboxMarkHeld]
@@ -123,12 +124,23 @@ struct InboxMemo {
 
 fn InboxMemo::new() -> InboxMemo {
   InboxMemo::{
+    defer_marks_push: false,
     records: store::DbKeyedCache::new(["workspace_pref"], max_entries=128, require_trusted=false), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
     handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
     sys_settling: Map::new(), handled_db: -1,
     no_ats: [],
     no_items: [],
   }
+}
+
+/// The runtime drains device touches after dispatch. Nested calls inherit that
+/// responsibility. A standalone request still tells its router immediately.
+pub fn ClientCore::with_deferred_marks_push[T](self : ClientCore, enabled : Bool, f : () -> T) -> T {
+  let prev = self.inbox_memo.defer_marks_push
+  self.inbox_memo.defer_marks_push = prev || enabled
+  let out = f()
+  self.inbox_memo.defer_marks_push = prev
+  out
 }
 
 fn inbox_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {

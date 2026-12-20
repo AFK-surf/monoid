@@ -24,6 +24,7 @@ enum PrefsFollowerMode {
 struct CallPolicy {
   affected_topic : Option[String]
   defer_marks_push : Bool
+  defer_overlay_push : Bool
   defer_prefs_push : Bool
   yield_first : Bool
   drain_mode : CallDrainMode
@@ -34,6 +35,7 @@ struct CallPolicy {
 fn CallPolicy::new(
   topic : Option[String],
   defer_marks_push : Bool = false,
+  defer_overlay_push : Bool = false,
   defer_prefs_push : Bool = false,
   yield_first : Bool = false,
   drain_mode : CallDrainMode = CallDrainMode::Standard,
@@ -43,6 +45,7 @@ fn CallPolicy::new(
   CallPolicy::{
     affected_topic: topic,
     defer_marks_push: defer_marks_push,
+    defer_overlay_push: defer_overlay_push,
     defer_prefs_push: defer_prefs_push,
     yield_first: yield_first,
     drain_mode: drain_mode,
@@ -65,7 +68,11 @@ fn call_policy(call_name : String) -> CallPolicy {
     "chat.draft" | "draft.put" => CallPolicy::new(Some("draft"))
     "account.switch" | "auth.complete" => CallPolicy::new(Some("accounts"))
     "preset.copy" | "preset.add" | "preset.put" | "preset.delete" => CallPolicy::new(Some("presets"))
-    "chat.send" | "decision.answer" | "decision.reply" | "chat.retry" | "chat.discard" => CallPolicy::new(Some("chat"))
+    "chat.send" => CallPolicy::new(Some("chat"))
+    "decision.answer" => CallPolicy::new(Some("chat"), defer_marks_push=true, defer_overlay_push=true)
+    "decision.reply" | "chat.retry" | "chat.discard" => CallPolicy::new(Some("chat"), defer_marks_push=true)
+    "decision.close" | "decision.dismiss" => CallPolicy::new(None, defer_marks_push=true, defer_overlay_push=true)
+    "inbox.dismiss" | "inbox.snooze" | "inbox.clearRead" => CallPolicy::new(None, defer_marks_push=true)
     "chat.read" => CallPolicy::new(Some("chats"), defer_marks_push=true)
     "chat.rename" | "chat.pin" | "chat.archive" | "chat.hide" | "chat.mute" | "chat.keep" | "chat.create" => CallPolicy::new(Some("chats"))
     "client.focus" => CallPolicy::new(None, defer_marks_push=true, drain_mode=CallDrainMode::FrameAlone)
@@ -332,8 +339,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Call(_, call_name, _, _) => call_policy(call_name)
     _ => DEFAULT_CALL_POLICY
   }
-  let defer_overlay_push = sess.live_sync_enabled && refresh_info is Some(("chats", _))
-  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push)
+  let defer_overlay_push = sess.live_sync_enabled && (refresh_info is Some(("chats", _)) || policy.defer_overlay_push)
+  let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
+    sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push)
+  })
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
