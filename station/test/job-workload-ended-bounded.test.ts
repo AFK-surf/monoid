@@ -24,7 +24,7 @@ const Q0 = 1_795_860_000_000;
 const Q_MS = 900_000;
 
 const put = (
-  db: DatabaseSync,
+  store: Store,
   id: string | null,
   over: {
     state?: string;
@@ -40,8 +40,8 @@ const put = (
     verb?: string;
   } = {},
 ) =>
-  db
-    .prepare(
+  store
+    .prepareCached(
       `${over.verb ?? "INSERT"} INTO jobs
          (id, session_key, name, command, cwd, port, token, state, exit_code, started_at, ended_at, restarts, log, watch, ran_at)
        VALUES (?, ?, 'n', 'a long command', '/tmp', ?, ?, ?, ?, ?, ?, ?, '/tmp/l', ?, ?)`,
@@ -60,14 +60,15 @@ const put = (
       over.ran ?? null,
     );
 
-const fill = (db: DatabaseSync, n: number) => {
+const fill = (store: Store, n: number) => {
+  const db = store.db;
   db.exec("BEGIN IMMEDIATE");
   for (let i = 0; i < n; i++) {
     const isRemote = i % 3 === 0;
     const isWatch = i % 11 === 0;
     const hasPort = i % 13 === 0;
     const ended = i % 2 === 0 ? 2000 + i : null;
-    put(db, `j${String(i).padStart(4, "0")}`, {
+    put(store, `j${String(i).padStart(4, "0")}`, {
       session: isRemote ? `remote:ws1:peer1:s${i}` : `s${i % 5}`,
       state: ended !== null ? "exited" : "running",
       started: 1000 + i,
@@ -101,7 +102,7 @@ const dropLookup = (db: DatabaseSync) =>
 function oldStore(path: string, n: number) {
   const store = Store.open(path);
   try {
-    fill(store.db, n);
+    fill(store, n);
     dropLookup(store.db);
   } finally {
     store.close();
@@ -201,7 +202,7 @@ test("a larger old store opens with job_workload_ended empty and backfills in bo
 
     assert.deepEqual(jobWorkloadEndedStep(store.db), { done: false, visited: BATCH });
     // Concurrent writes while backfilling: triggers keep both tables consistent.
-    put(store.db, "new1", { state: "exited", ended: 9000, ran: 8500, session: "remote:ws1:p1:c1" });
+    put(store, "new1", { state: "exited", ended: 9000, ran: 8500, session: "remote:ws1:p1:c1" });
     store.db.prepare("UPDATE jobs SET state = 'exited', ended_at = 7000, ran_at = 6500 WHERE id = 'j0001'").run();
     store.db.prepare("UPDATE jobs SET state = 'failed', ended_at = 7100, watch = 0, port = NULL WHERE id = 'j0151'").run();
     store.db.prepare("DELETE FROM jobs WHERE id = 'j0002' OR id = 'j0160'").run();
@@ -243,15 +244,15 @@ test("every way a job is written keeps job_workload_ended in exact sync with job
     assert.deepEqual(byIdRows(db), expectedById(db), `${what} (by_id)`);
   };
   try {
-    put(db, "a");
-    put(db, "b", { state: "exited", ended: 2500, ran: 2100 });
-    put(db, "c", { session: "remote:ws-a:peer1:chat:1", state: "stopped", ended: 2600 });
-    put(db, "c-bad-slash", { session: "remote:ws/bad:peer1:s1", state: "exited", ended: 2610 });
-    put(db, "c-bad-st", { session: "remote:ws-a:peer/1:s1", state: "exited", ended: 2620 });
-    put(db, "c-bad-tail", { session: "remote:ws-a:peer1:", state: "exited", ended: 2630 });
-    put(db, "c-bad-empty", { session: "remote::peer1:s1", state: "exited", ended: 2640 });
-    put(db, "w-watch", { state: "exited", ended: 2700, watch: 1 });
-    put(db, "w-port", { state: "exited", ended: 2800, port: 8080 });
+    put(store, "a");
+    put(store, "b", { state: "exited", ended: 2500, ran: 2100 });
+    put(store, "c", { session: "remote:ws-a:peer1:chat:1", state: "stopped", ended: 2600 });
+    put(store, "c-bad-slash", { session: "remote:ws/bad:peer1:s1", state: "exited", ended: 2610 });
+    put(store, "c-bad-st", { session: "remote:ws-a:peer/1:s1", state: "exited", ended: 2620 });
+    put(store, "c-bad-tail", { session: "remote:ws-a:peer1:", state: "exited", ended: 2630 });
+    put(store, "c-bad-empty", { session: "remote::peer1:s1", state: "exited", ended: 2640 });
+    put(store, "w-watch", { state: "exited", ended: 2700, watch: 1 });
+    put(store, "w-port", { state: "exited", ended: 2800, port: 8080 });
     same("initial inserts incl. malformed remote keys and watch/port");
 
     db.prepare("UPDATE jobs SET state = 'exited', ended_at = 3000, ran_at = 2900 WHERE id = 'a'").run();
@@ -274,19 +275,19 @@ test("every way a job is written keeps job_workload_ended in exact sync with job
     db.prepare("DELETE FROM jobs WHERE id = 'b'").run();
     same("deleted");
 
-    put(db, "e", { state: "exited", ended: 4000 });
-    put(db, "g", { token: "t-e", state: "running", ended: null, verb: "INSERT OR REPLACE" });
+    put(store, "e", { state: "exited", ended: 4000 });
+    put(store, "g", { token: "t-e", state: "running", ended: null, verb: "INSERT OR REPLACE" });
     same("INSERT OR REPLACE by token with running job removes old ended id");
     assert.equal(coveringRows(db).some((r) => r.id === "e"), false);
 
-    put(db, "g", { token: "t-g2", state: "exited", ended: 4200, verb: "INSERT OR REPLACE" });
+    put(store, "g", { token: "t-g2", state: "exited", ended: 4200, verb: "INSERT OR REPLACE" });
     same("INSERT OR REPLACE by id");
 
-    put(db, "h", { state: "exited", ended: 4300, watch: 1 });
+    put(store, "h", { state: "exited", ended: 4300, watch: 1 });
     db.prepare("UPDATE OR REPLACE jobs SET token = 't-g2' WHERE id = 'h'").run();
     same("UPDATE OR REPLACE by token with watch job removes replaced id");
 
-    put(db, null, { token: "t-null", state: "exited", ended: 5000 });
+    put(store, null, { token: "t-null", state: "exited", ended: 5000 });
     same("NULL id ignored cleanly");
     db.prepare("UPDATE jobs SET id = 'k' WHERE id IS NULL").run();
     same("NULL id assigned");
@@ -318,19 +319,19 @@ test(
 
       // Ended compute jobs covering every branch: ran_at, legacy exited, legacy exit_code, orphan, remote ran_at,
       // remote legacy with matching & mismatched remote_runs, restarted, malformed remote keys, watch/port exclusions.
-      put(db, "j-ran", { session: "s-home", state: "stopped", started: Q0, ended: Q0 + 600_000, ran: Q0 + 150_000 });
-      put(db, "j-leg-exit", { session: "s-null", state: "exited", started: Q0 + 60_000, ended: Q0 + 360_000 });
-      put(db, "j-leg-code", { session: "orphan:k", state: "stopped", exitCode: 137, started: Q0 + 120_000, ended: Q0 + 420_000 });
-      put(db, "j-restarted", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 600_000, restarts: 1 });
-      put(db, "r-ran", { session: "remote:ws-a:peer1:chat:1", state: "exited", started: Q0, ended: Q0 + 450_000, ran: Q0 + 150_000 });
-      put(db, "r-rr-ok", { session: "remote:ws-a:peer1:chat:2", state: "stopped", started: Q0, ended: Q0 + 900_000 });
+      put(store, "j-ran", { session: "s-home", state: "stopped", started: Q0, ended: Q0 + 600_000, ran: Q0 + 150_000 });
+      put(store, "j-leg-exit", { session: "s-null", state: "exited", started: Q0 + 60_000, ended: Q0 + 360_000 });
+      put(store, "j-leg-code", { session: "orphan:k", state: "stopped", exitCode: 137, started: Q0 + 120_000, ended: Q0 + 420_000 });
+      put(store, "j-restarted", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 600_000, restarts: 1 });
+      put(store, "r-ran", { session: "remote:ws-a:peer1:chat:1", state: "exited", started: Q0, ended: Q0 + 450_000, ran: Q0 + 150_000 });
+      put(store, "r-rr-ok", { session: "remote:ws-a:peer1:chat:2", state: "stopped", started: Q0, ended: Q0 + 900_000 });
       store.noteRemoteRun("r-rr-ok", "remote:ws-a:peer1:chat:2", Q0 + 300_000);
-      put(db, "r-rr-mismatch", { session: "remote:ws-a:peer1:chat:3", state: "stopped", started: Q0, ended: Q0 + 900_000 });
+      put(store, "r-rr-mismatch", { session: "remote:ws-a:peer1:chat:3", state: "stopped", started: Q0, ended: Q0 + 900_000 });
       store.noteRemoteRun("r-rr-mismatch", "remote:ws-a:peer1:chat:OTHER", Q0 + 300_000);
-      put(db, "r-other", { session: "remote:ws-b:peer1:chat:4", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
-      put(db, "r-bad-slash", { session: "remote:ws-a:peer/1:chat:5", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
-      put(db, "j-watch-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, watch: 1 });
-      put(db, "j-port-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, port: 8080 });
+      put(store, "r-other", { session: "remote:ws-b:peer1:chat:4", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
+      put(store, "r-bad-slash", { session: "remote:ws-a:peer/1:chat:5", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0 });
+      put(store, "j-watch-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, watch: 1 });
+      put(store, "j-port-end", { session: "s-home", state: "exited", started: Q0, ended: Q0 + 900_000, ran: Q0, port: 8080 });
 
       const viewers: Array<Record<string, unknown> | null> = [
         { workspace: "ws-a", home: true },
@@ -382,12 +383,12 @@ const REMOTE_RUNS_OF_SQL = "SELECT rr.job, rr.session, rr.at FROM json_each(?1) 
 const planOf = (db: DatabaseSync, sql: string, ...params: Array<string | number>) =>
   (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((p) => p.detail);
 
-const noteRun = (db: DatabaseSync, job: string, session: string, at: number) =>
-  db.prepare("INSERT OR REPLACE INTO remote_runs (job, at, session) VALUES (?, ?, ?)").run(job, at, session);
+const noteRun = (store: Store, job: string, session: string, at: number) =>
+  store.prepareCached("INSERT OR REPLACE INTO remote_runs (job, at, session) VALUES (?, ?, ?)").run(job, at, session);
 
-const addSession = (db: DatabaseSync, key: string, ws: string | null) =>
-  db
-    .prepare(
+const addSession = (store: Store, key: string, ws: string | null) =>
+  store
+    .prepareCached(
       `INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws)
        VALUES(?,'chat','thread','T','u','claude','cc','/w',?,1,1,?)`,
     )
@@ -398,11 +399,11 @@ test("the ended jobs of a window read job_workload_ended alone, then sessions_ws
   const db = store.db;
   try {
     db.exec("BEGIN IMMEDIATE");
-    for (let i = 0; i < 200; i++) addSession(db, `s${i}`, i % 3 === 0 ? null : `ws-${i % 4}`);
+    for (let i = 0; i < 200; i++) addSession(store, `s${i}`, i % 3 === 0 ? null : `ws-${i % 4}`);
     for (let i = 0; i < 2000; i++) {
       const remote = i % 4 === 0;
-      put(db, `j${i}`, { session: remote ? `remote:ws-a:p1:c${i}` : `s${i % 200}`, state: "exited", started: 1000 + i, ended: 2000 + i });
-      if (remote) noteRun(db, `j${i}`, `remote:ws-a:p1:c${i}`, 1500 + i);
+      put(store, `j${i}`, { session: remote ? `remote:ws-a:p1:c${i}` : `s${i % 200}`, state: "exited", started: 1000 + i, ended: 2000 + i });
+      if (remote) noteRun(store, `j${i}`, `remote:ws-a:p1:c${i}`, 1500 + i);
     }
     db.exec("COMMIT");
     for (const analyzed of [false, true]) {
@@ -448,7 +449,7 @@ test(
       for (let i = 0; i < 1200; i++) {
         const key = `s${String(i).padStart(4, "0")}`;
         keys.push(key);
-        addSession(db, key, pick(wss));
+        addSession(store, key, pick(wss));
       }
       for (let i = 0; i < 60; i++) keys.push(`gone-${i}`);
       const span = () => {
@@ -461,7 +462,7 @@ test(
         for (let k = 0; k < jobs; k++) {
           const { started, ended } = span();
           const r = rnd();
-          put(db, `j${n++}`, {
+          put(store, `j${n++}`, {
             session: key,
             state: r < 0.4 ? "exited" : "stopped",
             exitCode: r < 0.6 ? null : 137,
@@ -480,10 +481,10 @@ test(
         const { started, ended } = span();
         const r = rnd();
         const id = `r${i}`;
-        put(db, id, { session, state: "stopped", started, ended, ran: r < 0.15 ? started + 1000 : null, restarts: r > 0.9 ? 2 : 0 });
+        put(store, id, { session, state: "stopped", started, ended, ran: r < 0.15 ? started + 1000 : null, restarts: r > 0.9 ? 2 : 0 });
         const rr = rnd();
-        if (rr < 0.6) noteRun(db, id, session, started + Math.floor(rnd() * Q_MS) - Q_MS / 2);
-        else if (rr < 0.8) noteRun(db, id, `${session}:other`, started);
+        if (rr < 0.6) noteRun(store, id, session, started + Math.floor(rnd() * Q_MS) - Q_MS / 2);
+        else if (rr < 0.8) noteRun(store, id, `${session}:other`, started);
       }
       db.exec("COMMIT");
 

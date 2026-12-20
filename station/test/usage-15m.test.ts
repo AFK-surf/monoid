@@ -40,9 +40,14 @@ const session = (store: Store, key: string, ws: string | null) => store.insertSe
 class Scopes {
   readonly #gone = new Map<string, string>();
   readonly db: DatabaseSync;
-  constructor(db: DatabaseSync) { this.db = db; this.seen(); }
+  readonly #workspace;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    this.#workspace = db.prepare("SELECT ws FROM sessions WHERE key = ?");
+    this.seen();
+  }
   of(key: string): string {
-    const row = this.db.prepare("SELECT ws FROM sessions WHERE key = ?").get(key) as { ws: string | null } | undefined;
+    const row = this.#workspace.get(key) as { ws: string | null } | undefined;
     return row !== undefined ? row.ws ?? "" : this.#gone.get(key) ?? "";
   }
   /// After each change: the sessions there now, and those gone that still have calls.
@@ -114,28 +119,28 @@ for (const recursive of ["OFF", "ON"]) test(`the quarters are the calls through 
       const at = next(6) * 400_000 - 900_000 + next(3) - (next(5) === 0 ? DAY : 0);
       const values = [id, at, key, next(3) || null, ["p", null][next(2)], ["cc", null][next(2)], ["claude", "codex"][next(2)], ["m", null][next(2)],
         next(2), next(9), next(9), next(9), next(9), next(9), 1 + next(3)];
-      const insert = (verb: string, tail = "") => db.prepare(`${verb} INTO usage ${COLUMNS} VALUES (${values.map(() => "?").join(", ")}) ${tail}`).run(...values as never[]);
+      const insert = (verb: string, tail = "") => store.prepareCached(`${verb} INTO usage ${COLUMNS} VALUES (${values.map(() => "?").join(", ")}) ${tail}`).run(...values as never[]);
       try {
         switch (op) {
           case 0: case 1: insert("INSERT"); break;
           case 2: insert("INSERT OR REPLACE"); break;
           case 3: insert("INSERT OR IGNORE"); break;
           case 4: insert("INSERT", "ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), input = excluded.input"); break;
-          case 5: db.prepare("UPDATE usage SET output = output + 1, input = ? WHERE id = ?").run(next(9), id); break;
-          case 6: db.prepare("UPDATE usage SET at = ?, session = ?, fast = 1 - fast WHERE id = ?").run(at, key, id); break;
-          case 7: db.prepare("DELETE FROM usage WHERE id = ?").run(id); break;
-          case 8: db.prepare(`INSERT OR REPLACE INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws)
+          case 5: store.prepareCached("UPDATE usage SET output = output + 1, input = ? WHERE id = ?").run(next(9), id); break;
+          case 6: store.prepareCached("UPDATE usage SET at = ?, session = ?, fast = 1 - fast WHERE id = ?").run(at, key, id); break;
+          case 7: store.prepareCached("DELETE FROM usage WHERE id = ?").run(id); break;
+          case 8: store.prepareCached(`INSERT OR REPLACE INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws)
             VALUES (?, 'chat', 'thread', 'claude', 'cc', '/w', ?, 1, 1, ?)`).run(key, `t${next(4)}`, places[next(3)]!); break;
           case 9: store.deleteSession(key); break;
-          case 10: db.prepare("UPDATE sessions SET ws = ? WHERE key = ?").run(places[next(3)]!, key); break;
-          case 11: db.prepare("UPDATE sessions SET key = ? WHERE key = ?").run(keys[next(keys.length)]!, key); break;
+          case 10: store.prepareCached("UPDATE sessions SET ws = ? WHERE key = ?").run(places[next(3)]!, key); break;
+          case 11: store.prepareCached("UPDATE sessions SET key = ? WHERE key = ?").run(keys[next(keys.length)]!, key); break;
           case 12: {
             const from = places[next(3)]!, to = places[next(3)]!;
             store.setSessionsWs(from, to);
             scopes.moved(from ?? "", to ?? "");
             break;
           }
-          case 13: db.exec("DELETE FROM usage WHERE rowid IN (SELECT rowid FROM usage ORDER BY rowid LIMIT 2)"); break;
+          case 13: store.prepareCached("DELETE FROM usage WHERE rowid IN (SELECT rowid FROM usage ORDER BY rowid LIMIT 2)").run(); break;
         }
       } catch (error) {
         if (!/UNIQUE constraint/.test(String(error))) throw error;
