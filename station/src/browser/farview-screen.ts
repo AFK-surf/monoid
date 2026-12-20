@@ -61,7 +61,7 @@ export class FrameLink {
   readonly #lineParts: Buffer[] = [];
   #lineBytes = 0;
   /// The picture whose bytes come next, and who waits for it.
-  #pending: { header: any; bytes: number; left: number; parts: Buffer[]; resolve: (f: { header: any; data: Buffer; url: string } | null) => void } | null = null;
+  #pending: { header: any; bytes: number; left: number; parts: Buffer[]; url: string; resolve: (f: { header: any; data: Buffer; url: string } | null) => void } | null = null;
   readonly #asked: ((f: { header: any; data: Buffer; url: string } | null) => void)[] = [];
   #closed = false;
   heard: (message: any) => void = () => {};
@@ -136,9 +136,8 @@ export class FrameLink {
         } else {
           data = part.length === chunk.length ? part : Buffer.from(part);
         }
-        const url = this.pageUrl();
         this.#pending = null;
-        pending.resolve({ header: pending.header, data, url });
+        pending.resolve({ header: pending.header, data, url: pending.url });
         continue;
       }
       const nl = chunk.indexOf(10, at);
@@ -186,11 +185,12 @@ export class FrameLink {
           return;
         }
         const finish = resolve ?? (() => {});
+        const url = this.pageUrl();
         if (bytes === 0) {
-          finish({ header, data: Buffer.alloc(0), url: this.pageUrl() });
+          finish({ header, data: Buffer.alloc(0), url });
           continue;
         }
-        this.#pending = { header, bytes, left: bytes, parts: [], resolve: finish };
+        this.#pending = { header, bytes, left: bytes, parts: [], url, resolve: finish };
         continue;
       }
       this.heard(message);
@@ -424,7 +424,7 @@ class FarviewView implements ScreenView {
       this.#poke();
     };
     link.ended = () => this.close();
-    link.pageUrl = () => screen.address();
+    link.pageUrl = () => this.#lastUrl || screen.address();
     // A preview looks at the tab as it is laid out; a view lays it out for its viewer.
     if (!this.peek) link.send({ size: this.#size });
     if (this.#encoder !== null) void this.#pumpH264();

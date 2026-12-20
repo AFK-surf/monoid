@@ -1987,3 +1987,103 @@ test("unwrapped Farview: empty (bytes: 0) screenshots are rejected without clear
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("unwrapped Farview: split-frame with watch socket announcing /b mid-frame2(/a) still binds frame2 to /a and returns frame3(/b)", async () => {
+  let watchSock: import("node:net").Socket | null = null;
+  let watchConnected!: () => void;
+  const watchReady = new Promise<void>((r) => { watchConnected = r; });
+  let frameReqs = 0;
+  let onFrame2HalfWritten!: () => void;
+  const frame2HalfWritten = new Promise<void>((r) => { onFrame2HalfWritten = r; });
+  let viewSock: import("node:net").Socket | null = null;
+  const jpeg2 = Buffer.from(picture(2));
+  const half = Math.max(1, Math.floor(jpeg2.length / 2));
+  let connCount = 0;
+
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    const idx = connCount++;
+    if (idx === 0) {
+      watchSock = socket;
+      watchConnected();
+      return;
+    }
+    viewSock = socket;
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.frame) {
+          frameReqs++;
+          if (frameReqs === 1) {
+            const data = Buffer.from(picture(1));
+            socket.write(Buffer.concat([
+              Buffer.from(`${JSON.stringify({ page: { url: "https://example.com/a", title: "A" } })}\n`),
+              Buffer.from(`${JSON.stringify({ frame: { seq: 1, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`),
+              data,
+            ]));
+          } else if (frameReqs === 2) {
+            // Write frame 2 header + first half of JPEG 2 bytes only.
+            socket.write(Buffer.concat([
+              Buffer.from(`${JSON.stringify({ frame: { seq: 2, width: 640, height: 360, format: "jpeg", bytes: jpeg2.length } })}\n`),
+              jpeg2.subarray(0, half),
+            ]), () => onFrame2HalfWritten());
+          } else if (frameReqs === 3) {
+            const data = Buffer.from(picture(3));
+            socket.write(Buffer.concat([
+              Buffer.from(`${JSON.stringify({ frame: { seq: 3, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`),
+              data,
+            ]));
+          }
+        }
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  const screen = new FarviewScreen({ session: "s-split", port });
+  const hub = new ScreenHub();
+  hub.add(screen);
+  const timers = new FakeTimers();
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers });
+  try {
+    screen.watch();
+    await watchReady;
+    await computer.act("s-split", { screen: screen.id });
+
+    let onPageB!: () => void;
+    const sawPageB = new Promise<void>((r) => { onPageB = r; });
+    screen.changed = () => {
+      if (screen.address() === "https://example.com/b") onPageB();
+    };
+
+    const clickPromise = computer.act("s-split", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: true, wait: 0 });
+    await frame2HalfWritten;
+
+    // Watch socket announces navigation to /b while view socket is mid-frame2.
+    watchSock!.write(`${JSON.stringify({ page: { url: "https://example.com/b", title: "B" } })}\n`);
+    await sawPageB;
+
+    // Now finish frame 2's second half + view-socket page(/b) + changed: 3.
+    viewSock!.write(Buffer.concat([
+      jpeg2.subarray(half),
+      Buffer.from(`${JSON.stringify({ page: { url: "https://example.com/b", title: "B" } })}\n`),
+      Buffer.from(`${JSON.stringify({ changed: 3 })}\n`),
+    ]));
+
+    const res = await clickPromise;
+    assert.equal(frameReqs, 3, "frame 3 must be requested after split frame 2");
+    assert.deepEqual(res.content[1], { type: "image", data: Buffer.from(picture(3)).toString("base64"), mimeType: "image/jpeg" }, "must return JPEG 3 for /b, not JPEG 2 from /a");
+    // Subsequent click on /b passes preflight.
+    await computer.act("s-split", { screen: screen.id, action: "click", x: 20, y: 20, screenshot: false });
+  } finally {
+    computer.closeAll();
+    screen.close();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
