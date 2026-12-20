@@ -442,6 +442,13 @@ fn normalize_quota_comparable_fields(q : base_codec::Json, ref_at : Option[Int64
   if base_codec::json_get(q, "resets").is_some() {
     out = with_key(out, "resets", normalize_quota_resets_comparable(prop(q, "resets"), ref_at))
   }
+  // Keep the distinction between a probe and a turn, but compare turn times by hour.
+  if base_codec::json_get(q, "seenAt").is_some() {
+    match prop(q, "seenAt") {
+      Num(n, _) => out = with_key(out, "seenAt", sql_db::int64_to_json(n.to_int64() / 3600000L))
+      _ => out = without_key(out, "seenAt")
+    }
+  }
   out
 }
 
