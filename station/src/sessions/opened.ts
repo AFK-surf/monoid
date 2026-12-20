@@ -26,7 +26,7 @@ import { sendable, sendAlong } from "./peer-files.ts";
 import { RUNTIME_KINDS, type RuntimeKind } from "../agents/runtime.ts";
 import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts";
 import { sameModel } from "./config.ts";
-import { contextAsked } from "./context-cap.ts";
+import { contextAsked, contextDefaultOf } from "./context-cap.ts";
 import { type Preset, type PresetCopy, type PresetModel, type Presets, presetCopyInput } from "./presets.ts";
 import { type Opened, STATION_AUTHOR } from "../store/rows.ts";
 import { markNotice } from "./chat.ts";
@@ -176,7 +176,7 @@ function boundHere(hub: Hub, ws: string | null, pm: PresetModel, name: string) {
   if (runtime === undefined || !RUNTIMES.includes(runtime as RuntimeName)) throw new Error(`the preset ${name} runs ${pm.model}, which no account on the station it is opened on runs`);
   return {
     choice: { runtime: runtime as RuntimeName, model: pm.model, effort: pm.effort ?? null, bound: true },
-    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: pm.context ?? null, profile: pm.profile ?? null, profiles: pm.profiles ?? null },
+    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: contextDefaultOf(pm.context), profile: pm.profile ?? null, profiles: pm.profiles ?? null },
   };
 }
 

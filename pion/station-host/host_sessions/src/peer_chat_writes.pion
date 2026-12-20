@@ -58,16 +58,23 @@ fn peer_create_profile(w : World, db : sql_db::Db, data : String, ws : String, h
   Err(reject("no runtime or profile is available in this workspace"))
 }
 
-fn set_created_chat_options(db : sql_db::Db, key : String, ask : base_codec::Json, model : base_codec::Json, pinned : Bool, tui : Bool) -> Result[Unit,sql_db::SqlError] {
+// A missing runtime on the sending station defers the runtime check to the station choosing it.
+fn created_context(ask : base_codec::Json, model : base_codec::Json, runtime : Option[String]) -> Result[base_codec::Json,sql_db::SqlError] {
+  let explicit = context_asked(prop(ask,"context"))?
+  let cap = if base_codec::json_get(model,"context").is_some() { preset_context(model) } else { explicit }
+  match runtime {
+    Some(rt) if !(cap is Null) && !base_codec::string_in(CONTEXT_RUNTIMES,rt) => Err(reject("Only Claude Code, Codex, Antigravity CLI and MAR can be kept to less context"))
+    _ => Ok(cap)
+  }
+}
+
+fn set_created_chat_options(db : sql_db::Db, key : String, ask : base_codec::Json, model : base_codec::Json, runtime : String, pinned : Bool, tui : Bool) -> Result[Unit,sql_db::SqlError] {
   let speed = optional(field(model,"speed")).unwrap_or(field(ask,"speed"))
   if speed != "" && !["standard","fast","ultrafast"].contains(speed) { return Err(reject("speed must be standard, fast or ultrafast")) }
   let fast = if speed!="" { base_codec::json_int(if speed=="standard" { 0 } else { 1 }) } else {
     match base_codec::json_get(model,"fast").unwrap_or(prop(ask,"fast")) { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
   }
-  let context = match base_codec::json_get(model,"context").unwrap_or(prop(ask,"context")) {
-    Num(n,_) if n>0.0 && sql_db::double_is_i64_integer(n) => base_codec::json_int64(n.to_int64())
-    _ => base_codec::json_null()
-  }
+  let context = created_context(ask,model,Some(runtime))?
   let _ = db.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, profile_pinned=?5, tui=?6 WHERE key=?1",[
     base_codec::json_str(key),nullable_text(speed),fast,context,base_codec::json_int(if pinned { 1 } else { 0 }),
     base_codec::json_int(if tui || prop(model,"tui") is Bool(true) { 1 } else { 0 }),
@@ -121,6 +128,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
     let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
     let choose = requested != "acp" && named_profile == "" && prop(ask,"choose") is Bool(true) && model.is_none() && (model_copy is Null)
+    let _ = created_context(ask,model_copy,if choose { None } else { Some(requested) })?
     let (runtime, profile, model, effort) = if choose {
       let cfg = match disk_json(w,r.data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
@@ -148,12 +156,13 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
         Err(e) => return Err(e)
       }
     }
+    if choose { let _ = created_context(ask,model_copy,Some(runtime))? }
     let (child,tid) = new_chat(w,db,r.data,"",base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
     name_opened_chat(db,child,tid,title)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
     let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
-    set_created_chat_options(db,child,ask,model_copy,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
+    set_created_chat_options(db,child,ask,model_copy,runtime,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?

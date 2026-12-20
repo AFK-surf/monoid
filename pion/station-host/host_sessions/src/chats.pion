@@ -101,6 +101,7 @@ fn create_chat_in_db(
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
+  let _ = context_asked(prop(args,"context"))?
   let file_paths = match parse_chat_create_files(args) { Ok(xs) => xs; Err(e) => return Err(reject(e)) }
   let caller = base_codec::json_str(session)
   let at = sql_db::int64_to_json(now)
@@ -231,9 +232,10 @@ fn create_chat_in_db(
     }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
+    let _ = created_context(args,model,Some(jtext(use_rt)))?
     let (key,thread) = new_chat_with_mkdir(t,data,"",opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     name_opened_chat(t,key,thread,field(args,"title"))?
-    set_created_chat_options(t,key,args,model,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
+    set_created_chat_options(t,key,args,model,jtext(use_rt),jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
     let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
       Some(wr) => text_column(wr, "workspace")
       None => ""

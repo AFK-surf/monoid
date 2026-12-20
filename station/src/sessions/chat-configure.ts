@@ -11,7 +11,7 @@ import type { SessionChange } from "./accounts.ts";
 import { type Args, jsString } from "./args.ts";
 import { markNotice } from "./chat.ts";
 import { profileNamed, runs } from "./config.ts";
-import { contextAsked } from "./context-cap.ts";
+import { contextAsked, contextDefaultOf } from "./context-cap.ts";
 import type { Hub } from "./hub.ts";
 import { configure } from "./lifecycle.ts";
 import { given, titleArg } from "../read/views.ts";
@@ -190,7 +190,7 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
       effort: pm.effort ?? null,
       fast: pm.fast ?? null,
       speed: pm.speed ?? null,
-      context: pm.context ?? null,
+      context: contextDefaultOf(pm.context),
       ...(pm.profiles !== undefined ? { profiles: pm.profiles } : pm.profile !== undefined ? { profile: pm.profile } : { profile: null }),
     };
     if (args.repick !== undefined) {
