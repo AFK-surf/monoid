@@ -512,7 +512,7 @@ fn ClientCore::fleet_usage_view(
   let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
   let account_meta_sig = present::usage_account_meta_sig([])
   let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
-  let core = self.usage_core_kept(vkey, 7, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+  let view = self.usage_core_kept(vkey, 7, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
     present::usage_view_core(
       sources,
       7,
@@ -526,6 +526,7 @@ fn ClientCore::fleet_usage_view(
       indexes=indexes,
     )
   })
+  let core = view.core
   present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances([], core.spent_by, self.lang)))
 }
 
@@ -543,7 +544,7 @@ fn ClientCore::usage_core_kept(
   account_meta_sig : String,
   sources_sig : String,
   make : () -> present::UsageViewCore,
-) -> present::UsageViewCore {
+) -> UsageViewKept {
   match self.usage_memo.view_cache.get(vkey) {
     Some(kept) if kept.days == days &&
     kept.today == today &&
@@ -555,7 +556,7 @@ fn ClientCore::usage_core_kept(
     kept.sources_sig == sources_sig => {
       self.usage_memo.view_cache.remove(vkey)
       self.usage_memo.view_cache.set(vkey, kept)
-      return kept.core
+      return kept
     }
     _ => ()
   }
@@ -566,7 +567,7 @@ fn ClientCore::usage_core_kept(
     let ks = self.usage_memo.view_cache.keys()
     if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
   }
-  self.usage_memo.view_cache.set(vkey, UsageViewKept::{
+  let entry = UsageViewKept::{
     days,
     today,
     offset,
@@ -576,8 +577,10 @@ fn ClientCore::usage_core_kept(
     account_meta_sig,
     sources_sig,
     core: built,
-  })
-  built
+    allowances_kept: None,
+  }
+  self.usage_memo.view_cache.set(vkey, entry)
+  entry
 }
 
 /// The usage value includes the account allowances and scale inputs used inside the core.
@@ -627,23 +630,35 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let ws_name = present::cj_string(ws_doc, "name").unwrap_or("")
   // (the workspace's accounts as its accounts' page lists them, `#profilesView`, of the rows its stations keep: none
   // while its stations are not read)
-  let accounts = if scope_ok {
+  let rows = if scope_ok {
     match self.page_stations(0L, ws_scope) {
       Ok(infos) =>
-      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
-        Ok(kept) => present::cj_arr(kept.listed, "items")
-        Err(_) => []
+      match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, infos, true) {
+        Ok(kept) => Some(kept)
+        Err(_) => None
       }
-      Err(_) => []
+      Err(_) => None
     }
   } else {
-    []
+    None
   }
+  let accounts = match rows { Some(k) => present::cj_arr(k.listed, "items"); None => [] }
   let today = present::usage_local_day(now_ms, offset)
   let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
-  let account_meta_sig = present::usage_account_meta_sig(accounts)
+  let account_meta_sig = match rows {
+    Some(k) =>
+    match k.usage_meta_sig {
+      Some(sig) => sig
+      None => {
+        let sig = present::usage_account_meta_sig(accounts)
+        k.usage_meta_sig = Some(sig)
+        sig
+      }
+    }
+    None => ""
+  }
   let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
-  let core = self.usage_core_kept(vkey, days, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+  let view = self.usage_core_kept(vkey, days, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
     present::usage_view_core(
       sources,
       days,
@@ -657,7 +672,21 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
       indexes=indexes,
     )
   })
-  let base_view = present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances(accounts, core.spent_by, self.lang)))
+  // A quota can move without changing the billing signature. Reuse allowances
+  // only for this spend calculation and the very same list of accounts.
+  let allowances = match rows {
+    Some(k) if accounts.length() > 0 =>
+    match view.allowances_kept {
+      Some((listed, lang, value)) if physical_equal(listed, k.listed) && lang == self.lang => value
+      _ => {
+        let made = base_codec::json_arr(present::usage_allowances(accounts, view.core.spent_by, self.lang))
+        view.allowances_kept = Some((k.listed, self.lang, made))
+        made
+      }
+    }
+    _ => base_codec::json_arr([])
+  }
+  let base_view = present::cj_with(view.core.view, "accounts", allowances)
   let brand = self.brand_name_now()
   let summary_opt = match self.usage_memo.summary_cache.get(ws_scope) {
     Some(kept) if kept.today == today &&
@@ -785,7 +814,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let members = present::cj_arr(ws_doc, "members")
   let accounts = match self.page_stations(0L, ws_scope) {
     Ok(infos) =>
-    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false, skip_station_rows=true) {
+    match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, infos, true) {
       Ok(kept) => present::cj_arr(kept.listed, "items")
       Err(_) => []
     }
