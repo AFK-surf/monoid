@@ -2300,15 +2300,36 @@ test "profile_status ring and commit barrier" {
   let t = profile_status_touched_since(start).unwrap_or([])
   expect(t.length() == 1 && t[0] is ProfileStatusTouch::Profile("a"), "precise")
   expect(profile_status_touched_since(start + 2) is None, "future")
-  for _ in 0..<64 { tell_profile_status([ProfileStatusTouch::Profile("b")], true) }
+  expect(profile_status_one_touched(start, "a") == Some((true, true)), "only key")
+  expect(profile_status_one_touched(start, "b") == Some((false, false)), "absent")
+  expect(profile_status_touched_bounded(start, 0) is None && profile_status_touched_bounded(start, 1) == Some(["a"]), "limit")
+  expect(profile_status_touched_bounded(start + 1, 0) == Some([]), "empty")
+  expect(!profile_status_seq_valid(start + 2) && profile_status_one_touched(start + 2, "a") is None && profile_status_touched_bounded(start + 2, 1) is None, "future rejected")
+  for _ in 0..<100 { tell_profile_status([ProfileStatusTouch::Profile("b")], true) }
+  expect(profile_status_touched_since(start).unwrap_or([]).length() == 2, "repeat")
+  expect(profile_status_one_touched(start, "a") == Some((true, false)), "two keys")
+  expect(profile_status_one_touched(start + 1, "a") == Some((false, false)), "old touch")
+  expect(profile_status_one_touched(start + 1, "b") == Some((true, true)), "repeat is one key")
+  for i in 0..<510 { tell_profile_status([ProfileStatusTouch::Profile(i.to_string())], true) }
+  expect(profile_status_touched_since(start).unwrap_or([]).length() == 512, "capacity")
+  tell_profile_status([ProfileStatusTouch::Profile("extra")], true)
   expect(profile_status_touched_since(start) is None, "overflow")
-  expect(profile_status_touched_since(start + 1).unwrap_or([]).length() == 64, "capacity")
+  expect(!profile_status_seq_valid(start) && profile_status_one_touched(start, "b") is None && profile_status_touched_bounded(start, 512) is None, "lost key")
+  expect(profile_status_seq_valid(start + 1) && profile_status_touched_bounded(start + 1, 512).unwrap_or([]).length() == 512, "at eviction")
+  let rest = profile_status_touched_since(start + 1).unwrap_or([])
+  expect(rest.length() == 512 && rest[0] is ProfileStatusTouch::Profile("b") && rest[511] is ProfileStatusTouch::Profile("extra"), "eviction boundary")
+  let full = profile_status_told_seq()
+  for i in 0..<512 { db.note_profile_status(ProfileStatusTouch::Profile(i.to_string())) }
+  db.note_profile_status(ProfileStatusTouch::Profile("0"))
+  db.publish_shared_writes()
+  expect(profile_status_touched_since(full).unwrap_or([]).length() == 512, "repeat at capacity")
   let seq = profile_status_told_seq()
-  for _ in 0..<65 { db.note_profile_status(ProfileStatusTouch::Profile("b")) }
+  for i in 0..<513 { db.note_profile_status(ProfileStatusTouch::Profile(i.to_string())) }
   db.publish_shared_writes()
   expect(profile_status_touched_since(seq) is None, "transaction overflow")
   let prior = profile_status_told_seq()
   db.note_table_write("DELETE FROM profile_status", false)
   db.publish_shared_writes()
   expect(profile_status_touched_since(prior) is None, "unknown")
+  expect(!profile_status_seq_valid(prior) && profile_status_one_touched(prior, "b") is None && profile_status_touched_bounded(prior, 512) is None, "unknown invalidates all readers")
 }

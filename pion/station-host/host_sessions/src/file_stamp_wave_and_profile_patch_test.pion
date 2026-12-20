@@ -235,6 +235,8 @@ test "profile_status patch T7 ring overflow and multiple point reads" (w : World
   let oracle = pspc_attach(path)
   let _ = pspc_rows(db)
   for _ in 0..<65 { patch_write(db, "p0", PATCH_EDIT) }
+  patch_oracle(db, oracle, 1, 0)
+  for i in 0..<513 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
   patch_oracle(db, oracle, 0, 1)
   for id in ["p1", "p2", "p1", "p3"] { patch_write(db, id, PATCH_EDIT) }
   patch_oracle(db, oracle, 3, 0)
@@ -254,6 +256,12 @@ test "profile_status patch T7 ring overflow and multiple point reads" (w : World
   sched_must(changed, "external edit ran")
   let _ = raw.close()
   for i in 0..<9 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
+  let mark = db.meter_mark()
+  patch_oracle(db, oracle, 0, 0)
+  sched_must(occ_ran(db, mark, "CROSS JOIN profile_status") == 1, "one batch")
+  for i in 0..<11 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
+  sched_must(profile_status_rows_hit(db, path) is None, "over half skips patch")
+  sched_must(profile_status_one_hit(db, path, "p19") is Some((_, (false, false), _)), "point still valid")
   patch_oracle(db, oracle, 0, 1)
   oracle.close()
   db.close()

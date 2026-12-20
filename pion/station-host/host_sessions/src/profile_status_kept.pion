@@ -185,9 +185,9 @@ fn profile_status_shared_path(db : sql_db::Db) -> Option[String] {
   if p == "" || p == ":memory:" || p.starts_with("file:") { None } else { Some(p) }
 }
 
-// A candidate and the keys that need refreshing. Never reuse even an untouched
-// key before checking both the external stamp and the commit barrier.
-fn profile_status_shared_hit(db : sql_db::Db, path : String) -> Option[(ProfileStatusShared, Array[String], (Int, Int, String, Int))] {
+// Sample the commit barrier before the lookup. Each reader must check the
+// external stamp and the barrier again after it asks about the keys it needs.
+fn profile_status_candidate(db : sql_db::Db, path : String) -> Option[(ProfileStatusShared, (Int, Int, String, Int))] {
   let gens = db.profile_status_cache_gens()?
   let mut found : Option[ProfileStatusShared] = None
   PROFILE_STATUS_SHARED.with_lock(fn(book) {
@@ -202,22 +202,23 @@ fn profile_status_shared_hit(db : sql_db::Db, path : String) -> Option[(ProfileS
     }
   })
   let e = found?
-  let ids : Array[String] = []
-  if (e.gen, e.ring_seq) != gens {
-    let touches = sql_db::profile_status_touched_since(e.ring_seq)?
-    for touch in touches {
-      match touch {
-        sql_db::ProfileStatusTouch::All => return None
-        sql_db::ProfileStatusTouch::Profile(id) => {
-          if !ids.contains(id) { ids.push(id) }
-          if ids.length() > 8 { return None }
-        }
-      }
-    }
-  }
-  let marks = (gens.0, gens.1, e.ext_key, e.ext_gen)
+  Some((e, (gens.0, gens.1, e.ext_key, e.ext_gen)))
+}
+
+fn profile_status_rows_hit(db : sql_db::Db, path : String) -> Option[(ProfileStatusShared, Array[(Int64, String, String, String)], Array[String], (Int, Int, String, Int))] {
+  let (e, marks) = profile_status_candidate(db, path)?
+  let rows = e.whole?
+  let limit = if rows.length() == 0 || rows.length() / 2 >= PROFILE_STATUS_PATCH_MAX { PROFILE_STATUS_PATCH_MAX } else { rows.length() / 2 }
+  let ids = if e.ring_seq == marks.1 { [] } else { sql_db::profile_status_touched_bounded(e.ring_seq, limit)? }
   if !profile_status_shared_still(db, marks) { return None }
-  Some((e, ids, marks))
+  Some((e, rows, ids, marks))
+}
+
+fn profile_status_one_hit(db : sql_db::Db, path : String, profile : String) -> Option[(ProfileStatusShared, (Bool, Bool), (Int, Int, String, Int))] {
+  let (e, marks) = profile_status_candidate(db, path)?
+  let touched = if e.ring_seq == marks.1 { (false, false) } else { sql_db::profile_status_one_touched(e.ring_seq, profile)? }
+  if !profile_status_shared_still(db, marks) { return None }
+  Some((e, touched, marks))
 }
 
 fn profile_status_shared_before(db : sql_db::Db) -> Option[(Int, Int, String, Int)] {
@@ -271,26 +272,55 @@ fn profile_status_shared_keep(path : String, before : (Int, Int, String, Int), r
   })
 }
 
-// The original query scans the rowid table. REPLACE can move a key to a
-// different rowid, so remove all touched rows before inserting the fresh ones.
+let PROFILE_STATUS_PATCH_MAX : Int = 64
+let PROFILE_STATUS_BATCH_MIN : Int = 5
+// Keep the list outside the index lookup even after ANALYZE.
+let PROFILE_STATUS_BATCH_SQL : String = "SELECT p.rowid, p.profile, p.check_json, p.quota_json FROM json_each(?1) k CROSS JOIN profile_status p ON p.profile = k.value"
+
+// The full scan follows rowid order. REPLACE can move a profile. Sort only
+// the small set of new rows, then merge it with the unchanged rows once.
 fn profile_status_patch(db : sql_db::Db, path : String, old : Array[(Int64, String, String, String)], ids : Array[String], marks : (Int, Int, String, Int)) -> Result[Option[Array[(Int64, String, String, String)]], sql_db::SqlError] {
-  let rows : Array[(Int64, String, String, String)] = []
-  for r in old {
-    if !ids.contains(r.1) { rows.push(r) }
-  }
-  for id in ids {
-    db.each_row("SELECT rowid, check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)], fn(cur : sql_db::RowCursor) -> Unit {
-      let row = (cur.raw_i64(0), own_str(id), cur.str(1), cur.str(2))
-      let mut i = rows.length()
-      rows.push(row)
-      while i > 0 && rows[i - 1].0 > row.0 {
-        rows[i] = rows[i - 1]
-        i -= 1
-      }
-      rows[i] = row
+  let dirty : Map[String, Bool] = Map::new()
+  for id in ids { dirty.set(id, true) }
+  let fresh : Array[(Int64, String, String, String)] = []
+  if ids.length() < PROFILE_STATUS_BATCH_MIN {
+    for id in ids {
+      db.each_row("SELECT rowid, check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)], fn(cur : sql_db::RowCursor) -> Unit {
+        fresh.push((cur.raw_i64(0), own_str(id), cur.str(1), cur.str(2)))
+      })?
+    }
+  } else {
+    let keys : Array[base_codec::Json] = []
+    for id in ids { keys.push(base_codec::json_str(id)) }
+    let packed = base_codec::json_stringify(base_codec::json_arr(keys))
+    db.each_row(PROFILE_STATUS_BATCH_SQL, [base_codec::json_str(packed)], fn(cur : sql_db::RowCursor) -> Unit {
+      fresh.push((cur.raw_i64(0), cur.str(1), cur.str(2), cur.str(3)))
     })?
   }
-  // A sequence of point reads can span commits. Discard the entire result.
+  for j in 1..<fresh.length() {
+    let row = fresh[j]
+    let mut k = j
+    while k > 0 && fresh[k - 1].0 > row.0 {
+      fresh[k] = fresh[k - 1]
+      k -= 1
+    }
+    fresh[k] = row
+  }
+  let rows : Array[(Int64, String, String, String)] = []
+  let mut i = 0
+  for r in old {
+    if dirty.contains(r.1) { continue }
+    while i < fresh.length() && fresh[i].0 < r.0 {
+      rows.push(fresh[i])
+      i += 1
+    }
+    rows.push(r)
+  }
+  while i < fresh.length() {
+    rows.push(fresh[i])
+    i += 1
+  }
+  // A commit during either read path invalidates the entire patch.
   if !profile_status_shared_still(db, marks) { return Ok(None) }
   profile_status_shared_keep(path, marks, rows)
   Ok(Some(rows))
@@ -301,8 +331,23 @@ fn profile_status_shared_keep_one(path : String, before : (Int, Int, String, Int
   let ext_key = own_str(before.2)
   let who = own_str(profile)
   let owned = profile_status_one_copy(one)
+  // A commit can end between a missed hit and the start of this read.
+  // Check the ring outside the book lock. If another reader replaced the
+  // whole table in the meantime, leave that reader's entry alone.
+  let mut snapshot : Option[(Int, String, Int)] = None
   PROFILE_STATUS_SHARED.with_lock(fn(book) {
     match book.kept.get(key) {
+      Some(e) if e.whole is Some(_) => snapshot = Some((e.ring_seq, e.ext_key, e.ext_gen))
+      _ => ()
+    }
+  })
+  let retain = match snapshot {
+    Some((seq, k, g)) if k == ext_key && g == before.3 => sql_db::profile_status_seq_valid(seq)
+    _ => false
+  }
+  PROFILE_STATUS_SHARED.with_lock(fn(book) {
+    match book.kept.get(key) {
+      Some(e) if e.whole is Some(_) && (retain || snapshot != Some((e.ring_seq, e.ext_key, e.ext_gen))) => return
       Some(e) if e.gen == before.0 && e.ring_seq == before.1 && e.ext_key == ext_key && e.ext_gen == before.3 => {
         // (read whole at these marks already: it says every profile)
         if e.whole is Some(_) { return }
@@ -360,19 +405,16 @@ fn profile_status_still(db : sql_db::Db, before : (Int64, Int64)) -> Bool {
 pub fn profile_status_load_rows(db : sql_db::Db) -> Result[Array[(String, String, String)], sql_db::SqlError] {
   match profile_status_shared_path(db) {
     Some(path) => {
-      match profile_status_shared_hit(db, path) {
-        Some((e, ids, marks)) => match e.whole {
-          Some(rows) => {
-            if ids.length() == 0 {
-              if e.gen != marks.0 { profile_status_shared_keep(path, marks, rows) }
-              return Ok(profile_status_export(rows))
-            }
-            match profile_status_patch(db, path, rows, ids, marks)? {
-              Some(next) => return Ok(profile_status_export(next))
-              None => ()
-            }
+      match profile_status_rows_hit(db, path) {
+        Some((e, rows, ids, marks)) => {
+          if ids.length() == 0 {
+            if e.gen != marks.0 || e.ring_seq != marks.1 { profile_status_shared_keep(path, marks, rows) }
+            return Ok(profile_status_export(rows))
           }
-          None => ()
+          match profile_status_patch(db, path, rows, ids, marks)? {
+            Some(next) => return Ok(profile_status_export(next))
+            None => ()
+          }
         }
         None => ()
       }
@@ -416,17 +458,17 @@ fn profile_status_read_rows(db : sql_db::Db) -> Result[Array[(String, String, St
 pub fn profile_status_load_one(db : sql_db::Db, profile : String) -> Result[Option[(String, String)], sql_db::SqlError] {
   match profile_status_shared_path(db) {
     Some(path) => {
-      match profile_status_shared_hit(db, path) {
-        Some((e, ids, marks)) => {
-          if !ids.contains(profile) {
+      match profile_status_one_hit(db, path, profile) {
+        Some((e, (changed, only), marks)) => {
+          if !changed {
             match e.by_profile.get(profile) {
               Some(one) => return Ok(profile_status_one_copy(one))
               None => if e.whole is Some(_) { return Ok(None) }
             }
           } else {
             match e.whole {
-              Some(rows) if ids.length() == 1 => {
-                match profile_status_patch(db, path, rows, ids, marks)? {
+              Some(rows) if only => {
+                match profile_status_patch(db, path, rows, [profile], marks)? {
                   Some(next) => {
                     for r in next {
                       if r.1 == profile { return Ok(Some((own_str(r.2), own_str(r.3)))) }

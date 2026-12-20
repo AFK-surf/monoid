@@ -363,15 +363,15 @@ pub enum ProfileStatusTouch {
   Profile(String)
 }
 
-let PROFILE_STATUS_MOST : Int = 64
+let PROFILE_STATUS_MOST : Int = 512
 
 struct ProfileStatusRing {
   mut seq : Int
   mut dropped : Int
-  told : Array[(Int, String)]
+  latest : Map[String, Int]
 }
 
-let PROFILE_STATUS_RING : Mutex[ProfileStatusRing] = Mutex::new(ProfileStatusRing::{ seq: 0, dropped: 0, told: [] })
+let PROFILE_STATUS_RING : Mutex[ProfileStatusRing] = Mutex::new(ProfileStatusRing::{ seq: 0, dropped: 0, latest: Map::new() })
 
 pub fn profile_status_told_seq() -> Int {
   let mut seq = 0
@@ -379,17 +379,81 @@ pub fn profile_status_told_seq() -> Int {
   seq
 }
 
-pub fn profile_status_touched_since(since_seq : Int) -> Option[Array[ProfileStatusTouch]] {
-  let mut out : Option[Array[ProfileStatusTouch]] = None
+fn ProfileStatusRing::valid(self : ProfileStatusRing, since_seq : Int) -> Bool {
+  since_seq >= self.dropped && since_seq <= self.seq
+}
+
+/// Whether every change since this commit can still be recovered.
+pub fn profile_status_seq_valid(since_seq : Int) -> Bool {
+  let mut valid = false
+  PROFILE_STATUS_RING.with_lock(fn(r) { valid = r.valid(since_seq) })
+  valid
+}
+
+/// Whether this profile changed and, if so, whether it alone changed.
+pub fn profile_status_one_touched(since_seq : Int, profile : String) -> Option[(Bool, Bool)] {
+  let mut out : Option[(Bool, Bool)] = None
   PROFILE_STATUS_RING.with_lock(fn(r) {
-    if since_seq < r.dropped || since_seq > r.seq { return }
-    let touches : Array[ProfileStatusTouch] = []
-    for item in r.told {
-      if item.0 > since_seq { touches.push(ProfileStatusTouch::Profile(schema_own_str(item.1))) }
+    if !r.valid(since_seq) { return }
+    if r.latest.get(profile).unwrap_or(since_seq) <= since_seq {
+      out = Some((false, false))
+      return
     }
-    out = Some(touches)
+    for key in r.latest.keys() {
+      if key != profile && r.latest.get(key).unwrap_or(since_seq) > since_seq {
+        out = Some((true, false))
+        return
+      }
+    }
+    out = Some((true, true))
   })
   out
+}
+
+/// Return distinct keys in any order. Copy strings only after the set fits.
+pub fn profile_status_touched_bounded(since_seq : Int, limit : Int) -> Option[Array[String]] {
+  let mut out : Option[Array[String]] = None
+  PROFILE_STATUS_RING.with_lock(fn(r) {
+    if !r.valid(since_seq) || limit < 0 { return }
+    if since_seq == r.seq { out = Some([]); return }
+    let ids : Array[String] = []
+    for key in r.latest.keys() {
+      if r.latest.get(key).unwrap_or(since_seq) > since_seq {
+        if ids.length() == limit { return }
+        ids.push(key)
+      }
+    }
+    for i in 0..<ids.length() { ids[i] = schema_own_str(ids[i]) }
+    out = Some(ids)
+  })
+  out
+}
+
+/// The latest change to each profile in commit order. Sort outside the lock.
+pub fn profile_status_touched_since(since_seq : Int) -> Option[Array[ProfileStatusTouch]] {
+  let entries : Array[(Int, String)] = []
+  let mut valid = false
+  PROFILE_STATUS_RING.with_lock(fn(r) {
+    if !r.valid(since_seq) { return }
+    valid = true
+    for key in r.latest.keys() {
+      let seq = r.latest.get(key).unwrap_or(since_seq)
+      if seq > since_seq { entries.push((seq, schema_own_str(key))) }
+    }
+  })
+  if !valid { return None }
+  let touches : Array[ProfileStatusTouch] = []
+  for i in 1..<entries.length() {
+    let item = entries[i]
+    let mut k = i
+    while k > 0 && entries[k - 1].0 > item.0 {
+      entries[k] = entries[k - 1]
+      k -= 1
+    }
+    entries[k] = item
+  }
+  for item in entries { touches.push(ProfileStatusTouch::Profile(item.1)) }
+  Some(touches)
 }
 
 // An unknown write discards the entire prefix, including its own sequence.
@@ -399,16 +463,31 @@ fn tell_profile_status(touches : Array[ProfileStatusTouch], bump : Bool) -> Unit
     for touch in touches {
       match touch {
         ProfileStatusTouch::All => {
-          r.told.clear()
+          r.latest.clear()
           r.dropped = r.seq
           break
         }
         ProfileStatusTouch::Profile(id) => {
-          r.told.push((r.seq, schema_own_str(id)))
-          if r.told.length() > PROFILE_STATUS_MOST {
-            let old = r.told.remove(0)
-            r.dropped = old.0
+          if r.latest.contains(id) {
+            r.latest.set(id, r.seq)
+            continue
           }
+          // Only a new key at capacity needs to find the oldest commit.
+          // Readers at that commit have already seen every key in it.
+          if r.latest.length() >= PROFILE_STATUS_MOST {
+            let mut oldest = r.seq
+            let mut victim = ""
+            for key in r.latest.keys() {
+              let seq = r.latest.get(key).unwrap_or(r.seq)
+              if seq < oldest {
+                oldest = seq
+                victim = key
+              }
+            }
+            r.latest.remove(victim)
+            if oldest > r.dropped { r.dropped = oldest }
+          }
+          r.latest.set(schema_own_str(id), r.seq)
         }
       }
     }
@@ -431,7 +510,16 @@ fn capture_profile_status_gens() -> Option[(Int, Int)] {
 fn Db::note_profile_status(self : Db, touch : ProfileStatusTouch) -> Unit {
   self.pending_profile_status_write = true
   let pending = self.pending_profile_status_touches
-  if pending.length() > 0 && pending[0] is ProfileStatusTouch::All { return }
+  if pending.length() == 0 { pending.push(touch); return }
+  if pending[0] is ProfileStatusTouch::All { return }
+  match touch {
+    ProfileStatusTouch::Profile(id) => {
+      for item in pending {
+        match item { ProfileStatusTouch::Profile(key) if key == id => return; _ => () }
+      }
+    }
+    ProfileStatusTouch::All => ()
+  }
   if pending.length() >= PROFILE_STATUS_MOST || touch is ProfileStatusTouch::All {
     pending.clear()
     pending.push(ProfileStatusTouch::All)
