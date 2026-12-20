@@ -1158,7 +1158,8 @@ fn ReadingStepper::read_thread_window(
   let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
     self.window_revision = None
     let (marks, params) = in_list(end_ids)
-    let plain : Array[base_codec::Json] = []
+    let plain_said : Array[base_codec::Json] = []
+    let plain_letters : Array[base_codec::Json] = []
     let edited : Array[base_codec::Json] = []
     let mut max_end : Option[Int64] = None
     for st in searched { win.set(thread_key(st.id), ThreadPrep::Ready(st)) }
@@ -1199,7 +1200,13 @@ fn ReadingStepper::read_thread_window(
       st.low_n = exact_key(c.json(low_col))
       // Read long threads in separate pages. Negative n is legal.
       if c.double(1) - c.double(low_col) >= (SEARCH_BATCH - 1).to_double() { return }
-      if st.has_edits == Some(false) { plain.push(st.id) } else { edited.push(st.id) }
+      if st.has_edits != Some(false) {
+        edited.push(st.id)
+      } else if self.said_index && st.has_letters == Some(false) {
+        plain_said.push(st.id)
+      } else {
+        plain_letters.push(st.id)
+      }
       let n = c.raw_i64(1)
       max_end = Some(match max_end { Some(m) if m > n => m; _ => n })
     }) {
@@ -1215,7 +1222,8 @@ fn ReadingStepper::read_thread_window(
     }
     match max_end {
       Some(n) => {
-        self.read_candidates(tx, win, plain, false, n)?
+        self.read_candidates(tx, win, plain_said, false, n, said=true)?
+        self.read_candidates(tx, win, plain_letters, false, n)?
         self.read_candidates(tx, win, edited, true, n)?
       }
       None => ()
@@ -1378,10 +1386,11 @@ fn ReadingStepper::read_candidates(
   ids : Array[base_codec::Json],
   edited : Bool,
   end : Int64,
+  said~ : Bool = false,
 ) -> Result[Unit, String] {
   if ids.length() == 0 { return Ok(()) }
   let (marks, params) = in_list(ids)
-  let scan = message_scan(self.words, marks, params.length(), edited, desc=self.bounded)
+  let scan = message_scan(self.words, marks, params.length(), edited, desc=self.bounded, said~)
   params.push(sql_db::int64_to_json(end))
   for arg in scan.args { params.push(arg) }
   let hits : Map[String, Array[MatchedMessage]] = Map::new()
@@ -1409,7 +1418,11 @@ fn ReadingStepper::read_candidates(
     }
   }) {
     Ok(_) => ()
-    Err(e) => return Err(e.message)
+    Err(e) => {
+      if !said || count != 0 || !e.message.contains("no such index: entries_said") { return Err(e.message) }
+      self.said_index = false
+      return self.read_candidates(db, win, ids, edited, end, said=false)
+    }
   }
   for id in ids {
     let whole = match overflow {

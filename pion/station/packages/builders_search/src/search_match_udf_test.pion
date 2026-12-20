@@ -1,0 +1,32 @@
+// Keep these tests independent of the native SQLite link in host_upkeep.
+test "search filter encodes UTF-8 lengths, folds ASCII and orders distinct records" {
+  let words = ["IK", "KI", "II", "Ka", "zz", "12", "中文", "ka", "", "a\u{0}b", "é"]
+  let filter = search_filter_with_udf(words, false, 3, true)
+  expect_bs(filter.sql == "stq_search_match(?4, 2, text, attachments)", filter.sql)
+  expect_bs(filter.args.length() == 1, "one spec")
+  match filter.args[0] {
+    Str(s) => expect_bs(s == "E6:中文E2:12A2:zzK2:kaI2:iiB2:ikB2:ki", s)
+    _ => panic("missing spec")
+  }
+  let off = search_filter_with_udf(words, false, 0, false)
+  expect_bs(off.sql == "" && off.args.length() == 0, "unavailable")
+  expect_bs(search_filter_with_udf(["", "Ω", "\u{0}"], false, 0, true).sql == "", "no narrowing word")
+  let jobs = search_filter_with_udf(["kit", ":8080"], true, 0, true)
+  expect_bs(jobs.sql == "stq_search_match(?1, 0, name, command, cwd, (':' || port))", jobs.sql)
+  expect_bs(!search_filter_with_udf(["8080a"], true, 0, true).sql.contains("port"), "no port")
+  expect_bs(is_port_word("-1") && !is_port_word("") && !is_port_word("1.0"), "port syntax")
+}
+
+test "message scans restrict the partial index to unedited threads without letters" {
+  let filter = search_filter_with_udf(["kit"], false, 2, true)
+  for desc in [true, false] {
+    for edited in [true, false] {
+      for said in [true, false] {
+        let sql = message_scan_filter(filter, "?", edited, desc, said).sql
+        expect_bs(sql.contains("FROM merged") == edited, sql)
+        expect_bs(sql.contains("INDEXED BY entries_said WHERE kind = 'message' AND letter IS NULL") == (said && !edited), sql)
+        expect_bs(sql.contains("ORDER BY thread DESC, n DESC") == desc, sql)
+      }
+    }
+  }
+}

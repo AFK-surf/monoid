@@ -190,7 +190,90 @@ int sqlite3_backup_finish(sqlite3_backup *b) {
     return rc;
 }
 
+typedef struct sqlite3_context { int result; } sqlite3_context;
+typedef struct sqlite3_value { int type, len; const char *text; int64_t number; } sqlite3_value;
+typedef void (*stq_scalar)(sqlite3_context *, int, sqlite3_value **);
+static _Thread_local stq_scalar scalar;
+static _Thread_local int reg_error, closed;
+
+int sqlite3_create_function_v2(sqlite3 *db, const char *name, int argc, int flags, void *data,
+                               stq_scalar fn, stq_scalar step, void (*last)(sqlite3_context *), void (*drop)(void *)) {
+    REQUIRE(db && !strcmp(name, "stq_search_match") && argc == -1 && flags == 0x200801);
+    REQUIRE(fn && !data && !step && !last && !drop);
+    scalar = fn;
+    return reg_error;
+}
+
+int sqlite3_value_type(sqlite3_value *v) { return v->type; }
+int64_t sqlite3_value_int64(sqlite3_value *v) { return v->number; }
+const unsigned char *sqlite3_value_text(sqlite3_value *v) { return (const unsigned char *)v->text; }
+int sqlite3_value_bytes(sqlite3_value *v) { return v->len; }
+void sqlite3_result_int(sqlite3_context *ctx, int result) { ctx->result = result; }
+
+static int candidate(int argc, sqlite3_value **args) {
+    sqlite3_context ctx = {-1};
+    scalar(&ctx, argc, args);
+    return ctx.result;
+}
+
+#define TEXT(s) ((sqlite3_value){3, (int)sizeof(s) - 1, (s), 0})
+static void test_search_match(void) {
+    REQUIRE(stq_has_search_match() == 1);
+    int64_t h = stq_open(":memory:", 6, 0);
+    REQUIRE(h > 0 && scalar);
+    sqlite3_value spec = TEXT("E6:中文A3:kit"), mask = {.type = 1, .number = 2};
+    sqlite3_value a = TEXT("中文"), b = TEXT("x\0KiT"), nil = {.type = 5};
+    sqlite3_value *args[] = {&spec, &mask, &a, &b, &nil, &nil, &nil, &nil, &nil, &nil};
+    REQUIRE(candidate(4, args) == 1);
+    REQUIRE(candidate(3, args) == 0);
+    REQUIRE(candidate(2, args) == 1 && candidate(11, args) == 1);
+    spec = TEXT("E3:KiT");
+    REQUIRE(candidate(4, args) == 1);
+    spec = TEXT("E3:kit");
+    REQUIRE(candidate(10, args) == 0);
+    spec = TEXT("A2::x");
+    a = TEXT("::X");
+    REQUIRE(candidate(3, args) == 1);
+    a = TEXT("İ");
+    spec = TEXT("I1:i");
+    REQUIRE(candidate(3, args) == 1);
+    spec = TEXT("K1:k");
+    REQUIRE(candidate(3, args) == 0);
+    a = TEXT("K");
+    REQUIRE(candidate(3, args) == 1);
+    spec = TEXT("B2:ik");
+    REQUIRE(candidate(3, args) == 1);
+    a = TEXT("İ");
+    REQUIRE(candidate(3, args) == 1);
+    spec = TEXT("A1:z");
+    a = TEXT("\\");
+    b = TEXT("\\");
+    REQUIRE(candidate(3, args) == 0);
+    REQUIRE(candidate(4, args) == 1);
+    b = nil;
+    REQUIRE(candidate(4, args) == 0);
+    for (int type = 1; type <= 4; type++) {
+        if (type == 3) continue;
+        b.type = type;
+        REQUIRE(candidate(4, args) == 1);
+    }
+    mask.type = 3;
+    REQUIRE(candidate(3, args) == 1);
+    mask.type = 1;
+    spec.type = 4;
+    REQUIRE(candidate(3, args) == 1);
+    sqlite3_value bad[] = {TEXT(""), TEXT("A"), TEXT("A:x"), TEXT("A0:"), TEXT("E1."),
+        TEXT("E2:x"), TEXT("A1:z?"), TEXT("Q1:x"), TEXT("E1:\0"), TEXT("E18446744073709551617:x")};
+    for (size_t j = 0; j < sizeof(bad) / sizeof(bad[0]); j++) {
+        spec = bad[j];
+        REQUIRE(candidate(3, args) == 1);
+    }
+    REQUIRE(stq_close(h) == 0);
+}
+#undef TEXT
+
 int sqlite3_close_v2(sqlite3 *db) {
+    closed++;
     free(db);
     return 0;
 }
@@ -1027,6 +1110,7 @@ static void *stq_stamp_tsan_worker(void *arg) {
 #endif
 
 int main(void) {
+    test_search_match();
     test_file_id();
     test_wal_hook();
     REQUIRE(stq_disable_memstatus() == 0);
@@ -1557,6 +1641,15 @@ int main(void) {
         int probe0 = open("/dev/null", O_RDONLY);
         REQUIRE(probe0 >= 0);
         close(probe0);
+        reg_error = 7;
+        int before = closed;
+        REQUIRE(stq_open(db_path, 6, 0) == -7 && closed == before + 1);
+        reg_error = 0;
+        // A leaked stamp reference would keep both descriptors open after this read.
+        REQUIRE(stq_file_stamp(db_path, &w0, &w1, &w2, &w3) == 1);
+        int probe = open("/dev/null", O_RDONLY);
+        REQUIRE(probe == probe0);
+        close(probe);
         for (int r = 0; r < 50; r++) {
             int64_t rh = stq_open(db_path, 6, 0);
             REQUIRE(rh > 0);

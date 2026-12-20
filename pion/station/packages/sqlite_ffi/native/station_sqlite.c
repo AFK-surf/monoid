@@ -1717,6 +1717,127 @@ int32_t stq_db_release_memory(int64_t db_h) {
     return rc;
 }
 
+int32_t stq_has_search_match(void) {
+#ifndef STQ_USE_SF_SQLITE3
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+#ifndef STQ_USE_SF_SQLITE3
+typedef struct sqlite3_context sqlite3_context;
+typedef struct sqlite3_value sqlite3_value;
+typedef void (*stq_scalar)(sqlite3_context *, int, sqlite3_value **);
+extern int sqlite3_create_function_v2(sqlite3 *, const char *, int, int, void *, stq_scalar,
+                                      stq_scalar, void (*)(sqlite3_context *), void (*)(void *));
+extern int sqlite3_value_type(sqlite3_value *);
+extern int64_t sqlite3_value_int64(sqlite3_value *);
+extern const unsigned char *sqlite3_value_text(sqlite3_value *);
+extern int sqlite3_value_bytes(sqlite3_value *);
+extern void sqlite3_result_int(sqlite3_context *, int);
+
+enum {
+    STQ_SQLITE_INTEGER = 1, STQ_SQLITE_TEXT = 3, STQ_SQLITE_NULL = 5,
+    STQ_SQLITE_UTF8 = 1, STQ_SQLITE_DETERMINISTIC = 0x800, STQ_SQLITE_INNOCUOUS = 0x200000
+};
+
+static int stq_memmem(const unsigned char *p, size_t len, const unsigned char *word, size_t n) {
+    if (len < n) return 0;
+    const unsigned char *end = p + (len - n + 1);
+    while (p < end && (p = memchr(p, word[0], (size_t)(end - p))) != NULL) {
+        if (memcmp(p, word, n) == 0) return 1;
+        p++;
+    }
+    return 0;
+}
+
+static int stq_ascii_match(const unsigned char *p, size_t len, const unsigned char *word, size_t n) {
+    const unsigned char *end = p + (len - n + 1);
+    unsigned b0 = word[0];
+    while (p < end) {
+        if (b0 >= 'a' && b0 <= 'z') {
+            while (p < end && (*p | 0x20u) != b0) p++;
+            if (p == end) return 0;
+        } else {
+            p = memchr(p, b0, (size_t)(end - p));
+            if (!p) return 0;
+        }
+        size_t j = 1;
+        for (; j < n; j++) {
+            unsigned b = word[j];
+            if ((b >= 'a' && b <= 'z' ? (p[j] | 0x20u) : p[j]) != b) break;
+        }
+        if (j == n) return 1;
+        p++;
+    }
+    return 0;
+}
+
+// Each record is a mode, decimal byte length, ':' and that many bytes. A miss
+// skips the remaining searches but still validates the tail before rejecting a row.
+static int stq_candidate(int argc, sqlite3_value **argv) {
+    if (argc < 3 || argc > 10 || sqlite3_value_type(argv[0]) != STQ_SQLITE_TEXT ||
+        sqlite3_value_type(argv[1]) != STQ_SQLITE_INTEGER) return 1;
+    const unsigned char *p = sqlite3_value_text(argv[0]);
+    int bytes = sqlite3_value_bytes(argv[0]);
+    if (!p || bytes <= 0 || memchr(p, 0, (size_t)bytes)) return 1;
+    const unsigned char *end = p + bytes;
+    int64_t mask = sqlite3_value_int64(argv[1]);
+    const unsigned char *cols[8] = {0};
+    size_t lens[8] = {0};
+    int count = argc - 2;
+    for (int k = 0; k < count; k++) {
+        sqlite3_value *v = argv[k + 2];
+        int type = sqlite3_value_type(v);
+        if (type == STQ_SQLITE_NULL) continue;
+        if (type != STQ_SQLITE_TEXT) return 1;
+        cols[k] = sqlite3_value_text(v);
+        int len = sqlite3_value_bytes(v);
+        if (!cols[k] || len < 0) return 1;
+        lens[k] = (size_t)len;
+        // A JSON escape can hide any part of an attachment name.
+        if ((mask & (1LL << k)) && len && memchr(cols[k], '\\', lens[k])) return 1;
+    }
+    int hit = 1;
+    while (p < end) {
+        unsigned mode = *p++;
+        int exact = mode == 'E';
+        int dotted = mode == 'I' || mode == 'B';
+        int kelvin = mode == 'K' || mode == 'B';
+        if (!exact && !dotted && !kelvin && mode != 'A') return 1;
+        size_t n = 0;
+        while (p < end && *p >= '0' && *p <= '9') {
+            unsigned digit = *p++ - '0';
+            if (n > (SIZE_MAX - digit) / 10) return 1;
+            n = 10 * n + digit;
+        }
+        if (!n || p == end || *p++ != ':' || n > (size_t)(end - p)) return 1;
+        if (hit) {
+            hit = 0;
+            for (int k = 0; k < count; k++) {
+                if (lens[k] < n) continue;
+                const unsigned char *s = cols[k];
+                size_t len = lens[k];
+                if (exact ? stq_memmem(s, len, p, n) :
+                    stq_ascii_match(s, len, p, n) ||
+                    (dotted && stq_memmem(s, len, (const unsigned char *)"\xc4\xb0", 2)) ||
+                    (kelvin && stq_memmem(s, len, (const unsigned char *)"\xe2\x84\xaa", 3))) {
+                    hit = 1;
+                    break;
+                }
+            }
+        }
+        p += n;
+    }
+    return hit;
+}
+
+static void stq_search_match(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+    sqlite3_result_int(ctx, stq_candidate(argc, argv));
+}
+#endif
+
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
 #ifndef _WIN32
     int stamp_eligible = stq_stamp_path_eligible(path);
@@ -1782,6 +1903,22 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         sqlite3_busy_timeout(db, (int)busy_timeout_ms);
     }
 
+#ifndef STQ_USE_SF_SQLITE3
+    int reg_rc = sqlite3_create_function_v2(db, "stq_search_match", -1,
+        STQ_SQLITE_UTF8 | STQ_SQLITE_DETERMINISTIC | STQ_SQLITE_INNOCUOUS,
+        NULL, stq_search_match, NULL, NULL, NULL);
+    if (reg_rc != 0) {
+        sqlite3_close_v2(db);
+#ifndef _WIN32
+        if (stamp_tracked) {
+            stq_lock(&g_stamp_lock);
+            stq_stamp_release_locked(stamp_dev, stamp_ino);
+            stq_unlock(&g_stamp_lock);
+        }
+#endif
+        return -(int64_t)reg_rc;
+    }
+#endif
     int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_DBS; i++) {
