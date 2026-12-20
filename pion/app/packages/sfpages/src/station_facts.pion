@@ -215,7 +215,7 @@ pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () 
       }
       2 => {
         sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/station_facts.pion@stillfail") |> ignore
-        station_signals_row_node(sub, fn() { meters.get() }, net, row_gap=ui::Space::S1_5.px(), under_mark_w=ui::Space::S4.px(), cpu_extra_right=2.0, icon_side=sf_side_signal_icon, col_min_w=fn() { (sf_side_signal_col_base * sub.words_scale()).ceil() }, net_min_w=Option::None, fits_narrow=true, hide_net=reconnecting)
+        station_signals_row_node(sub, fn() { meters.get() }, net, row_gap=ui::Space::S1_5.px(), under_mark_w=ui::Space::S4.px(), cpu_extra_right=2.0, icon_side=sf_side_signal_icon, col_min_w=fn() { (sf_side_signal_col_base * sub.words_scale()).ceil() }, net_min_w=Option::None, fits_narrow=true, hide_net=reconnecting, quiet=reconnecting)
       }
       3 => {
         sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/station_facts.pion@stillfail") |> ignore

@@ -424,21 +424,25 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         head.box(fn(m) {
           sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
-          let ink = fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
+          let ink = fn() { if online() && !reconnecting() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
           sfbase::station_mark_at_node(m, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
         head.box(fn(n) {
           sf::style_node(n, fn() { sl_name_row() }, loc="src/sfpages/stations_list.pion@stillfail")
-          n.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          n.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          // (one reconnecting as soft as one away, so a list reads at once which are up)
           sf::words_node(n, fn() { settings::text(s(), "name") }, fn() {
-            if online() { sl_name } else { sl_name_off }
+            if online() && !reconnecting() { sl_name } else { sl_name_off }
           }, loc="src/sfpages/stations_list.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
+          .fit_whole(.Is(true), loc="src/sfpages/stations_list.pion@stillfail")
           |> ignore
           // (本机, one still.fail runs at the workspace's L4ES: workspace_l4es.pion, or a Monoid Console station; one pill, so a row makes no more)
           n.show(fn() { settings::is_this_machine(s()) || (!sample && (serverless_of(core, s()) || settings::station_console_only(s()) || settings::station_console_managed(s()))) }, fn(x) {
+            // (the first to leave the line where it has not the room, so the station's name is never cut for it)
+            x.drops(.Is(1), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             x.pick(fn() {
               if settings::is_this_machine(s()) {
                 0
@@ -453,18 +457,8 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
               match kind {
                 0 => sf::pill_node(k, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
                 1 => sf::pill_node(k, fn() { sf::t("web-pages.settings.serverless.mark") }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-                2 => {
-                  let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfpages/stations_list.pion@stillfail")
-                  if tips is Some(tl) {
-                    sf::tip_node(tl, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
-                  }
-                }
-                _ => {
-                  let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleMachine") }, icon="server", loc="src/sfpages/stations_list.pion@stillfail")
-                  if tips is Some(tl) {
-                    sf::tip_node(tl, pill, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
-                  }
-                }
+                // (Monoid Console's: Monoid's mark alone, its whole name read out and in its tip)
+                _ => console_mark_node(k, 14.0, fn() { kind == 2 }, fn() { online() && !reconnecting() }, tips, loc="src/sfpages/stations_list.pion@stillfail")
               }
             }, loc="src/sfpages/stations_list.pion@stillfail")
           }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -517,7 +511,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           1 => sf::styled_words(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_amber_cut }) |> ignore
           2 => {
             sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-            sl_signals_line_node(sub, fn() { meters.get() }, net, hide_net=reconnecting)
+            sl_signals_line_node(sub, fn() { meters.get() }, net, hide_net=reconnecting, quiet=reconnecting)
           }
           3 => {
             sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
@@ -610,8 +604,8 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
 /// an icon and as few words as say it (what is left of the memory or disk, how slow the network is or how much it
 /// loses; the CPU's icon alone, held full, its figure saying nothing a person acts on), grey while all is well, in its
 /// level's ink once it is not.
-fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[codec::Json], hide_net? : () -> Bool) -> Unit {
-  station_signals_row_node(r, meters, net, row_gap=ui::Space::S2.px(), under_mark_w=ui::Space::S5.px(), cpu_extra_right=0.0, icon_side=sl_signal_icon, col_min_w=fn() { sl_signal_least[1] }, net_min_w=Some(sl_signal_net_least), fits_narrow=false, hide_net?=hide_net)
+fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[codec::Json], hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
+  station_signals_row_node(r, meters, net, row_gap=ui::Space::S2.px(), under_mark_w=ui::Space::S5.px(), cpu_extra_right=0.0, icon_side=sl_signal_icon, col_min_w=fn() { sl_signal_least[1] }, net_min_w=Some(sl_signal_net_least), fits_narrow=false, hide_net?=hide_net, quiet?=quiet)
 }
 
 ///|
@@ -622,17 +616,20 @@ fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net :
 /// the narrowable sidebar). When `fits_narrow` is true, healthy lower-priority columns step off via
 /// `View::fits`/`drops` at extreme narrow sidebar widths (`side_min = 180pt`) or 1.3x font scale instead of clipping.
 /// When `hide_net` returns true (for example while reconnecting), the trailing network slot is omitted so live QUIC
-/// latency never ticks beside a reconnecting indicator.
-fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[codec::Json], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, hide_net? : () -> Bool) -> Unit {
+/// latency never ticks beside a reconnecting indicator. While `quiet` (reconnecting: what it says is the last it heard)
+/// every figure and icon is grey, levels and all. Otherwise a level's ink is on its figure; its icon takes it only once
+/// red, so a list of stations running low does not read as a wall of warnings. The CPU's icon is drawn only once red,
+/// its place kept so memory still begins under the name.
+fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[codec::Json], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
   let hide_net = match hide_net { Some(v) => v, None => fn() { false } }
+  let quiet = match quiet { Some(v) => v, None => fn() { false } }
   r.row(.Is(true), loc="src/sfpages/stations_list.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(row_gap), loc="src/sfpages/stations_list.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   if fits_narrow {
     r.fits(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   }
   let ink = fn(level : String) {
     match level {
-      "red" => sf::theme().p.red
-      "amber" => sf::theme().p.warn_ink
+      "red" if !quiet() => sf::theme().p.red
       _ => sf::theme().p.muted
     }
   }
@@ -646,7 +643,7 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
         (_, l) => l
       }
     }
-    let off = fn() { (match level() { "amber" | "red" => true, _ => false }) }
+    let off = fn() { !quiet() && (match level() { "amber" | "red" => true, _ => false }) }
     r.box(fn(slot) {
       // (the CPU's icon under the station's mark, in a box as wide as the mark's; memory's beginning where the name
       // does, the line as far apart as the name's line is)
@@ -691,7 +688,10 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
         1 => "memory"
         _ => "disk"
       }
-      sf::icon_node(slot, icon, icon_side, .By(fn() { ink(level()) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      let drawn = sf::icon_node(slot, icon, icon_side, .By(fn() { ink(level()) }), loc="src/sfpages/stations_list.pion@stillfail")
+      if kind == 0 {
+        drawn.alpha(.By(fn() { if level() == "red" && !quiet() { 1.0 } else { 0.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      }
       if kind != 0 {
         sf::words_node(slot, fn() { sl_issue_figure(m()) }, fn() {
           if off() { settings::level_figure_style(level(), sl_meta_fig) } else { sl_meta_muted }
@@ -709,7 +709,7 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
   // trip is the Hub's row's, never said again on each station's: `sl_net_figure`)
   let figure = fn() { sl_net_figure(net()) }
   let net_level = fn() { figure().1 }
-  let net_off = fn() { (match net_level() { "amber" | "red" => true, _ => false }) }
+  let net_off = fn() { !quiet() && (match net_level() { "amber" | "red" => true, _ => false }) }
   r.box(fn(x) {
     match net_min_w {
       Option::None =>

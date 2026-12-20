@@ -17987,7 +17987,7 @@ let sl_mark_side : Double = sfbase::station_mark_side(sfbase::StationMarkAt::Row
 
 // origin: stations_list.mbt:1051:1:32:32
 fn sl_row_multi() -> ui::Style {
-  css_kept("w=Full px=S3 py=S2_5 gap=S1")
+  css_kept("w=Full px=S3 py=S2_5 gap=S1_5")
 }
 
 // origin: stations_list.mbt:1056:1:27:27
@@ -18006,7 +18006,7 @@ fn sl_name_row() -> ui::Style {
 }
 
 // origin: stations_list.mbt:1068:1:31:31
-let sl_name : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Subtle, wrap=false, w=.Cut)
+let sl_name : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: stations_list.mbt:1072:1:35:35
 let sl_name_off : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
@@ -18030,16 +18030,16 @@ fn sl_reconnecting() -> ui::Style {
 let sl_reconnecting_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false)
 
 // origin: stations_list.mbt:1094:1:37:37
-let sl_meta_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
+let sl_meta_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, tabular=true)
 
 // origin: stations_list.mbt:1098:1:41:41
-let sl_meta_muted_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
+let sl_meta_muted_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut, tabular=true)
 
 // origin: stations_list.mbt:1102:1:35:35
-let sl_meta_fig : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
+let sl_meta_fig : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false, tabular=true)
 
 // origin: stations_list.mbt:1106:1:41:41
-let sl_meta_amber_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.WarnInk, wrap=false, w=.Cut)
+let sl_meta_amber_cut : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.WarnInk, wrap=false, w=.Cut, tabular=true)
 
 // origin: stations_list.mbt:1110:1:40:40
 let sl_blocked_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, max_lines=2, w=ui::Len::Full)
