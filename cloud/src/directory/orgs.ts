@@ -449,7 +449,7 @@ export class DirectoryOrgs {
    * `iam` ones they no longer let in go, their credentials revoked and their rigs there gone; a role lowered is
    * revoked too, its credentials naming the old one.
    */
-  #project(org: string, ws: string, now = nowSeconds()): Moved {
+  #project(org: string, ws: string, now = nowSeconds(), revokeAt = now): Moved {
     const want = iamTargets(this.#db, org, ws, now);
     const have = new Map(this.#db.rows("SELECT sub, role, source FROM members WHERE workspace = ?", ws).map((r) => [r.sub as string, { role: r.role as Role, source: r.source as string }]));
     const moved: Moved = { ws, added: [], removed: [], changed: [], shared: false };
@@ -466,20 +466,20 @@ export class DirectoryOrgs {
       moved.changed.push(sub);
       if (was.role === role) continue;
       // (lower than it was: the credentials it holds say more than it is now)
-      if (was.role === "owner" || role === "member") this.#host.revoke(ws, "sub", sub);
+      if (was.role === "owner" || role === "member") this.#host.revoke(ws, "sub", sub, { at: revokeAt });
     }
     for (const [sub, was] of have) {
       if (was.source !== "iam" || want.has(sub)) continue;
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", ws, sub);
-      this.#host.revoke(ws, "sub", sub);
+      this.#host.revoke(ws, "sub", sub, { at: revokeAt });
       if (this.#host.rigsGone(ws, sub)) moved.shared = true;
       moved.removed.push(sub);
     }
     return moved;
   }
 
-  #projectAll(org: string, workspaces: Iterable<string>, now = nowSeconds()): Moved[] {
-    return [...new Set(workspaces)].map((ws) => this.#project(org, ws, now));
+  #projectAll(org: string, workspaces: Iterable<string>, now = nowSeconds(), revokeAt = now): Moved[] {
+    return [...new Set(workspaces)].map((ws) => this.#project(org, ws, now, revokeAt));
   }
 
   /** What projections changed told, once their transaction is over: each workspace's people and stations. */
@@ -598,15 +598,26 @@ export class DirectoryOrgs {
 
   /** The operator renames an org, changes its pool, suspends it or lets it be again. */
   adminUpdateOrg(id: string, input: Record<string, unknown>): OrgView {
-    this.#org(id);
+    const prev = this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const status = input.status === undefined ? undefined : input.status === "active" || input.status === "suspended" ? input.status : fail(400, "invalid_status");
     const max = this.#limits(input, false);
     if (name === undefined && status === undefined && Object.keys(max).length === 0) fail(400, "invalid_request");
+    const suspending = status === "suspended" && prev.status !== "suspended";
     this.#db.ctx.storage.transactionSync(() => {
+      const now = nowSeconds();
       if (name !== undefined) this.#db.run("UPDATE orgs SET name = ? WHERE id = ?", name, id);
       if (status !== undefined) this.#db.run("UPDATE orgs SET status = ? WHERE id = ?", status, id);
       for (const [column, value] of Object.entries(max)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
+      if (suspending) {
+        const wsMembers = this.#db.rows(
+          "SELECT m.workspace, m.sub FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ?",
+          id,
+        );
+        for (const r of wsMembers) {
+          this.#host.enqueueHubKickTx(r.workspace as string, r.sub as string, now);
+        }
+      }
     });
     // (its workspaces' members list it by name; suspended, their credentials are refused as asked again)
     if (name !== undefined || status !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");
@@ -1832,7 +1843,7 @@ export class DirectoryOrgs {
         }
         this.#db.run("UPDATE members SET source = 'guest', role = 'member' WHERE workspace = ? AND sub = ?", ws, m.sub);
         if (m.role !== "member") {
-          this.#host.revoke(ws, "sub", m.sub);
+          this.#host.revoke(ws, "sub", m.sub, { at: now });
           lowered.push(m.sub);
         }
       }
@@ -1906,7 +1917,7 @@ export class DirectoryOrgs {
         }
         const byOrg = new Map<string, Set<string>>();
         for (const r of ended) if (r.scope_type === "workspace") byOrg.set(r.org as string, (byOrg.get(r.org as string) ?? new Set()).add(r.scope_id as string));
-        moved = [...byOrg].flatMap(([org, wss]) => this.#projectAll(org, wss, now));
+        moved = [...byOrg].flatMap(([org, wss]) => this.#projectAll(org, wss, now, Math.max(0, now - 1)));
       });
       this.#announce(moved);
       const orgs = new Map<string, Set<OrgList>>();
@@ -1941,17 +1952,17 @@ export class DirectoryOrgs {
    * for that hour alone). Where the members kept say otherwise (a rule ended before the alarm took it out), they are
    * made what the rules say first; where none lets them in now, they go and no credential is given.
    */
-  credentialLimit(sub: string, ws: string): { role: Role; expiresAt?: number } | undefined {
+  credentialLimit(sub: string, ws: string, at?: number): { role: Role; expiresAt?: number } | undefined {
     const row = this.#db.one("SELECT w.org, m.role FROM workspaces w JOIN members m ON m.workspace = w.id AND m.sub = ? AND m.source = 'iam' WHERE w.id = ? AND w.org IS NOT NULL", sub, ws);
     if (!row) return undefined;
     const org = row.org as string;
-    const now = nowSeconds();
+    const now = at ?? nowSeconds();
     const rules = accessOf(this.#db, org, ws, sub, now);
     const role: Role = rules.some((r) => r.role === "admin") ? "admin" : "member";
     if (rules.length === 0 || role !== row.role) {
       let moved: Moved[] = [];
       this.#db.ctx.storage.transactionSync(() => {
-        moved = [this.#project(org, ws, now)];
+        moved = [this.#project(org, ws, now, Math.max(0, now - 1))];
       });
       this.#announce(moved);
       if (rules.length === 0) fail(403, "forbidden");

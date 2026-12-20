@@ -356,10 +356,21 @@ export class DirectorySockets {
     return this.#earlier(at);
   }
 
+  /** Ensures the DO alarm fires no later than `atMs` (used by Hub kick backoff retries). */
+  scheduleAlarm(atMs: number): Promise<void> {
+    return this.#earlier(atMs);
+  }
+
   /** The alarm at the next delivery due again, unless it is set sooner. */
   async arm(): Promise<void> {
     const next = this.#outbox.next();
-    if (next !== null) await this.#earlier(Math.max(next * 1000, Date.now()));
+    const nextKick = this.#host.nextHubKickAt();
+    let dueMs: number | null = next !== null ? Math.max(next * 1000, Date.now()) : null;
+    if (nextKick !== null) {
+      const kickMs = Math.max(nextKick * 1000, Date.now());
+      dueMs = dueMs === null ? kickMs : Math.min(dueMs, kickMs);
+    }
+    if (dueMs !== null) await this.#earlier(dueMs);
     else if (this.#requested !== Infinity) await this.#earlier(this.#requested);
   }
 
@@ -390,6 +401,7 @@ export class DirectorySockets {
   /** Every delivery under way has got there or failed (the tests' barrier, instead of waiting a while). */
   async settled(): Promise<void> {
     while (this.#soon !== null || this.#sending.size > 0 || this.#ephemeral.size > 0) await Promise.all([this.#soon, ...this.#sending.values(), ...this.#ephemeral]);
+    await this.#host.hubKicksSettled();
   }
 
   /**
@@ -864,6 +876,7 @@ export class DirectorySockets {
       if (typeof next === "number") await this.activityExpiry(next);
       if (sweepFn(Date.now())) await this.#earlier(Date.now() + SILENT_MS);
       this.flush();
+      void this.#host.flushHubKicks().catch((err) => console.error("hub kick flush failed", err));
       await Promise.all(this.#sending.values());
     } finally {
       // Preserve later retries and any deadline an interrupted alarm write still owes.

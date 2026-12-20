@@ -298,9 +298,13 @@ export class DirectoryMembers {
     // device signing it after the cloud's role was given), it answers as done.
     const signed = this.#host.lockMembers(workspace);
     if (signed !== null && signed.get(target) !== role) fail(409, "lock_role_required");
-    this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, target);
+    const at = nowSeconds();
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, target);
+      this.#host.enqueueHubKickTx(workspace, target, at);
+    });
     // The credentials it holds name its old role: its stations take none of them from now on (it gets a new one).
-    this.#host.revoke(workspace, "sub", target);
+    this.#host.revoke(workspace, "sub", target, { kick: false, at });
     const ownerChanged = current!.role === "owner" || role === "owner";
     this.#host.changed(workspace, false, [], null, "all", ownerChanged && this.#db.peerWorkspaces(workspace).length > 0);
     if (ownerChanged) this.#host.notifyStationPeers(workspace);
@@ -331,15 +335,17 @@ export class DirectoryMembers {
     }
     if (row!.role === "owner") this.#keepAnOwner(workspace);
     let unnamed = false;
+    const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, target);
       // (an org's policy names no one gone from its workspace: let in again, they start from what everyone has)
       if (org) unnamed = this.#host.orgUserGoneTx(workspace, target);
+      this.#host.enqueueHubKickTx(workspace, target, at);
     });
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", target)?.email as string | undefined;
     if (email) this.forgetMailRetry(workspace, email);
     const removedShared = this.#host.rigsGone(workspace, target);
-    this.#host.revoke(workspace, "sub", target);
+    this.#host.revoke(workspace, "sub", target, { kick: false, at });
     const ownerRemoved = row!.role === "owner";
     this.#host.changed(workspace, true, [target], null, "all", removedShared || (ownerRemoved && this.#db.peerWorkspaces(workspace).length > 0));
     if (ownerRemoved) this.#host.notifyStationPeers(workspace);
@@ -374,9 +380,13 @@ export class DirectoryMembers {
       this.#host.removeWorkspace(workspace);
     }
     for (const { workspace, role } of memberships.filter((m) => !aloneSet.has(m.workspace))) {
-      this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+      const at = nowSeconds();
+      this.#db.ctx.storage.transactionSync(() => {
+        this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+        this.#host.enqueueHubKickTx(workspace, sub, at);
+      });
       const removedShared = this.#host.rigsGone(workspace, sub);
-      this.#host.revoke(workspace, "sub", sub);
+      this.#host.revoke(workspace, "sub", sub, { kick: false, at });
       const ownerRemoved = role === "owner";
       this.#host.changed(workspace, true, [], null, "all", removedShared || (ownerRemoved && this.#db.peerWorkspaces(workspace).length > 0));
       if (ownerRemoved) this.#host.notifyStationPeers(workspace);

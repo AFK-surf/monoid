@@ -192,6 +192,30 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     jti TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL
   )`);
+  db.run(`CREATE TABLE IF NOT EXISTS hub_kick_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    aud TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    device TEXT NOT NULL,
+    cutoff INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL DEFAULT 0,
+    last_status INTEGER,
+    last_error TEXT,
+    last_jti TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS hub_kick_outbox_due ON hub_kick_outbox (next_at) WHERE state = 'pending'");
+  db.run(`CREATE TABLE IF NOT EXISTS hub_kick_cutoffs (
+    workspace TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    cutoff INTEGER NOT NULL,
+    PRIMARY KEY (workspace, sub)
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS hub_kick_cutoffs_by_cutoff ON hub_kick_cutoffs (cutoff)");
   runMigrations.freePlan();
   runMigrations.stationMembers();
   db.run(`CREATE TRIGGER IF NOT EXISTS station_caps_delete AFTER DELETE ON stations BEGIN
