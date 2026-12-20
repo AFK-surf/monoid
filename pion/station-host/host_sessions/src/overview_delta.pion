@@ -88,6 +88,64 @@ fn changed_profiles(before : base_codec::Json, after : base_codec::Json, now : O
   }
 }
 
+// A replacement table can still keep individual rows, even if their positions changed.
+fn stabilize_profiles_against_before(before_profiles : base_codec::Json, fresh_profiles : base_codec::Json, now : Option[Int64]) -> base_codec::Json {
+  match (before_profiles, fresh_profiles) {
+    (Arr(old), Arr(rows)) => {
+      // None marks an ambiguous id, including any further occurrences.
+      let previous : Map[String, Option[base_codec::Json]] = Map::new()
+      for item in old {
+        let id = field(item, "id")
+        if id != "" { previous.set(id, if previous.contains(id) { None } else { Some(item) }) }
+      }
+      // A single prior row cannot identify either of two fresh rows with the same id.
+      let seen : Map[String, Bool] = Map::new()
+      for row in rows {
+        let id = field(row, "id")
+        if id != "" {
+          if seen.contains(id) { let _ = previous.remove(id) }
+          seen.set(id, true)
+        }
+      }
+      let out : Array[base_codec::Json] = []
+      for fresh in rows {
+        match previous.get(field(fresh, "id")) {
+          Some(Some(prev)) => {
+            if base_codec::json_stringify(prev) == base_codec::json_stringify(fresh) ||
+            (base_codec::json_stringify(normalize_profile_comparable(prev, now=now)) ==
+              base_codec::json_stringify(normalize_profile_comparable(fresh, now=now)) &&
+              profile_visibility_sig(prev) == profile_visibility_sig(fresh)) {
+              out.push(prev)
+            } else { out.push(fresh) }
+          }
+          _ => out.push(fresh)
+        }
+      }
+      base_codec::json_arr(out)
+    }
+    _ => fresh_profiles
+  }
+}
+
+fn OverviewChange::stabilized_after(self : OverviewChange, now : Option[Int64]) -> Option[String] {
+  if self.equal || (self.set.length() == 0 && self.removed.length() == 0) || self.before.length() == 0 { return None }
+  if !self.raw_profiles.is_some() && self.items.length() == 0 {
+    let prior = base_codec::json_get(base_codec::json_obj(self.before), "profiles")
+    let fresh = base_codec::json_get(base_codec::json_obj(self.set), "profiles")
+    if let (Some(old), Some(rows)) = (prior, fresh) {
+      let fields : Array[(String, base_codec::Json)] = []
+      for kv in self.set {
+        if kv.0 == "profiles" {
+          fields.push(("profiles", stabilize_profiles_against_before(old, rows, now)))
+        } else { fields.push(kv) }
+      }
+      let wire = base_codec::json_obj([("set", base_codec::json_obj(fields)), ("del", base_codec::json_arr(self.removed))])
+      return Some(apply_overview_patch(self.before, wire))
+    }
+  }
+  match self.patch(true, false) { Some((_, merged)) => Some(merged); None => None }
+}
+
 fn OverviewChange::patch(self : OverviewChange, profiles : Bool, mixed : Bool) -> Option[(String, String)] {
   if self.equal || (self.set.length() == 0 && self.removed.length() == 0) { return None }
   let key = (if profiles { 1 } else { 0 }) + (if mixed { 2 } else { 0 })
