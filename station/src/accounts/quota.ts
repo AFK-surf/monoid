@@ -24,7 +24,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
 import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveSkipped, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
-import { childEgressEnv, profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
 import { unanswered } from "../ops/unanswered.ts";
@@ -751,8 +751,9 @@ export function grokQuotaOf(said: Json, lang: Lang = stationLang()): ProfileQuot
 async function grokBilling(env: Env): Promise<Json> {
   env = await childEgressEnv(env);
   const r = await platform.runnableSoon("grok", ["agent", "--no-leader", "stdio"], env as NodeJS.ProcessEnv);
+  const cgroup = wrapCgroupSpawn(r.file, r.args, env);
   return new Promise((resolve, reject) => {
-    const child = spawn(r.file, r.args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });
+    const child = spawn(cgroup.program, cgroup.args, { env: cgroup.env, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });
     let buffer = "";
     let stderr = "";
     let over = false;

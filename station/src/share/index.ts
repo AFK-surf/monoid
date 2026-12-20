@@ -5177,6 +5177,8 @@ export class Sharing {
       egress_bind_supported: true,
       consumer_egress_bind_supported: true,
       egress_proxy_supported: true,
+      login_env_supported: true,
+      cgroup_egress_supported: platform.os === "linux" && await stat("/sys/fs/cgroup/cgroup.controllers").then(() => true, () => false),
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,

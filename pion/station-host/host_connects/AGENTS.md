@@ -64,7 +64,11 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   plaintext loopback callbacks only for the login's `callbackPort` with `Sec-Fetch-Dest: document` (blocking `/favicon.ico` and
   subresources). In `auto` mode, X11 is enabled only for Chrome or Chromium binaries whose managed policy directory exists
   (`/etc/opt/chrome/policies/managed` or `/etc/chromium/policies/managed`, where `pool-netns` mounts policies); unsupported
-  browsers or a missing directory fall back to CDP so no X11 browser runs without managed policies.
+  browsers or a missing directory fall back to CDP so no X11 browser runs without managed policies. Before launching Chromium,
+  X11 pool sign-in pre-writes `<profile>/Default/Preferences` (`cookie_controls_mode = 0`, WebRTC non-proxied UDP disabled,
+  `intl` languages when `egress_lang` is set), passes `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` plus optional
+  `--lang`/`TZ`/`LANG`/`LC_ALL`/`LANGUAGE` (with `en_US.UTF-8` → `C.UTF-8` locale fallback), cleans up the ephemeral profile
+  tree on exit, and when `egress_proxy_url` is set runs a fail-closed preflight (loopback blocked + Cloudflare trace IP check).
 - Chrome opens at most one station-owned process beside the accounts' own (`ACCOUNT_BROWSERS_MOST`). On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host

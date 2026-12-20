@@ -61,7 +61,7 @@ export type AccountBrowsersOptions = {
   /// Resolved browser launch settings (`binary`, `headless`), evaluated per start so config changes take effect on the next sign-in.
   browser?: () => { binary?: string; headless?: boolean };
   /// Optional factory override for zero-CDP X11 pool browsers (tests).
-  x11Pool?: (o: { runDir: string; profile: string; chromium: string; egressProxyUrl?: string; egressSourceIp?: string; egressDns?: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
+  x11Pool?: (o: { runDir: string; profile: string; chromium: string; egressProxyUrl?: string; egressSourceIp?: string; egressDns?: string; egressTimezone?: string; egressLang?: string; egressExpectedIp?: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
   clock?: Clock.Clock;
   later?: (ms: number, f: () => void) => () => void;
   most?: number;
@@ -315,7 +315,7 @@ export class AccountBrowsers {
   }
 
   /// Zero-CDP X11 + netns pool browser for an account's pool sign-in (no `--remote-debugging-port`).
-  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<Instance> {
+  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string }): Promise<Instance> {
     const seq = ++this.#seq;
     const run = this.#runOf(real);
     const settings = this.#o.browser?.();
@@ -336,6 +336,9 @@ export class AccountBrowsers {
           ...(poolEgress?.proxyUrl !== undefined ? { egressProxyUrl: poolEgress.proxyUrl } : {}),
           ...(poolEgress?.sourceIp !== undefined ? { egressSourceIp: poolEgress.sourceIp } : {}),
           ...(poolEgress?.dnsServer !== undefined ? { egressDns: poolEgress.dnsServer } : {}),
+          ...(poolEgress?.timezone !== undefined ? { egressTimezone: poolEgress.timezone } : {}),
+          ...(poolEgress?.lang !== undefined ? { egressLang: poolEgress.lang } : {}),
+          ...(poolEgress?.expectedIp !== undefined ? { egressExpectedIp: poolEgress.expectedIp } : {}),
           noteRequest: noteCallback,
           dispose: () => { this.#o.screens?.changed?.(); },
         })
@@ -346,6 +349,9 @@ export class AccountBrowsers {
           ...(poolEgress?.proxyUrl !== undefined ? { egressProxyUrl: poolEgress.proxyUrl } : {}),
           ...(poolEgress?.sourceIp !== undefined ? { egressSourceIp: poolEgress.sourceIp } : {}),
           ...(poolEgress?.dnsServer !== undefined ? { egressDns: poolEgress.dnsServer } : {}),
+          ...(poolEgress?.timezone !== undefined ? { egressTimezone: poolEgress.timezone } : {}),
+          ...(poolEgress?.lang !== undefined ? { egressLang: poolEgress.lang } : {}),
+          ...(poolEgress?.expectedIp !== undefined ? { egressExpectedIp: poolEgress.expectedIp } : {}),
           noteRequest: noteCallback,
           now: () => wall.now(),
           used: () => {},
