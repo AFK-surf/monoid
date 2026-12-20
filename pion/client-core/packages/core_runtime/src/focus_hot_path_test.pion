@@ -92,7 +92,7 @@ fn fhp_setup_wal_session(name : String) -> (Harness, sqlite_shell::SqliteShell, 
   let held_puts : Array[(effect::Exit[sync::HttpReply]) -> Unit] = []
   let tr = sync::StationTransport::{
     request_k: fn(method_name, path, _headers, _body, k) -> Unit {
-      if method_name == "PUT" && path.ends_with("/read") {
+      if method_name == "PUT" && path == "/threads/7/read" {
         puts[0] += 1
         held_puts.push(k)
         return
@@ -129,6 +129,36 @@ fn fhp_setup_wal_session(name : String) -> (Harness, sqlite_shell::SqliteShell, 
   (h, sqlite, sess, station, puts, held_puts)
 }
 
+fn fhp_open_unread(station : String) -> String {
+  "{\"id\":101,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}"
+}
+
+fn fhp_assert_focus(h : Harness, sqlite : sqlite_shell::SqliteShell, sess : RuntimeSession, call : String, refresh : Bool) -> Unit {
+  let from = sqlite.ran.length()
+  pion_rt_test_set_mono_step(1L)
+  send(h, sess, call)
+  pion_rt_test_set_mono_step(0L)
+  let steps = sess.telemetry.steps
+  let mut rebuilt = false
+  for i in 0..<steps.turn_names.length() {
+    if step_label(steps.turn_kinds[i], steps.turn_names[i]) == "refresh:chat" { rebuilt = true }
+  }
+  fhp_must(rebuilt == refresh, "chat refresh " + call + emitted_text())
+  if refresh { return }
+  fhp_must(fhp_emitted_for(92L).length() == 0, "unchanged chat " + call)
+  let mut probes = 0
+  for i in from..<sqlite.ran.length() {
+    let q = sqlite.ran[i]
+    // Resume checks the highest sequence without reading message bodies.
+    if q.starts_with("SELECT n FROM entry WHERE ") && q.contains("ORDER BY n DESC LIMIT 1") {
+      probes += 1
+    } else {
+      fhp_must(!q.contains("FROM entry ") && !q.contains("JOIN entry ") && !q.contains("session_detail"), call + q)
+    }
+  }
+  fhp_must(probes <= 1, "repeated tail query " + call)
+}
+
 test "B5-ck runtime: client.focus opening unread chat with inbox ON performs 0 sync WAL COMMITs, 1x workspaceMarks push after Ok, and rolls back on 503" {
   let (h, sqlite, sess, station, puts, held_puts) = fhp_setup_wal_session("fhp-focus-1")
   // Subscribe to chats (90), workspaceMarks (91), and chat thread 7 (92) so slot.view_rendered=true.
@@ -137,6 +167,7 @@ test "B5-ck runtime: client.focus opening unread chat with inbox ON performs 0 s
   send(h, sess, "{\"id\":91,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
   send(h, sess, "{\"id\":92,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}")
   rgn_settle(h, sess)
+  fhp_must(cn(emitted_view(92L), "unreadLine") == 2, "initial unread divider " + emitted_text())
   let chats0 = emitted_view(90L)
   let marks0 = emitted_view(91L)
   fhp_must(rrs_find_row_unread(chats0, "k1") == Some(true), "initial chats shows k1 unread")
@@ -145,7 +176,7 @@ test "B5-ck runtime: client.focus opening unread chat with inbox ON performs 0 s
   // Focus unread chat k1 at end -> auto-keep + show_read_asked + remember_focus_place.
   pion_rt_test_emitted_clear()
   let sql_start = sqlite.ran.length()
-  send(h, sess, "{\"id\":101,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}")
+  fhp_assert_focus(h, sqlite, sess, fhp_open_unread(station), false)
   let commits_during_focus = fhp_count_commits(sqlite, sql_start)
   fhp_must(commits_during_focus == 0, "client.focus must perform 0 sync WAL COMMITs, got " + commits_during_focus.to_string())
 
@@ -177,6 +208,38 @@ test "B5-ck runtime: client.focus opening unread chat with inbox ON performs 0 s
   let marks2 = emitted_view(91L, previous=marks1)
   fhp_must(rrs_find_row_unread(chats2, "k1") == Some(true), "503 must roll back chats k1 unread=true")
   fhp_must(rrs_ws_mark_unread(marks2, IT_WS1) == 1, "503 must restore workspaceMarks unread=1")
+  sqlite.dispose()
+}
+
+test "B5-ck runtime: client.focus keeps the unread divider after a successful read through hide and resume until leave" {
+  let (h, sqlite, sess, station, puts, held_puts) = fhp_setup_wal_session("fhp-focus-accepted")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":92,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}")
+  rgn_settle(h, sess)
+  let first = emitted_view(92L)
+  fhp_must(cn(first, "unreadLine") == 2, "initial divider " + emitted_text())
+  pion_rt_test_emitted_clear()
+  fhp_assert_focus(h, sqlite, sess, fhp_open_unread(station), false)
+  h.rt.advance(5)
+  rgn_settle(h, sess)
+  fhp_must(puts[0] == 1, "one PUT /threads/7/read")
+  match held_puts.pop() {
+    Some(cb) => cb(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{\"n\":3}".to_bytes() }))
+    None => panic("expected held PUT")
+  }
+  rgn_settle(h, sess)
+  let accepted = emitted_view(92L, previous=first)
+  fhp_must(pf_int(sess, "SELECT read FROM thread WHERE id = 7") == 3, "accepted read")
+  fhp_must(cn(accepted, "unreadLine") == 2, "visit keeps divider")
+  for call in [fhp_hide(), fhp_open_unread(station)] {
+    pion_rt_test_emitted_clear()
+    fhp_assert_focus(h, sqlite, sess, call, false)
+    fhp_must(sess.runtime_subs.get(92L) is Some(sub) && !sub.unseen_change, "clean reader " + call)
+  }
+  pion_rt_test_emitted_clear()
+  fhp_assert_focus(h, sqlite, sess, "{\"id\":103,\"call\":\"client.focus\",\"params\":{\"chat\":null}}", true)
+  let left = emitted_view(92L, previous=accepted)
+  fhp_must(base_codec::json_get(left, "unreadLine").is_none(), "leave clears divider " + emitted_text())
   sqlite.dispose()
 }
 

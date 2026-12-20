@@ -228,7 +228,7 @@ pub fn ClientCore::reuse_focus_view(
   let (st, thread, key) = target
   let th = match thread { Some(t) => t; None => return false }
   if topic_text(topic, "station") != st || !st.contains("/") || topic_text(topic, "key") != "" ||
-  j_bool(value, "threadMoved") || base_codec::json_get(value, "unreadLine").is_some() { return false }
+  j_bool(value, "threadMoved") { return false }
   let session = topic_text(topic, "session")
   if session == "" {
     match topic.param("thread") {
@@ -255,8 +255,17 @@ pub fn ClientCore::reuse_focus_view(
   // The slot can outlive a reader or have been drawn through another window.
   // Check the outgoing value too, before reusing its visit.
   let (newest, short, tail) = chat_view_shown_newest_and_short(value)
-  if newest != slot.view_shown_newest || short != slot.view_short || tail != slot.view_tail ||
-  (slot.view_thread_read <= 0 && tail > 0) { return false }
+  if newest != slot.view_shown_newest || short != slot.view_short || tail != slot.view_tail { return false }
+  let shown_unread = match base_codec::json_get(value, "unreadLine") {
+    None => None
+    Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n => Some(n.to_int())
+    Some(_) => return false
+  }
+  if !slot.visit_started {
+    if shown_unread.is_some() || (slot.view_thread_read <= 0 && tail > 0) { return false }
+  } else if shown_unread != slot.view_unread_line || slot.visit_read != slot.view_read_cursor {
+    return false
+  }
   for message in present::cj_arr(value, "messages") {
     if j_bool(message, "said") { return false }
   }
