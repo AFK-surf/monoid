@@ -54,7 +54,7 @@ test "Linux: memory and Antigravity CLI state watches share the process's one in
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a turn this machine failed (no Agy state watch left) ends there: no account switched, none marked" (w : World) {
+test "local_failure keeps setup and agent failures on the same account without marking it" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("local-failure")
   let cfg = "{\"profiles\":[" +
@@ -78,14 +78,33 @@ test "a turn this machine failed (no Agy state watch left) ends there: no accoun
   }
 
   fo_seed_session(db, "s-local", "claude", "a", 0, "NULL", "opus")
-  for said in [AGY_STATE_WATCH_FAILED, AGY_STATE_DIR_FAILED, "other: " + AGY_STATE_WATCH_FAILED] {
-    debug_assert(local_failure(said), "this machine's: " + said)
-    debug_assert(!upstream_failed(TurnFailKind::Other, said), "no account's circuit: " + said)
-    debug_assert(
-      !handle_turn_ended_failover_with(None, None, eng, db, owner, "s-local", r2_make_run("a", "t-local", ["a"]), said, now, 1000L, on_start=Some(open_cb)),
-      "ended there: " + said,
-    )
+  let refreshed : Array[String] = []
+  owner.failover.on_refresh_models = Some(fn(id : String) -> Unit { refreshed.push(id) })
+  let acc_key = circuit_account(None, db, owner, "a", "claude")
+  for message in [
+    AGY_STATE_WATCH_FAILED,
+    AGY_STATE_DIR_FAILED,
+    "agent disconnected before the turn ended",
+    "agent disconnected",
+    "ACP agent disconnected",
+    "agent stopped",
+    "station stopped",
+    "runner did not start",
+    "previous runner did not exit",
+  ] {
+    for said in [message, "other: " + message] {
+      debug_assert(local_failure(said), "this machine's: " + said)
+      debug_assert(!upstream_failed(TurnFailKind::Other, said), "no account's circuit: " + said)
+      debug_assert(
+        !handle_turn_ended_failover_with(None, None, eng, db, owner, "s-local", r2_make_run("a", "t-local", ["a"]), said, now, 1000L, on_start=Some(open_cb)),
+        "ended there: " + said,
+      )
+    }
   }
+  debug_assert(!local_failure("remote agent stopped"), "only match a whole failure detail")
+  debug_assert(upstream_failed(TurnFailKind::Overloaded, "agent stopped"), "explicit overload wins")
+  debug_assert(refreshed.length() == 0, "no model refresh")
+  debug_assert(!owner.failover.is_model_unsupported(acc_key, "opus", None, now), "no negative model cache")
   debug_assert(started.length() == 0 && fo_session_profile(db, "s-local") == "a", "no account switched")
   debug_assert(owner.failover.breaker.circuits.length() == 0, "no circuit opened")
 
@@ -97,6 +116,8 @@ test "a turn this machine failed (no Agy state watch left) ends there: no accoun
     "a model failure moves on",
   )
   debug_assert(started == ["b"] && fo_session_profile(db, "s-model") == "b", "to b")
+
+  debug_assert(refreshed == ["a"] && owner.failover.is_model_unsupported(acc_key, "opus", None, now), "unknown failure refreshes and marks a")
 
   eng.close()
   store.close()

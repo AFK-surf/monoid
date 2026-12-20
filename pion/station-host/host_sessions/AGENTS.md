@@ -109,6 +109,6 @@
   with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
   free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
   (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
-- A turn this machine failed (a directory or watch the station could not make for it: `local_failure.pion`) ends with
-  words saying what to do next, never moved to another account nor counted against its own: another would fail alike,
-  and unreadable words are taken as the model's (`failure_of`), which once walked a chat through every account.
+- A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
+  (`local_failure.pion`). Keep explicit provider failures separate. A local failure says nothing about model
+  support or account health. The default model fallback once moved a chat through every account.
