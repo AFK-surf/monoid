@@ -3,13 +3,19 @@ import type { Duplex } from "node:stream";
 import { wall } from "../ops/fibers.ts";
 import type { PoolBrowserLike, PoolBrowserView } from "./pool-browser.ts";
 import type { ScreenInput } from "../screens/source.ts";
-import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, type PoolBrowserNav, POOL_BROWSER_CLIPBOARD_MOST, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
+import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, type PoolBrowserNav, type PoolBrowserViewOptions, POOL_BROWSER_CLIPBOARD_MOST, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
 
 const HELD = 2;
 const BUFFER_MOST = 2 * POOL_BROWSER_FRAME_MOST + 8192;
 const PENDING_ACTIONS_MOST = 256;
 
-type CursorWatchView = PoolBrowserView & { watchCursor?: (cb: (shape: string) => void) => () => void };
+type StreamBrowser = PoolBrowserLike & {
+  view(id: string, fit: PoolBrowserFit, options?: PoolBrowserViewOptions): Promise<PoolBrowserView>;
+};
+type CursorWatchView = PoolBrowserView & {
+  watchCursor?: (cb: (shape: string) => void) => () => void;
+  requestKeyframe?: () => void;
+};
 type PendingStreamAction =
   | { t: "input"; input: ScreenInput }
   | { t: "paste"; text: string }
@@ -27,7 +33,23 @@ function isHoverMove(item: PendingStreamAction | undefined): boolean {
   return isCoalescableMove(item) && item.input.buttons === 0;
 }
 
-export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowserLike, allowed: () => boolean, options: { clipboard?: boolean } = {}): Promise<void> {
+function isValidAvccPayload(data: Uint8Array): boolean {
+  if (data.byteLength < 5) return false;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let offset = 0;
+  let count = 0;
+  while (offset < data.byteLength) {
+    if (offset + 4 > data.byteLength) return false;
+    const naluLen = view.getUint32(offset, false);
+    offset += 4;
+    if (naluLen === 0 || offset + naluLen > data.byteLength) return false;
+    offset += naluLen;
+    count++;
+  }
+  return count > 0;
+}
+
+export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowserLike, allowed: () => boolean, options: { clipboard?: boolean; h264?: boolean } = {}): Promise<void> {
   const iter = socket[Symbol.asyncIterator]();
   const incoming = poolBrowserRead(async () => {
     const next = await iter.next();
@@ -102,6 +124,10 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
   }
 
   async function capture(selected: PoolBrowserView): Promise<void> {
+    let streamCodec: "pending" | "jpeg" | "h264" = options.h264 ? "pending" : "jpeg";
+    let h264ConfigSent = false;
+    let awaitKeyframe = false;
+    const watchable = selected as CursorWatchView;
     while (live() && current.view === selected) {
       if (pendingFrames >= HELD) {
         await new Promise<void>((resolve) => { current.wake = resolve; });
@@ -120,13 +146,88 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
         else refresh();
         return;
       }
-      if (picture.data.byteLength > POOL_BROWSER_FRAME_MOST) {
-        selected.reduceFrameSize();
+      // Default JPEG path (no h264 cap): check frame size before emitting Kind.config to preserve baseline wire behavior.
+      if (!options.h264) {
+        if (picture.data.byteLength > POOL_BROWSER_FRAME_MOST) {
+          selected.reduceFrameSize();
+          continue;
+        }
+        if (picture.config !== undefined) {
+          const config = JSON.stringify({ width: picture.config.width, height: picture.config.height, dpr: fit.scale });
+          if (config !== previousConfig) { previousConfig = config; write(Kind.config, Buffer.from(config)); }
+        }
+        pendingFrames++;
+        write(Kind.frame, Buffer.from(picture.data.buffer, picture.data.byteOffset, picture.data.byteLength));
         continue;
       }
       if (picture.config !== undefined) {
-        const config = JSON.stringify({ width: picture.config.width, height: picture.config.height, dpr: fit.scale });
-        if (config !== previousConfig) { previousConfig = config; write(Kind.config, Buffer.from(config)); }
+        if (picture.config.codec === "h264") {
+          streamCodec = "h264";
+          if (picture.config.description !== undefined && picture.config.description.byteLength > 0) {
+            const desc = Buffer.from(
+              picture.config.description.buffer,
+              picture.config.description.byteOffset,
+              picture.config.description.byteLength,
+            ).toString("base64");
+            const config = JSON.stringify({
+              width: picture.config.width,
+              height: picture.config.height,
+              dpr: fit.scale,
+              codec: "h264",
+              description: desc,
+            });
+            if (config !== previousConfig) {
+              previousConfig = config;
+              write(Kind.config, Buffer.from(config));
+              h264ConfigSent = true;
+              awaitKeyframe = true;
+            } else {
+              h264ConfigSent = true;
+            }
+          }
+        } else {
+          streamCodec = "jpeg";
+          h264ConfigSent = false;
+          awaitKeyframe = false;
+          const config = JSON.stringify({
+            width: picture.config.width,
+            height: picture.config.height,
+            dpr: fit.scale,
+            codec: "jpeg",
+          });
+          if (config !== previousConfig) { previousConfig = config; write(Kind.config, Buffer.from(config)); }
+        }
+      }
+      if (streamCodec === "pending") continue;
+      if (streamCodec === "h264") {
+        const wireSize = 9 + picture.data.byteLength;
+        if (wireSize > POOL_BROWSER_FRAME_MOST) {
+          awaitKeyframe = true;
+          selected.reduceFrameSize();
+          continue;
+        }
+        if (!h264ConfigSent) continue;
+        if (!isValidAvccPayload(picture.data)) {
+          awaitKeyframe = true;
+          watchable.requestKeyframe?.();
+          continue;
+        }
+        if (awaitKeyframe) {
+          if (!picture.key) continue;
+          awaitKeyframe = false;
+        }
+        const payload = Buffer.allocUnsafe(wireSize);
+        payload[0] = picture.key ? 1 : 0;
+        const tsUs = Number.isFinite(picture.ts) && picture.ts > 0 ? Math.min(Math.round(picture.ts), Number.MAX_SAFE_INTEGER) : 0;
+        payload.writeBigUInt64BE(BigInt(tsUs), 1);
+        Buffer.from(picture.data.buffer, picture.data.byteOffset, picture.data.byteLength).copy(payload, 9);
+        pendingFrames++;
+        write(Kind.frame, payload);
+        continue;
+      }
+      if (picture.data.byteLength > POOL_BROWSER_FRAME_MOST) {
+        selected.reduceFrameSize();
+        continue;
       }
       pendingFrames++;
       write(Kind.frame, Buffer.from(picture.data.buffer, picture.data.byteOffset, picture.data.byteLength));
@@ -144,7 +245,7 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
         await releaseDone;
         if (!live()) return;
         active = tabs.active;
-        const selected = await browser.view(active, fit);
+        const selected = await (browser as StreamBrowser).view(active, fit, options.h264 ? { h264: true } : undefined);
         if (!live() || browser.tabs().active !== active) {
           selected.close();
           continue;
@@ -160,7 +261,9 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
         previousConfig = "";
         previousState = "";
         lastCursorShape = "default";
-        json(Kind.config, { width: Math.round(fit.width * fit.scale), height: Math.round(fit.height * fit.scale), dpr: fit.scale });
+        if (!options.h264) {
+          json(Kind.config, { width: Math.round(fit.width * fit.scale), height: Math.round(fit.height * fit.scale), dpr: fit.scale });
+        }
         json(Kind.cursor, { shape: "default" });
         const watchable = selected as CursorWatchView;
         if (typeof watchable.watchCursor === "function") {

@@ -997,3 +997,156 @@ test("X11PoolView falls back seamlessly to ffmpeg on post-ready crash or stdin E
     }
   }
 });
+
+test("X11PoolView negotiates H.264 (60fps, 2Mbps), recovers oversized frames via IN_RATE+IN_KEYFRAME, and fails open to ffmpeg JPEG", async () => {
+  const makeFakeChild = () => {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const child = Object.assign(emitter, {
+      stdin,
+      stdout,
+      stderr,
+      pid: 42500,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      killed: false,
+      kill() {
+        this.killed = true;
+        return true;
+      },
+    }) as unknown as ChildProcess;
+    return { child, stdin, stdout, emitter };
+  };
+
+  // 1. H.264 negotiation: startup JSON, OUT_CONFIG (avcC), OUT_FRAME (IDR + P), IN_RATE + IN_KEYFRAME on reduceFrameSize.
+  {
+    const fake = makeFakeChild();
+    const avcc = Buffer.from([0x01, 0x42, 0xc0, 0x1f, 0xff, 0xe1]);
+    let startReq: Record<string, unknown> | null = null;
+    const rates: number[] = [];
+    let keyframes = 0;
+    let nextCalls = 0;
+    let inBuf: Buffer = Buffer.alloc(0);
+
+    fake.stdin.on("data", (chunk: Buffer) => {
+      inBuf = Buffer.concat([inBuf, chunk]);
+      if (startReq === null) {
+        const nl = inBuf.indexOf(0x0a);
+        if (nl < 0) return;
+        startReq = JSON.parse(inBuf.subarray(0, nl).toString("utf8"));
+        inBuf = inBuf.subarray(nl + 1);
+        fake.stdout.write(helperMessage(1, Buffer.from(JSON.stringify({ width: 1280, height: 900, codec: "h264", encoder: "OpenH264 (software)" }))));
+      }
+      while (inBuf.length >= 5) {
+        const kind = inBuf[0]!;
+        const len = inBuf.readUInt32BE(1);
+        if (inBuf.length < 5 + len) break;
+        const body = inBuf.subarray(5, 5 + len);
+        inBuf = inBuf.subarray(5 + len);
+        if (kind === 1) {
+          nextCalls++;
+          if (nextCalls === 1) {
+            const cfg = Buffer.alloc(8 + avcc.length);
+            cfg.writeUInt32BE(1280, 0);
+            cfg.writeUInt32BE(900, 4);
+            avcc.copy(cfg, 8);
+            fake.stdout.write(helperMessage(2, cfg));
+            const frame = Buffer.concat([Buffer.from([1, 0, 0, 0, 0, 0, 0, 0, 1]), Buffer.from([0, 0, 0, 2, 0x65, 0x88])]);
+            fake.stdout.write(helperMessage(3, frame));
+          } else {
+            const frame = Buffer.concat([Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 2]), Buffer.from([0, 0, 0, 2, 0x41, 0x9a])]);
+            fake.stdout.write(helperMessage(3, frame));
+          }
+        } else if (kind === 2) {
+          keyframes++;
+        } else if (kind === 7 && body.length === 4) {
+          rates.push(body.readUInt32BE(0));
+        }
+      }
+    });
+
+    const view = new X11PoolView({
+      env: { PATH: "/usr/bin", DISPLAY: ":120" },
+      display: ":120",
+      xauthority: "/tmp/run/xauth",
+      screen: { width: 1280, height: 900 },
+      outSize: { width: 1280, height: 900 },
+      now: () => 1000,
+      used: () => {},
+      onClose: () => {},
+      h264: true,
+      screenLinuxBinary: "/fake/stillfail-screen-linux",
+      startScreenLinux: () => fake.child,
+    });
+    try {
+      const f1 = await view.next();
+      assert.deepEqual(startReq, { codec: "h264", maxWidth: 1280, maxHeight: 900, fps: 60, bitrate: 2_000_000 });
+      assert.ok(f1);
+      assert.equal(f1.key, true);
+      assert.equal(f1.config?.codec, "h264");
+      assert.equal(f1.config?.width, 1280);
+      assert.equal(f1.config?.height, 900);
+      assert.deepEqual(Buffer.from(f1.config?.description ?? []), avcc);
+      assert.deepEqual(Buffer.from(f1.data), Buffer.from([0, 0, 0, 2, 0x65, 0x88]));
+
+      const f2 = await view.next();
+      assert.ok(f2);
+      assert.equal(f2.key, false);
+
+      // reduceFrameSize() in H.264 mode lowers bitrate via IN_RATE (0.7x, floor 400_000) and sends IN_KEYFRAME.
+      view.reduceFrameSize();
+      view.reduceFrameSize();
+      for (let i = 0; i < 6; i++) view.reduceFrameSize();
+      view.requestKeyframe();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(rates[0], 1_400_000);
+      assert.equal(rates[1], 980_000);
+      assert.equal(rates[rates.length - 1], 400_000);
+      assert.equal(keyframes, 9);
+    } finally {
+      view.close();
+    }
+  }
+
+  // 2. Fail-open fallback: H.264 encoder init error falls back to ffmpeg MJPEG transparently.
+  {
+    const fakeNative = makeFakeChild();
+    const fakeFfmpeg = makeFakeChild();
+    let ffmpegStarted = false;
+    fakeNative.stdin.on("data", (chunk: Buffer) => {
+      if (chunk.includes(0x0a)) {
+        fakeNative.stdout.write(helperMessage(1, Buffer.from(JSON.stringify({ error: "openh264 unavailable", code: "encoder" }))));
+      }
+    });
+    const view = new X11PoolView({
+      env: { PATH: "/usr/bin", DISPLAY: ":121" },
+      display: ":121",
+      xauthority: "/tmp/run/xauth",
+      screen: { width: 1280, height: 900 },
+      outSize: { width: 1280, height: 900 },
+      now: () => 1000,
+      used: () => {},
+      onClose: () => {},
+      h264: true,
+      screenLinuxBinary: "/fake/stillfail-screen-linux",
+      startScreenLinux: () => fakeNative.child,
+      spawnFfmpeg: () => {
+        ffmpegStarted = true;
+        queueMicrotask(() => fakeFfmpeg.stdout.write(Buffer.from([0xff, 0xd8, 0xaa, 0xff, 0xd9])));
+        return fakeFfmpeg.child;
+      },
+    });
+    try {
+      const f = await view.next();
+      assert.equal(ffmpegStarted, true);
+      assert.ok(f);
+      assert.equal(f.config?.codec, "jpeg");
+      assert.equal(f.config?.description, undefined);
+      assert.deepEqual(Buffer.from(f.data), Buffer.from([0xff, 0xd8, 0xaa, 0xff, 0xd9]));
+    } finally {
+      view.close();
+    }
+  }
+});

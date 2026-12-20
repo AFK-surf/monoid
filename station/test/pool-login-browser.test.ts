@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough, duplexPair } from "node:stream";
+import { PassThrough, duplexPair, type Duplex } from "node:stream";
 import { test } from "node:test";
 import { statusServer } from "../src/api/status.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -1262,5 +1262,310 @@ test("servePoolBrowser fails closed on non-hover queue overflow instead of silen
     client.destroy();
     server.destroy();
     await serving;
+  }
+});
+
+test("servePoolBrowser negotiates H.264 on demand, preserves default JPEG compatibility, drops pre-IDR deltas, recovers oversized frames, and handles viewer codec switches", { timeout: 5000 }, async () => {
+  assert.equal(poolBrowserHasCap("clipboard, h264", "h264"), true);
+  assert.equal(poolBrowserHasCap("H264", "h264"), true);
+  assert.equal(poolBrowserHasCap("clipboard", "h264"), false);
+  assert.equal(poolBrowserHasCap(undefined, "h264"), false);
+
+  const avcc = new Uint8Array([0x01, 0x42, 0xc0, 0x1f, 0xff, 0xe1]);
+  const avccB64 = Buffer.from(avcc).toString("base64");
+  const avccNalu = (naluBytes: number[]): Uint8Array => {
+    const out = new Uint8Array(4 + naluBytes.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, naluBytes.length, false);
+    out.set(naluBytes, 4);
+    return out;
+  };
+  const seenViewOpts: Array<{ h264?: boolean } | undefined> = [];
+  let reduceCalls = 0;
+  let keyframeCalls = 0;
+
+  type FakeFrame = { config?: { codec: "h264" | "jpeg"; width: number; height: number; description?: Uint8Array }; key: boolean; ts: number; data: Uint8Array };
+  let frameQueue: FakeFrame[] = [];
+
+  const makeMockBrowser = (): PoolBrowserLike => ({
+    open: true,
+    async start() { return "tab-1"; },
+    tabs() { return { active: "tab-1", tabs: [{ id: "tab-1", host: "", title: "Pool", primary: true }] }; },
+    watch() { return () => {}; },
+    async openTab() {},
+    switchTab() {},
+    async closeTab() {},
+    async state() { return { tabId: "tab-1", host: "", title: "Pool", canBack: false, canForward: false, loading: false }; },
+    async navigate() {},
+    async view(_id, _fit, opts?: { h264?: boolean }) {
+      seenViewOpts.push(opts);
+      const q = frameQueue.slice();
+      return {
+        async next() {
+          const next = q.shift();
+          if (next) return next;
+          return new Promise(() => {});
+        },
+        reduceFrameSize() { reduceCalls++; },
+        requestKeyframe() { keyframeCalls++; },
+        watchClipboard() { return () => {}; },
+        async input() {},
+        async cursorShape() { return null; },
+        close() {},
+      };
+    },
+    close() {},
+    detach() {},
+  } as PoolBrowserLike);
+
+  const readUntil = async (
+    reader: ReturnType<typeof poolBrowserRead>,
+    client: Duplex,
+    wantFrames: number,
+  ): Promise<{ configs: Record<string, unknown>[]; frames: Buffer[] }> => {
+    const configs: Record<string, unknown>[] = [];
+    const frames: Buffer[] = [];
+    while (frames.length < wantFrames) {
+      const f = await reader.next();
+      assert.ok(f);
+      if (f.kind === Kind.config) configs.push(JSON.parse(f.payload.toString("utf8")));
+      if (f.kind === Kind.frame) {
+        frames.push(f.payload);
+        client.write(poolBrowserFrame(Kind.ack, Buffer.alloc(0)));
+      }
+    }
+    return { configs, frames };
+  };
+
+  // 1. Default (no h264 cap): 100% byte-compatible legacy JPEG config (no codec, no description).
+  {
+    frameQueue = [{ config: { codec: "jpeg", width: 1280, height: 900 }, key: true, ts: 1, data: new Uint8Array([0xff, 0xd8, 0x01, 0xff, 0xd9]) }];
+    const [client, server] = duplexPair();
+    const serving = servePoolBrowser(server, Buffer.alloc(0), makeMockBrowser(), () => true);
+    const chunks = client[Symbol.asyncIterator]();
+    const reader = poolBrowserRead(async () => {
+      const n = await chunks.next();
+      return n.done ? null : Buffer.from(n.value);
+    }, Buffer.alloc(0));
+    try {
+      const { configs, frames } = await readUntil(reader, client, 1);
+      assert.equal(seenViewOpts.at(-1), undefined);
+      assert.ok(configs.length >= 1);
+      for (const cfg of configs) {
+        assert.deepEqual(cfg, { width: 1280, height: 900, dpr: 1 });
+        assert.equal("codec" in cfg, false);
+        assert.equal("description" in cfg, false);
+      }
+      assert.deepEqual(frames[0], Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]));
+    } finally {
+      client.destroy();
+      server.destroy();
+      await serving;
+    }
+  }
+
+  // 2. Negotiated H.264: Kind.config(codec:"h264", description:avcC) precedes first IDR; pre-config & pre-IDR deltas dropped;
+  //    Kind.frame carries 9-byte [key:u8][ts_us:u64be] header + valid AVCC NALUs;
+  //    malformed/empty AVCC frames trigger requestKeyframe() and gate until next valid IDR;
+  //    boundary oversized frame (POOL_BROWSER_FRAME_MOST - 4 AVCC bytes + 9-byte header > POOL_BROWSER_FRAME_MOST)
+  //    triggers reduceFrameSize() without throwing and drops delta frames until recovery IDR.
+  {
+    const expectH264Frame = (key: boolean, ts: number, avccPayload: Uint8Array): Buffer => {
+      const out = Buffer.alloc(9 + avccPayload.byteLength);
+      out[0] = key ? 1 : 0;
+      out.writeBigUInt64BE(BigInt(ts), 1);
+      Buffer.from(avccPayload).copy(out, 9);
+      return out;
+    };
+    const idr1 = avccNalu([0x65, 0x01]);
+    const p1 = avccNalu([0x41, 0x02]);
+    const idr2 = avccNalu([0x65, 0x04]);
+    const idr3 = avccNalu([0x65, 0x09]);
+    reduceCalls = 0;
+    keyframeCalls = 0;
+    frameQueue = [
+      // Pending-codec configless delta frame MUST be dropped (never sent as raw JPEG).
+      { key: false, ts: 500, data: avccNalu([0x41, 0xee]) },
+      // Pre-IDR delta carrying config: sends Kind.config, drops delta.
+      { config: { codec: "h264", width: 1280, height: 900, description: avcc }, key: false, ts: 1, data: avccNalu([0x41, 0x00]) },
+      { key: true, ts: 2000, data: idr1 },
+      { key: false, ts: 3500, data: p1 },
+      // Boundary: 480*1024 - 4 AVCC bytes + 9-byte H.264 header = 480*1024 + 5 > POOL_BROWSER_FRAME_MOST.
+      { key: false, ts: 4000, data: new Uint8Array(480 * 1024 - 4) },
+      { key: false, ts: 5000, data: avccNalu([0x41, 0x03]) },
+      { key: true, ts: 6500, data: idr2 },
+      // Malformed AVCC payloads (empty, truncated prefix, 0-length NALU, out-of-bounds length) trigger requestKeyframe().
+      { key: false, ts: 7000, data: new Uint8Array(0) },
+      { key: false, ts: 7100, data: new Uint8Array([0x00, 0x00]) },
+      { key: false, ts: 7200, data: new Uint8Array([0x00, 0x00, 0x00, 0x00]) },
+      { key: false, ts: 7300, data: new Uint8Array([0x00, 0x00, 0x00, 0x09, 0x41, 0x01]) },
+      // Delta after malformed AVCC is dropped until recovery IDR arrives.
+      { key: false, ts: 7400, data: avccNalu([0x41, 0x05]) },
+      { key: true, ts: 8000, data: idr3 },
+    ];
+    const [client, server] = duplexPair();
+    const serving = servePoolBrowser(server, Buffer.alloc(0), makeMockBrowser(), () => true, { h264: true });
+    const chunks = client[Symbol.asyncIterator]();
+    const reader = poolBrowserRead(async () => {
+      const n = await chunks.next();
+      return n.done ? null : Buffer.from(n.value);
+    }, Buffer.alloc(0));
+    try {
+      const { configs, frames } = await readUntil(reader, client, 4);
+      assert.deepEqual(seenViewOpts.at(-1), { h264: true });
+      assert.deepEqual(configs, [{ width: 1280, height: 900, dpr: 1, codec: "h264", description: avccB64 }]);
+      assert.equal(reduceCalls, 1);
+      assert.equal(keyframeCalls, 4);
+      assert.deepEqual(frames, [
+        expectH264Frame(true, 2000, idr1),
+        expectH264Frame(false, 3500, p1),
+        expectH264Frame(true, 6500, idr2),
+        expectH264Frame(true, 8000, idr3),
+      ]);
+    } finally {
+      client.destroy();
+      server.destroy();
+      await serving;
+    }
+  }
+
+  // 2b. Default JPEG stream: oversized first frame with picture.config must NOT emit an extra Kind.config.
+  {
+    reduceCalls = 0;
+    frameQueue = [
+      { config: { codec: "jpeg", width: 1024, height: 720 }, key: true, ts: 1, data: new Uint8Array(480 * 1024 + 16) },
+      { config: { codec: "jpeg", width: 800, height: 562 }, key: true, ts: 2, data: new Uint8Array([0xff, 0xd8, 0x09, 0xff, 0xd9]) },
+    ];
+    const [client, server] = duplexPair();
+    const serving = servePoolBrowser(server, Buffer.alloc(0), makeMockBrowser(), () => true);
+    const chunks = client[Symbol.asyncIterator]();
+    const reader = poolBrowserRead(async () => {
+      const n = await chunks.next();
+      return n.done ? null : Buffer.from(n.value);
+    }, Buffer.alloc(0));
+    try {
+      const { configs, frames } = await readUntil(reader, client, 1);
+      assert.equal(reduceCalls, 1);
+      assert.deepEqual(configs, [
+        { width: 1280, height: 900, dpr: 1 },
+        { width: 800, height: 562, dpr: 1 },
+      ]);
+      assert.deepEqual(frames, [Buffer.from([0xff, 0xd8, 0x09, 0xff, 0xd9])]);
+    } finally {
+      client.destroy();
+      server.destroy();
+      await serving;
+    }
+  }
+
+  // 3. Fail-open JPEG fallback (or CDP fallback) when h264 was requested: emits codec:"jpeg" without description.
+  {
+    frameQueue = [{ config: { codec: "jpeg", width: 1280, height: 900 }, key: true, ts: 1, data: new Uint8Array([0xff, 0xd8, 0x02, 0xff, 0xd9]) }];
+    const [client, server] = duplexPair();
+    const serving = servePoolBrowser(server, Buffer.alloc(0), makeMockBrowser(), () => true, { h264: true });
+    const chunks = client[Symbol.asyncIterator]();
+    const reader = poolBrowserRead(async () => {
+      const n = await chunks.next();
+      return n.done ? null : Buffer.from(n.value);
+    }, Buffer.alloc(0));
+    try {
+      const { configs, frames } = await readUntil(reader, client, 1);
+      assert.deepEqual(configs, [{ width: 1280, height: 900, dpr: 1, codec: "jpeg" }]);
+      assert.equal("description" in configs[0]!, false);
+      assert.deepEqual(frames[0], Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]));
+    } finally {
+      client.destroy();
+      server.destroy();
+      await serving;
+    }
+  }
+
+  // 4. Viewer codec switch (JPEG -> H.264 -> JPEG) on the same browser reopens view cleanly with fresh Kind.config + IDR.
+  {
+    const watchers = new Set<{ changed(): void; ended(reason: "replaced"): void }>();
+    const browser: PoolBrowserLike = {
+      open: true,
+      async start() { return "tab-1"; },
+      tabs() { return { active: "tab-1", tabs: [{ id: "tab-1", host: "", title: "Pool", primary: true }] }; },
+      watch(ev) {
+        for (const prev of [...watchers]) prev.ended("replaced");
+        watchers.clear();
+        watchers.add(ev as { changed(): void; ended(reason: "replaced"): void });
+        return () => { watchers.delete(ev as { changed(): void; ended(reason: "replaced"): void }); };
+      },
+      async openTab() {},
+      switchTab() {},
+      async closeTab() {},
+      async state() { return { tabId: "tab-1", host: "", title: "Pool", canBack: false, canForward: false, loading: false }; },
+      async navigate() {},
+      async view(_id, _fit, opts?: { h264?: boolean }) {
+        const isH264 = opts?.h264 === true;
+        seenViewOpts.push(opts);
+        const q: FakeFrame[] = isH264
+          ? [{ config: { codec: "h264", width: 1280, height: 900, description: avcc }, key: true, ts: 10, data: avccNalu([0x65, 0xaa]) }]
+          : [{ config: { codec: "jpeg", width: 1280, height: 900 }, key: true, ts: 11, data: new Uint8Array([0xff, 0xd8, 0x03, 0xff, 0xd9]) }];
+        return {
+          async next() {
+            const next = q.shift();
+            if (next) return next;
+            return new Promise(() => {});
+          },
+          reduceFrameSize() {},
+          watchClipboard() { return () => {}; },
+          async input() {},
+          async cursorShape() { return null; },
+          close() {},
+        };
+      },
+      close() {},
+      detach() {},
+    } as PoolBrowserLike;
+
+    const openClient = (h264: boolean) => {
+      const [client, server] = duplexPair();
+      const serving = servePoolBrowser(server, Buffer.alloc(0), browser, () => true, h264 ? { h264: true } : {});
+      const chunks = client[Symbol.asyncIterator]();
+      const reader = poolBrowserRead(async () => {
+        const n = await chunks.next();
+        return n.done ? null : Buffer.from(n.value);
+      }, Buffer.alloc(0));
+      return { client, server, serving, reader };
+    };
+
+    const c1 = openClient(false);
+    try {
+      const r1 = await readUntil(c1.reader, c1.client, 1);
+      assert.ok(r1.configs.length >= 1);
+      assert.deepEqual(r1.configs.at(-1), { width: 1280, height: 900, dpr: 1 });
+      const c2 = openClient(true);
+      try {
+        const r2 = await readUntil(c2.reader, c2.client, 1);
+        assert.deepEqual(r2.configs, [{ width: 1280, height: 900, dpr: 1, codec: "h264", description: avccB64 }]);
+        const expectedSw = Buffer.alloc(15);
+        expectedSw[0] = 1;
+        expectedSw.writeBigUInt64BE(10n, 1);
+        Buffer.from(avccNalu([0x65, 0xaa])).copy(expectedSw, 9);
+        assert.deepEqual(r2.frames[0], expectedSw);
+        const c3 = openClient(false);
+        try {
+          const r3 = await readUntil(c3.reader, c3.client, 1);
+          assert.ok(r3.configs.length >= 1);
+          assert.deepEqual(r3.configs.at(-1), { width: 1280, height: 900, dpr: 1 });
+          assert.deepEqual(r3.frames[0], Buffer.from([0xff, 0xd8, 0x03, 0xff, 0xd9]));
+        } finally {
+          c3.client.destroy();
+          c3.server.destroy();
+          await c3.serving;
+        }
+      } finally {
+        c2.client.destroy();
+        c2.server.destroy();
+        await c2.serving;
+      }
+    } finally {
+      c1.client.destroy();
+      c1.server.destroy();
+      await c1.serving;
+    }
   }
 });

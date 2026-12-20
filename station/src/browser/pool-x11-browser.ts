@@ -18,7 +18,7 @@ import { childPipe } from "../screens/win-desktop.ts";
 import { EVDEV } from "../screens/x11-desktop.ts";
 import { readAccountPasskeys } from "./account-browsers.ts";
 import { ACCOUNT_CHROME_ARGS } from "./chrome.ts";
-import { POOL_BROWSER_CLIPBOARD_MOST, type PoolBrowserEnd, type PoolBrowserFit, type PoolBrowserNav, type PoolBrowserTabs } from "./pool-browser-wire.ts";
+import { POOL_BROWSER_CLIPBOARD_MOST, type PoolBrowserEnd, type PoolBrowserFit, type PoolBrowserNav, type PoolBrowserTabs, type PoolBrowserViewOptions } from "./pool-browser-wire.ts";
 import { type PoolBrowserEvents, type PoolBrowserLike, type PoolBrowserState, type PoolBrowserView, sanitizePoolTitle } from "./pool-browser.ts";
 import { PoolEgressProxy } from "./pool-egress-proxy.ts";
 import { poolCallbackPort, poolRequestAllowed, poolTabUrl } from "./pool-navigation.ts";
@@ -34,6 +34,9 @@ export const X11_POOL_FB_WIDTH = 1280;
 export const X11_POOL_FB_HEIGHT = 900;
 const X11_POOL_REQUIRED_TOOLS = ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] as const;
 const MAX_MJPEG_FRAME = 16 * 1024 * 1024;
+const X11_POOL_H264_FPS = 60;
+const X11_POOL_H264_INIT_BITRATE = 2_000_000;
+const X11_POOL_H264_MIN_BITRATE = 400_000;
 const TYPE_DELAY_MS = 20;
 const QUALITY_STEPS = [5, 9, 14, 20, 28] as const;
 const GRACEFUL_CLOSE_MS = 5_000;
@@ -393,6 +396,8 @@ export type X11PoolViewOptions = {
   spawnFfmpeg?: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
   /// Override spawning `xclip` clipboard write (used by deterministic unit tests).
   spawnXclip?: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
+  /// Negotiated H.264 mode (defaults to JPEG for backward compatibility).
+  h264?: boolean;
 };
 
 type QueuedX11Action =
@@ -409,9 +414,11 @@ export class X11PoolView implements PoolBrowserView {
   readonly #startScreenLinux: LinuxNativeStart;
   readonly #spawnFfmpegProc: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
   readonly #spawnXclipProc: (args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
+  readonly #wantH264: boolean;
   #screen: { width: number; height: number };
   #outSize: { width: number; height: number };
   #qualityIdx = 0;
+  #bitrate = X11_POOL_H264_INIT_BITRATE;
   #native: HelperView | null = null;
   #nativePending: HelperView | null = null;
   #nativeReady: Promise<HelperView | null> | null = null;
@@ -453,6 +460,7 @@ export class X11PoolView implements PoolBrowserView {
       opts.spawnFfmpeg ?? ((args, env) => spawn("ffmpeg", args, { env, stdio: ["pipe", "pipe", "pipe"] }));
     this.#spawnXclipProc =
       opts.spawnXclip ?? ((args, env) => spawn("xclip", args, { env, stdio: ["pipe", "ignore", "ignore"] }));
+    this.#wantH264 = opts.h264 === true;
     const binary = opts.screenLinuxBinary !== undefined ? opts.screenLinuxBinary : linuxScreenBinary(opts.env);
     if (binary !== null) {
       this.#nativeReady = this.#startNative(binary);
@@ -490,8 +498,9 @@ export class X11PoolView implements PoolBrowserView {
       child.stdin?.on("error", (err: Error) => {
         this.#fallbackFromNative(`stdin error: ${err.message}`);
       });
+      const codec = this.#wantH264 ? "h264" : "jpeg";
       const view = new HelperView(
-        "jpeg",
+        codec,
         childPipe(child),
         () => {
           if (!this.#ended && (this.#native === view || this.#nativePending === view)) {
@@ -511,9 +520,10 @@ export class X11PoolView implements PoolBrowserView {
         this.#cursorShape = shape;
         this.#cursorListener?.(shape);
       });
-      child.stdin?.write(
-        `${JSON.stringify({ codec: "jpeg", maxWidth: askedW, maxHeight: askedH, fps: 15 })}\n`,
-      );
+      const startReq = this.#wantH264
+        ? { codec: "h264", maxWidth: askedW, maxHeight: askedH, fps: X11_POOL_H264_FPS, bitrate: this.#bitrate }
+        : { codec: "jpeg", maxWidth: askedW, maxHeight: askedH, fps: 15 };
+      child.stdin?.write(`${JSON.stringify(startReq)}\n`);
       await view.ready;
       if (this.#ended || this.#child !== null) {
         this.#nativeCursorOff?.();
@@ -524,6 +534,10 @@ export class X11PoolView implements PoolBrowserView {
       this.#native = view;
       if (this.#outSize.width !== askedW || this.#outSize.height !== askedH) {
         view.bounds(this.#outSize.width, this.#outSize.height);
+      }
+      if (this.#wantH264 && this.#bitrate !== X11_POOL_H264_INIT_BITRATE) {
+        view.rate(this.#bitrate);
+        view.keyframe();
       }
       return view;
     } catch (err) {
@@ -656,6 +670,16 @@ export class X11PoolView implements PoolBrowserView {
 
   reduceFrameSize(): void {
     if (this.#ended) return;
+    if (this.#wantH264 && this.#native !== null) {
+      this.#bitrate = Math.max(X11_POOL_H264_MIN_BITRATE, Math.round(this.#bitrate * 0.7));
+      this.#native.rate(this.#bitrate);
+      this.#native.keyframe();
+      return;
+    }
+    if (this.#wantH264 && this.#nativeReady !== null) {
+      this.#bitrate = Math.max(X11_POOL_H264_MIN_BITRATE, Math.round(this.#bitrate * 0.7));
+      return;
+    }
     if (this.#native !== null) {
       this.#outSize = clampX11PoolSize(Math.floor((this.#outSize.width * 4) / 5), Math.floor((this.#outSize.height * 4) / 5));
       this.#native.bounds(this.#outSize.width, this.#outSize.height);
@@ -673,6 +697,11 @@ export class X11PoolView implements PoolBrowserView {
       this.#outSize = clampX11PoolSize(Math.floor((this.#outSize.width * 4) / 5), Math.floor((this.#outSize.height * 4) / 5));
     }
     this.#spawnFfmpeg();
+  }
+
+  requestKeyframe(): void {
+    if (this.#ended) return;
+    this.#native?.keyframe();
   }
 
   watchClipboard(cb: (clip: Clip) => void): () => void {
@@ -1177,7 +1206,7 @@ export class X11PoolBrowser implements PoolBrowserLike {
     this.#changed();
   }
 
-  async view(id: string, fit: PoolBrowserFit): Promise<PoolBrowserView> {
+  async view(id: string, fit: PoolBrowserFit, options?: PoolBrowserViewOptions): Promise<PoolBrowserView> {
     if (!this.open || id !== X11_POOL_PRIMARY_TAB) throw new Error("the browser tab closed");
     // Keep Xvfb framebuffer and Chromium window fixed at 1280x900 so normalized pointer coordinates never drift;
     // ffmpeg scales the output frame to `clampX11PoolSize(fit.width, fit.height)`.
@@ -1191,6 +1220,7 @@ export class X11PoolBrowser implements PoolBrowserLike {
       now: this.#o.now,
       used: this.#o.used,
       onClose: () => this.#views.delete(view),
+      h264: options?.h264 === true,
     });
     this.#views.add(view);
     return view;
