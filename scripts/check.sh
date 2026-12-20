@@ -171,14 +171,23 @@ open_tests() {
 export STILLFAIL_TEST_HUNG="$tmp/hung"
 mkdir -p "$STILLFAIL_TEST_HUNG"
 trap 'echo "stopped; still running:"; running tail; open_tests; exit 1' INT TERM
+# Give test failures the available lines first. Ordinary errors can include expected refusals.
+failure_lines() {
+  awk -v limit="$1" '
+    /left running after its tests|the program running the sessions ended|\.test\.ts: as it ended: |^[[:space:]]*✖ |AssertionError|ERR_ASSERTION|error TS[0-9]+|error\[E[0-9]+\]|FAILED/ {
+      if (printed < limit) { print; printed++ }
+      next
+    }
+    /Error:/ && count < limit { errors[++count] = $0 }
+    END { for (i = 1; i <= count && i + printed <= limit; i++) print errors[i] }
+  ' "$2"
+}
 # A failed step said to GitHub Actions too: an `::error` annotation of the lines that say what failed (the check run's
 # annotations held only "Process completed with exit code 1.", and with the REST quota spent by every session sharing
 # one token, an agent reading the run by GraphQL could not tell which test failed), and a section of the job's summary.
 annotate() {
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
-  # (without colours: POSIX sh has no $'\033', awk's escape stands for it)
-  awk '{ gsub(/\033\[[0-9;]*[A-Za-z]/, ""); sub(/\r$/, ""); print }' "$tmp/step.$1.log" > "$tmp/step.$1.plain"
-  grep -E 'left running after its tests|the program running the sessions ended|\.test\.ts: as it ended: |^✖ |AssertionError|ERR_ASSERTION|Error:|error TS[0-9]+|error\[E[0-9]+\]|FAILED' "$tmp/step.$1.plain" | head -12 > "$tmp/step.$1.key" || true
+  failure_lines 12 "$tmp/step.$1.plain" > "$tmp/step.$1.key"
   [ -s "$tmp/step.$1.key" ] || grep -v '^[[:space:]]*$' "$tmp/step.$1.plain" | tail -10 > "$tmp/step.$1.key" || true
   shard=${STATION_SLICE:-${STILLFAIL_STATION_SHARD:-}}
   # (a workflow command is one line: its message's %, CR and LF encoded, its title's colons and commas too)
@@ -213,12 +222,14 @@ report() {
       grep '^\[timing\] ' "$tmp/step.$i.log" | sed 's/^/  /' || true
     else
       echo "· $name … FAILED (${took} s)"
+      # Strip color so a test reporter's failure marker is at the start of its line.
+      awk '{ gsub(/\033\[[0-9;]*[A-Za-z]/, ""); sub(/\r$/, ""); print }' "$tmp/step.$i.log" > "$tmp/step.$i.plain"
       # (what a test file said of itself as it ended, before its summary: a process it left running, its station
       # ending; a file that failed whole says nothing more in the summary's last lines)
       grep -E "left running after its tests|^  [0-9]+ |the program running the sessions ended|\.test\.ts: as it ended: " "$tmp/step.$i.log" | head -20 | sed 's/^/    /'
       # (what Node's test runner and MoonBit's said failed, wherever it is: a subtest's assertion early in a long log
       # was past the tail's 40 lines below)
-      grep -E "^✖ |AssertionError|ERR_ASSERTION|Error:" "$tmp/step.$i.log" | head -30 | sed 's/^/    /'
+      failure_lines 30 "$tmp/step.$i.plain" | sed 's/^/    /'
       tail -40 "$tmp/step.$i.log" | sed 's/^/    /'
       # (what a test file left running as it ended fails that file with nothing of its own in the tail: said here
       # wherever it is in the log; main 345b3c51's station 4/6, hub-routes failed whole and nothing said why)
