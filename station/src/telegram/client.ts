@@ -22,6 +22,15 @@ const FILE_PATH_RE = /^[A-Za-z0-9_./-]+$/;
 
 export type FetchLike = typeof fetch;
 
+export const WORKING_EMOJI = "👀";
+
+/// `setMessageReaction`'s parameters: the working 👀 on a message, or none.
+export const reactionParams = (chat: number, message: number, on: boolean): Record<string, Json> => ({
+  chat_id: chat,
+  message_id: message,
+  reaction: on ? [{ type: "emoji", emoji: WORKING_EMOJI }] : [],
+});
+
 export class TelegramApiError extends Error {
   readonly method: string;
   readonly status: number;
@@ -157,6 +166,11 @@ export class TelegramClient {
 
   sendChatAction(chat: number, thread: number | null, signal?: AbortSignal) {
     return this.call("sendChatAction", { chat_id: chat, action: "typing", ...(thread === null ? {} : { message_thread_id: thread }) }, { signal });
+  }
+
+  /// A 👀 on a message (`on`), or none.
+  setMessageReaction(chat: number, message: number, on: boolean, signal?: AbortSignal) {
+    return this.call("setMessageReaction", reactionParams(chat, message, on), { signal });
   }
 
   /// A file as a photo or a document (multipart); the Bot API takes up to `MAX_UPLOAD_BYTES`. `extra` are the form's other

@@ -7279,5 +7279,207 @@
    "status": 0,
    "out": false
   }
- ]
+ ],
+ "reactions": {
+  "target": [
+   {
+    "input": "42",
+    "out": true
+   },
+   {
+    "input": "1",
+    "out": true
+   },
+   {
+    "input": "999999999999999",
+    "out": true
+   },
+   {
+    "input": "1234567890123456",
+    "out": false
+   },
+   {
+    "input": "0",
+    "out": false
+   },
+   {
+    "input": "042",
+    "out": false
+   },
+   {
+    "input": "-5",
+    "out": false
+   },
+   {
+    "input": "cb-9",
+    "out": false
+   },
+   {
+    "input": "",
+    "out": false
+   },
+   {
+    "input": null,
+    "out": false
+   }
+  ],
+  "nextWant": [
+   {
+    "want": "",
+    "ts": "42",
+    "status": "思考中",
+    "out": "42"
+   },
+   {
+    "want": "42",
+    "ts": "43",
+    "status": "x",
+    "out": "43"
+   },
+   {
+    "want": "42",
+    "ts": "cb-1",
+    "status": "x",
+    "out": "42"
+   },
+   {
+    "want": "",
+    "ts": "cb-1",
+    "status": "x",
+    "out": ""
+   },
+   {
+    "want": "42",
+    "ts": "42",
+    "status": "",
+    "out": ""
+   },
+   {
+    "want": "42",
+    "ts": null,
+    "status": "  ",
+    "out": ""
+   }
+  ],
+  "step": [
+   {
+    "want": "",
+    "shown": "",
+    "out": {
+     "kind": "idle"
+    }
+   },
+   {
+    "want": "42",
+    "shown": "42",
+    "out": {
+     "kind": "idle"
+    }
+   },
+   {
+    "want": "42",
+    "shown": "",
+    "out": {
+     "kind": "set",
+     "message": "42"
+    }
+   },
+   {
+    "want": "",
+    "shown": "42",
+    "out": {
+     "kind": "clear",
+     "message": "42"
+    }
+   },
+   {
+    "want": "43",
+    "shown": "42",
+    "out": {
+     "kind": "clear",
+     "message": "42"
+    }
+   }
+  ],
+  "shownAfter": [
+   {
+    "step": {
+     "kind": "set",
+     "message": "7"
+    },
+    "outcome": "landed",
+    "out": "7"
+   },
+   {
+    "step": {
+     "kind": "set",
+     "message": "7"
+    },
+    "outcome": "unknown",
+    "out": "7"
+   },
+   {
+    "step": {
+     "kind": "set",
+     "message": "7"
+    },
+    "outcome": "stopped",
+    "out": "7"
+   },
+   {
+    "step": {
+     "kind": "set",
+     "message": "7"
+    },
+    "outcome": "refused",
+    "out": ""
+   },
+   {
+    "step": {
+     "kind": "clear",
+     "message": "7"
+    },
+    "outcome": "stopped",
+    "out": "7"
+   },
+   {
+    "step": {
+     "kind": "clear",
+     "message": "7"
+    },
+    "outcome": "landed",
+    "out": ""
+   },
+   {
+    "step": {
+     "kind": "clear",
+     "message": "7"
+    },
+    "outcome": "refused",
+    "out": ""
+   },
+   {
+    "step": {
+     "kind": "clear",
+     "message": "7"
+    },
+    "outcome": "unknown",
+    "out": ""
+   }
+  ],
+  "params": [
+   {
+    "chat": -1001234,
+    "message": 42,
+    "on": true,
+    "out": "{\"chat_id\":-1001234,\"message_id\":42,\"reaction\":[{\"type\":\"emoji\",\"emoji\":\"👀\"}]}"
+   },
+   {
+    "chat": -1001234,
+    "message": 42,
+    "on": false,
+    "out": "{\"chat_id\":-1001234,\"message_id\":42,\"reaction\":[]}"
+   }
+  ]
+ }
 }

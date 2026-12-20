@@ -4,9 +4,10 @@ import "host_upkeep"
 import "sql_db"
 
 // What a Telegram connect's chats are shown beyond what the agents post (station/src/telegram/surface.ts `working`,
-// `cardEnded`; card-ends.ts `showEnded`): "typing" once as an agent starts working, and the buttons of a question that
-// stopped waiting other than by its buttons taken away, with why said under its words. Both are best effort, and run on
-// `connect_pool` (never the sessions actor, which never calls the Bot API).
+// `cardEnded`; card-ends.ts `showEnded`): "typing" as an agent works, a 👀 on the message it works on until it stops
+// (`host_connects` telegram_react.pion), and the buttons of a question that stopped waiting other than by its buttons taken
+// away, with why said under its words. All are best effort, and run on `connect_pool` (never the sessions actor, which never
+// calls the Bot API); the 👀's wanted state is set on the actor before its job is queued.
 
 struct TelegramShowJob {
   data : String
@@ -15,6 +16,8 @@ struct TelegramShowJob {
   thread_ts : String
   // The status words of a "typing" ("" for a card's end).
   status : String
+  // A 👀 run was begun for this thread (`telegram_react_want` said so): the job runs it, or releases it when refused.
+  react : Bool
   // A card that stopped waiting: its message's id, words and card, why it ended (card-ends.ts `CardEnd.why`), and who
   // wrote the message that ended it.
   ts : String
@@ -26,9 +29,16 @@ struct TelegramShowJob {
 
 fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime::CancelToken) -> Unit {
   let stop = telegram_call_stop(self.data, self.connect_id, stop0)
-  let cfg = match telegram_config_of(self.data, self.connect_id) { Some(c) => c; None => return }
+  let cfg = match telegram_config_of(self.data, self.connect_id) {
+    Some(c) => c
+    None => {
+      self.refuse()
+      return
+    }
+  }
   if self.ended == "" {
     host_connects::telegram_working(w, stop, cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
+    if self.react { host_connects::telegram_react_run(w, stop, cfg.telegram_bot_token, self.connect_id, self.channel, self.thread_ts) }
     return
   }
   let card = match base_codec::json_parse(self.card) { Ok(c) => c; Err(_) => return }
@@ -40,10 +50,21 @@ fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime:
   host_connects::telegram_card_ended(w, stop, words, self.data, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
 }
 
-/// "typing" in a Telegram thread (best effort, nothing repeated), off the sessions actor.
-fn telegram_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
-  let job = TelegramShowJob::{ data: data, connect_id: connect_id, channel: channel, thread_ts: thread_ts, status: status, ts: "", text: "", card: "", ended: "", by: "" }
-  let _ = submit_routed_forward(pool, waits, Job::TelegramShow(job))
+/// A job that will not run (the pool refused it, or its connect is gone): the thread's 👀 may be asked for again.
+fn TelegramShowJob::refuse(self : TelegramShowJob) -> Unit {
+  if self.react { host_connects::telegram_react_release(self.connect_id, self.channel, self.thread_ts) }
+}
+
+/// "typing" in a Telegram thread (best effort), and its 👀 on `mts` (the message it works on) until the work ends, off the
+/// sessions actor. The 👀's wanted state changes here, in the order the calls come; a clear that wants nothing queues nothing.
+fn telegram_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String, mts : Option[String]) -> Unit {
+  let react = host_connects::telegram_react_want(connect_id, channel, thread_ts, mts.unwrap_or(""), status)
+  if status.trim() == "" && !react { return }
+  let job = TelegramShowJob::{ data: data, connect_id: connect_id, channel: channel, thread_ts: thread_ts, status: status, react: react, ts: "", text: "", card: "", ended: "", by: "" }
+  match submit_routed_forward(pool, waits, Job::TelegramShow(job)) {
+    Handled => ()
+    _ => if react { host_connects::telegram_react_release(connect_id, channel, thread_ts) }
+  }
 }
 
 // The Telegram cards that stopped waiting since the sessions actor last looked (card-ends.ts `showEnded`), followed as
@@ -337,5 +358,5 @@ fn build_telegram_card_ended_job(db : sql_db::Db, data : String, thread : Int64,
       _ => ()
     }
   }
-  Some(TelegramShowJob::{ data: data, connect_id: text_column(row, "connect"), channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", ts: ts, text: text_column(row, "text"), card: card_text, ended: why, by: by })
+  Some(TelegramShowJob::{ data: data, connect_id: text_column(row, "connect"), channel: text_column(row, "channel"), thread_ts: text_column(row, "thread_ts"), status: "", react: false, ts: ts, text: text_column(row, "text"), card: card_text, ended: why, by: by })
 }

@@ -110,6 +110,13 @@ fn tg_vectors_tokenrefusals() -> base_codec::Json {
   }
 }
 
+fn tg_vectors_reactions() -> base_codec::Json {
+  match base_codec::json_parse("{\"target\":[{\"input\":\"42\",\"out\":true},{\"input\":\"1\",\"out\":true},{\"input\":\"999999999999999\",\"out\":true},{\"input\":\"1234567890123456\",\"out\":false},{\"input\":\"0\",\"out\":false},{\"input\":\"042\",\"out\":false},{\"input\":\"-5\",\"out\":false},{\"input\":\"cb-9\",\"out\":false},{\"input\":\"\",\"out\":false},{\"input\":null,\"out\":false}],\"nextWant\":[{\"want\":\"\",\"ts\":\"42\",\"status\":\"\\u601d\\u8003\\u4e2d\",\"out\":\"42\"},{\"want\":\"42\",\"ts\":\"43\",\"status\":\"x\",\"out\":\"43\"},{\"want\":\"42\",\"ts\":\"cb-1\",\"status\":\"x\",\"out\":\"42\"},{\"want\":\"\",\"ts\":\"cb-1\",\"status\":\"x\",\"out\":\"\"},{\"want\":\"42\",\"ts\":\"42\",\"status\":\"\",\"out\":\"\"},{\"want\":\"42\",\"ts\":null,\"status\":\"  \",\"out\":\"\"}],\"step\":[{\"want\":\"\",\"shown\":\"\",\"out\":{\"kind\":\"idle\"}},{\"want\":\"42\",\"shown\":\"42\",\"out\":{\"kind\":\"idle\"}},{\"want\":\"42\",\"shown\":\"\",\"out\":{\"kind\":\"set\",\"message\":\"42\"}},{\"want\":\"\",\"shown\":\"42\",\"out\":{\"kind\":\"clear\",\"message\":\"42\"}},{\"want\":\"43\",\"shown\":\"42\",\"out\":{\"kind\":\"clear\",\"message\":\"42\"}}],\"shownAfter\":[{\"step\":{\"kind\":\"set\",\"message\":\"7\"},\"outcome\":\"landed\",\"out\":\"7\"},{\"step\":{\"kind\":\"set\",\"message\":\"7\"},\"outcome\":\"unknown\",\"out\":\"7\"},{\"step\":{\"kind\":\"set\",\"message\":\"7\"},\"outcome\":\"stopped\",\"out\":\"7\"},{\"step\":{\"kind\":\"set\",\"message\":\"7\"},\"outcome\":\"refused\",\"out\":\"\"},{\"step\":{\"kind\":\"clear\",\"message\":\"7\"},\"outcome\":\"stopped\",\"out\":\"7\"},{\"step\":{\"kind\":\"clear\",\"message\":\"7\"},\"outcome\":\"landed\",\"out\":\"\"},{\"step\":{\"kind\":\"clear\",\"message\":\"7\"},\"outcome\":\"refused\",\"out\":\"\"},{\"step\":{\"kind\":\"clear\",\"message\":\"7\"},\"outcome\":\"unknown\",\"out\":\"\"}],\"params\":[{\"chat\":-1001234,\"message\":42,\"on\":true,\"out\":\"{\\\"chat_id\\\":-1001234,\\\"message_id\\\":42,\\\"reaction\\\":[{\\\"type\\\":\\\"emoji\\\",\\\"emoji\\\":\\\"\\ud83d\\udc40\\\"}]}\"},{\"chat\":-1001234,\"message\":42,\"on\":false,\"out\":\"{\\\"chat_id\\\":-1001234,\\\"message_id\\\":42,\\\"reaction\\\":[]}\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("telegram vectors reactions: " + e)
+  }
+}
+
 fn tgv_arr(j : base_codec::Json) -> Array[base_codec::Json] {
   match j {
     base_codec::Json::Arr(xs) => xs
@@ -414,5 +421,50 @@ test "telegram parity: token refusal vectors" {
     }
     let status = station_common::json_int_field(v, "status").unwrap_or(0)
     assert_eq_str(tg_token_refused(tgv_s(v, "method"), status).to_string(), want.to_string(), "refused " + tgv_s(v, "method") + " " + status.to_string())
+  }
+}
+
+fn tgv_react_step_of(j : base_codec::Json) -> TgReactStep {
+  match tgv_s(j, "kind") {
+    "set" => TgReactStep::Set(tgv_s(j, "message"))
+    "clear" => TgReactStep::Clear(tgv_s(j, "message"))
+    _ => TgReactStep::Idle
+  }
+}
+
+fn tgv_react_step_words(s : TgReactStep) -> String {
+  match s {
+    Set(m) => "set " + m
+    Clear(m) => "clear " + m
+    Idle => "idle"
+  }
+}
+
+test "telegram parity: reaction vectors (which message, what to ask, what Telegram carries after)" {
+  let v = tg_vectors_reactions()
+  for t in tgv_arr(tgv_get(v, "target")) {
+    let want = match tgv_get(t, "out") { base_codec::Json::Bool(b) => b; _ => false }
+    assert_eq_str(tg_reaction_target(tgv_str(tgv_get(t, "input"))).to_string(), want.to_string(), "target " + tgv_str(tgv_get(t, "input")))
+  }
+  for t in tgv_arr(tgv_get(v, "nextWant")) {
+    assert_eq_str(tg_react_next_want(tgv_s(t, "want"), tgv_str(tgv_get(t, "ts")), tgv_s(t, "status")), tgv_s(t, "out"), "nextWant " + tgv_s(t, "want") + " " + tgv_str(tgv_get(t, "ts")))
+  }
+  for t in tgv_arr(tgv_get(v, "step")) {
+    assert_eq_str(tgv_react_step_words(tg_react_step(tgv_s(t, "want"), tgv_s(t, "shown"))), tgv_react_step_words(tgv_react_step_of(tgv_get(t, "out"))), "step " + tgv_s(t, "want") + " " + tgv_s(t, "shown"))
+  }
+  for t in tgv_arr(tgv_get(v, "shownAfter")) {
+    let outcome = match tgv_s(t, "outcome") {
+      "landed" => TgReactOutcome::Landed
+      "refused" => TgReactOutcome::Refused
+      "stopped" => TgReactOutcome::Stopped
+      _ => TgReactOutcome::Unknown
+    }
+    assert_eq_str(tg_react_shown_after(tgv_react_step_of(tgv_get(t, "step")), outcome), tgv_s(t, "out"), "shownAfter " + tgv_s(t, "outcome"))
+  }
+  for t in tgv_arr(tgv_get(v, "params")) {
+    let on = match tgv_get(t, "on") { base_codec::Json::Bool(b) => b; _ => false }
+    let want = match base_codec::json_parse(tgv_s(t, "out")) { base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(j); base_codec::JsonParseResult::Err(e) => e }
+    let got = base_codec::json_stringify(tg_reaction_params(station_common::json_int64_field(t, "chat").unwrap_or(0L).to_string(), station_common::json_int64_field(t, "message").unwrap_or(0L).to_string(), on))
+    assert_eq_str(got, want, "params " + on.to_string())
   }
 }

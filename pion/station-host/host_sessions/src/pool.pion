@@ -743,7 +743,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     FeishuQuotedFetch(j) => reject_feishu_quoted(j.inflight_key, j.ev.ack)
     LocalFeishuWorking(_) => ()
     LocalSlackLive(j) => j.refuse()
-    TelegramShow(_) => ()
+    TelegramShow(j) => j.refuse()
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }

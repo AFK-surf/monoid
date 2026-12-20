@@ -429,12 +429,7 @@ test "connect.call on a Telegram connect: post, cardEnded and download are answe
     Ok(ans) => debug_assert(prop(ans.json(), "result") is Null, "working: nothing to say")
     Err(e) => panic("working failed: " + e)
   }
-  // the arm a World reaches (`telegram_peer_working`) sends "typing" with the connect's token to a chat with an address, and
-  // says nothing for a connect gone, a blank status or a chat with no address
-  debug_assert(telegram_peer_working_token(data, "tg-a", "tg_555", "tg_555", "Working") == Some("1:x"), "typing is sent with the connect's token")
-  debug_assert(telegram_peer_working_token(data, "gone", "tg_555", "tg_555", "Working") is None, "a connect gone: nothing")
-  debug_assert(telegram_peer_working_token(data, "tg-a", "tg_555", "tg_555", "  ") is None, "a blank status: nothing")
-  debug_assert(telegram_peer_working_token(data, "tg-a", "nope", "nope", "Working") is None, "no address: nothing")
+  // the arm a World reaches (`telegram_peer_working`) is `telegram_call_stop_e2e`'s: its mts is the message the 👀 goes on
   match ask("userName", [base_codec::json_str("555")]) {
     Ok(ans) => debug_assert(base_codec::json_stringify(prop(ans.json(), "result")) == "\"Alice\"", "the name kept")
     Err(e) => panic("userName failed: " + e)
@@ -499,14 +494,19 @@ test "a Telegram connect is described to another station as Node describes it" (
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "telegram_peer_working: a connect with no token, or no words to say, asks Telegram nothing" (w : World) {
+test "telegram_peer_working: a connect with no token asks Telegram nothing and leaves no 👀 run held" (w : World) {
   station_sys::set_world(w)
   let data = cp_test_dir("telegram-working")
   let none = "{\"connects\":[{\"id\":\"a\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}},{\"id\":\"b\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}"
   debug_assert(station_sys::write_file_atomic(data + "/config.json", none.to_bytes(), mode=384), "write config")
-  debug_assert(telegram_peer_working_token(data, "a", "tg_555", "tg_555", "Working") is None, "no token: nothing")
-  debug_assert(telegram_peer_working_token(data, "missing", "tg_555", "tg_555", "Working") is None, "no connect: nothing")
-  debug_assert(telegram_peer_working_token(data, "b", "tg_555", "tg_555", "") is None, "no words: nothing")
+  let stop = host_runtime::CancelToken::new()
+  // (the wanted 👀 is set before the connect is looked up: where it has no token here, the run is let go, never held)
+  telegram_peer_working(w, stop, data, "a", "tg_555", "tg_555", Some("42"), "Working")
+  debug_assert(host_connects::telegram_react_want("a", "tg_555", "tg_555", "42", "Working"), "a run can be begun again")
+  host_connects::telegram_react_release("a", "tg_555", "tg_555")
+  telegram_peer_working(w, stop, data, "missing", "tg_555", "tg_555", Some("42"), "Working")
+  debug_assert(host_connects::telegram_react_want("missing", "tg_555", "tg_555", "42", "Working"), "a connect gone: not held")
+  host_connects::telegram_react_release("missing", "tg_555", "tg_555")
   debug_assert(telegram_config_of(data, "a").is_none() && telegram_config_of(data, "b").is_some(), "the token is what finds the connect")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

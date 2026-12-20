@@ -27,6 +27,9 @@ class FakeBot {
   /// While set, the first `deleteWebhook` is answered only once this settles (a station asking Telegram, after it
   /// looked at the config, so that another request can write its connect meanwhile).
   holdDelete: Promise<void> | null = null;
+  /// While set, the first `sendMessage` is answered only once this settles (so the test can observe the 👀 reaction
+  /// before the fast fake agent finishes its turn and clears it).
+  holdSend: Promise<void> | null = null;
   #taken = new Map<string, number>();
   #waiting: { method: string; pred: (c: Call) => boolean; resolve: (c: Call) => void }[] = [];
   #queue: Json[] = [];
@@ -143,7 +146,16 @@ class FakeBot {
         res.on("close", () => { this.#parked = this.#parked.filter((p) => p.res !== res); });
         return this.#flush();
       }
-      case "sendMessage":
+      case "sendMessage": {
+        const held = this.holdSend;
+        if (held !== null) {
+          this.holdSend = null;
+          await held;
+        }
+        this.#sent += 1;
+        if (json?.reply_markup !== undefined) this.#keyboards.add(1000 + this.#sent);
+        return this.#answer(res, { ok: true, result: { message_id: 1000 + this.#sent, date: 1, chat: { id: Number(json?.chat_id ?? 0), type: "private" } } });
+      }
       case "sendDocument":
       case "sendPhoto":
         this.#sent += 1;
@@ -246,11 +258,22 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     assert.deepEqual(paired.map((u: Json) => [u.id, u.name]), [["555", "Alice"]]);
     assert.equal((await ask("GET", "/overview")).json.telegramPairings.length, 0, "a code is used once");
 
-    // an inbound message opens a thread of the connect; the agent's reply goes out through the Bot API
+    // an inbound message opens a thread of the connect; the agent's reply goes out through the Bot API.
+    // Hold the fast fake agent's `sendMessage` response until the 👀 reaction lands so the turn cannot finish and clear
+    // the wanted state before `telegram_react_run` runs (their order against "typing" is not asserted).
+    let releaseSend!: () => void;
+    bot.holdSend = new Promise<void>((r) => { releaseSend = r; });
     const reply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-1"));
+    const reacting = bot.expect("setMessageReaction", (c) => c.json?.message_id === 2 && c.json.reaction.length === 1);
     bot.push({ update_id: 101, message: { message_id: 2, date: 2, chat, from: user, text: "hello from telegram" } });
+    const reacted = await reacting;
+    assert.deepEqual(reacted.json.reaction, [{ type: "emoji", emoji: "👀" }]);
+    assert.equal(reacted.json.chat_id, 555);
+    releaseSend();
     const replied = await reply;
     assert.equal(replied.json.chat_id, 555);
+    const unreacted = await bot.expect("setMessageReaction", (c) => c.json?.message_id === 2 && c.json.reaction.length === 0);
+    assert.equal(unreacted.json.chat_id, 555);
     // the agent is told the message as Node tells it: via telegram, from the person's name and @username
     const prompts = readdirSync(out).filter((f) => /^prompt-.*-1\.json$/.test(f)).map((f) => ({ at: statSync(join(out, f)).mtimeMs, text: readFileSync(join(out, f), "utf8").replaceAll('\\"', '"') }));
     const prompt = prompts.filter((p) => p.text.includes("hello from telegram")).sort((x, y) => y.at - x.at)[0]?.text; // (the newest: the directory outlives a run)
