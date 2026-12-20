@@ -118,10 +118,11 @@ fi
 # Scale usage-15m by its four-core test time ratio (27 x 0.41). After the tab event, browser-headful-config
 # takes less than a second. Keep it listed at 2 to preserve isolation. Both workload fixtures now fit at 2.
 # Scale move-plan-bounded (32 x 0.66) and replica-s3 (33 x 0.79) by their mean wall time ratios on four cores.
+# Scale cloud-archive-upkeep by its mean wall time ratio on four cores (44 x 0.89).
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
 long="test/replica-heap-bounded.test.ts:56 test/rules-fork.test.ts:42 test/move-accounts.test.ts:37"
 long="$long test/chat-handover-steps.test.ts:21 test/hub.test.ts:39 test/chat-handover-moves.test.ts:36"
-long="$long test/cloud-archive.test.ts:26 test/cloud-archive-upkeep.test.ts:44 test/replica-retire.test.ts:34"
+long="$long test/cloud-archive.test.ts:26 test/cloud-archive-upkeep.test.ts:39 test/replica-retire.test.ts:34"
 long="$long test/chat-handover-back.test.ts:29 test/chat-handover.test.ts:27 test/agy.test.ts:11"
 long="$long test/memory-sync-random-2.test.ts:59 test/memory-sync-random.test.ts:39 test/replica-stations.test.ts:35"
 long="$long test/rules-fork-person-b.test.ts:25 test/hub-tools.test.ts:24 test/rules-fork-person-a.test.ts:24"
