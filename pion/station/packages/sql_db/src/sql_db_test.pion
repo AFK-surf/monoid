@@ -1866,29 +1866,34 @@ test "pending_cards_write_gen tracks card tables, threads.surface, exec/DDL alon
   expect(pending_cards_write_gen() == b_all + 1, "bump_all_shared_writes advances pending_cards_write_gen")
 }
 
-test "file_stamp helpers: stamp_stepped_by_one and untracked SQL detection" {
+test "file_stamp helpers: stamp_stepped_by and untracked SQL detection" {
   // Mode 1 (Rollback): +1 accepted, +0 and +2 rejected, wrap-around 0xFFFFFFFF -> 0 accepted.
   let r0 = FileStamp::{ w0: (1L << 32L) | 10L, w1: 0L, w2: 0L, w3: 0L }
   let r1 = FileStamp::{ w0: (1L << 32L) | 11L, w1: 0L, w2: 0L, w3: 0L }
   let r2 = FileStamp::{ w0: (1L << 32L) | 12L, w1: 0L, w2: 0L, w3: 0L }
-  expect(stamp_stepped_by_one(r0, r1), "rollback +1")
-  expect(!stamp_stepped_by_one(r0, r0), "rollback +0 rejected")
-  expect(!stamp_stepped_by_one(r0, r2), "rollback +2 rejected")
+  expect(stamp_stepped_by(r0, r1, 1), "rollback +1")
+  expect(!stamp_stepped_by(r0, r0, 1), "rollback +0 rejected")
+  expect(!stamp_stepped_by(r0, r2, 1), "rollback +2 rejected")
   let mask32 = (1L << 32L) - 1L
   let rw0 = FileStamp::{ w0: (1L << 32L) | mask32, w1: 0L, w2: 0L, w3: 0L }
   let rw1 = FileStamp::{ w0: (1L << 32L) | 0L, w1: 0L, w2: 0L, w3: 0L }
-  expect(stamp_stepped_by_one(rw0, rw1), "rollback 32-bit wrap +1")
+  expect(stamp_stepped_by(rw0, rw1, 1), "rollback 32-bit wrap +1")
 
   // Mode 2 (WAL): +1 with mxFrame > 0 accepted; mxFrame == 0 rejected; mode switch rejected.
   let w0 = FileStamp::{ w0: (2L << 32L) | 5L, w1: (1L << 32L) | 10L, w2: 1L, w3: 2L }
   let w1 = FileStamp::{ w0: (2L << 32L) | 6L, w1: (2L << 32L) | 10L, w2: 3L, w3: 2L }
   let w1_zero = FileStamp::{ w0: (2L << 32L) | 6L, w1: 10L, w2: 3L, w3: 2L }
   let w2 = FileStamp::{ w0: (2L << 32L) | 7L, w1: (3L << 32L) | 10L, w2: 4L, w3: 2L }
-  expect(stamp_stepped_by_one(w0, w1), "wal +1 with mxFrame>0")
-  expect(!stamp_stepped_by_one(w0, w1_zero), "wal +1 with mxFrame==0 rejected")
-  expect(!stamp_stepped_by_one(w0, w2), "wal +2 rejected")
-  expect(!stamp_stepped_by_one(r0, w1), "mode switch rejected")
+  expect(stamp_stepped_by(w0, w1, 1), "wal +1 with mxFrame>0")
+  expect(!stamp_stepped_by(w0, w1_zero, 1), "wal +1 with mxFrame==0 rejected")
+  expect(!stamp_stepped_by(w0, w2, 1), "wal +2 rejected")
+  expect(!stamp_stepped_by(r0, w1, 1), "mode switch rejected")
 
+  expect(stamp_stepped_by(w0, w0, 0) && !stamp_stepped_by(w0, w1, 0), "zero requires identical stamp")
+  expect(stamp_stepped_by(w0, w2, 2), "two pages written by separate commits")
+  expect(!stamp_stepped_by(w0, w1, -1), "negative")
+  expect(stamp_stepped_by(w0, FileStamp::{ ..w0, w0: w0.w0 + 256L }, 256), "limit")
+  expect(!stamp_stepped_by(w0, FileStamp::{ ..w0, w0: w0.w0 + 257L }, 257), "over limit")
   // Untracked SQL detection
   expect(sql_creates_temp_or_attach("CREATE TEMP TABLE t(x INT)"), "create temp")
   expect(sql_creates_temp_or_attach("CREATE TEMPORARY TABLE t(x INT)"), "create temporary")
@@ -2237,4 +2242,37 @@ test "outflow touches: only named thread creation and deletion share the project
     db.publish_shared_writes()
     expect(thread_project_write_gen() == before + 1, sql)
   }
+}
+
+test "profile_status precise writes require stable keys" {
+  for sql in ["DELETE FROM profile_status WHERE profile=?1", "UPDATE profile_status SET quota_json=?2 WHERE profile=?1", "REPLACE INTO profile_status(profile) VALUES(?)", "INSERT OR IGNORE INTO profile_status(profile) VALUES(?)", "INSERT INTO profile_status(profile) VALUES(?) ON CONFLICT(profile) DO UPDATE SET check_json=NULL"] {
+    expect(is_profile_status_profile_sql(sql), sql)
+  }
+  for sql in ["UPDATE profile_status SET profile=?", "UPDATE OR IGNORE profile_status SET quota_json=?", "UPDATE profile_status SET oid=?", "UPDATE profile_status SET _rowid_=?", "DELETE FROM profile_status; DELETE FROM usage", "DELETE FROM profile_status -- note", "WITH t AS (SELECT 1) DELETE FROM profile_status", "DELETE FROM usage", "INSERT INTO profile_status VALUES(?) ON CONFLICT(profile) DO UPDATE SET rowid=2", "INSERT INTO profile_status VALUES(?) ON CONFLICT(oid) DO NOTHING"] {
+    expect(!is_profile_status_profile_sql(sql), sql)
+  }
+}
+
+test "profile_status ring and commit barrier" {
+  let db = Db::mock_for_test(97L)
+  let start = profile_status_told_seq()
+  db.begin_profile_status_commit()
+  expect(capture_profile_status_gens() is None, "commit barrier")
+  db.note_profile_status(ProfileStatusTouch::Profile("a"))
+  db.publish_shared_writes()
+  db.end_profile_status_commit()
+  let t = profile_status_touched_since(start).unwrap_or([])
+  expect(t.length() == 1 && t[0] is ProfileStatusTouch::Profile("a"), "precise")
+  expect(profile_status_touched_since(start + 2) is None, "future")
+  for _ in 0..<64 { tell_profile_status([ProfileStatusTouch::Profile("b")], true) }
+  expect(profile_status_touched_since(start) is None, "overflow")
+  expect(profile_status_touched_since(start + 1).unwrap_or([]).length() == 64, "capacity")
+  let seq = profile_status_told_seq()
+  for _ in 0..<65 { db.note_profile_status(ProfileStatusTouch::Profile("b")) }
+  db.publish_shared_writes()
+  expect(profile_status_touched_since(seq) is None, "transaction overflow")
+  let prior = profile_status_told_seq()
+  db.note_table_write("DELETE FROM profile_status", false)
+  db.publish_shared_writes()
+  expect(profile_status_touched_since(prior) is None, "unknown")
 }

@@ -357,7 +357,7 @@ fn keep_checked_at(db : sql_db::Db, id : String, check : base_codec::Json, quota
   if quota_text == "" || borrowed { return }
   match base_codec::json_parse(quota_text) {
     Ok(Obj(fs)) => {
-      let _ = db.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fs))),sql_db::int64_to_json(now_ms)])
+      let _ = db.run_profile_status_profile("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fs))),sql_db::int64_to_json(now_ms)], id)
     }
     _ => ()
   }
@@ -365,7 +365,7 @@ fn keep_checked_at(db : sql_db::Db, id : String, check : base_codec::Json, quota
 
 fn keep_quota_at(db : sql_db::Db, id : String, quota : base_codec::Json, now_ms : Int64) -> Unit {
   account_summary_due()
-  let _ = db.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(quota)),sql_db::int64_to_json(now_ms)])
+  let _ = db.run_profile_status_profile("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(quota)),sql_db::int64_to_json(now_ms)], id)
 }
 
 fn keep_quota(w : World, db : sql_db::Db, id : String, quota : base_codec::Json) -> Unit {
@@ -389,23 +389,23 @@ fn keep_check_and_quota_at(db : sql_db::Db, id : String, check : Option[base_cod
   }
   let now = sql_db::int64_to_json(now_ms)
   match (next_check, next_quota) {
-    (Some(c), Some(q)) => match db.run(
+    (Some(c), Some(q)) => match db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,?3,?4,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at,quota_json=excluded.quota_json,quota_at=excluded.quota_at",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(c)), now, base_codec::json_str(base_codec::json_stringify(q))],
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(c)), now, base_codec::json_str(base_codec::json_stringify(q))], id
     ) {
       Ok(_) => Ok(true)
       Err(e) => Err(e)
     }
-    (Some(c), None) => match db.run(
+    (Some(c), None) => match db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(c)), now],
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(c)), now], id
     ) {
       Ok(_) => Ok(true)
       Err(e) => Err(e)
     }
-    (None, Some(q)) => match db.run(
+    (None, Some(q)) => match db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q)), now],
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q)), now], id
     ) {
       Ok(_) => Ok(true)
       Err(e) => Err(e)
