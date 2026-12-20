@@ -78,6 +78,15 @@ pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers :
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
+// Only admitted requests can leave a terminal reply here, one per caller or keyed waiter.
+fn PlaneInbox::send_told(self : PlaneInbox, token : Int64, status : Int, kind : String, body : String) -> Unit {
+  if self.input.try_send(PlaneMessage::Told(token, status, kind, body)) { return }
+  let fallback = PlaneMessage::Told(token, status, kind, body)
+  if self.actor_answers.send(move fallback) {
+    let _ = self.input.try_send(PlaneMessage::ProbeWake)
+  }
+}
+
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String, no_cache : Bool = false) -> Unit {
   self.told(status, content_type, body, no_cache=no_cache)
 }
@@ -93,8 +102,7 @@ pub fn MemberAsk::answer_projected(
 ) -> Unit {
   let (ps, pk, pb) = project_once_reply(Some(project), self.path, self.headers, self.body, status, content_type, body)
   let (fs, fk, fb) = apply_s1a_get_tag(self.viewer, self.method, self.path, self.headers, ps, pk, pb)
-  let message = PlaneMessage::Told(self.token, fs, fk, fb)
-  let _ = self.inbox.input.send(move message)
+  self.inbox.send_told(self.token, fs, fk, fb)
   match self.once {
     Some((slot, book)) => book.answered(slot, status, content_type, body, self.inbox, project=Some(project))
     None => ()
@@ -112,8 +120,7 @@ pub fn MemberAsk::answer_headers(self : MemberAsk, status : Int, headers : Array
 // Told the door, a keyed write settled with the same `kind` (`told_headers`) its waiters and a retry are given.
 fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String, no_cache : Bool = false) -> Unit {
   let (fs, fk, fb) = apply_s1a_get_tag(self.viewer, self.method, self.path, self.headers, status, kind, body)
-  let message = PlaneMessage::Told(self.token, fs, fk, fb)
-  let _ = self.inbox.input.send(move message)
+  self.inbox.send_told(self.token, fs, fk, fb)
   match self.once {
     Some((slot, book)) => book.answered(slot, status, kind, body, self.inbox, no_cache=no_cache)
     None => ()

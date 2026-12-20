@@ -351,6 +351,12 @@ pub fn PlaneInbox::try_roster_to(self : PlaneInbox, ws : Option[String], to : Re
   false
 }
 
+pub fn PlaneInbox::try_rosters_to(self : PlaneInbox, to : Reply) -> Bool {
+  if self.input.try_send(PlaneMessage::Rosters(to)) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
+  false
+}
+
 // Every workspace of this station's with its other stations, as the control plane lists them (share/index.ts
 // `rosters`): `{station, home, current, removed, workspaces: [{workspace, stations: [id]}]}`.
 pub fn PlaneInbox::rosters_to(self : PlaneInbox, to : Reply) -> Bool {
@@ -864,7 +870,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     pion_rt_trim_thread()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
-    let (ended, looked)=take_burst(first, fn() { inbox.input.try_recv() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })
+    let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })
     if looked {
       last_disk_poll_ms = clock_ms()
       last_mesh_gen = mesh_gen()

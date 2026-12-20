@@ -270,7 +270,7 @@ fn LaneJob::refuse(self : LaneJob, why : host_http::Reply) -> Unit {
     }
     Line(l) => {
       host_runtime::cancel(l.cancel)
-      let _ = l.ask.more("{\"status\":" + why.status.to_string() + ",\"body\":" + why.body + "}\n", true)
+      let _ = l.ask.try_more("{\"status\":" + why.status.to_string() + ",\"body\":" + why.body + "}\n", true)
     }
     Whole(b) => b.ask.answer(why.status, "application/json", why.body)
     SharedOf(j) => j.refuse()
