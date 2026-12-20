@@ -152,7 +152,34 @@ fn NamedFacts::loose_asking(self : NamedFacts, prefix : String, sessions : Map[S
   out
 }
 
+struct DrawnFile {
+  ordinal : Int
+  upload : Option[String]
+  owner : Option[String]
+  held : Bool
+}
+
+struct DrawnLink {
+  href : String
+  key : String
+  chat : store::ChatNamed
+  agents : Array[base_codec::Json]
+}
+
+struct DrawnMsgCache {
+  raw : base_codec::Json
+  lang : String
+  files : Array[DrawnFile]
+  links : Array[DrawnLink]
+  item : base_codec::Json
+}
+
 pub struct DrawReads {
+  // Each pass replaces its map, retaining at most one window.
+  mut msg_hrefs : Map[Int, (base_codec::Json, String, Array[String])]
+  mut msg_drawn : Map[Int, DrawnMsgCache]
+  mut msg_cards : Map[Int, (base_codec::Json, base_codec::Json, base_codec::Json)]
+  mut msg_placed : Map[Int, PlacedMsgCache]
   mut opened : NamedFacts
   mut opened_cache_id : Int64
   mut opened_chat_gen : Int64
@@ -176,7 +203,7 @@ pub struct DrawReads {
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
+  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
 }
 
 /// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
@@ -631,6 +658,71 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
   out
 }
 
+fn draw_seq(m : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(m, "seq") {
+    Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn message_hrefs(m : base_codec::Json, origin : String) -> Array[String] {
+  let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""), origin=origin)
+  // (a station's notice says its chats in its own words (`已创建对话：[title](href)`): theirs too, each once)
+  match base_codec::json_get(present::hw_at(m, "notice"), "words") {
+    Some(base_codec::Json::Str(w)) => if w.length() > 0 {
+      for href in hrefs_in(w, origin=origin) {
+        if !urls.contains(href) { urls.push(href) }
+      }
+    }
+    _ => ()
+  }
+  urls
+}
+
+fn DrawnMsgCache::same_inputs(self : DrawnMsgCache, files : Array[DrawnFile], links : Array[DrawnLink]) -> Bool {
+  if self.files.length() != files.length() || self.links.length() != links.length() { return false }
+  for i in 0..<files.length() {
+    let a = self.files[i]
+    let b = files[i]
+    if a.ordinal != b.ordinal || a.upload != b.upload || a.owner != b.owner || a.held != b.held { return false }
+  }
+  for i in 0..<links.length() {
+    let a = self.links[i]
+    let b = links[i]
+    if a.href != b.href || a.key != b.key || a.chat.title != b.chat.title || a.chat.thread != b.chat.thread || a.chat.archived != b.chat.archived || a.chat.marked != b.chat.marked { return false }
+    if !physical_equal(a.agents, b.agents) && (a.agents.length() != 0 || b.agents.length() != 0) { return false }
+  }
+  true
+}
+
+fn draw_message_fields(m : base_codec::Json, lang : String, files : Array[base_codec::Json], patches : Array[DrawnFile], links : Array[DrawnLink]) -> base_codec::Json {
+  let mut item = m
+  if patches.length() > 0 {
+    let owned = files.copy()
+    for patch in patches {
+      let j = patch.ordinal
+      if patch.upload is Some(uid) { owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid)) }
+      if patch.owner is Some(owner) { owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner)) }
+      if patch.held { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
+    }
+    item = present::cj_with(item, "attachments", base_codec::json_arr(owned))
+  }
+  if links.length() > 0 {
+    let chats : Array[base_codec::Json] = []
+    for link in links {
+      let href = link.href
+      let c = link.chat
+      let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(views::chat_title_or_new(c.title, lang)))]
+      match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
+      if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
+      if link.agents.length() > 0 { fields.push(("agents", base_codec::json_arr(link.agents))) }
+      chats.push(base_codec::json_obj(fields))
+    }
+    item = present::cj_with(item, "chats", base_codec::json_arr(chats))
+  }
+  item
+}
+
 /// The most files `file_kept_cache` holds.
 let FILE_KEPT_HELD : Int = 1024
 
@@ -641,19 +733,34 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
   let linked : Map[String, String] = Map::new()
   let stations : Map[String, String] = Map::new()
   let messages = present::hw_arr(view, "messages")
+  let next_hrefs : Map[Int, (base_codec::Json, String, Array[String])] = Map::new()
+  let next_drawn : Map[Int, DrawnMsgCache] = Map::new()
   let refs : Array[Array[String]] = []
   // (each link's station and chat as it names them, before where each chat is now: `chatNow`)
   let named_links : Array[(String, String, String)] = []
-  for m in messages {
-    let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""), origin=self.cloud_origin)
-    // (a station's notice says its chats in its own words (`已创建对话：[title](href)`): theirs too, each once)
-    match base_codec::json_get(present::hw_at(m, "notice"), "words") {
-      Some(base_codec::Json::Str(w)) => if w.length() > 0 {
-        for href in hrefs_in(w, origin=self.cloud_origin) {
-          if !urls.contains(href) { urls.push(href) }
+  let mut stable = messages
+  for i in 0..<messages.length() {
+    let m = messages[i]
+    let urls = match draw_seq(m) {
+      Some(seq) if !next_hrefs.contains(seq) => {
+        let prior = memo.msg_hrefs.get(seq)
+        // Cards are resolved after projection and always rebuilt. Restore only exact
+        // copies (including object order and both the number bits and original token).
+        match prior {
+          Some((raw, _, _)) if !physical_equal(raw, m) && base_codec::json_get(m, "card") is Some(base_codec::Json::Obj(_)) && json_exact_eq(raw, m) => {
+            if physical_equal(stable, messages) { stable = messages.copy() }
+            stable[i] = raw
+          }
+          _ => ()
         }
+        let found = match prior {
+          Some((raw, origin, cached)) if physical_equal(raw, stable[i]) && origin == self.cloud_origin => cached
+          _ => message_hrefs(stable[i], self.cloud_origin)
+        }
+        next_hrefs.set(seq, (stable[i], self.cloud_origin, found))
+        found
       }
-      _ => ()
+      _ => message_hrefs(m, self.cloud_origin)
     }
     refs.push(urls)
     for href in urls {
@@ -714,82 +821,83 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
   let held : Map[String, Bool] = Map::new()
   let mut out = view
   for field in ["messages", "outbox"] {
-    let list = present::hw_arr(view, field)
+    let message = field == "messages"
+    let list = if message { stable } else { present::hw_arr(view, field) }
     // (copied as its first item is drawn anew: a page whose files and links say nothing new copies nothing)
     let mut drawn = list
-    let mut changed = false
+    let mut changed = message && !physical_equal(stable, messages)
     for i in 0..<list.length() {
       let m = list[i]
-      let mut item = m
-      let author = if present::hw_str(m, "authorKind") == Some("agent") { present::hw_str(m, "author") } else { None }
       let files = present::hw_arr(m, "attachments")
-      if files.length() > 0 {
-        let owned = files.copy()
-        let mut files_changed = false
-        for j in 0..<files.length() {
-          let path = present::hw_str(files[j], "path")
-          let p = path.unwrap_or("")
-          let upload = present::hw_str(files[j], "upload")
-          match upload { Some(id) if p == "upload:" + id => continue; _ => () }
-          if p.length() > 0 && upload.is_none() {
-            match self.upload_of(station, p) {
-              Some(uid) if uid.length() > 0 => {
-                owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid))
-                files_changed = true
+      if files.length() == 0 && (!message || refs[i].length() == 0) { continue }
+      let author = if present::hw_str(m, "authorKind") == Some("agent") { present::hw_str(m, "author") } else { None }
+      let patches : Array[DrawnFile] = []
+      for j in 0..<files.length() {
+        let path = present::hw_str(files[j], "path")
+        let p = path.unwrap_or("")
+        let upload = present::hw_str(files[j], "upload")
+        match upload { Some(id) if p == "upload:" + id => continue; _ => () }
+        let uid = if p.length() > 0 && upload.is_none() {
+          match self.upload_of(station, p) { Some(id) if id.length() > 0 => Some(id); _ => None }
+        } else { None }
+        let session = owner_of(path, author)
+        if uid.is_none() && session.is_none() { continue }
+        let mut is_held = false
+        if session is Some(owner) {
+          if p.length() > 0 {
+            let name = views::chat_file_name(p)
+            let key = station + "\u{1}" + owner + "\u{1}" + name
+            // Only the by-session image reader takes attachment flags from
+            // this chat window. Thread pages draw their own full history.
+            let deps = self.chat_page_reads.deps
+            match deps.reading {
+              Some(reader) if reader.name == "imageNear" && reader.immediate => {
+                let source = self.page_station(station) + "\u{1}" + owner + "\u{1}"
+                deps.read("file:" + source + name)
+                deps.read("files:" + source)
               }
               _ => ()
             }
+            let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
+            let current = match was { Some(b) => Some(b); None => asked.get(key) }
+            if current is Some(kept) { held.set(key, kept); is_held = kept }
           }
-          let owner = match owner_of(path, author) { Some(s) => s; None => continue }
-          owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner))
-          files_changed = true
-          if p.length() == 0 { continue }
-          let name = views::chat_file_name(p)
-          let key = station + "\u{1}" + owner + "\u{1}" + name
-          // Only the by-session image reader takes attachment flags from
-          // this chat window. Thread pages draw their own full history.
-          let deps = self.chat_page_reads.deps
-          match deps.reading {
-            Some(reader) if reader.name == "imageNear" && reader.immediate => {
-              let source = self.page_station(station) + "\u{1}" + owner + "\u{1}"
-              deps.read("file:" + source + name)
-              deps.read("files:" + source)
-            }
-            _ => ()
-          }
-          let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
-          let kept = match was {
-            Some(b) => b
-            None => match asked.get(key) { Some(b) => b; None => continue }
-          }
-          held.set(key, kept)
-          if kept { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
         }
-        if files_changed { item = present::cj_with(item, "attachments", base_codec::json_arr(owned)) }
+        patches.push(DrawnFile::{ ordinal: j, upload: uid, owner: session, held: is_held })
       }
-      if field == "messages" && refs[i].length() > 0 {
-        let chats : Array[base_codec::Json] = []
+      let links : Array[DrawnLink] = []
+      if message {
         for href in refs[i] {
           let k = match linked.get(href) { Some(s) => s; None => continue }
           let c = match found.get(k) { Some(c) => c; None => continue }
           if c.archived && !c.marked { continue }
-          let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(views::chat_title_or_new(c.title, lang)))]
-          match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
-          if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
           let agents = memo.agents_of(k, c.json, lang, Some(self.linked_agents_cache))
-          if agents.length() > 0 { fields.push(("agents", base_codec::json_arr(agents))) }
-          chats.push(base_codec::json_obj(fields))
+          links.push(DrawnLink::{ href, key: k, chat: c, agents })
         }
-        if chats.length() > 0 { item = present::cj_with(item, "chats", base_codec::json_arr(chats)) }
+      }
+      if patches.length() == 0 && links.length() == 0 { continue }
+      let seq = if message { draw_seq(m) } else { None }
+      let item = match seq {
+        Some(n) if !next_drawn.contains(n) => {
+          let entry = match memo.msg_drawn.get(n) {
+            Some(prev) if physical_equal(prev.raw, m) && prev.lang == lang && prev.same_inputs(patches, links) => prev
+            _ => DrawnMsgCache::{ raw: m, lang, files: patches, links, item: draw_message_fields(m, lang, files, patches, links) }
+          }
+          next_drawn.set(n, entry)
+          entry.item
+        }
+        _ => draw_message_fields(m, lang, files, patches, links)
       }
       if !physical_equal(item, m) {
-        if !changed { drawn = list.copy() }
+        if physical_equal(drawn, list) { drawn = list.copy() }
         drawn[i] = item
         changed = true
       }
     }
     if changed { out = present::cj_with(out, field, base_codec::json_arr(drawn)) }
   }
+  memo.msg_hrefs = next_hrefs
+  memo.msg_drawn = next_drawn
   memo.stations = stations
   memo.held = held
   out
