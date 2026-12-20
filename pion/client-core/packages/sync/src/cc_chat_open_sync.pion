@@ -57,11 +57,14 @@ struct ChatOpenSlot {
   mut view_offline : Bool
   mut view_had_future_unread : Bool
   mut focus_clean : Bool
+  mut focus_patchable : Bool
   mut view_shown_newest : Int
   mut view_short : Bool
   /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
   mut view_tail : Int
   mut view_thread_read : Int
+  // A committed read changes the summary without refreshing the chat during a visit.
+  mut focus_unread : Option[Int]
   // The divider keeps the visit cursor even after the station accepts a read.
   mut view_read_cursor : Int
   mut view_unread_line : Option[Int]
@@ -115,10 +118,12 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     view_offline: true,
     view_had_future_unread: false,
     focus_clean: false,
+    focus_patchable: false,
     view_shown_newest: 0,
     view_short: false,
     view_tail: 0,
     view_thread_read: 0,
+    focus_unread: None,
     view_read_cursor: 0,
     view_unread_line: None,
     view_now_ms: 0L,

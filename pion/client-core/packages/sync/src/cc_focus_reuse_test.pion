@@ -247,3 +247,75 @@ test "focus reuse: a hidden visit cannot resume after a new row, close or switch
     w7_must(!focus_visit_reuse(core, first), mode)
   }
 }
+
+test "focus patch: leave and hide agree byte for byte with a fresh visit projection" {
+  for mode in ["leave", "hide", "read", "compact"] {
+    let core = focus_visit_test_core()
+    focus_visit_show(core)
+    let initial = b6e1a_att_chat(1, false, [(2, 1L, false)])
+    let _ = core.attend_chat_view(DL_ST, 7, None, initial, known_read=1, now_ms=100L)
+    let slot = core.chat_open_slot_for(DL_ST, 7)
+    let raw = b6e1a_att_chat(2, false, [(2, 1L, false)])
+    let agent = w7_parse("{\"session\":{\"key\":\"k\",\"lastTurn\":{\"id\":\"a\"}},\"status\":\"running\"}")
+    let full = b6e1a_att_with(raw, "agents", base_codec::json_arr([agent]))
+    if mode != "read" {
+      slot.said_seqs.set(2, true)
+      slot.started_agents.set("k", true)
+      slot.visit_made = true
+      slot.visit_live_ranges.push((2, 2))
+    }
+    let shown = core.attend_chat_view(DL_ST, 7, None, full, known_read=2, now_ms=101L)
+    let held = if mode == "compact" {
+      b6e1a_att_with(shown, "agents", w7_parse("[{\"session\":{\"key\":\"k\"},\"status\":\"running\",\"started\":true}]"))
+    } else { shown }
+    if mode == "read" { w7_must(b6e1a_att_unread_line(held) == Some(2), mode) } else {
+      w7_must(b6e1a_att_started_keys(held).contains("k") && b6e1a_att_said_seqs(held) == [2], mode)
+    }
+    core.history_focus(w7_parse(if mode == "hide" { "{\"visible\":false}" } else { "{\"chat\":null}" }))
+    let patched = match core.apply_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), held, now_ms=102L) {
+      FocusViewStep::Patched(next) => next
+      _ => panic("expected patch " + mode)
+    }
+    w7_must(!slot.focus_patchable && !slot.focus_clean && !slot.visit_made && slot.view_agents[0].turn == "a", mode)
+    w7_must(mode == "hide" || slot.visit_live_ranges.length() == 0, mode)
+    let base = if mode == "compact" {
+      b6e1a_att_with(raw, "agents", w7_parse("[{\"session\":{\"key\":\"k\"},\"status\":\"running\"}]"))
+    } else { full }
+    let expected = core.attend_chat_view(DL_ST, 7, None, base, known_read=2, now_ms=102L)
+    w7_must(base_codec::json_stringify(patched) == base_codec::json_stringify(expected), mode)
+  }
+}
+
+test "focus patch: future unread, making, live entries and mismatched cursors require a rebuild" {
+  for mode in ["future", "making", "live", "read", "fraction", "same"] {
+    let core = focus_visit_test_core()
+    focus_visit_show(core)
+    let at = if mode == "future" { 200L } else { 1L }
+    let raw = b6e1a_att_chat(1, false, [(2, at, false)])
+    let shown = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+    let slot = core.chat_open_slot_for(DL_ST, 7)
+    slot.visit_made = true
+    if mode == "making" { core.chat_open_sync.making.set(DL_ST + "\u{01}k", true) }
+    if mode == "live" { core.note_live_thread_entries(DL_ST, 7, [3]) }
+    core.history_focus(w7_parse("{\"chat\":null}"))
+    let held = if mode == "read" || mode == "fraction" {
+      b6e1a_att_with(shown, "thread", w7_parse(if mode == "read" { "{\"id\":7,\"read\":2}" } else { "{\"id\":7,\"read\":1.5}" }))
+    } else { shown }
+    let step = core.apply_focus_view((DL_ST, Some(7), Some("k")), focus_visit_test_topic(), held, now_ms=101L)
+    if mode == "same" { w7_must(step is FocusViewStep::Unchanged, mode) } else { w7_must(step is FocusViewStep::Rebuild, mode) }
+  }
+}
+
+test "focus patch: the same read cursor can carry a new unread count on leave" {
+  let core = focus_visit_test_core()
+  focus_visit_show(core)
+  let view = w7_parse("{\"thread\":{\"id\":7,\"unread\":2},\"messages\":[]}")
+  let shown = core.attend_chat_view(DL_ST, 7, None, view, known_read=3)
+  core.focus_read_changed(DL_ST, 7, 3, 0)
+  core.history_focus(w7_parse("{\"chat\":null}"))
+  let updated = match core.apply_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), shown) {
+    FocusViewStep::Patched(next) => next
+    _ => panic("expected changed count")
+  }
+  w7_must(base_codec::json_stringify(updated) == "{\"thread\":{\"id\":7,\"unread\":0},\"messages\":[]}", "summary")
+}

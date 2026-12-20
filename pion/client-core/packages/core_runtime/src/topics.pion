@@ -299,6 +299,7 @@ fn emit_topic_refresh_sliced(
     if !sess.core.attend_shown() && sub.last_val.is_some() && !protocol::topic_sends_unseen(topic_name) {
       let (ag, vg) = runtime_gens(sess, sub.topic)
       if sub.auth_gen == ag && sub.vault_gen == vg {
+        sub.unseen_focus_val = None
         sub.unseen_change = true
         continue
       }
@@ -317,6 +318,15 @@ fn emit_topic_refresh_sliced(
       return RefreshLeft::Readers(left)
     }
     made += 1
+    if deferred_only && topic_name == "chat" && sub.unseen_focus_val is Some(pending) &&
+    !sess.core.has_dirty_pages() && runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) &&
+    sub.last_val is Some(prev_val) {
+      sub.unseen_change = false
+      sub.unseen_focus_val = None
+      emit_runtime_chat_patched(sess, sub, prev_val, pending)
+      continue
+    }
+    sub.unseen_focus_val = None
     sub.unseen_change = false
     let began = sess.sh.rt.now()
     let mark = turn_mark(sess)
@@ -367,53 +377,7 @@ fn emit_topic_refresh_sliced(
         }
         let last = if same_gen { sub.last_val } else { None }
         match last {
-          Some(prev_val) => {
-            let spec = if sub.keyed { protocol::spec_for_topic(topic_name) } else { None }
-            let prior = protocol::SharedValue::{ value: prev_val, source: sub.source.unwrap_or(prev_val) }
-            let shared = prior.next(new_val, spec, protocol::ShareWork::new())
-            sub.source = Some(shared.source)
-            if !physical_equal(prev_val, shared.value) {
-              sub.last_val = Some(shared.value)
-              sess.core.router.clear_active_kept_tokens(sub.topic)
-              clear_runtime_kept_tokens(sess, sub.topic)
-              // (typed: the list whole, its rows read again only where they changed, never a keyed change)
-              let tried = typed_sub(sub)
-              if tried && emit_typed(sess, sub, shared.value, changed=true) {
-                ()
-              } else if tried {
-                // (the bus turned off in between: the list whole as JSON, never a change of what went typed, its trees
-                // read back of their kept JSON)
-                let whole = materialize_raw_md(shared.value, sess.core.md_store.trees())
-                sub.last_val = Some(whole)
-                emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, whole, None))
-              } else if chat_json_whole(sess, sub, shared.value) {
-                // (typed views off since it was made, or since what went last went typed: whole, `chat_json_whole`)
-                ()
-              } else if sub.keyed {
-                let ops = sub.walks.changes(prev_val, shared.value, spec)
-                if ops.length() > 0 {
-                  let ev = if protocol::profile_models_delta_too_large(topic_name, ops) || protocol::change_is_heavier(ops, shared.value, spec) {
-                    protocol::CoreEvent::Value(sub.id, shared.value, None)
-                  } else {
-                    protocol::CoreEvent::Delta(sub.id, ops, None, false)
-                  }
-                  emit_sub(sess.core, sub.topic, ev)
-                }
-              } else if topic_name == "chat" {
-                // The chat can be large. Use the same ordinary delta and size test as store.ts #flush.
-                let ops = protocol::diff(prev_val, shared.value)
-                let ev = if protocol::larger_than(ops, new_val) {
-                  protocol::CoreEvent::Value(sub.id, new_val, None)
-                } else {
-                  protocol::CoreEvent::Delta(sub.id, ops, None, false)
-                }
-                emit_sub(sess.core, sub.topic, ev)
-              } else {
-                let vev = protocol::CoreEvent::Value(sub.id, new_val, None)
-                emit_sub(sess.core, sub.topic, vev)
-              }
-            }
-          }
+          Some(prev_val) => emit_runtime_chat_patched(sess, sub, prev_val, new_val)
           None => {
             note_runtime_sent(sess, sub, Some(new_val))
             // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
@@ -481,5 +445,57 @@ fn evaluate_runtime_topic(
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
     _ => handle_runtime_subscribe(sess, id, topic)
+  }
+}
+
+// Both a visit-only update and a full evaluation share and send against the last delivered value.
+fn emit_runtime_chat_patched(
+  sess : RuntimeSession, sub : RuntimeSub, prev_val : base_codec::Json, new_val : base_codec::Json,
+) -> Unit {
+  let topic_name = sub.topic.name
+  let spec = if sub.keyed { protocol::spec_for_topic(topic_name) } else { None }
+  let prior = protocol::SharedValue::{ value: prev_val, source: sub.source.unwrap_or(prev_val) }
+  let shared = prior.next(new_val, spec, protocol::ShareWork::new())
+  sub.source = Some(shared.source)
+  if !physical_equal(prev_val, shared.value) {
+    sub.last_val = Some(shared.value)
+    sess.core.router.clear_active_kept_tokens(sub.topic)
+    clear_runtime_kept_tokens(sess, sub.topic)
+    // (typed: the list whole, its rows read again only where they changed, never a keyed change)
+    let tried = typed_sub(sub)
+    if tried && emit_typed(sess, sub, shared.value, changed=true) {
+      ()
+    } else if tried {
+      // (the bus turned off in between: the list whole as JSON, never a change of what went typed, its trees
+      // read back of their kept JSON)
+      let whole = materialize_raw_md(shared.value, sess.core.md_store.trees())
+      sub.last_val = Some(whole)
+      emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, whole, None))
+    } else if chat_json_whole(sess, sub, shared.value) {
+      // (typed views off since it was made, or since what went last went typed: whole, `chat_json_whole`)
+      ()
+    } else if sub.keyed {
+      let ops = sub.walks.changes(prev_val, shared.value, spec)
+      if ops.length() > 0 {
+        let ev = if protocol::profile_models_delta_too_large(topic_name, ops) || protocol::change_is_heavier(ops, shared.value, spec) {
+          protocol::CoreEvent::Value(sub.id, shared.value, None)
+        } else {
+          protocol::CoreEvent::Delta(sub.id, ops, None, false)
+        }
+        emit_sub(sess.core, sub.topic, ev)
+      }
+    } else if topic_name == "chat" {
+      // The chat can be large. Use the same ordinary delta and size test as store.ts #flush.
+      let ops = protocol::diff(prev_val, shared.value)
+      let ev = if protocol::larger_than(ops, new_val) {
+        protocol::CoreEvent::Value(sub.id, new_val, None)
+      } else {
+        protocol::CoreEvent::Delta(sub.id, ops, None, false)
+      }
+      emit_sub(sess.core, sub.topic, ev)
+    } else {
+      let vev = protocol::CoreEvent::Value(sub.id, new_val, None)
+      emit_sub(sess.core, sub.topic, vev)
+    }
   }
 }
