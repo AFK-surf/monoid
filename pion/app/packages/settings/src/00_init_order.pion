@@ -3310,6 +3310,21 @@ let words_keys : String =
 "web-pages.stations.elevation.admin\u{1e}" +
 "web-pages.stations.elevation.section\u{1e}" +
 "web-pages.stations.elevation.what\u{1e}" +
+"web-pages.stations.enrollAsk.allow\u{1e}" +
+"web-pages.stations.enrollAsk.approved\u{1e}" +
+"web-pages.stations.enrollAsk.approvedBy\u{1e}" +
+"web-pages.stations.enrollAsk.denied\u{1e}" +
+"web-pages.stations.enrollAsk.deniedBy\u{1e}" +
+"web-pages.stations.enrollAsk.expired\u{1e}" +
+"web-pages.stations.enrollAsk.managersOnly\u{1e}" +
+"web-pages.stations.enrollAsk.mode.full\u{1e}" +
+"web-pages.stations.enrollAsk.mode.tasks\u{1e}" +
+"web-pages.stations.enrollAsk.nameEmpty\u{1e}" +
+"web-pages.stations.enrollAsk.nameInvalid\u{1e}" +
+"web-pages.stations.enrollAsk.note\u{1e}" +
+"web-pages.stations.enrollAsk.title\u{1e}" +
+"web-pages.stations.enrollAsk.viewersCannot\u{1e}" +
+"web-pages.stations.enrollAsk.withdrawn\u{1e}" +
 "web-pages.stations.joinedElsewhere\u{1e}" +
 "web-pages.stations.joinedFrom\u{1e}" +
 "web-pages.stations.latency\u{1e}" +
@@ -5350,6 +5365,21 @@ let en_packed : String =
 "Run as administrator\u{1e}" +
 "Administrator\u{1e}" +
 "switch running as administrator\u{1e}" +
+"Approve & issue token\u{1e}" +
+"Approved adding station “{name}”\u{1e}" +
+"Approved adding station “{name}” · {by}\u{1e}" +
+"Denied adding station “{name}”\u{1e}" +
+"Denied adding station “{name}” · {by}\u{1e}" +
+"Request to add station “{name}” expired\u{1e}" +
+"Only workspace owners and admins can approve adding a full station\u{1e}" +
+"Full station · runs agents and chats\u{1e}" +
+"Tasks only · runs tasks and devices\u{1e}" +
+"Enter a station name\u{1e}" +
+"Station name must be 1–64 characters with no control characters\u{1e}" +
+"Approving issues a one-time enrollment token held in station memory only and injected into the install command (never shown in chat or to the model).\u{1e}" +
+"Add station “{name}”?\u{1e}" +
+"Viewers cannot approve adding a station\u{1e}" +
+"Request to add station “{name}” was withdrawn\u{1e}" +
 "From another workspace\u{1e}" +
 "From {name}\u{1e}" +
 "Latency {latency}\u{1e}" +
@@ -7378,6 +7408,21 @@ let ja_packed : String =
 "管理者として実行\u{1e}" +
 "管理者\u{1e}" +
 "管理者として実行の切り替え\u{1e}" +
+"承認してトークンを発行\u{1e}" +
+"Station「{name}」の追加を承認しました\u{1e}" +
+"Station「{name}」の追加を承認しました · {by}\u{1e}" +
+"Station「{name}」の追加を拒否しました\u{1e}" +
+"Station「{name}」の追加を拒否しました · {by}\u{1e}" +
+"Station「{name}」の追加リクエストは期限切れになりました\u{1e}" +
+"フル Station の追加を承認できるのはワークスペースのオーナーと管理者のみです\u{1e}" +
+"フル Station · チャットとタスクを実行\u{1e}" +
+"タスク専用 · タスクとデバイスのみ実行\u{1e}" +
+"Station 名を入力してください\u{1e}" +
+"Station 名は制御文字を含まない 1〜64 文字にしてください\u{1e}" +
+"承認するとお使いの端末で使い捨ての登録トークンを発行し、station のメモリ内のみに保持してインストールコマンドへ注入します（チャットやモデルには露出しません）。\u{1e}" +
+"Station「{name}」を追加しますか？\u{1e}" +
+"閲覧者は Station の追加を承認できません\u{1e}" +
+"Station「{name}」の追加リクエストは取り下げられました\u{1e}" +
 "別のワークスペースから参加\u{1e}" +
 "{name} から参加\u{1e}" +
 "レイテンシ {latency}\u{1e}" +
@@ -9406,6 +9451,21 @@ let ko_packed : String =
 "관리자 권한으로 실행\u{1e}" +
 "관리자 권한\u{1e}" +
 "관리자 권한 실행 전환\u{1e}" +
+"승인 및 토큰 발급\u{1e}" +
+"Station 「{name}」 추가를 승인했습니다\u{1e}" +
+"Station 「{name}」 추가를 승인했습니다 · {by}\u{1e}" +
+"Station 「{name}」 추가를 거부했습니다\u{1e}" +
+"Station 「{name}」 추가를 거부했습니다 · {by}\u{1e}" +
+"Station 「{name}」 추가 요청이 만료되었습니다\u{1e}" +
+"워크스페이스 소유자와 관리자만 전체 Station 추가를 승인할 수 있습니다\u{1e}" +
+"전체 Station · 대화와 작업 실행\u{1e}" +
+"작업 전용 · 작업과 기기만 실행\u{1e}" +
+"Station 이름을 입력하세요\u{1e}" +
+"Station 이름은 제어 문자를 포함하지 않는 1~64자여야 합니다\u{1e}" +
+"승인하면 내 기기에서 일회용 등록 토큰을 발급해 station 메모리에만 보관하고 설치 명령에 주입합니다(채팅이나 모델에 노출되지 않습니다).\u{1e}" +
+"Station 「{name}」을(를) 추가할까요?\u{1e}" +
+"뷰어는 Station 추가를 승인할 수 없습니다\u{1e}" +
+"Station 「{name}」 추가 요청이 철회되었습니다\u{1e}" +
 "다른 워크스페이스 소속\u{1e}" +
 "{name} 소속\u{1e}" +
 "지연 시간 {latency}\u{1e}" +
@@ -11434,6 +11494,21 @@ let zh_packed : String =
 "以管理员身份运行\u{1e}" +
 "管理员\u{1e}" +
 "切换以管理员身份运行\u{1e}" +
+"批准并生成口令\u{1e}" +
+"已批准添加 Station「{name}」\u{1e}" +
+"已批准添加 Station「{name}」 · {by}\u{1e}" +
+"已拒绝添加 Station「{name}」\u{1e}" +
+"已拒绝添加 Station「{name}」 · {by}\u{1e}" +
+"添加 Station「{name}」的请求已过期\u{1e}" +
+"只有工作区所有者或管理员可以批准添加整机 Station\u{1e}" +
+"整机 Station · 运行对话与任务\u{1e}" +
+"仅运行任务 · 仅跑任务与设备\u{1e}" +
+"请输入 Station 名称\u{1e}" +
+"Station 名称须为 1–64 个字符，且不能包含控制字符\u{1e}" +
+"批准后会由你的设备签发一次性注册口令，仅保存在 station 内存中并注入安装命令（不写入对话，也不暴露给模型）。\u{1e}" +
+"添加 Station「{name}」？\u{1e}" +
+"只读成员无法批准添加 Station\u{1e}" +
+"添加 Station「{name}」的请求已撤回\u{1e}" +
 "来自其他 workspace\u{1e}" +
 "来自 {name}\u{1e}" +
 "当前延迟 {latency}\u{1e}" +
@@ -13462,6 +13537,21 @@ let zh_tw_packed : String =
 "以系統管理員身分執行\u{1e}" +
 "系統管理員\u{1e}" +
 "切換以系統管理員身分執行\u{1e}" +
+"核准並產生權杖\u{1e}" +
+"已核准新增 Station「{name}」\u{1e}" +
+"已核准新增 Station「{name}」 · {by}\u{1e}" +
+"已拒絕新增 Station「{name}」\u{1e}" +
+"已拒絕新增 Station「{name}」 · {by}\u{1e}" +
+"新增 Station「{name}」的請求已過期\u{1e}" +
+"只有工作區擁有者或管理員可以核准新增整機 Station\u{1e}" +
+"整機 Station · 執行對話與任務\u{1e}" +
+"僅執行任務 · 僅跑任務與裝置\u{1e}" +
+"請輸入 Station 名稱\u{1e}" +
+"Station 名稱須為 1–64 個字元，且不能包含控制字元\u{1e}" +
+"核准後會由你的裝置簽發一次性註冊權杖，僅保存在 station 記憶體中並注入安裝指令（不寫入對話，也不暴露給模型）。\u{1e}" +
+"新增 Station「{name}」？\u{1e}" +
+"唯讀成員無法核准新增 Station\u{1e}" +
+"新增 Station「{name}」的請求已撤回\u{1e}" +
 "來自其他 workspace\u{1e}" +
 "來自 {name}\u{1e}" +
 "目前延遲 {latency}\u{1e}" +

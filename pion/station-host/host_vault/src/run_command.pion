@@ -276,6 +276,69 @@ pub fn execute_env(w : World, grant : RunGrant, command : String, cwd : String, 
   run_command(w,grant,command,cwd,vars,clock_monotonic_us()+seconds*1000000L,stop,active=active)
 }
 
+/// Runs a shell command with caller-supplied secret environment variables injected on top of
+/// `station_vault::filter_base_env(base)`, scrubbing every value in `hidden` (and its derived forms)
+/// from combined stdout+stderr. Used by zero-exposure `station_enroll { run }` so enrollment tokens
+/// stay strictly in station RAM and never leak into chat, prompts, or transcripts.
+pub fn run_scrubbed_env_command(
+  w : World,
+  command : String,
+  cwd : String,
+  extra_env : Array[(String, String)],
+  hidden : Array[String],
+  seconds : Int64,
+  base : Array[(String, String)],
+  stop : host_runtime::CancelToken,
+  active : () -> Bool = fn() -> Bool { true },
+) -> Result[Ran, String] {
+  let vars : Map[String, String] = Map::new()
+  for pair in station_vault::filter_base_env(base) {
+    let (k, v) = pair
+    vars.set(k, v)
+  }
+  for i in 0..<extra_env.length() {
+    let (k, v) = extra_env[i]
+    vars.set(k, v)
+  }
+  match nul_boundary_error(command, vars) {
+    Some(err) => return Err(err)
+    None => ()
+  }
+  let deadline = clock_monotonic_us() + seconds * 1000000L
+  let options = proc::SpawnOptions::{..proc::spawn_options(), env_set: vars, clear_env: true, cwd: cwd}
+  let out = Capture::{text: StringBuilder::new(), count: 0, cut: false}
+  let mut code : Option[Int] = None
+  let mut signal = ""
+  let mut timed_out = false
+  let sh = match host_runtime::posix_shell(w, vars, station_sys::os_name() == "win32") {
+    Ok(v) => v
+    Err(why) => return Ok(Ran::{code: None, signal: "", output: why, cut: false, timed_out: false})
+  }
+  if host_runtime::cancelled(stop) || !active() { return Err("the grant expired or was taken back") }
+  let ran = host_runtime::with_child(w, [sh, "-c", "exec 2>&1\n" + command], options, fn(child : proc::Child) -> Result[Unit, String] {
+    proc::child_close_stdin(w, child)
+    let scrub = station_vault::Scrubber::new(hidden)
+    while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline && active() {
+      match proc::child_read_stdout_timeout(w, child, 16384, 100)? {
+        Data(b) => out.push(scrub.push(b))
+        Eof => {
+          match proc::child_try_wait(w, child)? {
+            Some(Exited(c)) => { code = Some(c); break }
+            Some(Signaled(sig)) => { signal = signal_name(sig); break }
+            None => sleep_ms(w, 10)
+          }
+        }
+        _ => ()
+      }
+    }
+    timed_out = code.is_none() && signal == "" && !host_runtime::cancelled(stop) && active() && clock_monotonic_us() >= deadline
+    out.push(scrub.end())
+    Ok(())
+  })
+  match ran { Ok(_) => (); Err(_) => return Err("could not run the approved command") }
+  Ok(Ran::{code: code, signal: signal, output: out.text.to_string(), cut: out.cut, timed_out: timed_out})
+}
+
 // Output of a command run to capture a secret to keep (`secret-run/run.ts` `Captured` / `vault.capture`).
 pub struct Captured {
   pub code : Option[Int]

@@ -371,7 +371,7 @@ test "job-chat-scope, job-chat-title, job-chat-metadata & job-own-chats-reuse pa
 test "jobs-tools parity: job_* and station_* MCP tools appear in exact order with non-empty descriptions and object inputSchema" {
   let tools = station_tools::station_tools()
   let wanted_jobs = ["job_start", "job_list", "job_log", "job_stop", "job_manage"]
-  let wanted_stations = ["station_list", "station_task", "station_file", "station_rescue", "station_retire", "station_version", "station_move", "station_use"]
+  let wanted_stations = ["station_list", "station_task", "station_file", "station_rescue", "station_retire", "station_version", "station_move", "station_enroll", "station_use"]
   let seen_jobs : Array[String] = []
   let seen_stations : Array[String] = []
   for j in 0..<tools.length() {

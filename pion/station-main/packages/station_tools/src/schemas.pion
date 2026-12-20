@@ -925,6 +925,26 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "station_enroll",
+      "Enroll a new station into this workspace via an approval card, or run an install command with an approved grant (skill stillfail-jobs). mode: full (owner/admin) or tasks. Tokens stay in station memory only and are injected as STILLFAIL_ENROLL_* env vars (redacted from output); pass cancel to withdraw/revoke.",
+      s_obj(
+        [
+          ("name", s_str("Proposed station name (max 64 chars).")),
+          ("mode", s_str_enum(["full", "tasks"], "full (default) or tasks.")),
+          ("reason", s_str("Why it is added (shown on card).")),
+          ("person", s_str("Approver email (tasks: starter; full: omit for any owner/admin).")),
+          ("cancel", s_str("Request/grant id (en_...) to withdraw or revoke.")),
+          ("run", s_str("Approved grant id (en_...) to run command with.")),
+          ("command", s_str("Shell command (sh -c) to run with grant.")),
+          ("cwd", s_str("Working directory in workspace (with run).")),
+          ("timeout", s_int_range(Some(1), Some(3600), "Timeout seconds (default 600).")),
+        ],
+        [],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "station_use",
       "Ask to use a tasks-only station (station_list says mode: \"tasks\"). Whole or 免批准 stations need no asking. A card goes to its owner to approve for a time or refuse; you are told when decided (only a grant counts, not a yes in the chat). Once granted, use it by name until the grant ends: what this chat runs there is stopped then. See skill stillfail-jobs.", // non-ui: tool schema for agents
       s_obj(

@@ -1,0 +1,258 @@
+// In-chat station enrollment decision (`station.decideEnroll`):
+// - deny (`allow: false`): posts `{ allow: false }` to the station's `POST /enroll/requests/:id/decide`.
+// - allow (`allow: true`): first preflights `GET /enroll/requests/:id/check` on the station so expired, withdrawn,
+//   already-decided, or unauthorized requests never mint an orphan one-time cloud enrollment token.
+// - allow (`mode: "full"`): checks manager role when known, preflights the station, mints a one-time workspace station
+//   enrollment via the cloud (`POST /v1/workspaces/:ws/enrollments`), attaches the workspace lock head if locked
+//   (`enroll_lock_read_k` + `enrolled_with_head`), and posts the canonical payload
+//   `{ allow: true, install?, installWindows?, installDocker?, command?, token?, expiresAt?, name?, lock? }` to
+//   `POST /enroll/requests/:id/decide` (held only in RAM on the station for zero-exposure `station_enroll { run }`).
+// - allow (`mode: "tasks"`): preflights the station, reuses `rig_add_k` (personal lock root +
+//   `/v1/workspaces/:ws/rigs/enrollments` + workspace lock head + `rig:<root>` / `--rig <root>`), and posts the
+//   canonical payload to `POST /enroll/requests/:id/decide`.
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+
+fn enroll_name_chars(s : String) -> Int {
+  let bs = s.to_bytes()
+  let mut n = 0
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xc0) != 0x80 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn enroll_has_control_chars(s : String) -> Bool {
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b < 0x20 || b == 0x7f {
+      return true
+    }
+  }
+  false
+}
+
+/// Build the canonical `{ allow: true, install?, installWindows?, installDocker?, command?, token?, expiresAt?, name, lock? }`
+/// payload for `POST /enroll/requests/:id/decide` from an enrollment answer (`enrolled_with_head` or `rig_add_k`).
+fn enroll_decide_body(made : base_codec::Json, name : String) -> Result[base_codec::Json, protocol::CoreError] {
+  let out : Array[(String, base_codec::Json)] = [("allow", base_codec::json_bool(true))]
+  let mut has_cred = false
+  for key in ["install", "installWindows", "installDocker", "command", "token"] {
+    match present::cj_text(made, key) {
+      Some(s) if present::js_trim(s) != "" => {
+        out.push((key, base_codec::json_str(s)))
+        has_cred = true
+      }
+      _ => ()
+    }
+  }
+  if !has_cred {
+    return Err(protocol::CoreError::{ code: "bad_response", message: "enrollment response missing install command" })
+  }
+  match present::cj_text(made, "expiresAt") {
+    Some(s) if present::js_trim(s) != "" => out.push(("expiresAt", base_codec::json_str(s)))
+    _ => ()
+  }
+  out.push(("name", base_codec::json_str(name)))
+  let locked = match base_codec::json_get(made, "lock") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Str(s)) => present::js_trim(s) != ""
+    _ => false
+  }
+  if locked {
+    out.push(("lock", base_codec::json_bool(true)))
+  }
+  Ok(base_codec::json_obj(out))
+}
+
+/// Validates the station preflight response (`GET /enroll/requests/:id/check`) and returns the
+/// station-authoritative station name, refusing if `request.mode` disagrees with the requested mode
+/// or if `request.name` is missing.
+fn enroll_checked_name(chk : base_codec::Json, expected_mode : String) -> Result[String, protocol::CoreError] {
+  let req = match base_codec::json_get(chk, "request") {
+    Some(o) => match o {
+      Obj(_) => o
+      _ => return Err(protocol::CoreError::{ code: "bad_response", message: "station enrollment preflight returned no request object" })
+    }
+    None => return Err(protocol::CoreError::{ code: "bad_response", message: "station enrollment preflight returned no request object" })
+  }
+  let srv_mode = match base_codec::json_get(req, "mode") {
+    Some(Str(s)) => present::js_trim(s)
+    _ => ""
+  }
+  if srv_mode != expected_mode {
+    return Err(protocol::CoreError::{ code: "bad_params", message: "station enrollment request mode does not match (" + srv_mode + " != " + expected_mode + ")" })
+  }
+  let srv_name = match base_codec::json_get(req, "name") {
+    Some(Str(s)) => present::js_trim(s)
+    _ => ""
+  }
+  if srv_name == "" {
+    return Err(protocol::CoreError::{ code: "bad_response", message: "station enrollment preflight returned empty station name" })
+  }
+  Ok(srv_name)
+}
+
+/// Handle `station.decideEnroll`.
+/// Params: `{ station: "ws/sid", request: "en_...", allow: Bool, mode?: "full"|"tasks", name?: String, session?: String }`.
+fn ClientCore::call_station_decide_enroll(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  let st = match self.rig_need(params, "station", false) { Ok(v) => v; Err(e) => return refused(e) }
+  let (ws, _sid) = match rig_addr(st) {
+    Some(p) => p
+    None => return refused(protocol::CoreError::{ code: "bad_params", message: "station must be workspace/station" })
+  }
+  let request = match self.rig_need(params, "request", false) { Ok(v) => v; Err(e) => return refused(e) }
+  let allow = match base_codec::json_get(params, "allow") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return refused(self.rig_missing("allow"))
+  }
+  let mode = match base_codec::json_get(params, "mode") {
+    None | Some(base_codec::Json::Null) => "full"
+    Some(base_codec::Json::Str(m)) if m == "full" || m == "tasks" => m
+    _ => return refused(protocol::CoreError::{ code: "bad_params", message: "mode must be full or tasks" })
+  }
+  let session = rig_text(params, "session", false)
+  let base_path = "/enroll/requests/" + present::encode_uri_component(request)
+  let path = base_path + "/decide"
+  let check_path = base_path + "/check"
+  let decided = fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+    match r {
+      Ok(_) => self.ask_answered(st, "enroll:" + request, session=session)
+      Err(_) => ()
+    }
+    self.rig_reply(id, r)
+  }
+
+  if !allow {
+    let f0 = self.rig_fence_unsigned(ws)
+    let body = base_codec::json_obj([("allow", base_codec::json_bool(false))])
+    self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f0) })
+    return None
+  }
+
+  let edited_name : Option[String] = match base_codec::json_get(params, "name") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(raw)) => {
+      let trimmed = present::js_trim(raw)
+      if trimmed == "" || enroll_name_chars(trimmed) > 64 || enroll_has_control_chars(trimmed) {
+        return refused(protocol::CoreError::{ code: "bad_params", message: "name must be 1-64 characters with no control characters" })
+      }
+      Some(trimmed)
+    }
+    Some(_) => return refused(protocol::CoreError::{ code: "bad_params", message: "name must be a string" })
+  }
+  let role = self.ws_view_role(ws, false)
+  if mode == "full" {
+    if role != "" && role != "owner" && role != "admin" {
+      return refused(protocol::CoreError::{ code: "forbidden", message: i18n::tr(self.lang, "core-misc.enroll.managersOnly") })
+    }
+    let f = self.rig_fence_unsigned(ws)
+    match self.rig_fence_err(f) {
+      Some(e) => return refused(e)
+      None => ()
+    }
+    // Preflight on the station before minting a one-time cloud enrollment token (prevents orphan tokens)
+    // and enforce station-authoritative `request.mode` (falling back to `request.name` when no edited name was given).
+    self.rig_call_k(st, "GET", check_path, base_codec::json_null(), "enroll-check", fn(chk : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+      let checked_name = match chk {
+        Err(e) => {
+          self.rig_reply(id, Err(e))
+          return
+        }
+        Ok(doc) => match enroll_checked_name(doc, mode) {
+          Ok(n) => n
+          Err(e) => {
+            self.rig_reply(id, Err((e, 0)))
+            return
+          }
+        }
+      }
+      let chosen_name = match edited_name { Some(n) => n; None => checked_name }
+      let cloud_path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/enrollments"
+      let req_body = base_codec::json_obj([("name", base_codec::json_str(chosen_name)), ("lang", base_codec::json_str(self.lang))])
+      self.rig_cloud_k(f, "POST", cloud_path, req_body, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        let got = match r {
+          Ok(m) => m
+          Err(e) => {
+            self.rig_reply(id, Err((e, 0)))
+            return
+          }
+        }
+        self.enroll_lock_read_k(ws, fn() -> Unit {
+          match self.rig_fence_err(f) {
+            Some(e) => {
+              self.rig_reply(id, Err((e, 0)))
+              return
+            }
+            None => ()
+          }
+          let made = self.enrolled_with_head(ws, got, rig=false)
+          let body = match enroll_decide_body(made, chosen_name) {
+            Ok(b) => b
+            Err(e) => {
+              self.rig_reply(id, Err((e, 0)))
+              return
+            }
+          }
+          self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+        })
+      })
+    }, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+    return None
+  }
+
+  // mode == "tasks": personal tasks-only rig (same cloud + personal lock flow as `rig.add`)
+  if role == "viewer" {
+    return refused(protocol::CoreError::{ code: "forbidden", message: i18n::tr(self.lang, "web-pages.stations.enrollAsk.viewersCannot") })
+  }
+  match self.rig_sub(ws) {
+    Ok(_) => ()
+    Err(e) => return refused(e)
+  }
+  let f = self.rig_fence(ws)
+  match self.rig_fence_err(f) {
+    Some(e) => return refused(e)
+    None => ()
+  }
+  self.rig_call_k(st, "GET", check_path, base_codec::json_null(), "enroll-check", fn(chk : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+    let checked_name = match chk {
+      Err(e) => {
+        self.rig_reply(id, Err(e))
+        return
+      }
+      Ok(doc) => match enroll_checked_name(doc, mode) {
+        Ok(n) => n
+        Err(e) => {
+          self.rig_reply(id, Err((e, 0)))
+          return
+        }
+      }
+    }
+    let chosen_name = match edited_name { Some(n) => n; None => checked_name }
+    self.rig_add_k(f, chosen_name, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+      let made = match r {
+        Ok(m) => m
+        Err(e) => {
+          self.rig_reply(id, Err(e))
+          return
+        }
+      }
+      let body = match enroll_decide_body(made, chosen_name) {
+        Ok(b) => b
+        Err(e) => {
+          self.rig_reply(id, Err((e, 0)))
+          return
+        }
+      }
+      self.rig_call_k(st, "POST", path, body, "enroll-decide", decided, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+    })
+  }, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
+  None
+}

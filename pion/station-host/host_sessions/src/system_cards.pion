@@ -60,7 +60,7 @@ fn card_request(card : base_codec::Json) -> Option[CardRequest] {
       _ => None
     }
   }
-  for kind in ["vault", "password", "rig", "adb", "plugin"] {
+  for kind in ["vault", "password", "rig", "adb", "plugin", "enroll"] {
     match base_codec::json_get(card, kind) {
       Some(of) => match of { Obj(_) => return Some(CardRequest::{ kind: kind, id: field(of, "request"), station: "" }); _ => () }
       None => ()
@@ -161,6 +161,13 @@ fn card_standing(
     // (an ask's row stays on the station it was asked on: one that came by a hand-over has none here)
     return match host_plugins::ask_standing(db, id) {
       Ok(Some((status, expires_at))) if status == "pending" => if now_ms >= expires_at * 1000L { Due } else { Waits(expires_at * 1000L) }
+      Ok(_) => Gone
+      Err(_) => Unknown
+    }
+  }
+  if kind == "enroll" {
+    return match enroll_standing(db, id) {
+      Ok(Some((status, at_secs))) if status == "pending" => pending_standing(at_secs, now_ms, false)
       Ok(_) => Gone
       Err(_) => Unknown
     }

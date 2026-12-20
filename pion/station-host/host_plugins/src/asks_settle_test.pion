@@ -93,7 +93,7 @@ test "asks: a settle that cannot queue its outcome is rolled back whole: still p
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
   let id = asked(must(ask_install(db, d, WS, "s1", m, w, "r", T0), "asked"))
   must(sql_err(db.exec("CREATE TABLE IF NOT EXISTS card_outbox_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, next_id INTEGER NOT NULL) WITHOUT ROWID; INSERT OR IGNORE INTO card_outbox_meta VALUES(1, 1, 0)")), "meta")
-  must(sql_err(db.exec("CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL, ts TEXT NOT NULL, id INTEGER NOT NULL, agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','password','plugin','rig','signin','vault')), close_card INTEGER NOT NULL CHECK(close_card IN (0,1)), outcome TEXT NOT NULL, PRIMARY KEY(thread, ts, id)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL, ts TEXT NOT NULL)")), "outbox")
+  must(sql_err(db.exec("CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL, ts TEXT NOT NULL, id INTEGER NOT NULL, agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','enroll','password','plugin','rig','signin','vault')), close_card INTEGER NOT NULL CHECK(close_card IN (0,1)), outcome TEXT NOT NULL, PRIMARY KEY(thread, ts, id)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL, ts TEXT NOT NULL)")), "outbox")
   must(sql_err(db.exec("CREATE TRIGGER no_outcomes BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'outbox refused'); END")), "refusing")
   let heard : Array[SettledAsk] = []
   let told = Some(fn(s : SettledAsk) -> Unit { heard.push(s) })

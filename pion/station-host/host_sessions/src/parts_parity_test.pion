@@ -58,6 +58,7 @@ test "parity(parts): subsystem tools appear as subsystems are enabled and hidden
   debug_assert(!parts_has_tool(base, "feedback_reply"), "feedback_reply absent when feedback=false")
   debug_assert(!parts_has_tool(base, "mcp_servers"), "mcp_servers absent when managed=false")
   debug_assert(!parts_has_tool(base, "station_move"), "station_move absent when plane=None")
+  debug_assert(!parts_has_tool(base, "station_enroll"), "station_enroll absent when plane=None")
   debug_assert(!parts_has_tool(base, "secret_list"), "secret_list absent when vault=None")
   debug_assert(!parts_has_tool(base, "station_retire"), "hidden tool station_retire never listed")
 

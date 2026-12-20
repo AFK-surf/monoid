@@ -160,6 +160,24 @@ pub struct Card {
   pub rig : Option[RigAsk]
   pub password : Option[PasswordAsk]
   pub plugin : Option[PluginAsk]
+  pub enroll : Option[EnrollAsk]
+}
+
+///|
+/// An agent's ask to enroll a new station in the workspace, as its card says it (EnrollAsk): its id, workspace,
+/// proposed name, mode (`full` | `tasks`), reason, optional requested approver (`person`), and once decided how
+/// (`status`: approved, denied, expired, withdrawn; `by`: who decided it).
+
+#derive(Eq)
+pub struct EnrollAsk {
+  pub request : String
+  pub ws : String
+  pub name : String
+  pub mode : String
+  pub reason : String
+  pub person : String
+  pub status : String
+  pub by : String
 }
 
 ///|
@@ -779,6 +797,19 @@ pub fn message_of(m : codec::Json) -> Message {
             name: settings::text(a, "name"),
             wasm_size: count(a, "wasmSize"),
             status: settings::text(a, "status"),
+          })
+          _ => Option::None
+        },
+        enroll: match settings::field(c, "enrollAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(EnrollAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            name: settings::text(a, "name"),
+            mode: settings::text(a, "mode"),
+            reason: settings::text(a, "reason"),
+            person: settings::text(a, "person"),
+            status: settings::text(a, "status"),
+            by: settings::text(a, "by"),
           })
           _ => Option::None
         },
