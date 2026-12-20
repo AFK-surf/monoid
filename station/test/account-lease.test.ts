@@ -12,6 +12,7 @@ import {
   resolveLeaseWorkspace,
 } from "../src/api/account-lease.ts";
 import type { CloudState } from "../src/cloud/state.ts";
+import { activeProfileEgressId } from "../src/ops/agent-env.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { Accounts } from "../src/sessions/accounts.ts";
 import type { HubConfig, Profile } from "../src/sessions/config.ts";
@@ -312,11 +313,13 @@ test("agy strips refresh_token, renews near expiry, and never leaks refresh toke
     );
 
     let renewCount = 0;
+    const seenEgressIds: Array<string | undefined> = [];
     const { mgr } = makeHarness({
       data: dir,
       nowRef,
       profiles: [makeProfile({ id: "agy-1", runtime: "agy" })],
       localAgyRenew: async () => {
+        seenEgressIds.push(activeProfileEgressId());
         renewCount += 1;
         await writeFile(
           tokPath,
@@ -358,6 +361,7 @@ test("agy strips refresh_token, renews near expiry, and never leaks refresh toke
     assert.equal(rot.status, 200);
     assert.equal(rot.body.rotated, true);
     assert.equal(renewCount, 2);
+    assert.deepEqual(seenEgressIds, ["agy-1", "agy-1"]);
     const rotCred = rot.body.credential as { kind: string; token_file_json: string };
     assert.equal(rotCred.token_file_json.includes("SECRET-REFRESH-TOKEN"), false);
     assert.equal(JSON.parse(rotCred.token_file_json).token.access_token, "ya29.fresh-2");

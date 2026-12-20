@@ -1091,19 +1091,12 @@ pub fn PoolEgressTcpProxy::close(self : PoolEgressTcpProxy) -> Unit {
   let _ = self.done.recv_timeout(3000L)
 }
 
-enum PoolEgressTcpHubCmd {
-  EnsureBind(String, ImmArray[String], Channel[Result[String, String]])
-  EnsureUpstream(String, ImmArray[String], Channel[Result[String, String]])
-  OpenLogin(String, Channel[Result[(String, String), String]])
-  CloseLogin(String)
-}
-
-let POOL_EGRESS_TCP_HUB : Mutex[Option[Channel[PoolEgressTcpHubCmd]]] = Mutex::new(None)
+let POOL_EGRESS_TCP_HUB : Mutex[Option[Channel[host_upkeep::PoolEgressTcpHubCmd]]] = Mutex::new(None)
 
 fn run_pool_egress_tcp_hub(
   w : World,
   s : Scope,
-  rx : Channel[PoolEgressTcpHubCmd],
+  rx : Channel[host_upkeep::PoolEgressTcpHubCmd],
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let proxies : Map[String, PoolEgressTcpProxy] = Map::new()
@@ -1174,6 +1167,7 @@ fn run_pool_egress_tcp_hub(
   let _ = POOL_EGRESS_TCP_HUB.lock()
   POOL_EGRESS_TCP_HUB.set(None)
   POOL_EGRESS_TCP_HUB.unlock()
+  host_upkeep::pool_egress_clear_tcp_hub()
   for k in proxies.keys() {
     proxies[k].close()
   }
@@ -1184,10 +1178,11 @@ fn run_pool_egress_tcp_hub(
 
 /// Starts the process-lifetime lazy cache of loopback TCP CONNECT egress proxies inside `s`.
 pub fn start_pool_egress_tcp_hub(w : World, s : Scope, stop : host_runtime::CancelToken) -> Unit {
-  let rx : Channel[PoolEgressTcpHubCmd] = Channel::new(64)
+  let rx : Channel[host_upkeep::PoolEgressTcpHubCmd] = Channel::new(64)
   let _ = POOL_EGRESS_TCP_HUB.lock()
   POOL_EGRESS_TCP_HUB.set(Some(rx))
   POOL_EGRESS_TCP_HUB.unlock()
+  host_upkeep::pool_egress_register_tcp_hub(rx)
   spawn(s, fn() -> Unit { run_pool_egress_tcp_hub(w, s, rx, stop) })
 }
 
@@ -1210,7 +1205,7 @@ pub fn ensure_pool_egress_tcp_proxy(source_ip : String, hosts : Array[String]) -
     None => return Err("pool egress TCP proxy hub is not running")
   }
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  let _ = tx.send(PoolEgressTcpHubCmd::EnsureBind(source_ip, hosts.to_imm(), reply))
+  let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::EnsureBind(source_ip, hosts.to_imm(), reply))
   match reply.recv_timeout(5000L) {
     Ok(Some(res)) => res
     _ => Err("timed out starting pool egress TCP proxy")
@@ -1226,7 +1221,7 @@ pub fn ensure_pool_egress_upstream_tcp_proxy(upstream_proxy_url : String, hosts 
     None => return Err("pool egress TCP proxy hub is not running")
   }
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  let _ = tx.send(PoolEgressTcpHubCmd::EnsureUpstream(upstream_proxy_url, hosts.to_imm(), reply))
+  let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::EnsureUpstream(upstream_proxy_url, hosts.to_imm(), reply))
   match reply.recv_timeout(5000L) {
     Ok(Some(res)) => res
     _ => Err("timed out starting pool egress upstream TCP proxy")
@@ -1243,7 +1238,7 @@ pub fn open_pool_egress_login_tcp_proxy(upstream_proxy_url : String) -> Result[(
     None => return Err("pool egress TCP proxy hub is not running")
   }
   let reply : Channel[Result[(String, String), String]] = Channel::new(1)
-  let _ = tx.send(PoolEgressTcpHubCmd::OpenLogin(upstream_proxy_url, reply))
+  let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::OpenLogin(upstream_proxy_url, reply))
   match reply.recv_timeout(5000L) {
     Ok(Some(res)) => res
     _ => Err("timed out starting pool login egress TCP proxy")
@@ -1256,6 +1251,6 @@ pub fn close_pool_egress_login_tcp_proxy(handle_id : String) -> Unit {
   let tx_opt = POOL_EGRESS_TCP_HUB.lock()
   POOL_EGRESS_TCP_HUB.unlock()
   if let Some(tx) = tx_opt {
-    let _ = tx.send(PoolEgressTcpHubCmd::CloseLogin(handle_id))
+    let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::CloseLogin(handle_id))
   }
 }

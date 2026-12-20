@@ -624,6 +624,8 @@ fn check_profile_checked(
     }
   }
   let pid = field(profile, "id")
+  let share_id = field(prop(profile, "share"), "id")
+  let pool_borrowed = Some(host_upkeep::is_pool_borrowed_profile(profile))
   let home = home_of_profile(data, profile)
   let is_machine = prop(profile, "machine") is Bool(true)
   let is_login = prop(access, "login") is Bool(true)
@@ -722,7 +724,7 @@ fn check_profile_checked(
   }
 
   match station_drivers::ultra_plan_of(runtime, kind, field(access, "plan")) {
-    Some(h) => return ultra_check(w, stop, data, h, home, words, profile_id=pid)
+    Some(h) => return ultra_check(w, stop, data, h, home, words, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
     None => ()
   }
 
@@ -731,9 +733,9 @@ fn check_profile_checked(
       "claude" => {
         if is_machine {
           let mhome = env_get(w, "HOME").unwrap_or("")
-          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck, profile_id=pid)
+          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
         }
-        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck, profile_id=pid)
+        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
       }
       "codex" => {
         let codex_dir = if is_machine {
@@ -741,7 +743,12 @@ fn check_profile_checked(
         } else { home }
         let env_set : Map[String, String] = Map::new()
         env_set.set("CODEX_HOME", codex_dir)
-        match run_status_cmd(w, stop, ["codex", "login", "status"], env_set, ["OPENAI_API_KEY", "CODEX_API_KEY"], codex_dir) {
+        let unset : Array[String] = ["OPENAI_API_KEY", "CODEX_API_KEY"]
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["codex", "login", "status"], env_set, unset, codex_dir) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "codex login status")]), None, None)
           Some((code, stdout, stderr)) => {
             let text = (stdout + stderr).trim()
@@ -762,7 +769,12 @@ fn check_profile_checked(
         let env_set : Map[String, String] = Map::new()
         env_set.set("GROK_HOME", home + "/grok")
         env_set.set("GROK_DISABLE_AUTOUPDATER", "1")
-        match run_status_cmd(w, stop, ["grok", "models"], env_set, [], home) {
+        let unset : Array[String] = []
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["grok", "models"], env_set, unset, home) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
           Some((code, stdout, stderr)) => {
             let text = stdout + stderr
@@ -792,7 +804,12 @@ fn check_profile_checked(
       "devin" => {
         let env_set : Map[String, String] = Map::new()
         env_set.set("XDG_DATA_HOME", home + "/devin/data")
-        match run_status_cmd(w, stop, ["devin", "auth", "status"], env_set, [], home) {
+        let unset : Array[String] = []
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["devin", "auth", "status"], env_set, unset, home) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "devin auth status")]), None, None)
           Some((code, stdout, stderr)) => {
             let text = stdout + stderr
@@ -805,7 +822,7 @@ fn check_profile_checked(
               let _ = fs_mkdir_p(w, home + "/devin")
               let _ = host_upkeep::write_private(home + "/devin/account.json", base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n")
             }
-            let models = match run_status_cmd(w, stop, ["devin", "models", "list", "--format", "json"], env_set, [], home) {
+            let models = match run_status_cmd(w, stop, ["devin", "models", "list", "--format", "json"], env_set, unset, home) {
               Some((0, ms_out, _)) => {
                 let ms = parse_model_ids(ms_out, false)
                 if ms.length() > 0 { Some(ms) } else { None }
@@ -853,7 +870,12 @@ fn check_profile_checked(
         env_set.set("KIRO_DATA_DIR", home + "/kiro/data/kiro-cli")
         env_set.set("KIRO_NO_AUTO_UPDATE", "1")
         env_set.set("KIRO_DISABLE_TELEMETRY", "1")
-        match run_status_cmd(w, stop, ["kiro-cli", "whoami", "--format", "json"], env_set, [], home) {
+        let unset : Array[String] = []
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["kiro-cli", "whoami", "--format", "json"], env_set, unset, home) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "kiro-cli whoami")]), None, None)
           Some((code, stdout, stderr)) => {
             let (logged, email) = kiro_whoami_in(stdout)
@@ -867,7 +889,7 @@ fn check_profile_checked(
               let _ = fs_mkdir_p(w, home + "/kiro")
               let _ = host_upkeep::write_private(home + "/kiro/account.json", base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n")
             }
-            let models = match run_status_cmd(w, stop, ["kiro-cli", "chat", "--list-models", "--format", "json"], env_set, [], home) {
+            let models = match run_status_cmd(w, stop, ["kiro-cli", "chat", "--list-models", "--format", "json"], env_set, unset, home) {
               Some((0, ms_out, _)) => {
                 let ms = parse_model_ids(ms_out, false)
                 if ms.length() > 0 { Some(ms) } else { None }
@@ -884,14 +906,14 @@ fn check_profile_checked(
   }
 
   // fx's own variables: `fx doctor auth` asks its provider whether the credential works (profiles.ts `checkInner`).
-  if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, profile, home, words) }
+  if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, data, profile, home, words) }
 
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
 }
 
 // An fx profile of its own variables, checked by `fx doctor auth --json` in its FX_HOME with its variables alone
 // (fx.ts `fxEnv`), on the provider its key is for (`fx_provider`).
-fn fx_env_check(w : World, stop : host_runtime::CancelToken, profile : base_codec::Json, home : String, words : host_upkeep::Words) -> base_codec::Json {
+fn fx_env_check(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, home : String, words : host_upkeep::Words) -> base_codec::Json {
   let env_set : Map[String, String] = Map::new()
   let given : Array[(String, String)] = []
   match prop(profile, "env") {
@@ -912,6 +934,10 @@ fn fx_env_check(w : World, stop : host_runtime::CancelToken, profile : base_code
   env_set.set("FX_HOME", fx_home_abs(home))
   env_set.set("FX_DISABLE_KEYCHAIN", "1")
   env_set.set("FX_AUTO_UPGRADE", "0")
+  match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_set, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {
+    Ok(_) => ()
+    Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+  }
   match run_status_cmd(w, stop, ["fx", "doctor", "auth", "--json"], env_set, unset, home) {
     Some((_, stdout, _)) => match station_drivers::fx_doctor(stdout) {
       Some((auth, _, detail)) if auth == "missing" => check_result(w, "failed", words.tr("station.profile.fxNoKey", [("detail", detail)]), None, None)

@@ -909,7 +909,14 @@ export const AgentsLive = (control: Control) =>
         shared: { status: (p, recheck, restricted) => sharing!.status(p, recheck === true, restricted), lendCodex: (p, rejected) => sharing!.lendCodex(p, rejected), lendAgy: (p, rejected) => sharing!.lendAgy(p, rejected), lendVibe: (p, rejected) => sharing!.lendVibe(p, rejected), lendClaude: (p, rejected) => sharing!.lendClaude(p, rejected), isHostUnreachable: (p) => sharing?.isHostUnreachable(p) === true, quotaReset: (p, key) => sharing!.quotaReset(p.id, key), loginUpdated: (id) => { sharing?.loginUpdated(id); }, statusUpdated: (id) => { sharing?.statusUpdated(id); }, view: (p, ws) => sharing?.profileView(p, ws) ?? null, hostName, isConsoleOnly: () => sharing?.isConsoleOnly?.() === true },
       });
       read = () => accounts.settings();
-      accounts.start();
+      readPoolEgressFrom(() => sharing?.poolEgressConfig() ?? null, data);
+      setPoolEgressTcpProxyEnsurer((sourceIp, hosts) => ensurePoolEgressTcpProxy(sourceIp, hosts));
+      setPoolEgressUpstreamTcpProxyEnsurer((proxyUrl, hosts) => ensurePoolEgressUpstreamTcpProxy(proxyUrl, hosts));
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        setPoolEgressTcpProxyEnsurer(null);
+        setPoolEgressUpstreamTcpProxyEnsurer(null);
+        await closeAllPoolEgressTcpProxies();
+      }));
       const homeWorkspace = () => cloud.state?.workspace ?? null;
       const colabFor = (workspace?: string) => colabAccountsFor(accounts.profiles(), workspace ?? null, homeWorkspace());
       const sandboxesFor = (workspace?: string) => effectiveSandboxes(config.raw(), colabFor(workspace).length);
@@ -982,16 +989,9 @@ export const AgentsLive = (control: Control) =>
         },
       });
       hub.setSlotCoordinator(sharing);
-      readPoolEgressFrom(() => sharing?.poolEgressConfig() ?? null);
-      setPoolEgressTcpProxyEnsurer((sourceIp, hosts) => ensurePoolEgressTcpProxy(sourceIp, hosts));
-      setPoolEgressUpstreamTcpProxyEnsurer((proxyUrl, hosts) => ensurePoolEgressUpstreamTcpProxy(proxyUrl, hosts));
-      yield* Effect.addFinalizer(() => Effect.promise(async () => {
-        setPoolEgressTcpProxyEnsurer(null);
-        setPoolEgressUpstreamTcpProxyEnsurer(null);
-        await closeAllPoolEgressTcpProxies();
-      }));
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
       sharing.start();
+      accounts.start();
       // (the program that reads its skills' files, idle, let go when the station is short of memory)
       readers.onTrim(() => sharing!.trimIdle());
       // The agents' memory, the same on every station of a workspace (share/memory.ts).

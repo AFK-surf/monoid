@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Env } from "../agents/machine-logins.ts";
 import { providerAccountRestricted } from "../agents/runtime.ts";
 import { platform } from "../platform/index.ts";
+import { childEgressEnv } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 
 type Json = any;
@@ -176,10 +177,21 @@ export function classifyProbe(stdout: string, stderr: string, failed: boolean, k
 /// Runs the probe for the login in config directory `home` with its `token`, in `env` less what `DROPPED` names, in an
 /// empty directory of its own (Claude Code reads a workspace's CLAUDE.md and git state into the turn otherwise). The
 /// token is never in its arguments or what it logs.
-export async function claudeProbe(env: Env, home: string, token: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ClaudeProbe> {
+export async function claudeProbe(
+  env: Env,
+  home: string,
+  token: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+  profile?: { id: string; share?: unknown } | string,
+): Promise<ClaudeProbe> {
   const base: Env = {};
   for (const [k, v] of Object.entries(env)) if (!DROPPED.includes(k) && v !== undefined) base[k] = v;
   let run: Env = { ...base, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_OAUTH_TOKEN: token, MAX_THINKING_TOKENS: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  try {
+    run = await childEgressEnv(run, profile);
+  } catch {
+    return { failed: true };
+  }
   run = await withShellCommand("claude", run);
   const dir = await mkdtemp(join(tmpdir(), "stillfail-claude-probe-"));
   try {

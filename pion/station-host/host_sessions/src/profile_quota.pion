@@ -628,7 +628,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
       "agy" => return agy_quota_probe(w, stop, data, home, prop(profile, "directQuota") is Bool(true), words, now, profile_id=field(profile, "id"))
       "kiro" => return kiro_quota_probe(w, stop, data, home, profile, words, now)
       "vibe" => return vibe_quota_probe(w, stop, data, home, profile, words, now)
-      "grok" => return grok_quota_probe(w, stop, home, words, now)
+      "grok" => return grok_quota_probe(w, stop, data, home, profile, words, now)
       "copilot" => {
         let tok = match copilot_profile_token(w, home, profile) {
           Some(t) => t
@@ -757,7 +757,7 @@ fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let grok_home = home + "/grok"
   if !fs_exists(w, grok_home + "/auth.json") {
     return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.profile.signedOut", [])), now))
@@ -766,7 +766,12 @@ fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, 
   let sh_cmd = "printf '%s' " + shell_quote_single(reqs) + " | GROK_HOME=" + shell_quote_single(grok_home) + " grok agent --no-leader stdio 2>/dev/null"
   let env_map : Map[String, String] = Map::new()
   env_map.set("GROK_HOME", grok_home)
-  match run_status_cmd(w, stop, ["/bin/sh", "-c", sh_cmd], env_map, [], home) {
+  let unset : Array[String] = []
+  match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_map, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {
+    Ok(_) => ()
+    Err(why) => return quota_unanswered(why, now)
+  }
+  match run_status_cmd(w, stop, ["/bin/sh", "-c", sh_cmd], env_map, unset, home) {
     Some((_, out, _)) => {
       for line in out.split("\n") {
         let t = line.trim()

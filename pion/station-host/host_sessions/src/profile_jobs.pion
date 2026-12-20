@@ -250,7 +250,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       self.told(QuotaResetDone(self.ask,id,key,st,body_j,quota_j,notify))
     }
     Probe(id,home,token,generation,ticket) => {
-      let (kind,info) = match claude_probe(w,self.stop,home,token) {
+      let (kind,info) = match claude_probe(w,self.stop,home,token,data=self.data,profile_id=id) {
         ProbeTold(i) => ("told",base_codec::json_stringify(i))
         ProbeRestricted(r) => ("restricted",r)
         ProbeSilent => ("silent","")
@@ -263,7 +263,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       let url = claude_token_url(w)
       let ver = installed_claude_version(w,self.stop,home)
       let (kind,reason) = match claude_oauth_token_detailed(w,self.stop,url,home,machine,"",ver,data=self.data,profile_id=id) {
-        Ok(token) => match claude_probe(w,self.stop,home,token,timeout_ms=OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS) {
+        Ok(token) => match claude_probe(w,self.stop,home,token,timeout_ms=OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS,data=self.data,profile_id=id) {
           ProbeRestricted(r) => ("restricted",r)
           ProbeTold(_) => ("told","")
           ProbeSilent => ("silent","")
