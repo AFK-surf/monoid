@@ -1062,9 +1062,11 @@ fn recap_action_pill(
   icon_name : Option[String],
   primary : Bool,
   on_press : () -> Unit,
+  over_scene~ : Bool = false,
 ) -> Unit {
-  let bg = if primary { 0xF5F3EEFFL } else { 0xFFFFFF12L }
-  let ink = if primary { 0x14181FFFL } else { 0xF5F7FAFFL }
+  let bg = if primary { 0xF5F3EEFFL } else if over_scene { recap_btn_dark_bg } else { 0xFFFFFF12L }
+  let border = if over_scene { recap_btn_dark_border } else { 0xFFFFFF22L }
+  let ink = if primary { 0x14181FFFL } else if over_scene { recap_ivory_ink } else { 0xF5F7FAFFL }
   let weight = if primary { 600 } else { 500 }
   sf::action_box_node(
     parent,
@@ -1082,7 +1084,7 @@ fn recap_action_pill(
       .gap(.Is(6.0), loc="src/sfnoel/recap_poster.pion@stillfail")
       |> ignore
       if !primary {
-        btn.border(0xFFFFFF22L, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail") |> ignore
+        btn.border(border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail") |> ignore
       }
       match icon_name {
         Some(ic) => sf::icon_node(btn, ic, 14.0, .Is(ink), loc="src/sfnoel/recap_poster.pion@stillfail") |> ignore
