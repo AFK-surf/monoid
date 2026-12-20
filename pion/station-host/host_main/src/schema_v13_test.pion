@@ -149,12 +149,14 @@ test "parity(startup-db-lock): open_schema_db waits out transient WAL exclusive 
   }
 
   let mut locked = false
-  let mut tries = 0
-  while !locked && tries < 250 {
-    tries += 1
+  let deadline = host_shim::now_ms() + 5000L
+  while !locked && host_shim::now_ms() < deadline {
     match station_sys::read_file_strict(ready_path) {
       Ok(_) => locked = true
-      Err(_) => { let _ = host_shim::wait(20L) }
+      Err(_) => {
+        let left = deadline - host_shim::now_ms()
+        if left > 0L { let _ = host_shim::wait(if left < 20L { left } else { 20L }) }
+      }
     }
   }
   debug_assert(locked, "lock holder acquired WAL exclusive lock")

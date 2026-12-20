@@ -80,12 +80,13 @@ fn cc_run_bytes(argv : Array[String], cwd : String) -> (Int, Bytes) {
   let mut exited = false
   let mut out_eof = false
   let mut err_eof = false
-  let mut tries = 0
+  let deadline = host_shim::now_ms() + 300000L
   // Wait for both ProcExit and pipe EOFs: station_sys runs waitpid and stdout/stderr readers on
   // separate threads, so ProcExit can arrive before the final ProcStdout chunk on fast commands.
-  while !(exited && out_eof && err_eof) && tries < 6000 {
-    tries += 1
-    match host_shim::wait(50L) {
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => chunks.push(b)

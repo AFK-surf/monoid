@@ -106,10 +106,11 @@ fn gi_run_git(eid : Int64, args : Array[String], cwd : String, env : Array[Strin
   let mut exited = false
   let mut out_eof = false
   let mut err_eof = false
-  let mut tries = 0
-  while !(exited && out_eof && err_eof) && tries < 600 {
-    tries += 1
-    match host_shim::wait(50L) {
+  let deadline = host_shim::now_ms() + 30000L
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => out.write_string(b.to_string())

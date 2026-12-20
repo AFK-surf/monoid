@@ -41,12 +41,14 @@ test "parity(copilot-door): live loopback hn_http_stream_to_fd replays 401 POST 
   }
 
   let mut port_str = ""
-  let mut wait_tries = 0
-  while port_str == "" && wait_tries < 200 {
-    wait_tries += 1
+  let port_deadline = host_shim::now_ms() + 4000L
+  while port_str == "" && host_shim::now_ms() < port_deadline {
     match station_sys::read_file_strict(port_file) {
       Ok(b) => port_str = b.to_string().trim()
-      Err(_) => { let _ = host_shim::wait(20L) }
+      Err(_) => {
+        let left = port_deadline - host_shim::now_ms()
+        if left > 0L { let _ = host_shim::wait(if left < 20L { left } else { 20L }) }
+      }
     }
   }
   debug_assert(port_str != "", "mock upstream port ready")
@@ -111,12 +113,14 @@ test "parity(copilot-door): live loopback hn_http_stream_to_fd replays 401 POST 
   )
 
   let mut obs_raw = ""
-  let mut obs_tries = 0
-  while obs_raw == "" && obs_tries < 200 {
-    obs_tries += 1
+  let obs_deadline = host_shim::now_ms() + 4000L
+  while obs_raw == "" && host_shim::now_ms() < obs_deadline {
     match station_sys::read_file_strict(obs_file) {
       Ok(b) => obs_raw = b.to_string()
-      Err(_) => { let _ = host_shim::wait(20L) }
+      Err(_) => {
+        let left = obs_deadline - host_shim::now_ms()
+        if left > 0L { let _ = host_shim::wait(if left < 20L { left } else { 20L }) }
+      }
     }
   }
   child.close()

@@ -95,8 +95,11 @@ fn mac_wait_one(pending : Map[Int64, host_shim::ShellDone], want_id : Int64) -> 
     Some(d) => { let _ = pending.remove(want_id); return d }
     None => ()
   }
-  for _ in 0..<50 {
-    match host_shim::wait(100L) {
+  let deadline = host_shim::now_ms() + 5000L
+  while host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == want_id { return d }
         pending.set(d.id, d)
@@ -374,7 +377,8 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
   let mut dev_read_id = next_id()
   host_shim::shell_call(dev_read_id, "istream.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(dev_sid2))])), None)
   let mut got_resp = ""
-  for _ in 0..<50 {
+  let deadline = host_shim::now_ms() + 5000L
+  while host_shim::now_ms() < deadline {
     if got_resp.contains("stillOpen") { break }
     let keys = pending.keys()
     for k in keys {
@@ -396,7 +400,9 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
       }
     }
     if got_resp.contains("stillOpen") { break }
-    match host_shim::wait(100L) {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == dev_read_id {
           match d.bytes {
