@@ -45,10 +45,10 @@ test "focus reuse: the first live change compares with the turn seen before focu
 }
 
 test "focus reuse: future unread, live messages, making, additional windows and hidden visits need a fresh page" {
-  for mode in ["future", "making", "live", "windows", "hidden", "moved", "alias", "unread"] {
+  for mode in ["future", "making", "live", "windows", "hidden", "moved", "alias"] {
     let core = focus_visit_test_core()
-    let raw = if mode == "future" || mode == "unread" {
-      b6e1a_att_chat(1, false, [(2, if mode == "future" { 200L } else { 50L }, false)])
+    let raw = if mode == "future" {
+      b6e1a_att_chat(1, false, [(2, 200L, false)])
     } else { focus_visit_agent("idle", "a") }
     let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
     if mode == "future" { core.rt.advance(200) }
@@ -114,6 +114,54 @@ test "focus reuse: a newly made chat animates its first live agent" {
 fn focus_visit_hide(core : ClientCore) -> Unit {
   core.history_focus(w7_parse("{\"visible\":false,\"focused\":false}"))
   let _ = core.take_focus_chats_touched()
+}
+
+test "focus reuse: the visit keeps its divider after a read until the reader leaves" {
+  for mode in ["unread", "first", "mine"] {
+    let core = focus_visit_test_core()
+    let read = if mode == "unread" { 1 } else { 0 }
+    let expected = if mode == "mine" { None } else { Some(read + 1) }
+    let msgs = if mode == "mine" { [(1, 1L, true)] } else { b6e1a_att_msgs_n(3, created=1L) }
+    let raw = b6e1a_att_chat(read, false, msgs)
+    let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=read, now_ms=100L)
+    let slot = core.chat_open_slot_for(DL_ST, 7)
+    w7_must(slot.view_tail > 0 && b6e1a_att_unread_line(first) == expected, mode)
+    focus_visit_show(core)
+    w7_must(focus_visit_reuse(core, first), "open " + mode)
+    if mode == "mine" {
+      core.history_focus(w7_parse("{\"chat\":null}"))
+      w7_must(!slot.visit_started && slot.focus_clean && !focus_visit_reuse(core, first), "leave with no read")
+      continue
+    }
+    let after = core.attend_chat_view(DL_ST, 7, None, raw, known_read=3, now_ms=101L)
+    w7_must(slot.view_thread_read == 3 && slot.visit_read == read && b6e1a_att_unread_line(after) == expected, "accepted " + mode)
+    for _ in 0..<2 {
+      focus_visit_hide(core)
+      w7_must(focus_visit_reuse(core, after), "hide " + mode)
+      focus_visit_show(core)
+      w7_must(focus_visit_reuse(core, after), "resume " + mode)
+    }
+    core.history_focus(w7_parse("{\"chat\":null}"))
+    w7_must(!slot.visit_started && !focus_visit_reuse(core, after), "leave " + mode)
+    let left = core.attend_chat_view(DL_ST, 7, None, raw, known_read=3, now_ms=102L)
+    w7_must(b6e1a_att_unread_line(left).is_none(), "clear " + mode)
+  }
+}
+
+test "focus reuse: reject a different or invalid unread divider and a stale view cursor" {
+  let core = focus_visit_test_core()
+  let raw = b6e1a_att_chat(1, false, [(2, 1L, false)])
+  let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+  focus_visit_show(core)
+  for bad in [base_codec::json_null(), base_codec::json_int(3), w7_parse("2.5")] {
+    w7_must(!focus_visit_reuse(core, b6e1a_att_with(first, "unreadLine", bad)), "invalid divider")
+  }
+  w7_must(!focus_visit_reuse(core, raw) && focus_visit_reuse(core, first), "missing divider")
+  let _ = core.attend_chat_view(DL_ST, 7, None, raw, known_read=3, now_ms=101L)
+  core.history_focus(w7_parse("{\"chat\":null}"))
+  let _ = core.take_focus_chats_touched()
+  focus_visit_show(core)
+  w7_must(!core.chat_open_slot_for(DL_ST, 7).focus_clean, "reopened before rendering the new cursor")
 }
 
 test "focus reuse: repeated hide and resume preserve the live turn baseline through leave" {

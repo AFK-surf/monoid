@@ -62,6 +62,9 @@ struct ChatOpenSlot {
   /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
   mut view_tail : Int
   mut view_thread_read : Int
+  // The divider keeps the visit cursor even after the station accepts a read.
+  mut view_read_cursor : Int
+  mut view_unread_line : Option[Int]
   mut view_now_ms : Int64
   mut view_rt_now : Int64
   mut visit_started : Bool
@@ -116,6 +119,8 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     view_short: false,
     view_tail: 0,
     view_thread_read: 0,
+    view_read_cursor: 0,
+    view_unread_line: None,
     view_now_ms: 0L,
     view_rt_now: 0L,
     visit_started: false,

@@ -416,12 +416,13 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         let mut clean = false
         if single && base_clean {
           clean = if showing {
-            visible && !slot.visit_started && slot.agent_statuses.length() == 0 && slot.agent_turns.length() == 0 && slot.visit_settled_epoch.is_none()
+            visible && !slot.visit_started && slot.view_read_cursor == slot.view_thread_read &&
+            slot.agent_statuses.length() == 0 && slot.agent_turns.length() == 0 && slot.visit_settled_epoch.is_none()
           } else {
             slot.visit_started && slot.visit_visible && slot.visit_read == slot.view_thread_read
           }
         } else if one_window && base_clean && prev_shown && !self.attend_shown() && showing && !visible &&
-        slot.visit_started && slot.visit_visible && slot.visit_read == slot.view_thread_read {
+        slot.visit_started && slot.visit_visible && slot.visit_read == slot.view_read_cursor {
           clean = true
         }
         if !showing {
@@ -471,7 +472,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
             let cur_latest = self.chat_latest(slot.station, slot.thread)
             // A hidden visit can resume only if nothing advanced past its old end.
             if one_window && !prev_shown && self.attend_shown() && base_clean &&
-            slot.visit_read == slot.view_thread_read && cur_latest <= prev_visit_top {
+            slot.visit_read == slot.view_read_cursor && cur_latest <= prev_visit_top {
               clean = true
             }
             if cur_latest > slot.visit_top {
@@ -777,7 +778,10 @@ pub fn ClientCore::attend_chat_view(
       slot.visit_read = 0
       slot.visit_at = 0L
     }
-    return apply_chat_unread_line(view, compute_chat_unread_line(slot, msgs, has_more, known_read, at_now))
+    let ul = compute_chat_unread_line(slot, msgs, has_more, known_read, at_now)
+    slot.view_read_cursor = known_read
+    slot.view_unread_line = ul
+    return apply_chat_unread_line(view, ul)
   }
   if !slot.visit_started {
     let made = match sess {
@@ -802,10 +806,10 @@ pub fn ClientCore::attend_chat_view(
     slot.live_seqs.clear()
     slot.visit_live_ranges.clear()
     slot.said_seqs.clear()
-    let out0 = apply_chat_unread_line(
-      self.apply_slot_agent_started(slot, view, false),
-      compute_chat_unread_line(slot, msgs, has_more, slot.visit_read, slot.visit_at),
-    )
+    let ul = compute_chat_unread_line(slot, msgs, has_more, slot.visit_read, slot.visit_at)
+    slot.view_read_cursor = slot.visit_read
+    slot.view_unread_line = ul
+    let out0 = apply_chat_unread_line(self.apply_slot_agent_started(slot, view, false), ul)
     self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
     return out0
   }
@@ -874,10 +878,10 @@ pub fn ClientCore::attend_chat_view(
     }
   }
   out = self.apply_slot_agent_started(slot, out, shown_newest > prev_top && !any_live_msg)
-  out = apply_chat_unread_line(
-    out,
-    compute_chat_unread_line(slot, msgs, has_more, slot.visit_read, slot.visit_at, live_ranges=Some(slot.visit_live_ranges)),
-  )
+  let ul = compute_chat_unread_line(slot, msgs, has_more, slot.visit_read, slot.visit_at, live_ranges=Some(slot.visit_live_ranges))
+  slot.view_read_cursor = slot.visit_read
+  slot.view_unread_line = ul
+  out = apply_chat_unread_line(out, ul)
   self.attend_check_due_read(st, th, sess, shown_newest, short, shown_tail)
   out
 }
