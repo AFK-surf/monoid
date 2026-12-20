@@ -25,6 +25,7 @@ const PRODUCTS: { part: string; script: string; pkg: string }[] = [
   { part: "station-pion", script: "pion/station-host/scripts/build.sh", pkg: "pion/station-host/host_main" },
   { part: "runner", script: "pion/runner/scripts/build.sh", pkg: "pion/runner/packages/stillfail_runner" },
   { part: "launcher", script: "pion/launcher/scripts/build.sh", pkg: "pion/launcher/launcher" },
+  { part: "updater", script: "pion/updater/scripts/build.sh", pkg: "pion/updater/packages/updater_cli" },
   { part: "cli", script: "pion/cli/scripts/build.sh", pkg: "pion/cli/packages/stillfail_cli" },
 ];
 
@@ -100,7 +101,7 @@ for (const { part, script, pkg } of PRODUCTS) {
 }
 
 // The files a build script hands the C compiler or linker itself, not through a package's pion.toml: each
-// `"$<DIR>/….c|.h|.o|.a|.rs"` whose directory variable names a place in the repository (`VAR="$ROOT/<path>"`, the
+// `"$<DIR>/….c|.h|.m|.o|.a|.rs"` whose directory variable names a place in the repository (`VAR="$ROOT/<path>"`, the
 // script's own directory or its parent through `dirname "$0"`), then every `#include "…"` they reach. The toolchain's
 // runtime ($PION_RT_DIR: the pinned TOOLCHAIN) and what the build made or fetched ($work, the shell's library: another
 // part, its key in the recipe) are no files of the repository.
@@ -115,8 +116,12 @@ function scriptFiles(script: string): string[] {
     const base = dirs.get(m[2]!);
     if (base) dirs.set(m[1]!, posix.dirname(base));
   }
+  for (const m of text.matchAll(/^([A-Z_]+)="\$([A-Z_]+_DIR)\/([^"$]+)"$/gm)) {
+    const base = dirs.get(m[2]!);
+    if (base) dirs.set(m[1]!, posix.join(base, m[3]!));
+  }
   const found = new Set<string>();
-  for (const m of text.matchAll(/"\$([A-Za-z_]+)\/([^"$]+\.(?:c|h|o|a|rs))"/g)) {
+  for (const m of text.matchAll(/"\$([A-Za-z_]+)\/([^"$]+\.(?:c|h|m|o|a|rs))"/g)) {
     if (m[1] === "PION_RT_DIR" || m[1] === "work" || m[1] === "shell_dir") continue;
     // The runner links the prebuilt Ghostty VT archive. Its key is part of the runner recipe.
     if (m[1] === "vt" && m[2] === "lib/libghostty-vt.a") continue;
@@ -132,7 +137,7 @@ function scriptFiles(script: string): string[] {
   while (queue.length > 0) {
     const f = queue.shift()!;
     assert.ok(existsSync(join(root, f)), `${script}: ${f} is not in the repository`);
-    if (!/\.[ch]$/.test(f)) continue;
+    if (!/\.[chm]$/.test(f)) continue;
     for (const m of read(f).matchAll(/^\s*#\s*include\s+"([^"]+)"/gm)) {
       const next = posix.normalize(posix.join(posix.dirname(f), m[1]!));
       if (existsSync(join(root, next)) && !found.has(next)) {

@@ -865,6 +865,42 @@ const PARTS: Record<string, Part> = {
       run("bash", [join(ROOT, "pion/cli/scripts/build.sh"), t, join(out, exe("stillfail-cli")(t))], { env: pionGitAuthEnv(env) });
     },
   },
+  updater: {
+    files: (t) => [exe("stillfail-updater")(t)],
+    targets: STATION_BINS,
+    publish: STATION_BINS,
+    env: "STILLFAIL_UPDATER",
+    rust: false,
+    inputs: [
+      "pion/updater",
+      "pion/base/pion.toml",
+      "pion/base/packages/base_codec",
+      "pion/station/TOOLCHAIN",
+      "pion/station/scripts/ensure-pionc.sh",
+      ":(exclude,glob)pion/updater/**/*_test.pion",
+      ":(exclude,glob)pion/updater/**/*_test.c",
+      ":(exclude,glob)pion/updater/**/AGENTS.md",
+      ":(exclude,glob)pion/updater/**/CLAUDE.md",
+      ":(exclude,glob)pion/updater/**/README.md",
+      ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
+      ":(exclude,glob)pion/base/packages/base_codec/**/*_test.c",
+      ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
+      ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
+      ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
+      ":(exclude,glob)pion/updater/scripts/test.sh",
+    ],
+    recipe: () => ({ pion: "native release" }),
+    build(t, out) {
+      const mac = osPlatform() === "darwin" && osArch() === "arm64";
+      const linux = osPlatform() === "linux" && osArch() === "x64";
+      if (!mac && !(linux && t !== "darwin-arm64")) {
+        throw new Error(`stillfail-updater for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "UPDATER_HOST_CC"]) delete env[k];
+      run("bash", [join(ROOT, "pion/updater/scripts/build.sh"), t, join(out, exe("stillfail-updater")(t))], { env: pionGitAuthEnv(env) });
+    },
+  },
   // The shell (client/shell) as a static library for the stations that are not Macs, the reader's (above): built on a
   // Mac with zig, as the station's crates are (Linux for glibc 2.28 on, Windows MinGW's).
   "shell-station": {

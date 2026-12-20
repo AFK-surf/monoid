@@ -77,6 +77,7 @@ on:
       - "!pion/launcher/launcher/**/CLAUDE.md"
       - "!pion/launcher/launcher/**/README.md"
       - "pion/cli/**"
+      - "pion/updater/**"
       - "pion/rules/packages/**"
       - "pion/sched/pion.toml"
       - "pion/sched/packages/sched_core/**"
@@ -109,6 +110,13 @@ on:
       - "!pion/station-host/**/integration/**"
       - "!pion/cli/**/*_test.pion"
       - "!pion/cli/scripts/test.sh"
+      - "!pion/updater/**/*_test.pion"
+      - "!pion/updater/**/*_test.c"
+      - "!pion/updater/**/AGENTS.md"
+      - "!pion/updater/**/CLAUDE.md"
+      - "!pion/updater/**/README.md"
+      - "!pion/base/packages/base_codec/**/*_test.c"
+      - "!pion/updater/scripts/test.sh"
       - "!pion/cli/scripts/fake_station.py"
       - "!pion/cli/scripts/parity-stillfail.sh"
       - "!pion/cli/scripts/reference-stillfail.sh"
@@ -339,6 +347,8 @@ jobs:
             station/tools/load
             vendor
             pion/cli
+            pion/updater
+            pion/base/packages/base_codec
             pion/runner
             pion/launcher
             pion/station/scripts
@@ -347,7 +357,7 @@ jobs:
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
-      - if: contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
+      - if: contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'updater:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -599,7 +609,7 @@ jobs:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
           key: native-mac-cargo-v1-${{ matrix.cache_part }}-${{ hashFiles(matrix.lockfile) }}
           restore-keys: native-mac-cargo-v1-${{ matrix.cache_part }}-
-      - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:'))
+      - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'updater:'))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain

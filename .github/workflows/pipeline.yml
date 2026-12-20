@@ -30,17 +30,17 @@ env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
   # The parts a branch consumes on Linux x64 + wasm32 (plus conditional cross/Apple lists below).
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 cli:linux-x64
-  BRANCH_WIN_NATIVES: mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:win32-x64
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 cli:linux-x64 updater:linux-x64
+  BRANCH_WIN_NATIVES: mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:win32-x64 updater:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
-  BRANCH_WIN_ARM64: shell-station:win32-arm64 mesh:win32-arm64 launcher:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64
+  BRANCH_WIN_ARM64: shell-station:win32-arm64 mesh:win32-arm64 launcher:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64 updater:win32-arm64
   BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 rescue:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
   # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
-  # stillfail-cli (pion/cli) is built there too, with the same pinned pionc.
-  BRANCH_MAC_READER: pion-reader:darwin-arm64 cli:darwin-arm64
+  # stillfail-cli and stillfail-updater are built there too, with the same pinned pionc.
+  BRANCH_MAC_READER: pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64
   # The Mac's station-enabled Apple shell and opt-in full Pion station, split into dedicated jobs
   # (natives-mac-shell-station -> natives-mac-station-pion) so a cold client/shell rebuild never shares a 5-minute
   # budget with pion-reader, and neither desktop-build nor check-mac waits on them.
@@ -328,7 +328,7 @@ jobs:
             fi
             want="$base_linux_want"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+              want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
@@ -360,8 +360,8 @@ jobs:
             missing=$(printf '%s\n' $all_linux | grep -vE '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
             missing_win=$(printf '%s\n' $all_linux | grep -E '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
             all_mac=$(apple)
-            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^(pion-reader|cli):darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
-            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-reader|cli):darwin-arm64$' || true)
+            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^(pion-reader|cli|updater):darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
+            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-reader|cli|updater):darwin-arm64$' || true)
             missing_mac_shell_station=$(printf '%s\n' $all_mac | grep -E '^shell-apple-station:darwin-arm64$' || true)
             missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
             missing_mac_main=""
@@ -379,7 +379,7 @@ jobs:
             missing_mac_shell_station=""
             missing_mac_station_pion=""
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
+              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
@@ -860,13 +860,13 @@ jobs:
           if [ -n "$MESH_HIT" ]; then parts+=("mesh-$TARGET"); fi
           if [ -n "$RESCUE_HIT" ]; then parts+=("rescue-$TARGET"); fi
           python3 .github/cargo_mtime.py restore "${parts[@]}"
-      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
+      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
+      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -1285,6 +1285,8 @@ jobs:
             station/test/archive-rs
             station/tools/load
             pion/cli
+            pion/updater
+            pion/base/packages/base_codec
             pion/runner
             pion/launcher
             pion/station/scripts
@@ -1493,6 +1495,7 @@ jobs:
             pion/station-test-harness
             pion/station-host/scripts
             pion/cli
+            pion/updater
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1

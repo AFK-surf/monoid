@@ -9,6 +9,21 @@ const plan = (file: string, env: Record<string, string> = {}): Record<string, st
       .trim().split("\n").map((l) => l.split("=", 2) as [string, string]),
   );
 
+test("the station and its Mac bundle follow the updater's release inputs", () => {
+  for (const [file, expected] of [
+    ["pion/updater/packages/updater_sys/native/updater_sys.c", "true"],
+    ["pion/updater/scripts/build.sh", "true"],
+    ["pion/base/packages/base_codec/src/codec.pion", "true"],
+    ["pion/updater/scripts/test.sh", "false"],
+    ["pion/updater/packages/updater_core/src/core_test.pion", "false"],
+    ["pion/updater/AGENTS.md", "false"],
+  ] as const) {
+    const flags = plan(file);
+    assert.equal(flags.station, expected, file);
+    assert.equal(flags.mac_build_macos, expected, file);
+  }
+});
+
 test("a station host source change runs both the queue host and the Windows station checks", () => {
   const file = "pion/station-host/host_main/src/actors.pion";
   const queue = plan(file, { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" });
