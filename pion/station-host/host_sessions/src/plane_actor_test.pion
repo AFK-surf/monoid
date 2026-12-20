@@ -1,0 +1,98 @@
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_shim"
+
+fn fill_sessions_plane(plane : host_mesh::PlaneInbox) -> Unit {
+  for _ in 0..<256 { ds_must(plane.input.try_send(host_mesh::PlaneMessage::Own("")), "fill plane") }
+  ds_must(!plane.input.try_send(host_mesh::PlaneMessage::ProbeWake), "plane full")
+}
+
+test "member events open, single, batch and keepalive schedule cuts on a full plane" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-full-plane")
+  let db = events_db(dir)
+  let home = viewer_of("w1", true, "member")
+  for mode in ["open", "single", "batch", "ping"] {
+    let ev = open_member_events(dir, db, None)
+    let plane = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::MemberAsk::new(home, "GET", "/events", "{}", "", 1L, plane)
+    if mode != "open" {
+      let second = host_mesh::MemberAsk::new(home, "GET", "/events", "{}", "", 2L, plane)
+      ds_must(ev.open_ready(ask, false, fn(_) { None }), "first stream")
+      ds_must(ev.open_ready(second, false, fn(_) { None }), "second stream")
+      for _ in 0..<2 { ds_must(plane.input.try_recv() is Ok(Some(Streamed(_, _, _, _, _))), "head") }
+    }
+    fill_sessions_plane(plane)
+    match mode {
+      "open" => {
+        ds_must(!ev.open_ready(ask, false, fn(_) { None }), "head refused")
+        ds_must(!ev.clients.contains(1L), "no stale client")
+      }
+      "single" => ev.to_members([1L], "B")
+      "batch" => ev.to_members([1L, 2L], "B")
+      _ => ev.tick(ev.next_ping)
+    }
+    ds_must(plane.recv_next(0L) is Ok(Some(ProbeWake)), "cut pending for " + mode)
+    plane.stop(0L)
+  }
+  db.close()
+}
+
+test "roster retries double to the limit and share a deadline with peer retries" {
+  let sync = SchedSync::new()
+  let mut now = 0L
+  for wait in [SCHED_RETRY_MS, 2000L, 4000L, 8000L, 16000L, 32000L, 64000L, 128000L, 256000L, SCHED_RETRY_MOST_MS, SCHED_RETRY_MOST_MS] {
+    sync.roster_failed("ws", now)
+    ds_must(sync.delay(now) == wait && sync.due(now + wait - 1L).is_empty(), "backoff")
+    now += wait
+    let due = sync.due(now)
+    ds_must(due.length() == 1 && due[0] == "ws" && sync.delay(now) == -1L, "take once")
+  }
+  sync.roster_ok("ws")
+  ds_must(!sync.roster_retry.contains("ws"), "reset wait")
+  sync.roster_failed("ws", now)
+  sync.failed(sched_key("ws", "peer"), now)
+  ds_must(sync.due(now + SCHED_RETRY_MS).length() == 1, "same workspace once")
+}
+
+test "scheduling retries busy rosters and peers and answers a policy on the same full plane" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("sched-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [host_shim::wall_ms()], 0L, 1L)
+  ds_must(sched_policy_ensure(st.db).is_ok(), "policy table")
+  let r = st.remoting
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  r.sched_sync(Some("ws1"))
+  ds_must(DsHarness::pump_replies(st), "busy roster")
+  let (wait, at) = r.sched.roster_retry["ws1"]
+  ds_must(wait == SCHED_RETRY_MS && r.sched.delay(at - wait) == wait, "retry roster")
+  r.sched_sync(None)
+  ds_must(!DsHarness::pump_replies(st), "roster change respects backoff")
+  let request = sched_request("ws1", SchedPolicy::none())
+  let req = host_mesh::PeerRequest::local("ws1", "station-B", base_codec::json_stringify(request), plane)
+  r.sched_policy_heard(req, request)
+  ds_must(DsHarness::pump_replies(st), "policy callback")
+  match plane.recv_next(0L) {
+    Ok(Some(Answered(0L, Err("station mesh busy"), _))) => ()
+    _ => panic("missing busy answer")
+  }
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work intact") }
+  ds_must(r.sched.due(at).contains("ws1"), "roster due")
+  r.sched_sync(Some("ws1"))
+  let reply = match plane.input.try_recv() { Ok(Some(Roster(_, to))) => to; _ => panic("expected roster") }
+  fill_sessions_plane(plane)
+  let roster = base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station-B"))])]))])
+  reply.tell(Ok(host_mesh::PeerAnswer::of(roster, None)))
+  ds_must(DsHarness::pump_replies(st), "roster and busy peer")
+  let key = sched_key("ws1", "station-B")
+  ds_must(!r.sched.roster_retry.contains("ws1") && !r.sched.flying.contains(key), "roster cleared, peer released")
+  ds_must(r.sched.retry[key].0 == SCHED_RETRY_MS, "retry peer")
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

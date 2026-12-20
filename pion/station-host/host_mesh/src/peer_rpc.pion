@@ -309,6 +309,17 @@ pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String
   let _ = self.inbox.input.send(move message)
 }
 
+// A busy roster lookup must be able to answer on the same full inbox. As with
+// ReplyQueue, only terminal answers to admitted requests use this channel.
+pub fn PeerRequest::answer_from_actor(self : PeerRequest, result : Result[PeerAnswer,String]) -> Unit {
+  let message = PlaneMessage::Answered(self.token, result, "")
+  if self.inbox.input.try_send(move message) { return }
+  let answer = PlaneMessage::Answered(self.token, result, "")
+  if self.inbox.actor_answers.send(move answer) {
+    let _ = self.inbox.input.try_send(PlaneMessage::ProbeWake)
+  }
+}
+
 /// Report a transient failure of a Hub mailbox event to the Plane without adding a wire error.
 pub fn PeerRequest::retry_hub_event(self : PeerRequest, why : String) -> Unit {
   let message = PlaneMessage::ConnectorRetry(self.token, why)

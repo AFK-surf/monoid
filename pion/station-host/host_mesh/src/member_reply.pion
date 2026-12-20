@@ -151,13 +151,13 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
 // A device reset or stopped reading its request stream while the read was still in flight: cancel it, reset the
 // server-side stream handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release
 // the stream slot while keeping the parent connection open. Late completions after normal reply are clean no-ops.
-fn Plane::member_ask_stopped(self : Plane, door : Door, token : Int64) -> Unit {
+fn Plane::member_ask_stopped(self : Plane, token : Int64) -> Unit {
   match self.members.asked.get(token) {
     Some(asked) => {
       host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
       let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
-      door.state.finish_request_stream(asked.stream)
+      if let Some(door) = self.members.doors.get(asked.conn) { door.state.finish_request_stream(asked.stream) }
       self.emit_ask_gone(token, asked.gone)
     }
     None => ()

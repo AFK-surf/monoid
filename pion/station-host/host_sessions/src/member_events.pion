@@ -225,7 +225,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let opening = StringBuilder::new()
   opening.write_string(first)
   self.opening_live(client, opening)
-  if !ask.stream(200,headers,project_sse_piece(compat, opening.to_string())) { return false }
+  if !ask.try_stream(200,headers,project_sse_piece(compat, opening.to_string())) { return false }
   let tok = ask.token()
   self.register_member(tok, client)
   self.listened = events_now()
@@ -435,8 +435,8 @@ fn MemberEvents::opening_live(self : MemberEvents, client : EventClient, opening
 fn MemberEvents::to_members(self : MemberEvents, tokens : Array[Int64], text : String) -> Unit {
   if tokens.length() == 0 { return }
   let ask = self.clients[tokens[0]].ask
-  if tokens.length() == 1 { let _ = ask.more(text,false) }
-  else { let _ = ask.more_many(tokens,text) }
+  if tokens.length() == 1 { let _ = ask.try_more(text,false) }
+  else { let _ = ask.try_more_many(tokens,text) }
 }
 
 // A session's turn over (the sessions actor's `Ended`, whatever its runtime said last): nothing of it in flight any more,
@@ -521,7 +521,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {
               let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n"))
-              let _ = c.ask.more(frame, false)
+              let _ = c.ask.try_more(frame, false)
               next_baseline.set(key, applied)
             }
             None => ()
@@ -529,7 +529,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
         }
         _ => {
           let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload + "\n\n"))
-          let _ = c.ask.more(frame, false)
+          let _ = c.ask.try_more(frame, false)
           next_baseline.set(key, payload)
         }
       }
@@ -604,7 +604,7 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
       if piece == logged.text {
         same_members.push(token)
       } else {
-        let _ = c.ask.more(piece, false)
+        let _ = c.ask.try_more(piece, false)
       }
     }
   }
@@ -629,7 +629,7 @@ fn MemberEvents::tell_now(self : MemberEvents, name : String, data : base_codec:
       same_members.push(token)
     } else {
       let piece = project_sse_piece(c.compat, text)
-      if piece == text { same_members.push(token) } else if piece != "" { let _ = c.ask.more(piece, false) }
+      if piece == text { same_members.push(token) } else if piece != "" { let _ = c.ask.try_more(piece, false) }
     }
   }
   self.to_members(same_members, text)
@@ -843,7 +843,7 @@ fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
 // for the next process to go on from; else nothing is left for it.
 fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   self.cancel_shared_waiters()
-  for token in self.clients.keys() { let _ = self.clients[token].ask.more("",true) }
+  for token in self.clients.keys() { let _ = self.clients[token].ask.try_more("",true) }
   for token in self.local_clients.keys() { self.local_clients[token].out.stop() }
   self.drain_pending_opens_503()
   let now = events_now()

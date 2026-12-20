@@ -1,0 +1,92 @@
+import "base_codec"
+import "station_mesh"
+import "station_sys"
+
+fn fill_actor_input(inbox : PlaneInbox) -> Unit {
+  for _ in 0..<256 { debug_assert(inbox.input.try_send(PlaneMessage::Own("")), "fill input") }
+  debug_assert(!inbox.input.try_send(PlaneMessage::ProbeWake), "input full")
+}
+
+fn check_actor_refusal(inbox : PlaneInbox, why : String) -> Unit {
+  let q = ReplyQueue::new()
+  let to = Reply::{ queue: q, token: 1L, wake: 0L }
+  debug_assert(!inbox.try_roster_to(None, to), "roster refused")
+  debug_assert(!inbox.try_enqueue_ask_to(None, "peer", base_codec::json_obj([]), None, to), "ask refused")
+  for _ in 0..<2 {
+    match q.try_recv() {
+      Ok(Some(r)) => match r.result { Err(e) => debug_assert(e == why, "refusal reason"); _ => panic("expected error") }
+      _ => panic("missing immediate refusal")
+    }
+  }
+}
+
+test "full plane refuses actor sends, wakes for stream cuts and clears them on stop" {
+  let inbox = PlaneInbox::new()
+  fill_actor_input(inbox)
+  let ask = MemberAsk::new(mac_viewer(), "GET", "/events", "{}", "", 1L, inbox)
+  debug_assert(!ask.try_stream(200, [], ""), "open refused")
+  debug_assert(!ask.try_more("B", false), "piece refused")
+  debug_assert(!ask.try_more_many([2L, 3L], "B"), "batch refused")
+  check_actor_refusal(inbox, "station mesh busy")
+  debug_assert(inbox.recv_next(0L) is Ok(Some(ProbeWake)), "cuts take priority over queued work")
+  inbox.drop_streams.with_lock(fn(drops) {
+    debug_assert(drops.length() == 3 && drops.contains(1L) && drops.contains(2L) && drops.contains(3L), "coalesce by token")
+  })
+  inbox.stop(0L)
+  check_actor_refusal(inbox, "station mesh stopped")
+  PeerRequest::local("ws", "peer", "{}", inbox).answer_from_actor(Err("station mesh stopped"))
+  debug_assert(inbox.actor_answers.try_recv() is Ok(None), "closed inbox takes no late answer")
+  debug_assert(!ask.try_more("late", true), "closed")
+  debug_assert(inbox.drop_streams_pending.load() == 0 && inbox.take_drop_streams().length() == 0, "no stale cuts")
+}
+
+fn take_after_gap(p : Plane, w : World) -> Unit {
+  for _ in 0..<255 { debug_assert(p.inbox.input.try_recv() is Ok(Some(Own(_))), "drain earlier work") }
+  let msg = match p.inbox.input.try_recv() { Ok(Some(m)) => m; _ => panic("missing later event") }
+  // Skip the round boundary to exercise the check inside a burst.
+  let _ = p.take_message(w, p.client.store, msg, 1001L, 1L)
+}
+
+test "the plane cuts a direct stream before a later event can pass a lost event" (w : World) {
+  station_sys::set_world(w)
+  let p = stream_test_plane("/stream-gap", "", false)
+  let (door, q) = mac_setup_door(p, 77L)
+  p.member_ask(door, 101L, mac_frame("GET", "/admin/api/events"), 1000L)
+  let ask = mac_take_ask(q)
+  p.stream_open(ask.token(), 200, "{}", "A")
+  let st = p.members.streams[ask.token()]
+  debug_assert(st.writing && st.queued == 0, "first write in flight")
+  fill_actor_input(p.inbox)
+  debug_assert(!ask.try_more("B", false), "B lost")
+  let _ = p.inbox.input.try_recv()
+  debug_assert(ask.try_more("C", false), "C admitted")
+  take_after_gap(p, w)
+  debug_assert(!p.members.streams.contains(ask.token()) && st.queued == 0 && st.queue.length() == 0, "C never queued behind A")
+  mac_take_gone(q, ask.token())
+  p.member_ask(door, 102L, mac_frame("GET", "/admin/api/events"), 1000L)
+  let next = mac_take_ask(q)
+  fill_actor_input(p.inbox)
+  debug_assert(!next.try_stream(200, [], ""), "opening refused")
+  p.dispatch_drop_streams(p.inbox)
+  debug_assert(!p.members.asked.contains(next.token()), "pending request released")
+  mac_take_gone(q, next.token())
+}
+
+test "a lost Hub event resets the stream before the next batch" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let q = MemberQueue::new()
+  p.install_members(q, 0L)
+  let st = hub_test_member(p, 91L, 1000L, "GET", priority=station_mesh::HUB_SSE)
+  st.arrived = true
+  st.res = true
+  let ask = MemberAsk::new(mac_viewer(), "GET", "/events", "{}", "", st.token, p.inbox)
+  fill_actor_input(p.inbox)
+  debug_assert(!ask.try_more("B", false), "B lost")
+  let _ = p.inbox.input.try_recv()
+  debug_assert(ask.try_more_many([st.token], "C"), "next batch admitted")
+  take_after_gap(p, w)
+  debug_assert(!p.hub.members.contains(st.token) && !p.hub.streams.contains(st.id), "hub stream removed")
+  debug_assert(p.hub.outbox.length() == 1 && (hub_test_last(p).payload is Reset(_, _)), "only a reset went out")
+  mac_take_gone(q, st.token)
+}
