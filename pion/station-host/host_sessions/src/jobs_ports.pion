@@ -249,10 +249,7 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
       if op == "jobEnded" {
         let id = arg_str(args, 0)
         match self.jobs.get(id) {
-          Some(j) if job_is_over(j) => match self.plane {
-            Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
-            None => ()
-          }
+          Some(j) if job_is_over(j) => self.queue_cleanup(JobForwards(id))
           _ => ()
         }
       }

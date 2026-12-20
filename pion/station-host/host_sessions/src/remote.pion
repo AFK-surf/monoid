@@ -141,6 +141,9 @@ struct Remoting {
   connect_stands : Mutex[Map[String, String]]
   mut revoke_retry_wait : Int64
   mut revoke_retry_at : Int64
+  pending_cleanup : Map[String, MeshCleanup]
+  mut close_retry_at : Int64
+  mut close_retry_wait : Int64
   // Whom the workspaces' scheduling policies were told (scheduling_sync.pion).
   sched : SchedSync
   // The plugins' event hooks a job's end is told to (the sessions engine's, plugin_hooks_door.pion).
@@ -189,7 +192,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let exe = match w { Some(ww) => { let argv = world_args(ww); if argv.length() > 0 { argv[0] } else { "" } }; None => "" }
   let probe_disk = match disk_fn { Some(f) => f; None => fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) } }
   let dhelper = match w { Some(ww) => host_connects::DesktopHelper::new(ww,data,assets); None => None }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,place_waits:None,place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),revoke_retry_wait:0L,revoke_retry_at:-1L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None,relieve_below:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,place_waits:None,place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None,relieve_below:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,now_fn)
@@ -335,6 +338,11 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
     let wait = if self.revoke_retry_at > now { self.revoke_retry_at - now } else { 0L }
     if best < 0L || wait < best { best = wait }
   }
+  // timer: retry remote cleanup after the plane refused admission.
+  if self.close_retry_at >= 0L {
+    let wait = if self.close_retry_at > now { self.close_retry_at - now } else { 0L }
+    if best < 0L || wait < best { best = wait }
+  }
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
   // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion) and hourly `station-back/` cleanup (remote_back_tidy.pion).
   for wait in [self.events.delay(now), self.events.samples_delay(now), self.computer_views.delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now)] {
@@ -355,6 +363,13 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   if self.revoke_retry_at >= 0L && self.revoke_retry_at <= now {
     self.revoke_retry_at = -1L
     self.revoke_from_rosters()
+  }
+  if self.close_retry_at >= 0L && self.close_retry_at <= now {
+    self.close_retry_at = -1L
+    for key in self.pending_cleanup.keys() {
+      self.send_cleanup(self.pending_cleanup[key], now)
+      if self.close_retry_at >= 0L { break }
+    }
   }
   for ws in self.sched.due(now) { self.sched_sync(Some(ws)) }
   let _ = self.back_tidy.tick(self.db, self.jobs_ends.waits, now)
@@ -743,16 +758,13 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
   match self.hosts { Some(h) => { let _ = h.remote.close_session(session, now, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }; None => () }
   match self.vault {
     Some((runs,_)) => {
-      for ws in runs.archived(session) {
+      for ws in runs.archived(session, self) {
         self.events.tell("vault-grants-changed", base_codec::json_obj([]), base_codec::json_obj([("workspace",base_codec::json_str(ws))]), Some("vault-grants-changed\u{0}" + ws))
       }
     }
     None => ()
   }
-  match self.plane {
-    Some(p) => { let _ = p.forward_to(base_codec::json_obj([("session",base_codec::json_str(session)),("archived",base_codec::json_bool(true))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
-    None => ()
-  }
+  self.queue_cleanup(SessionForwards(session))
 }
 
 // Evicts idle remote mirrors (and optionally idle session rooms) while free space is under `below` (jobs/remote.ts `relieve`).
@@ -861,6 +873,7 @@ fn validate_forward_job(jobs : station_jobs::JobManager, session : String, args 
 // peer_forward (tools/forward.ts): its text, as the tool answers.
 fn Remoting::forward(self : Remoting, session : String, workspace : Option[String], args : base_codec::Json, done : (Result[String,String]) -> Unit) -> Unit {
   let plane = match self.plane { Some(p) => p; None => { done(Err("this station is not on the mesh yet; try again shortly")); return } }
+  if self.pending_cleanup.contains(MeshCleanup::SessionForwards(session).key()) || self.pending_cleanup.contains(MeshCleanup::JobForwards(field(args, "job").trim()).key()) { done(Err("station mesh busy")); return }
   let fields : Array[(String,base_codec::Json)] = [("session",base_codec::json_str(session))]
   // (the session's workspace: its stations alone are reached, the home's for a session of none)
   match workspace { Some(ws) if ws!="" => fields.push(("workspace",base_codec::json_str(ws))); _ => () }
@@ -873,7 +886,7 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
     Ok(Some(job)) => fields.push(("job", base_codec::json_str(job)))
     Ok(None) => ()
   }
-  let _ = plane.forward_to(base_codec::json_obj(fields),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  let _ = plane.try_forward_to(base_codec::json_obj(fields),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match r {
       Err(e) => done(Err(e))
       Ok(a) => done(Ok(match a.json() { Str(text) => text; v => base_codec::json_stringify(v) }))
