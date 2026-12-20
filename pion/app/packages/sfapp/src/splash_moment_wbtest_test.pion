@@ -199,7 +199,7 @@ test "D4: Android splash mark gathers and scales up centered from t=0 while load
   let t_and = ui::Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest.mbt:226:15-226:112@stillfail")
   let m0 = collections::opt_unwrap(mark_box())
   if !((m0.x, m0.y, m0.w, m0.h) == (cx, cy, 56.0, 56.0)) { panic("assert_eq failed at splash_moment_wbtest.mbt:228: frame-0 mark must match Android system splash exactly") }
-  // Mid-min-hold (150ms < splash_min_ms): stays motionless at exact 56x56 (0px handoff jump, animating==0 for GPU prewarm)
+  // Mid-handoff-hold (splash_min_ms * 0.5 < splash_min_ms): stays motionless at exact 56x56 (0px handoff jump, animating==0 for GPU prewarm)
   t_and.run_for(splash_min_ms * 0.5)
   let m_hold = collections::opt_unwrap(mark_box())
   if !((m_hold.x, m_hold.y, m_hold.w, m_hold.h) == (cx, cy, 56.0, 56.0)) { panic("assert_eq failed at splash_moment_wbtest.mbt:229: mark must stay motionless 56x56 during splash_min_ms hold: got (\{dmath::format_double_shortest(m_hold.x)}, \{dmath::format_double_shortest(m_hold.y)}, \{dmath::format_double_shortest(m_hold.w)}, \{dmath::format_double_shortest(m_hold.h)})") }

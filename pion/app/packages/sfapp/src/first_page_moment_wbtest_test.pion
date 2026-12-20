@@ -848,7 +848,7 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
   chats_ready.set(true)
   t.frame_at(t0 + 111.0 * dt)
   let mut max_exit_insts = t.frame_perf().insts
-  for i in 112..=145 {
+  for i in 112..=160 {
     t.frame_at(t0 + i.to_double() * dt)
     if !(t.frames_paced() == 0.0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:931: splash exit frame \{i} must not be throttled") }
     let insts = t.frame_perf().insts
@@ -1097,7 +1097,7 @@ test "Android warm-DB splash holds solid SDF mark for splash_min_ms before start
   }
   t.run_for(t0 + splash_min_ms - 20.0 - t.time())
   if sfbase::first_splash_leaving.get() {
-    panic("expected splash exit still held at 280ms")
+    panic("expected splash exit still held before splash_min_ms")
   }
   let splash_280 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
     d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
@@ -1105,17 +1105,17 @@ test "Android warm-DB splash holds solid SDF mark for splash_min_ms before start
   match splash_280 {
     Some(sp) =>
     if sp.shapes.length() != 0 {
-      panic("expected 0 path shapes on splash node while holding at 280ms: \{sp.shapes.length()}")
+      panic("expected 0 path shapes on splash node while holding before splash_min_ms: \{sp.shapes.length()}")
     }
-    None => panic("expected opaque full-viewport splash covering Home at 280ms")
+    None => panic("expected opaque full-viewport splash covering Home before splash_min_ms")
   }
   let src_280 = t.sources_at(195.0, 200.0)
   if !src_280.contains("app.pion") {
-    panic("expected opaque splash topmost over Home at 280ms: \{src_280}")
+    panic("expected opaque splash topmost over Home before splash_min_ms: \{src_280}")
   }
   let mark_280 = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.alpha > 0.0 && d.w >= 45.0 && d.w <= 200.0 && (d.w - d.h).abs() < 1.0 && (d.x + d.w / 2.0 - 195.0).abs() < 1.0 }))
   if (mark_280.w - 56.0).abs() >= 0.01 || (mark_280.h - 56.0).abs() >= 0.01 {
-    panic("expected motionless 56x56 brand mark while holding at 280ms: got \{dmath::format_double_shortest(mark_280.w)}x\{dmath::format_double_shortest(mark_280.h)}")
+    panic("expected motionless 56x56 brand mark while holding before splash_min_ms: got \{dmath::format_double_shortest(mark_280.w)}x\{dmath::format_double_shortest(mark_280.h)}")
   }
   t.run_for(20.0 + first_short_ms)
   if !sfbase::first_splash_leaving.get() {
@@ -1144,7 +1144,7 @@ test "Android warm-DB splash holds solid SDF mark for splash_min_ms before start
 }
 
 ///|
-test "Android warm-DB 300ms hold blocks taps, drags, and wheel to Home/bar, then unblocks on exit frame 0" {
+test "Android warm-DB handoff hold blocks taps, drags, and wheel to Home/bar, then unblocks on exit frame 0" {
   new_run()
   let ref_src = sffixture::fixture("home")
   let ref_t = ui::Tester::new(fn(c) { view(c, ref_src) }, tree=app_tree(ref_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1150:15-1150:100@stillfail")
@@ -1163,18 +1163,13 @@ test "Android warm-DB 300ms hold blocks taps, drags, and wheel to Home/bar, then
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1166:11-1166:90@stillfail")
   let t0 = t.time()
-  t.run_for(20.0)
   ready.set(true)
   t.frame()
   if !first_shown.get() {
-    panic("expected warm-DB first_shown true at 20ms")
+    panic("expected warm-DB first_shown true on first ready frame")
   }
   if sfbase::first_splash_leaving.get() {
-    panic("expected splash exit held before splash_min_ms at 20ms")
-  }
-  t.run_for(60.0)
-  if sfbase::first_splash_leaving.get() {
-    panic("expected splash exit still held at 80ms")
+    panic("expected splash exit held before splash_min_ms on first ready frame")
   }
   // Home IS drawn/warmed behind the opaque splash, yet hidden from semantics by View::modal.
   if t.find("整理发布清单") is Option::None {
@@ -1193,31 +1188,28 @@ test "Android warm-DB 300ms hold blocks taps, drags, and wheel to Home/bar, then
   }
   // Tap Profile bottom-bar slot during hold -> blocked.
   t.tap(tap_x, tap_y)
-  t.frame()
   if sfbase::app.nav.top() != .Home {
-    panic("expected Profile tap blocked during 300ms solid hold")
+    panic("expected Profile tap blocked during handoff solid hold")
   }
   // Tap rendered Home row during hold -> blocked.
   t.tap(row_x, row_y)
-  t.frame()
   if sfbase::app.nav.top() != .Home {
-    panic("expected Home row tap blocked during 300ms solid hold")
+    panic("expected Home row tap blocked during handoff solid hold")
   }
   // Drag vertically over Home during hold -> blocked.
-  t.drag(195.0, 580.0, 195.0, 260.0, steps=4)
+  t.drag(195.0, 580.0, 195.0, 260.0, steps=3)
   t.frame()
   // Wheel over Home during hold -> blocked.
   t.wheel(195.0, 400.0, -300.0)
-  t.frame()
   if sfbase::first_splash_leaving.get() {
     panic("expected all hold inputs to finish before splash_min_ms elapsed")
   }
   if sfbase::app.nav.top() != .Home {
-    panic("expected drag/wheel during 300ms solid hold not to navigate away from Home")
+    panic("expected drag/wheel during handoff solid hold not to navigate away from Home")
   }
   let row_after = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
   if (row_after.y - row_y0).abs() >= 0.5 {
-    panic("expected Home list not to scroll during 300ms solid hold: y0=\{dmath::format_double_shortest(row_y0)} y1=\{dmath::format_double_shortest(row_after.y)}")
+    panic("expected Home list not to scroll during handoff solid hold: y0=\{dmath::format_double_shortest(row_y0)} y1=\{dmath::format_double_shortest(row_after.y)}")
   }
   // Exit frame 0: modal drops and taps pass straight through.
   t.run_for(t0 + splash_min_ms + first_short_ms - t.time())
@@ -1379,6 +1371,42 @@ test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash
     }
     if !saw_gpu_fill {
       panic("expected GPU fill kind 18 instances at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)}")
+    }
+  }
+}
+
+///|
+test "Android splash hollow-eye expansion lasts at least 300ms until all viewport corners clear" {
+  if splash_leave_ms < 300.0 {
+    panic("expected splash_leave_ms >= 300.0, got \{dmath::format_double_shortest(splash_leave_ms)}")
+  }
+  for dims in [(411.0, 914.0), (856.0, 945.0)] {
+    let (vw, vh) = dims
+    let pts = [(0.0, 0.0), (vw, 0.0), (0.0, vh), (vw, vh), (vw * 0.5, 0.0), (vw * 0.5, vh)]
+    for sc in [1.0, 2.5, 5.0] {
+      let mut clear_lp = 1.0
+      for step in 0..=1000 {
+        let lp = step.to_double() / 1000.0
+        let (_, _, _, lx, rx, ly, er, _) = splash_hollow_eye_geom(vw, vh, sc, lp)
+        let mut all_in = true
+        for pt in pts {
+          let (px, py) = pt
+          let dl = ((px - lx) * (px - lx) + (py - ly) * (py - ly)).sqrt()
+          let dr = ((px - rx) * (px - rx) + (py - ly) * (py - ly)).sqrt()
+          if dl > er && dr > er {
+            all_in = false
+            break
+          }
+        }
+        if all_in {
+          clear_lp = lp
+          break
+        }
+      }
+      let clear_ms = clear_lp * splash_leave_ms
+      if clear_ms < 300.0 {
+        panic("expected hollow-eye expansion >= 300ms before clearing \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} at sc=\{dmath::format_double_shortest(sc)}, got \{dmath::format_double_shortest(clear_ms)}ms (clear_lp=\{dmath::format_double_shortest(clear_lp)})")
+      }
     }
   }
 }
