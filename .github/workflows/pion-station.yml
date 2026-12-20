@@ -619,31 +619,26 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: &pion-station-paths |
-            .github
-            scripts
-            shared
-            station
-            libs
-            vendor
-            bin
-            cloud
-            client
-            pion/app/native
-            pion/app/scripts
-            pion/station
-            pion/station-main
-            pion/station-host
-            pion/station-test-harness
-            pion/cli
-            pion/runner
-            pion/launcher
-            pion/base
-            pion/rules
-            pion/sched
-            pion/plugin_registry
-            pion/plugin_sdk
-            pion/tools
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &station-build-paths |
+            /*
+            !/*/
+            /.github/actions/
+            /scripts/
+            /libs/
+            /vendor/
+            /client/*
+            !/client/*/
+            /client/shell/
+            /cloud/pnpm-lock.yaml
+            /station/pnpm-lock.yaml
+            /pion/*
+            !/pion/*/
+            /pion/base/
+            /pion/rules/
+            /pion/station/
+            /pion/station-main/
+            /pion/station-test-harness/
       - uses: ./.github/actions/node
       - name: Wait for same-SHA shell-station:linux-x64
         env:
@@ -678,7 +673,31 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout: |
+            .github
+            scripts
+            shared
+            station
+            libs
+            vendor
+            bin
+            cloud
+            client
+            pion/app/native
+            pion/app/scripts
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/station-test-harness
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/base
+            pion/rules
+            pion/sched
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
@@ -787,7 +806,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-build-paths
 
       - uses: ./.github/actions/setup
 
@@ -836,98 +856,119 @@ jobs:
 
       - name: C shims strict compile, ASan/UBSan, TSan, and win32-x64 cross-compile
         run: |
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG -DSTQ_OWNER_CHECK \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
-            -lpthread -o "$RUNNER_TEMP/station_sqlite_test"
-          "$RUNNER_TEMP/station_sqlite_test"
+          set -euo pipefail
+          # The three native modes and the Windows compile write separate outputs.
+          pids=()
+          (
+            cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG -DSTQ_OWNER_CHECK \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
+              -lpthread -o "$RUNNER_TEMP/station_sqlite_test"
+            "$RUNNER_TEMP/station_sqlite_test"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
-            -lpthread -o "$RUNNER_TEMP/station_sqlite_test_asan"
-          "$RUNNER_TEMP/station_sqlite_test_asan"
+            cc -std=c11 -O2 -Wall -Wextra -Werror \
+              pion/station/packages/host_shim/native/station_host.c \
+              pion/station/packages/host_shim/native/host_shim_test.c \
+              -lpthread -o "$RUNNER_TEMP/host_shim_test"
+            "$RUNNER_TEMP/host_shim_test"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
-            -lpthread -o "$RUNNER_TEMP/station_sqlite_test_tsan"
-          "$RUNNER_TEMP/station_sqlite_test_tsan"
+            cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
+              pion/station/packages/footprint/native/footprint_fs.c \
+              pion/station/packages/footprint/native/footprint_fs_test.c \
+              -o "$RUNNER_TEMP/footprint_fs_test"
+            "$RUNNER_TEMP/footprint_fs_test"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror \
-            pion/station/packages/host_shim/native/station_host.c \
-            pion/station/packages/host_shim/native/host_shim_test.c \
-            -lpthread -o "$RUNNER_TEMP/host_shim_test"
-          "$RUNNER_TEMP/host_shim_test"
+            cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
+              pion/station/packages/builders_replica/native/carry_fs.c \
+              pion/station/packages/builders_replica/native/carry_fs_test.c \
+              -o "$RUNNER_TEMP/carry_fs_test"
+            "$RUNNER_TEMP/carry_fs_test"
+          ) &
+          pids+=("$!")
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-            pion/station/packages/host_shim/native/station_host.c \
-            pion/station/packages/host_shim/native/host_shim_test.c \
-            -lpthread -o "$RUNNER_TEMP/host_shim_test_asan"
-          "$RUNNER_TEMP/host_shim_test_asan"
+          (
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
+              -lpthread -o "$RUNNER_TEMP/station_sqlite_test_asan"
+            "$RUNNER_TEMP/station_sqlite_test_asan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-            pion/station/packages/host_shim/native/station_host.c \
-            pion/station/packages/host_shim/native/host_shim_test.c \
-            -lpthread -o "$RUNNER_TEMP/host_shim_test_tsan"
-          "$RUNNER_TEMP/host_shim_test_tsan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+              pion/station/packages/host_shim/native/station_host.c \
+              pion/station/packages/host_shim/native/host_shim_test.c \
+              -lpthread -o "$RUNNER_TEMP/host_shim_test_asan"
+            "$RUNNER_TEMP/host_shim_test_asan"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
-            pion/station/packages/footprint/native/footprint_fs.c \
-            pion/station/packages/footprint/native/footprint_fs_test.c \
-            -o "$RUNNER_TEMP/footprint_fs_test"
-          "$RUNNER_TEMP/footprint_fs_test"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+              pion/station/packages/footprint/native/footprint_fs.c \
+              pion/station/packages/footprint/native/footprint_fs_test.c \
+              -o "$RUNNER_TEMP/footprint_fs_test_asan"
+            "$RUNNER_TEMP/footprint_fs_test_asan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-            pion/station/packages/footprint/native/footprint_fs.c \
-            pion/station/packages/footprint/native/footprint_fs_test.c \
-            -o "$RUNNER_TEMP/footprint_fs_test_asan"
-          "$RUNNER_TEMP/footprint_fs_test_asan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+              pion/station/packages/builders_replica/native/carry_fs.c \
+              pion/station/packages/builders_replica/native/carry_fs_test.c \
+              -o "$RUNNER_TEMP/carry_fs_test_asan"
+            "$RUNNER_TEMP/carry_fs_test_asan"
+          ) &
+          pids+=("$!")
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-            pion/station/packages/footprint/native/footprint_fs.c \
-            pion/station/packages/footprint/native/footprint_fs_test.c \
-            -o "$RUNNER_TEMP/footprint_fs_test_tsan"
-          "$RUNNER_TEMP/footprint_fs_test_tsan"
+          (
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
+              -lpthread -o "$RUNNER_TEMP/station_sqlite_test_tsan"
+            "$RUNNER_TEMP/station_sqlite_test_tsan"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
-            pion/station/packages/builders_replica/native/carry_fs.c \
-            pion/station/packages/builders_replica/native/carry_fs_test.c \
-            -o "$RUNNER_TEMP/carry_fs_test"
-          "$RUNNER_TEMP/carry_fs_test"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+              pion/station/packages/host_shim/native/station_host.c \
+              pion/station/packages/host_shim/native/host_shim_test.c \
+              -lpthread -o "$RUNNER_TEMP/host_shim_test_tsan"
+            "$RUNNER_TEMP/host_shim_test_tsan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-            pion/station/packages/builders_replica/native/carry_fs.c \
-            pion/station/packages/builders_replica/native/carry_fs_test.c \
-            -o "$RUNNER_TEMP/carry_fs_test_asan"
-          "$RUNNER_TEMP/carry_fs_test_asan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+              pion/station/packages/footprint/native/footprint_fs.c \
+              pion/station/packages/footprint/native/footprint_fs_test.c \
+              -o "$RUNNER_TEMP/footprint_fs_test_tsan"
+            "$RUNNER_TEMP/footprint_fs_test_tsan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-            pion/station/packages/builders_replica/native/carry_fs.c \
-            pion/station/packages/builders_replica/native/carry_fs_test.c \
-            -o "$RUNNER_TEMP/carry_fs_test_tsan"
-          "$RUNNER_TEMP/carry_fs_test_tsan"
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+              pion/station/packages/builders_replica/native/carry_fs.c \
+              pion/station/packages/builders_replica/native/carry_fs_test.c \
+              -o "$RUNNER_TEMP/carry_fs_test_tsan"
+            "$RUNNER_TEMP/carry_fs_test_tsan"
+          ) &
+          pids+=("$!")
 
-          # Verify _WIN32 compilation path on every CI run with pinned Zig 0.16.0.
-          zbase="$HOME/.cache/pion-station-zig/0.16.0"
-          zbin="$zbase/zig-x86_64-linux-0.16.0/zig"
-          if [ ! -x "$zbin" ]; then
-            mkdir -p "$zbase"
-            tmp="$RUNNER_TEMP/zig.tar.xz"
-            curl -fsSL --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20 \
-              -o "$tmp" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-            echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $tmp" | sha256sum -c --quiet
-            tar -xf "$tmp" -C "$zbase"
-            rm -f "$tmp"
-          fi
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/host_shim/native/station_host.c -o "$RUNNER_TEMP/station_host_win.o"
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/sqlite_ffi/native/station_sqlite.c -o "$RUNNER_TEMP/station_sqlite_win.o"
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/footprint/native/footprint_fs.c -o "$RUNNER_TEMP/footprint_fs_win.o"
-          "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
-            pion/station/packages/builders_replica/native/carry_fs.c -o "$RUNNER_TEMP/carry_fs_win.o"
+          (
+            # Verify _WIN32 compilation path on every CI run with pinned Zig 0.16.0.
+            zbase="$HOME/.cache/pion-station-zig/0.16.0"
+            zbin="$zbase/zig-x86_64-linux-0.16.0/zig"
+            if [ ! -x "$zbin" ]; then
+              mkdir -p "$zbase"
+              tmp="$RUNNER_TEMP/zig.tar.xz"
+              curl -fsSL --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20 \
+                -o "$tmp" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $tmp" | sha256sum -c --quiet
+              tar -xf "$tmp" -C "$zbase"
+              rm -f "$tmp"
+            fi
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/host_shim/native/station_host.c -o "$RUNNER_TEMP/station_host_win.o"
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/sqlite_ffi/native/station_sqlite.c -o "$RUNNER_TEMP/station_sqlite_win.o"
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/footprint/native/footprint_fs.c -o "$RUNNER_TEMP/footprint_fs_win.o"
+            "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
+              pion/station/packages/builders_replica/native/carry_fs.c -o "$RUNNER_TEMP/carry_fs_win.o"
+          ) &
+          pids+=("$!")
+
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
 
       - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
@@ -1185,7 +1226,36 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &station-gate-paths |
+            /*
+            !/*/
+            /.github/actions/
+            /scripts/
+            /libs/
+            /vendor/
+            /bin/
+            /shared/
+            /station/
+            /cloud/*
+            !/cloud/*/
+            /cloud/src/
+            /client/*
+            !/client/*/
+            /client/shell/
+            /client/i18n/
+            /pion/*
+            !/pion/*/
+            /pion/base/
+            /pion/rules/
+            /pion/station/
+            /pion/cli/
+            /pion/runner/
+            /pion/launcher/
+            /pion/station-host/*
+            !/pion/station-host/*/
+            /pion/station-host/host_connects/src/
+            /pion/station-host/tests/e2e/
 
       - uses: ./.github/actions/setup
 
@@ -1316,7 +1386,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
 
@@ -1583,7 +1654,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
 
@@ -1811,7 +1883,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
 
@@ -2011,7 +2084,8 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-station-paths
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
 

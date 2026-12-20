@@ -1397,6 +1397,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
   const runnerInputs = inputsByGit(inputsOf("runner"));
   const launcherInputs = inputsByGit(inputsOf("launcher"));
   const hostInputs = [...runnerInputs, ...launcherInputs, ...["mesh", "cli", "rescue"].flatMap(part => inputsByGit(inputsOf(part)))];
+  const readerInputs = [...runnerInputs, ...["pion-reader", "mesh", "archive-rs", "cli"].flatMap(part => inputsByGit(inputsOf(part)))];
+  const shellInputs = inputsByGit(inputsOf("shell-station"));
+  const rootFiles = allFiles.filter(path => path && !path.includes("/"));
   const manifest = "pion/station-host/e2e/blackbox-suites.json";
   const { suites } = JSON.parse(readFileSync(join(root, manifest), "utf8")) as {
     suites: { node_internal?: { pion_refs: (string | { file: string })[] }[] }[];
@@ -1567,6 +1570,26 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const part of parts) for (const [file] of inputsByGit(inputsOf(part))) visit(file);
             }
           }
+          if (workflow === ".github/workflows/pion-station.yml" &&
+              (job === "wait-shell" || job === "build-linux" || (job.startsWith("gate-") && job !== "gate-natives"))) {
+            assert.equal(cone, false, job);
+            selectedFiles = selected(String(paths));
+            for (const file of rootFiles) if (!selectedFiles.has(file)) missing.add(workflow + " / " + job + " needs " + file);
+            const gate = job.startsWith("gate-");
+            for (const [file] of gate ? readerInputs : shellInputs) visit(file);
+            if (job !== "wait-shell") {
+              for (const file of ["station/pnpm-lock.yaml", "cloud/pnpm-lock.yaml"]) visit(file);
+            }
+            if (gate) {
+              // The tests enumerate fixtures and read the browser hooks from Pion source.
+              for (const dir of ["station/test/golden-corpus/", "station/test/fixtures/", "station/test/fake/",
+                "pion/station-host/host_connects/src/"]) visit(dir);
+              visit("station/test/setup-env.mjs");
+              visit("pion/rules/js/rules.wasm");
+            } else if (job === "build-linux") {
+              for (const dir of ["pion/station/", "pion/station-test-harness/", "pion/base/", "pion/rules/"]) visit(dir);
+            }
+          }
           if (job === "station-host-token") {
             const manifest = "pion/station-host/tests/ci-tap-suites.json";
             visit(manifest);
@@ -1638,6 +1661,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
             if (/\brunner\b/.test(line)) for (const [path] of runnerInputs) visit(path);
             if (/\blauncher\b/.test(line)) for (const [path] of launcherInputs) visit(path);
+          }
+          // The replica gate also passes test paths through a shell loop.
+          if (workflow === ".github/workflows/pion-station.yml" && selectedFiles) {
+            for (const [path] of line.matchAll(/(?:station\/test|pion\/station-host\/tests\/e2e)\/[\w.-]+\.test\.ts\b/g)) visit(path);
           }
           const cwd = line.match(/\bcd\s+([\w./-]+)\s*&&/)?.[1] ?? step["working-directory"] ?? ".";
           const shell = line.matchAll(/\b(?:bash|sh)\s+(?:-[\w-]+\s+)*["']?([\w./-]+\.sh)\b/g);
