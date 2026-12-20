@@ -266,10 +266,28 @@ pub fn copies_s3_test(w : World, data : String, body : base_codec::Json, stop : 
   match given("includeTranscripts") { Some(v) => fields.push(("includeTranscripts",v)); None => () }
   let target = match station_replica::normalize_s3_target(base_codec::json_obj(fields),0) { Ok(t) => t; Err(e) => return Err((400,e)) }
   if target.kind == "broker" {
-    return Ok(base_codec::json_obj([
-      ("ok",base_codec::json_bool(false)),
-      ("error",base_codec::json_str("Cloud Broker targets are not supported by the BYO S3 connection test")),
-    ]))
+    let cfg = match station_replica::BrokerConfig::new(
+      target.endpoint,
+      target.broker_domain,
+      target.prefix,
+      target.broker_token,
+      target.encryption_key,
+    ) {
+      Ok(c) => c
+      Err(e) => return Err((400, e))
+    }
+    let client = station_replica::BrokerClient::new(
+      cfg,
+      fn() -> Int64 { clock_now_ms(w) },
+      fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        s3_send(w, stop, method, url, headers, b)
+      },
+      abort_send=Some(fn() { host_runtime::cancelled(stop) }),
+    )
+    return Ok(match client.test_connection() {
+      Ok(_) => base_codec::json_obj([("ok",base_codec::json_bool(true))])
+      Err(e) => base_codec::json_obj([("ok",base_codec::json_bool(false)),("error",base_codec::json_str(e))])
+    })
   }
   let client = station_replica::S3Client::new(target,fn() -> Int64 { clock_now_ms(w) },
     fn(method : String, url : String, headers : Map[String,String], b : Bytes) -> Result[station_replica::S3HttpResponse,String] { s3_send(w,stop,method,url,headers,b) })
@@ -286,7 +304,7 @@ pub fn CopiesHandle::history_json(self : CopiesHandle, w : World, data : String,
   let s3 = station_replica::read_backup_config(read_json(w,data + "/config.json").unwrap_or(base_codec::json_null())).s3
   self.history.list(ws,limit,fn(is_s3 : Bool, id : String) -> String {
     if !is_s3 { return peer_name_in(w,data,ws,id) }
-    for t in s3 { if t.id == id { return if t.name != "" { t.name } else { t.bucket } } }
+    for t in s3 { if t.id == id { return if t.name != "" { t.name } else { station_replica::target_namespace(t) } } }
     id
   })
 }
@@ -294,7 +312,7 @@ pub fn CopiesHandle::history_json(self : CopiesHandle, w : World, data : String,
 // What the settings call S3 target `id`: its name, else its bucket, else its id (copies.ts `#s3TargetName`).
 pub fn s3_target_name(w : World, data : String, id : String) -> String {
   for t in station_replica::read_backup_config(read_json(w,data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
-    if t.id == id { return if t.name != "" { t.name } else { t.bucket } }
+    if t.id == id { return if t.name != "" { t.name } else { station_replica::target_namespace(t) } }
   }
   id
 }

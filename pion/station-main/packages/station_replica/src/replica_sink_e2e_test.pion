@@ -2278,3 +2278,208 @@ test "E2E presigned PUT passing client validation but expired on server surfaces
     b_srv.close(w)
   })
 }
+
+test "BrokerClient::test_connection probes read-only list, validates XML, surfaces 401 without secret leak, and honors abort_send" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-probe",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+
+  // 200 valid XML: read-only GET /v1/replica/list with max-keys=1, zero writes, zero SigV4.
+  let mut reqs = 0
+  let mut saw_url = ""
+  let ok_client = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+    reqs += 1
+    assert(m == "GET")
+    assert(b.length() == 0)
+    assert(h.get("authorization") == Some("Bearer " + e2e_token))
+    assert(h.get("x-amz-date").is_none() && h.get("x-amz-content-sha256").is_none())
+    assert(!u.contains(e2e_key_hex) && !u.contains(e2e_token))
+    saw_url = u
+    let xml = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+    let hdrs : Map[String, String] = Map::new()
+    hdrs.set("content-type", "application/xml")
+    Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: xml.to_bytes() })
+  })
+  assert(ok_client.test_connection().is_ok())
+  assert(reqs == 1)
+  assert(saw_url.contains("/v1/replica/list?"))
+  assert(saw_url.contains("domain=domain-probe"))
+  assert(saw_url.contains("list-type=2"))
+  assert(saw_url.contains("max-keys=1"))
+  assert(saw_url.contains("prefix=backup%2F"))
+
+  // 401 returns error containing "Broker 401" and never leaks token or encryption key.
+  let auth_client = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    Ok(S3HttpResponse::{ status: 401, headers: Map::new(), body: (e2e_token + " " + e2e_key_hex).to_bytes() })
+  })
+  match auth_client.test_connection() {
+    Err(e) => {
+      assert(e.contains("Broker 401"))
+      assert(!e.contains(e2e_token))
+      assert(!e.contains(e2e_key_hex))
+    }
+    Ok(_) => panic("expected 401 error from test_connection")
+  }
+
+  // 200 non-XML malformed response is rejected.
+  let bad_xml_client = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: "<html>not s3 xml</html>".to_bytes() })
+  })
+  assert(bad_xml_client.test_connection().is_err())
+
+  // Already-cancelled abort_send aborts immediately with zero requests.
+  let mut cancelled_reqs = 0
+  let cancelled_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      cancelled_reqs += 1
+      Err("must not send")
+    },
+    abort_send=Some(fn() { true }),
+  )
+  assert(cancelled_client.test_connection().is_err())
+  assert(cancelled_reqs == 0)
+}
+
+test "BrokerClient honors pace_request_body and abort_send during upload" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-pace",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let payload = Bytes::new(pace_slice * 2 + 13)
+  let sha = crypto::sha256_hex(payload)
+  let key = "backup/ws/objects/cas/paced.enc"
+  let now = 1700000000000L
+  let grant_json = base_codec::json_stringify(base_codec::json_obj([
+    ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=ok")),
+    ("method", base_codec::json_str("PUT")),
+    ("key", base_codec::json_str(key)),
+    ("sha256", base_codec::json_str(sha)),
+    ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+    ("issuedAtMs", base_codec::json_int64(now)),
+    ("expiresAtMs", base_codec::json_int64(now + 120000L)),
+    ("headers", base_codec::json_obj([
+      ("if-none-match", base_codec::json_str("*")),
+      ("x-sf-sha256", base_codec::json_str(sha)),
+    ])),
+  ]))
+
+  // Case 1: pacing sleeps for every slice and upload succeeds.
+  let mut paced_bytes = 0
+  let mut sleeps = 0
+  let mut puts = 0
+  let ok_pace = S3Pace::{
+    take_wait: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double {
+      paced_bytes += n
+      10.0
+    },
+    rate: fn() -> Double { 1048576.0 },
+    now_ms: fn() -> Double { now.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      sleeps += 1
+      true
+    },
+  }
+  let paced_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: grant_json.to_bytes() })
+      }
+      if m == "PUT" {
+        puts += 1
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("etag", "\"p1\"")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+      }
+      Err("unexpected request: " + m + " " + u)
+    },
+    pace=Some(ok_pace),
+  )
+  assert(paced_client.put_immutable(key, payload).is_ok())
+  assert(puts == 1)
+  assert(paced_bytes >= payload.length())
+  assert(sleeps >= 3)
+
+  // Case 2: cancellation inside pace.sleep stops the PUT before any bytes are sent.
+  let mut cancel_sleeps = 0
+  let mut cancel_puts = 0
+  let cancel_pace = S3Pace::{
+    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 25.0 },
+    rate: fn() -> Double { 1048576.0 },
+    now_ms: fn() -> Double { now.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      cancel_sleeps += 1
+      cancel_sleeps < 2
+    },
+  }
+  let cancel_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: grant_json.to_bytes() })
+      }
+      if m == "PUT" {
+        cancel_puts += 1
+      }
+      Err("unexpected")
+    },
+    pace=Some(cancel_pace),
+  )
+  match cancel_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    other => panic("expected Cancelled from pace sleep, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(cancel_puts == 0)
+
+  // Case 3: abort_send flips true during pace.sleep and aborts before send.
+  let mut flipped = false
+  let mut flip_puts = 0
+  let flip_pace = S3Pace::{
+    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 5.0 },
+    rate: fn() -> Double { 1048576.0 },
+    now_ms: fn() -> Double { now.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      flipped = true
+      true
+    },
+  }
+  let flip_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        flip_puts += 1
+      }
+      Err("must not send after abort_send")
+    },
+    abort_send=Some(fn() { flipped }),
+    pace=Some(flip_pace),
+  )
+  match flip_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    other => panic("expected Cancelled from abort_send after pace, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(flip_puts == 0)
+}

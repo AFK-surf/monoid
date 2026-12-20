@@ -16,7 +16,14 @@ fn archive_source(db : sql_db::Db,client : station_replica::S3Client, r : statio
 }
 
 fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : station_store::CloudReceipt, origin : String,replay_key : String = "", sink : Option[station_replica::ReplicaSink] = None) -> Result[CloudSource,String] {
-  let eff_sink = match sink { Some(s) => s; None => client.to_sink() }
+  let eff_sink = match sink {
+    Some(s) => s
+    None => if client.target.kind == "broker" {
+      return Err("Cloud Broker target requires a ReplicaSink")
+    } else {
+      client.to_sink()
+    }
+  }
   let t = client.target
   let key = match eff_sink.kind {
     station_replica::ReplicaSinkKind::CloudBroker => match crypto::hex_to_bytes(eff_sink.encryption_key) {

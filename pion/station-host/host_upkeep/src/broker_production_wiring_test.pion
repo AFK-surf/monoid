@@ -466,7 +466,7 @@ fn bpw_hash_opt(raw : String) -> Result[Option[String], String] {
   Ok(Some(raw))
 }
 
-fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_key : String, now_ms : AtomicInt) -> BpwBrokerServer {
+fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_key : String, now_ms : AtomicInt, use_wall_clock : Bool = false) -> BpwBrokerServer {
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   bpw_assert(lfd >= 0, "broker tcp_listen")
   let port = tcp_local_port(w, lfd)
@@ -544,7 +544,7 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
             }
             let key = bpw_pct_decode(req.path.slice(11, req.path.length()))
             let g = match grants.get(key) { Some(v) => v; None => { reply.send(bpw_res(403, "no grant".to_bytes())); continue } }
-            if now_ms.load().to_int64() >= g.expires_at_ms {
+            if (if use_wall_clock { clock_now_ms(w) } else { now_ms.load().to_int64() }) >= g.expires_at_ms {
               reply.send(bpw_res(403, "expired".to_bytes()))
               continue
             }
@@ -590,7 +590,7 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
               reply.send(bpw_res(403, "protected".to_bytes()))
               continue
             }
-            let issued = now_ms.load().to_int64()
+            let issued = if use_wall_clock { clock_now_ms(w) } else { now_ms.load().to_int64() }
             let expires = issued + ttl * 1000L
             grants.set(key, BpwGrantMeta::{ sha256: sha, max_bytes: len, expires_at_ms: expires })
             let resp = base_codec::json_stringify(base_codec::json_obj([
@@ -1179,7 +1179,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
     bpw_assert(c3.target.broker_token == "rotated-token", "c3 token updated")
     bpw_assert(c4.target.kind == "s3" && c4.target.bucket == bpw_domain, "c4 kind updated")
 
-    // Live S3-only paths explicitly refuse Broker targets without hitting S3.
+    // Fail-closed guards when sink=None or legacy v1 (w=None) is called with a Broker target.
     let head = station_replica::Head::{
       v: 1,
       origin: CA_ORIGIN,
@@ -1200,25 +1200,28 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       runs: [],
     }
     let poison_send = fn(_m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      panic("Live S3 guard must refuse before network call: " + u)
+      panic("Broker fail-closed guard must refuse before network call: " + u)
     }
     let poison_client = station_replica::S3Client::new(target, fn() -> Int64 { 1000L }, poison_send)
+    let cat_no_sink = Catalog::open(poison_client, "ws", CA_ORIGIN, None, sink=None)
+    bpw_assert(cat_no_sink.is_err(), "Catalog::open fails closed for broker when sink=None")
     let lvl = S3Level::{
       client: poison_client,
       key: bpw_unpack(bpw_enc_key),
       base: "p",
       stop: host_runtime::CancelToken::new(),
+      sink: None,
     }
     let live_res = live_sync_with(
       rig.db, rig.root, lvl, head, "s", fn() { bpw_backup_cfg(targets) },
       fn(_ : Array[String]) { Ok(Map::new()) }, fn(_ : Int64) {}, fn(_ : Int64) {}, None, fn(_ : LiveReceipt) {},
     )
-    bpw_assert(live_res.is_err(), "live_sync_with refuses broker")
+    bpw_assert(live_res.is_err(), "live_sync_with fails closed for broker when level.sink=None")
 
     let _ = station_sys::mkdir_p(rig.root + "/replica")
     let _ = station_sys::write_file_mode(rig.root + "/replica/restored.json", "{\"pending\":false,\"error\":null,\"missing\":0,\"liveSource\":{}}".to_bytes())
-    let retire_res = retire_former_live(rig.db, rig.root, poison_client, "ws", CA_ORIGIN, fn() { bpw_backup_cfg(targets) })
-    bpw_assert(retire_res.is_err(), "retire_former_live refuses broker")
+    let retire_res = retire_former_live(rig.db, rig.root, poison_client, "ws", CA_ORIGIN, fn() { bpw_backup_cfg(targets) }, sink=None)
+    bpw_assert(retire_res.is_err(), "retire_former_live fails closed for broker when sink=None")
 
     let test_cfg = base_codec::json_obj([
       ("id", base_codec::json_str("brk1")),
@@ -1228,13 +1231,15 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       ("brokerDomain", base_codec::json_str(bpw_domain)),
       ("brokerToken", base_codec::json_str(bpw_token)),
     ])
+    let dump_before_test = broker.dump_all()
     match copies_s3_test(w, rig.root, test_cfg, host_runtime::CancelToken::new()) {
       Ok(j) => match base_codec::json_get(j, "ok") {
-        Some(base_codec::Json::Bool(false)) => ()
-        _ => panic("copies_s3_test must return ok=false for broker")
+        Some(base_codec::Json::Bool(true)) => ()
+        _ => panic("copies_s3_test must return ok=true for healthy broker")
       }
       Err((_, e)) => panic("copies_s3_test unexpected err: " + e)
     }
+    bpw_assert(broker.dump_all().length() == dump_before_test.length(), "copies_s3_test performs zero writes")
 
     let s3_state = S3Keeping::{
       identity: "brk1",
@@ -1263,8 +1268,374 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
     let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
     s3_bk.sync(None, rig.root, exports, host_runtime::CancelToken::new(), head, target, s3_state, "slot", 0.0, station_replica::Pace::new(), send=Some(poison_send))
     let s3_err = s3_bk.status.with_lock(fn(m) { match m.get("slot") { Some(st) => st.error.unwrap_or(""); None => "" } })
-    bpw_assert(s3_err.contains("Broker"), "S3Backup::sync refuses broker: got " + s3_err)
+    bpw_assert(s3_err.contains("Broker"), "S3Backup::sync(None) legacy v1 fails closed for broker: got " + s3_err)
 
+    rig.db.close()
+    ca_cleanup(rig.root)
+    broker.close(w)
+  })
+}
+
+fn bpw_write_config(root : String, targets : Array[station_replica::NormalizedS3Target]) -> Unit {
+  let cfg_json = base_codec::json_stringify(base_codec::json_obj([
+    ("backup", backup_raw(bpw_backup_cfg(targets))),
+  ]))
+  bpw_assert(station_sys::write_file_atomic(root + "/config.json", cfg_json.to_bytes()), "write config.json")
+}
+
+fn bpw_dump_matches(a : Array[(String, Bytes)], b : Array[(String, Bytes)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false }
+  }
+  true
+}
+
+// (d) Full Cloud Broker live backup E2E via real S3Backup::sync(Some(w), ..., send=None):
+//     initial sync, incremental append + head GC, s3_source + live_restore + view.read,
+//     retire_former_live triggered by successor sync, and read-only copies_s3_test matrix.
+test "production(broker): live backup sync, incremental append, restore, retire_former_live, and copies_s3_test" (w : World) {
+  station_sys::set_world(w)
+  let wall_now = clock_now_ms(w)
+  let now_ms = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let broker = bpw_spawn_broker(w, s, bpw_domain, bpw_token, bpw_enc_key, now_ms, use_wall_clock=true)
+    let broker_ep = broker.endpoint()
+    let rig = CaRig::new()
+    let target = station_replica::NormalizedS3Target::{
+      id: "brk-live",
+      name: "Cloud Broker",
+      kind: "broker",
+      endpoint: broker_ep,
+      region: "auto",
+      bucket: "",
+      broker_domain: bpw_domain,
+      broker_token: bpw_token,
+      prefix: "stillfail-live",
+      force_path_style: true,
+      access_key_id: "",
+      secret_access_key: "",
+      encryption_key: bpw_enc_key,
+      include_transcripts: true,
+    }
+    bpw_assert(target.bucket == "" && target.access_key_id == "" && target.secret_access_key == "", "empty static S3 creds")
+    let targets = [target]
+    bpw_write_config(rig.root, targets)
+
+    let backup_fn = fn() -> station_replica::NormalizedBackupConfig {
+      station_replica::read_backup_config(read_json(w, rig.root + "/config.json").unwrap_or(base_codec::json_null()))
+    }
+    let origin_a = CA_ORIGIN
+    let origin_b = OTHER
+    let gen = GEN
+    let ws = "ws"
+    let batch1 = "0000000001-0000000002-8da28525.ndjson.zst"
+    let batch2 = "0000000003-0000000003-8da28525.ndjson.zst"
+    let batch1_bytes = "live-batch-1-payload".to_bytes()
+    let batch2_bytes = "live-batch-2-payload".to_bytes()
+    let att_bytes = "live-attachment-binary-bytes-0123456789".to_bytes()
+    let chunk_bytes = "live-transcript-chunk-jsonl-line\n".to_bytes()
+    let att_hash = crypto::sha256_hex(att_bytes)
+    let chunk_hash = crypto::sha256_hex(chunk_bytes)
+    let att_path = rig.root + "/src-att.bin"
+    let chunk_path = rig.root + "/src-chunk.zst"
+    let log_dir_a = rig.root + "/replica/own/" + ws + "/" + gen + "/log"
+    bpw_assert(station_sys::mkdir_p(log_dir_a), "mkdir log_dir_a")
+    bpw_assert(station_sys::write_file_atomic(log_dir_a + "/" + batch1, batch1_bytes), "write batch1")
+    bpw_assert(station_sys::write_file_atomic(att_path, att_bytes), "write att")
+    bpw_assert(station_sys::write_file_atomic(chunk_path, chunk_bytes), "write chunk")
+
+    let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(8)
+    let stop_exp = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      while stop_exp.load() == 0 {
+        match exports.recv() {
+          None => break
+          Some(ask) => {
+            let out_fields : Array[(String, base_codec::Json)] = []
+            match base_codec::json_parse(ask.line) {
+              Ok(j) => match base_codec::json_get(j, "hashes") {
+                Some(base_codec::Json::Arr(items)) => {
+                  for item in items {
+                    if let base_codec::Json::Str(h) = item {
+                      if h == att_hash {
+                        out_fields.push((h, base_codec::json_str(att_path)))
+                      } else if h == chunk_hash {
+                        out_fields.push((h, base_codec::json_str(chunk_path)))
+                      }
+                    }
+                  }
+                }
+                _ => ()
+              }
+              Err(_) => ()
+            }
+            let _ = ask.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out_fields))))
+          }
+        }
+      }
+    })
+
+    let slot_a = ws + "\n" + target.id
+    let stop = host_runtime::CancelToken::new()
+    let s3_bk = S3Backup::{
+      drained: Channel::new(1),
+      pending: Mutex::new([]),
+      running: Mutex::new([stop]),
+      status: Mutex::new(Map::new()),
+      rtts: Mutex::new(Map::new()),
+      plane: None,
+      wake: Channel::new(1),
+      woken: AtomicInt::new(0),
+      closed: AtomicInt::new(0),
+      history: CopyHistory::load(rig.root),
+      retry_gate: RetryGate::load(rig.root, wall_now),
+    }
+    let files_map : Map[String, Int64] = Map::new()
+    files_map.set(att_hash, att_bytes.length().to_int64())
+    let tf_map : Map[String, Int64] = Map::new()
+    tf_map.set(chunk_hash, chunk_bytes.length().to_int64())
+    let head1 = station_replica::Head::{
+      v: 1,
+      origin: origin_a,
+      workspace: ws,
+      gen: gen,
+      name: "broker-live",
+      data_dir: rig.root,
+      made: wall_now,
+      to: 2L,
+      batches: [batch1],
+      files: files_map,
+      transcript_files: Some(tf_map),
+      transcript_manifest: None,
+      partial: false,
+      chats: 1,
+      messages: 2,
+      bytes: batch1_bytes.length().to_int64(),
+      runs: [],
+    }
+    let state_a = s3_keeping_new(s3_bk.retry_gate, ws, target, "live-a", wall_now, clock_monotonic_us() / 1000L)
+    let stamp0 = bpw_ok(live_stamp(rig.db, ws, target, origin_a, backup_fn), "live_stamp 0")
+
+    // 1. Initial live sync via real S3Backup::sync(Some(w), ..., send=None).
+    // On a brand-new origin, the first sync claims the fence (bumping export_watermark)
+    // and requests refresh(-1L) with zero retry_gate backoff; the refreshed sync publishes.
+    let mut refreshed_a = false
+    s3_bk.sync(Some(w), rig.root, exports, stop, head1, target, state_a, slot_a, 0.0, station_replica::Pace::new(), stamp=stamp0,
+      refresh=fn(after : Int64) { if after == -1L { refreshed_a = true } })
+    bpw_assert(refreshed_a, "initial brand-new fence claim requests refresh(-1L)")
+    bpw_assert(state_a.tries == 0 && state_a.again == -1L && state_a.reason == "", "no backoff after initial refresh")
+    let stamp1 = bpw_ok(live_stamp(rig.db, ws, target, origin_a, backup_fn), "live_stamp 1")
+    bpw_assert(stamp1 != stamp0, "fence claim bumped live_stamp")
+    s3_bk.sync(Some(w), rig.root, exports, stop, head1, target, state_a, slot_a, 0.0, station_replica::Pace::new(), stamp=stamp1)
+    let err1 = s3_bk.status.with_lock(fn(m) { match m.get(slot_a) { Some(st) => st.error; None => None } })
+    bpw_assert(err1.is_none(), "initial sync status error must be None, got: " + err1.unwrap_or(""))
+    bpw_assert(state_a.tries == 0, "initial tries == 0")
+    bpw_assert(state_a.again == -1L, "initial again == -1L")
+    bpw_assert(state_a.reason == "", "initial reason == empty")
+    bpw_assert(state_a.done == head_said(head1), "initial done == head_said(head1)")
+    bpw_assert(state_a.live.is_some(), "initial live receipt saved")
+    bpw_assert(s3_bk.retry_gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_now).is_none(), "no retry_gate backoff on success")
+    let hist1 = s3_bk.history.list(ws, 10, fn(is_s3 : Bool, id : String) { if is_s3 { s3_target_name(w, rig.root, id) } else { id } })
+    match hist1 {
+      base_codec::Json::Arr(items) if items.length() >= 1 => {
+        let latest = items[0]
+        bpw_assert(station_common::json_str_field(latest, "status") == Some("ok"), "CopyHistory status=ok")
+        bpw_assert(station_common::json_str_field(latest, "targetName") == Some("Cloud Broker"), "CopyHistory targetName")
+      }
+      _ => panic("expected CopyHistory entry after initial sync")
+    }
+    let st1 = broker.stats()
+    bpw_assert(st1.presigned_put > 0, "initial sync used presigned PUTs")
+    bpw_assert_broker_clean(st1, "live initial sync")
+
+    // Capture head1 object key before incremental append.
+    let (src_c1, src_s1, _, _) = match bpw_ok(s3_source(w, rig.root, target.id, stop), "s3_source 1") {
+      Some(v) => v
+      None => panic("missing s3_source 1")
+    }
+    let (_, held1) = bpw_ok(live_restore(src_c1, ws, origin_a, gen, sink=Some(src_s1)), "live_restore 1")
+    let old_head_key = held1.key
+
+    // 2. Incremental append reusing state_a (LiveReceipt hot append) & verify old head GC'd.
+    bpw_assert(station_sys::write_file_atomic(log_dir_a + "/" + batch2, batch2_bytes), "write batch2")
+    let head2 = station_replica::Head::{
+      ..head1,
+      to: 3L,
+      batches: [batch1, batch2],
+      messages: 3,
+      bytes: (batch1_bytes.length() + batch2_bytes.length()).to_int64(),
+    }
+    let target_unnamed = station_replica::NormalizedS3Target::{ ..target, name: "" }
+    s3_bk.sync(Some(w), rig.root, exports, stop, head2, target_unnamed, state_a, slot_a, 0.0, station_replica::Pace::new(), stamp=stamp1)
+    let err2 = s3_bk.status.with_lock(fn(m) { match m.get(slot_a) { Some(st) => st.error; None => None } })
+    bpw_assert(err2.is_none(), "incremental sync status error must be None, got: " + err2.unwrap_or(""))
+    let hist2 = s3_bk.history.list(ws, 10, fn(is_s3 : Bool, id : String) { if is_s3 { s3_target_name(w, rig.root, id) } else { id } })
+    match hist2 {
+      base_codec::Json::Arr(items) if items.length() >= 1 => {
+        bpw_assert(station_common::json_str_field(items[0], "targetName") == Some(bpw_domain), "empty target.name falls back to target_namespace")
+      }
+      _ => panic("expected CopyHistory entry after incremental sync")
+    }
+    bpw_assert(state_a.tries == 0 && state_a.again == -1L && state_a.reason == "", "incremental state healthy")
+    bpw_assert(state_a.done == head_said(head2), "incremental done == head_said(head2)")
+    bpw_assert(state_a.live.is_some(), "incremental live receipt retained")
+    let mut old_head_exists = false
+    for pair in broker.dump_all() {
+      if pair.0 == old_head_key { old_head_exists = true }
+    }
+    bpw_assert(!old_head_exists, "old head object GC-deleted after incremental append")
+
+    // 3. Restore via s3_source + live_restore + view.read (byte-for-byte).
+    let (src_c2, src_s2, src_key2, _) = match bpw_ok(s3_source(w, rig.root, target.id, stop), "s3_source 2") {
+      Some(v) => v
+      None => panic("missing s3_source 2")
+    }
+    let (view2, held2) = bpw_ok(live_restore(src_c2, ws, origin_a, gen, sink=Some(src_s2)), "live_restore 2")
+    bpw_assert(bpw_ok(view2.read(held2, gen, batch1), "read batch1") == Some(batch1_bytes), "batch1 bytes match")
+    bpw_assert(bpw_ok(view2.read(held2, gen, batch2), "read batch2") == Some(batch2_bytes), "batch2 bytes match")
+    bpw_assert(bpw_ok(view2.read(held2, "", att_hash), "read att") == Some(att_bytes), "att bytes match")
+    bpw_assert(bpw_ok(view2.read(held2, "", chunk_hash), "read chunk") == Some(chunk_bytes), "chunk bytes match")
+
+    let old_log_key1 = held2.logs[batch1]
+    let old_log_key2 = held2.logs[batch2]
+    let old_head_key2 = held2.key
+    let ctx_head = station_replica::Sfb1Context::{
+      ws: ws,
+      origin: station_replica::s3_origin_tag(src_key2, origin_a),
+      logical_path: "head/" + gen,
+    }
+    let sealed_head2 = bpw_ok(catalog_sink_get_capped(src_s2, old_head_key2, 1048576), "get sealed head2")
+    let plain_head2 = bpw_ok(station_replica::sfb1_open(src_key2, ctx_head, sealed_head2), "open head2")
+    let head2_digest = crypto::sha256_hex(plain_head2)
+
+    // 4. Successor claims former origin & publishes complete copy via S3Backup::sync -> triggers retire_former_live.
+    let source_json = base_codec::json_obj([
+      ("origin", base_codec::json_str(origin_a)),
+      ("owner", base_codec::json_str(origin_b)),
+      ("workspace", base_codec::json_str(ws)),
+      ("target", base_codec::json_str(target.id)),
+      ("scope", base_codec::json_str(delete_target_scope(target))),
+      ("gen", base_codec::json_str(gen)),
+      ("key", base_codec::json_str(old_head_key2)),
+      ("digest", base_codec::json_str(head2_digest)),
+    ])
+    bpw_assert(station_sys::write_file_atomic(rig.root + "/replica/formerly.json", ("[\"" + origin_a + "\"]").to_bytes()), "write formerly.json")
+    bpw_assert(station_sys::write_file_atomic(
+      rig.root + "/replica/restored.json",
+      base_codec::json_stringify(base_codec::json_obj([
+        ("liveSource", source_json),
+        ("error", base_codec::json_null()),
+        ("missing", base_codec::json_int(0)),
+        ("pending", base_codec::json_bool(false)),
+      ])).to_bytes(),
+    ), "write restored.json")
+    let take_access = bpw_ok(catalog_access(rig.db, target, ws, origin_a, origin_b, [origin_a], backup_fn), "take access")
+    let taken_cat = bpw_ok(Catalog::open(src_c2, ws, origin_a, Some(take_access), sink=Some(src_s2)), "claim origin_a as origin_b")
+    bpw_assert(taken_cat.owner == origin_b, "origin_a claimed by origin_b")
+
+    let head_b = station_replica::Head::{
+      ..head2,
+      origin: origin_b,
+      to: 4L,
+      messages: 4,
+    }
+    let state_b = s3_keeping_new(s3_bk.retry_gate, ws, target, "live-b", wall_now, clock_monotonic_us() / 1000L)
+    let stamp_b0 = bpw_ok(live_stamp(rig.db, ws, target, origin_b, backup_fn), "live_stamp b0")
+    let mut refreshed_b = false
+    s3_bk.sync(Some(w), rig.root, exports, stop, head_b, target, state_b, slot_a, 0.0, station_replica::Pace::new(), stamp=stamp_b0,
+      refresh=fn(after : Int64) { if after == -1L { refreshed_b = true } })
+    let stamp_b = if refreshed_b { bpw_ok(live_stamp(rig.db, ws, target, origin_b, backup_fn), "live_stamp b") } else { stamp_b0 }
+    if refreshed_b {
+      s3_bk.sync(Some(w), rig.root, exports, stop, head_b, target, state_b, slot_a, 0.0, station_replica::Pace::new(), stamp=stamp_b)
+    }
+    bpw_assert(state_b.tries == 0 && state_b.again == -1L && state_b.reason == "", "successor sync succeeded")
+    bpw_assert(station_sys::read_file_strict(rig.root + "/replica/former-live-retired").is_ok(), "former-live-retired marker written")
+    match live_restore(src_c2, ws, origin_a, gen, sink=Some(src_s2)) {
+      Err(e) => bpw_assert(e == "The S3 copy has retired", "expected retired error, got: " + e)
+      Ok(_) => panic("former Live origin must be retired")
+    }
+    for pair in broker.dump_all() {
+      bpw_assert(pair.0 != old_head_key2 && pair.0 != old_log_key1 && pair.0 != old_log_key2, "former head/log physically deleted: " + pair.0)
+    }
+    let (view_b, held_b) = bpw_ok(live_restore(src_c2, ws, origin_b, gen, sink=Some(src_s2)), "live_restore successor")
+    bpw_assert(bpw_ok(view_b.read(held_b, "", att_hash), "read successor att") == Some(att_bytes), "successor att matches")
+    bpw_assert_broker_clean(broker.stats(), "live sync + append + retire")
+
+    // 5. copies_s3_test matrix: healthy, saved id without token, wrong token, unreachable endpoint.
+    let dump_snap = broker.dump_all()
+    let cfg_healthy = base_codec::json_obj([
+      ("id", base_codec::json_str("probe-new")),
+      ("kind", base_codec::json_str("broker")),
+      ("endpoint", base_codec::json_str(broker_ep)),
+      ("brokerDomain", base_codec::json_str(bpw_domain)),
+      ("brokerToken", base_codec::json_str(bpw_token)),
+      ("prefix", base_codec::json_str("stillfail-live")),
+    ])
+    let json_ok = fn(j : base_codec::Json) -> Option[Bool] {
+      match base_codec::json_get(j, "ok") {
+        Some(base_codec::Json::Bool(b)) => Some(b)
+        _ => None
+      }
+    }
+    match copies_s3_test(w, rig.root, cfg_healthy, stop) {
+      Ok(j) => bpw_assert(json_ok(j) == Some(true), "copies_s3_test healthy ok=true")
+      Err((_, e)) => panic("copies_s3_test healthy err: " + e)
+    }
+    bpw_assert(bpw_dump_matches(dump_snap, broker.dump_all()), "copies_s3_test healthy zero writes")
+
+    let cfg_saved = base_codec::json_obj([
+      ("id", base_codec::json_str(target.id)),
+    ])
+    match copies_s3_test(w, rig.root, cfg_saved, stop) {
+      Ok(j) => bpw_assert(json_ok(j) == Some(true), "copies_s3_test saved id without token ok=true")
+      Err((_, e)) => panic("copies_s3_test saved id err: " + e)
+    }
+    bpw_assert(bpw_dump_matches(dump_snap, broker.dump_all()), "copies_s3_test saved id zero writes")
+
+    let wrong_tok = "wrong-token-synthetic-401"
+    let cfg_bad_tok = base_codec::json_obj([
+      ("id", base_codec::json_str("probe-bad")),
+      ("kind", base_codec::json_str("broker")),
+      ("endpoint", base_codec::json_str(broker_ep)),
+      ("brokerDomain", base_codec::json_str(bpw_domain)),
+      ("brokerToken", base_codec::json_str(wrong_tok)),
+      ("prefix", base_codec::json_str("stillfail-live")),
+    ])
+    match copies_s3_test(w, rig.root, cfg_bad_tok, stop) {
+      Ok(j) => {
+        bpw_assert(json_ok(j) == Some(false), "copies_s3_test wrong token ok=false")
+        let err = station_common::json_str_field(j, "error").unwrap_or("")
+        bpw_assert(err.contains("Broker 401"), "copies_s3_test wrong token error contains Broker 401, got: " + err)
+        bpw_assert(!err.contains(wrong_tok) && !err.contains(bpw_enc_key), "copies_s3_test error must not leak secrets")
+      }
+      Err((_, e)) => panic("copies_s3_test wrong token unexpected err: " + e)
+    }
+    bpw_assert(bpw_dump_matches(dump_snap, broker.dump_all()), "copies_s3_test wrong token zero writes")
+
+    // Bind and close an ephemeral loopback port to get a deterministically unreachable endpoint.
+    let dead_lfd = tcp_listen(w, "127.0.0.1", 0)
+    bpw_assert(dead_lfd >= 0, "dead port listen")
+    let dead_port = tcp_local_port(w, dead_lfd)
+    let _ = tcp_close(w, dead_lfd)
+    let cfg_unreach = base_codec::json_obj([
+      ("id", base_codec::json_str("probe-dead")),
+      ("kind", base_codec::json_str("broker")),
+      ("endpoint", base_codec::json_str("http://127.0.0.1:" + dead_port.to_string())),
+      ("brokerDomain", base_codec::json_str(bpw_domain)),
+      ("brokerToken", base_codec::json_str(bpw_token)),
+      ("prefix", base_codec::json_str("stillfail-live")),
+    ])
+    match copies_s3_test(w, rig.root, cfg_unreach, stop) {
+      Ok(j) => bpw_assert(json_ok(j) == Some(false), "copies_s3_test unreachable ok=false")
+      Err((_, e)) => panic("copies_s3_test unreachable unexpected err: " + e)
+    }
+
+    let st_final = broker.stats()
+    bpw_assert(st_final.sigv4_seen == 0 && st_final.presigned_auth_seen == 0 && st_final.key_leaked == 0 && st_final.direct_s3_seen == 0, "broker final hygiene")
+
+    stop_exp.store(1)
+    exports.close()
     rig.db.close()
     ca_cleanup(rig.root)
     broker.close(w)

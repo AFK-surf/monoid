@@ -144,7 +144,14 @@ fn Catalog::check_members(self : Catalog, members : Array[String]) -> Result[Uni
 fn Catalog::open(client : station_replica::S3Client, ws : String, origin : String, access : Option[CatalogAccess], read : Option[CatalogRead] = None,
   after : Option[(Int64,String)] = None, sink : Option[station_replica::ReplicaSink] = None) -> Result[Catalog,String] {
   if access.is_some() && read.is_some() { return Err(catalog_bad) }
-  let eff_sink = match sink { Some(s) => s; None => client.to_sink() }
+  let eff_sink = match sink {
+    Some(s) => s
+    None => if client.target.kind == "broker" {
+      return Err("Cloud Broker target requires a ReplicaSink")
+    } else {
+      client.to_sink()
+    }
+  }
   let fence = catalog_s3(station_replica::S3Fence::from_sink(eff_sink,ws,origin,ca_nonce))?
   let pin = match access { Some(a) => a.pin; None => match read { Some(r) => r.pin; None => None } }
   let mut batch_sync : (station_replica::FencePin,CatalogPending,Bool) -> Result[Unit,String] = fn(_,_,_){ Ok(()) }

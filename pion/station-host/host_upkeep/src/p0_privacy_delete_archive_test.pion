@@ -57,7 +57,7 @@ test "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes or
 
   let known = match list_s3(client, base) { Ok(k) => k; Err(e) => panic(e.why) }
   let stop = host_runtime::CancelToken::new()
-  let level = S3Level::{ client: client, key: key, base: base, stop: stop }
+  let level = S3Level::{ client: client, key: key, base: base, stop: stop, sink: None }
   let files : Map[String, Int64] = Map::new()
   files.set(live_hash, live_bytes.length().to_int64())
   let head = station_replica::Head::{ ..test_head(2L, [cur_batch], files), gen: gen2 }
@@ -156,7 +156,7 @@ test "P0-3b: switching include_transcripts=false preserves 2-level transcript_ma
   let next_head = station_replica::Head::{ ..test_head(1L, [batch], files), gen: gen, transcript_manifest: None }
   let known = match list_s3(client, base) { Ok(k) => k; Err(e) => panic(e.why) }
   known.head = match s3_read_head(client, base, key, next_head) { Ok(h) => h; Err(e) => panic(e.why) }
-  let level = S3Level::{ client: client, key: key, base: base, stop: host_runtime::CancelToken::new() }
+  let level = S3Level::{ client: client, key: key, base: base, stop: host_runtime::CancelToken::new(), sink: None }
   let paths : Map[String, String] = Map::new()
   paths.set(live_hash, live_path)
   match level_s3(level, root, next_head, known, fn(_ : Array[String]) -> Result[Map[String, String], String] { Ok(paths) }, fn(_ : Int64) -> Unit { () }) {
