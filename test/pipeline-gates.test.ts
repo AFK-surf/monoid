@@ -1374,8 +1374,25 @@ test("tui-linux isolates Zig global and local cache directories per parallel tar
   assert.notEqual(x64.local, arm64.local);
 });
 
-test("sparse checkouts include local actions and the modules their jobs run", () => {
+test("sparse checkouts include local actions and the modules their jobs run", t => {
   const root = join(import.meta.dirname, "..");
+  // A directory match alone misses later exclusions and re-inclusions. Ask Git for the effective set.
+  const tmp = mkdtempSync(join(tmpdir(), "station-sparse-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 8 << 20 });
+  const allFiles = tracked.toString().split("\0");
+  const sets = new Map<string, Set<string>>();
+  function selected(patterns: string) {
+    const cached = sets.get(patterns);
+    if (cached) return cached;
+    const path = join(tmp, "rules");
+    writeFileSync(path, patterns);
+    const files = execFileSync("git", ["sparse-checkout", "check-rules", "--no-cone", "--rules-file", path, "-z"],
+      { cwd: root, input: tracked, encoding: "utf8", maxBuffer: 8 << 20 });
+    const result = new Set(files.split("\0"));
+    sets.set(patterns, result);
+    return result;
+  }
   const missing = new Set<string>();
   const runnerInputs = inputsByGit(inputsOf("runner"));
   const launcherInputs = inputsByGit(inputsOf("launcher"));
@@ -1435,14 +1452,21 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
       let shard = "";
       let dirs: string[] = [];
       let cone = true;
+      let selectedFiles: Set<string> | undefined;
       let prefix = "";
       const seen = new Set<string>();
       function visit(file: string) {
         if (seen.has(file)) return;
         seen.add(file);
+        if (selectedFiles && file.endsWith("/")) {
+          const children = allFiles.filter(path => path.startsWith(file));
+          assert.ok(children.length, file);
+          for (const path of children) if (!selectedFiles.has(path)) missing.add(workflow + " / " + job + " needs " + path);
+          return;
+        }
         // Cone mode includes root files and files immediately inside each ancestor directory.
         const parent = posix.dirname(file);
-        const included = dirs.some(d => file.startsWith(d + "/") || (cone
+        const included = selectedFiles?.has(file) ?? dirs.some(d => file.startsWith(d + "/") || (cone
           ? parent === "." || d.startsWith(parent + "/")
           : posix.matchesGlob(file, d)));
         if (!included) {
@@ -1463,6 +1487,12 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           // stable.yml checks out its CI actions beside a full checkout of the release revision.
           prefix = step.with?.path ? step.with.path + "/" : "";
           let paths = step.with?.["sparse-checkout"];
+          selectedFiles = undefined;
+          const mode = step.with?.["sparse-checkout-cone-mode"] ?? true;
+          const coneFor = (target: string) => typeof mode === "boolean" ? mode : String(evaluate(String(mode), {
+            lookup: key => key === "matrix.shard" ? shard : key === "matrix.target" ? target : undefined,
+            cancelled: false, needs: [],
+          }).value) !== "false";
           if (shard && typeof paths === "string") {
             const env = doc.jobs![job]!.env!;
             paths = String(evaluate(paths, {
@@ -1478,6 +1508,8 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
               cancelled: false, needs: [],
             }).value;
             // ARM builds and packs the host. The x64 checkout also runs every E2E command below.
+            cone = coneFor("linux-arm64");
+            assert.ok(cone);
             dirs = String(pathsFor("linux-arm64")).trim().split(/\s+/);
             seen.clear();
             for (const file of ["pion/client-core/test/ci-node-tmp.sh", "pion/station-host/scripts/build.sh",
@@ -1490,8 +1522,21 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           }
           dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
-          cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
+          cone = coneFor("linux-x64");
           seen.clear();
+          if (job === "station-host-portable" || job === "station-host-token" || shard.startsWith("blackbox-")) {
+            assert.equal(cone, false, job);
+            selectedFiles = selected(String(paths));
+            for (const file of ["package.json", "pnpm-lock.yaml", "station/pnpm-lock.yaml", "cloud/pnpm-lock.yaml"]) visit(file);
+            if (!shard) {
+              visit("pion/app/TOOLCHAIN");
+              visit("pion/client-core/pion.toml");
+              visit("pion/client-core/pion.lock");
+              const parts = ["mesh", "shell", "iroh-relay"];
+              if (job === "station-host-portable") parts.push("station-pion", "shell-station");
+              for (const part of parts) for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            }
+          }
           if (job === "station-host-token") {
             const manifest = "pion/station-host/tests/ci-tap-suites.json";
             visit(manifest);
