@@ -10,7 +10,7 @@ import "transcript_io"
 
 pub let remote_key : String = "#remote"
 
-pub let IDLE_MS : Double = 14.0 * 24.0 * 3600.0 * 1000.0
+pub let IDLE_MS : Double = 3.0 * 24.0 * 3600.0 * 1000.0
 pub let GIVE_UP_MS : Double = 600000.0
 pub let MIRROR_IDLE_MS : Double = 24.0 * 3600.0 * 1000.0
 pub let MIRROR_RECENT_MS : Double = 3600000.0
@@ -1505,4 +1505,8 @@ pub fn RemoteCtx::remote_called_k(
     return
   }
   k(effect::Exit::Failed(refusal("no remote method " + method)))
+}
+
+test "remote session idle TTL is three days" {
+  debug_assert(IDLE_MS == 259200000.0)
 }

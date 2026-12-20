@@ -293,10 +293,10 @@ test "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, an
     let now : Int64 = 1000000000L
     let rid = station_jobs::remote_room_id_v2("ws", "peer-a", "s-budget")
     let room_dir = rm.root + "/sessions/" + rid
-    let _ = d5_populate_ro_room(room_dir, "ws", "peer-a", "s-budget", now - 3L * 24L * 3600000L)
+    let _ = d5_populate_ro_room(room_dir, "ws", "peer-a", "s-budget", now - 2L * 24L * 3600000L)
     let _ = rm.adopt_existing(now)
     match rm.rooms.get(rid) {
-      Some(r) => r.last_used_at = now - 3L * 24L * 3600000L
+      Some(r) => r.last_used_at = now - 2L * 24L * 3600000L
       None => panic("room not adopted for budget test")
     }
 

@@ -252,6 +252,7 @@ describe("remote", { concurrency: true }, () => {
     const record = join(room, "session.json");
     const now = Date.now();
     await written(record);
+    assert.equal(IDLE_MS, 3 * 24 * 3600 * 1000);
     await writeJson(record, { ...readJson(record), seen: now - IDLE_MS - 1000 });
     writeFileSync(join(work, "keep"), "the session's work");
 

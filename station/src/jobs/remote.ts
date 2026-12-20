@@ -65,7 +65,7 @@ const MAX_FILE = 1024 * 1024 * 1024;
 /// The changed files a patch is made of, at most (the rest is named, not in it).
 const PATCH_MAX = 64 * 1024 * 1024;
 /// A source session's directory unused this long is removed by the target, in case its source never says so.
-export const IDLE_MS = 14 * 24 * 3600 * 1000;
+export const IDLE_MS = 3 * 24 * 3600 * 1000;
 /// A task its station does not know, or has not started, this long after its start was asked for is no longer followed.
 export const GIVE_UP_MS = 10 * 60_000;
 /// A mirror (a task's `dir` on the target) no task of its session has run in or synced for this long goes, with what

@@ -1086,7 +1086,7 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
 
   // disk_total = 100 bytes -> budget = 15 bytes -> adopted_old (older than ROOM_RECENT_MS) evicted!
   let sz_old = tree_bytes(fs, "/data/remote/sessions/adopted_old")
-  let sw = rm.sweep(1300.to_int64() + TASKS_KEPT_MS + 1000.to_int64(), false, Some(100.to_int64()))
+  let sw = rm.sweep(5000000L, false, Some(100L))
   expect(
     sw.budget_evicted_rooms.length() >= 1,
     "budget evicted old room (sz_old="
@@ -1103,7 +1103,8 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
     + ")",
   )
   expect(!(fs.exists)("/data/remote/sessions/adopted_old"), "adopted_old deleted by budget")
-  expect(sw.tasks_expired.length() == 1 && rm.task_keys.length() == 0 && !rm.job_to_task.contains(jid), "sweep compacted task_keys and job_to_task")
+  let expired = rm.sweep(1300L + TASKS_KEPT_MS + 1000L, false, None)
+  expect(expired.tasks_expired.length() == 1 && rm.task_keys.length() == 0 && !rm.job_to_task.contains(jid), "sweep compacted task_keys and job_to_task")
 }
 
 // ---------------------------------------------------------------------------
@@ -2086,7 +2087,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
     p : DedicatedCachePorts,
   ) -> DedicatedCacheCleanResult {
     match begin_dedicated_mbc_cursor(f, data_dir, is_ded, tier, at, ng, p) {
-      None => DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
+      None => DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, cache_entries_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
       Some(cur) => {
         for _ in 0..<200 {
           match step_dedicated_mbc_cursor(f, data_dir, cur, ng, max_buckets=64, max_units=256) {
@@ -2094,7 +2095,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
             None => ()
           }
         }
-        DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
+        DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, cache_entries_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
       }
     }
   }
@@ -4063,4 +4064,109 @@ test "build_env on Windows matches Path/port/stillfail_* case-insensitively with
     if station_common::str_has_prefix(env2[i], "PATH=") { got_path2 = env2[i] }
   }
   expect(got_path2 == "PATH=C:\\data\\jobs\\bin", "Windows missing-PATH fallback omits POSIX dirs: " + got_path2)
+}
+
+test "remote rooms expire after 72 idle hours" {
+  expect(REMOTE_IDLE_MS == 259200000L, "remote idle TTL")
+}
+
+test "cache roots without mbc share pressure, respect producer contracts and yield" {
+  let now = 1800000000000L
+  let old = now - 8L * DAY_MS
+  let warm = now - 7L * HOUR_MS
+  let m = MemFs::new(now)
+  let cache = "/home/u/.cache"
+  let native = cache + "/stillfail-native"
+  let part = native + "/reader/"
+  let access = native + "/.access/reader/"
+  let a = "linux-x64-aaaaaaaaaaaaaaaaaaaaaaaa"
+  let b = "linux-x64-bbbbbbbbbbbbbbbbbbbbbbbb"
+  let latest = "linux-x64-cccccccccccccccccccccccc"
+  let locked = "linux-x64-dddddddddddddddddddddddd"
+  let cold = "linux-x64-eeeeeeeeeeeeeeeeeeeeeeee"
+  m.put_dir("/data", 1L, now)
+  m.put_dir("/other", 2L, now)
+  for name in [a, b, latest, locked, cold] {
+    m.put_dir(part + name, 1L, old)
+    m.put_file(part + name + "/bin", "x", old)
+  }
+  m.put_file(access + a, "", old)
+  m.put_file(access + b, "", warm)
+  m.put_file(access + latest, "", now)
+  m.put_file(access + cold, "", now - HOUR_MS)
+  m.put_dir(part + locked + ".lock", 1L, old)
+  m.put_dir(native + "/.prune.lock", 1L, old)
+  let go = "/home/u/Library/Caches/go-build/ab/"
+  let hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  m.put_file(go + hash + "-a", "a", warm)
+  m.put_file(go + hash + "-d", "d", now)
+  m.put_file(go + "trim.txt", "", old)
+  m.put_file(go + "README", "", old)
+  m.put_file(go + "z" + hash.slice(1, 64) + "-d", "", old)
+  m.put_link(go + "f" + hash.slice(1, 64) + "-d", "/data")
+  for name in ["cargo-target-idle", "cargo-target-partial", "vf-foo-target", "Vesperforge-target", "app-target", "bad-target"] {
+    let dir = cache + "/" + name
+    m.put_dir(dir, 1L, now - 13L * HOUR_MS)
+    m.put_file(dir + "/CACHEDIR.TAG", if name == "bad-target" { "wrong" } else { "Signature: 8a477f597d28d172789f06886806bc55" }, old)
+    if name != "app-target" { m.put_file(dir + "/.cargo-lock", "", old) }
+    m.put_dir(dir + "/debug", 1L, old)
+    m.put_file(dir + "/debug/obj", "obj", old)
+  }
+  let target = cache + "/cargo-target-idle"
+  m.put_file(target + "/debug/incremental/crate/s-1.lock", "", old)
+  m.put_file(target + "/debug/deps/vf-object", "", old)
+  let partial = cache + "/cargo-target-partial/debug"
+  m.put_file(partial + "/foreign", "", old, 2L)
+  let base = m.to_port()
+  let lock_inode = fn() -> Int64 {
+    match (base.lstat)(target + "/.cargo-lock") { Some(s) => s.ino; None => -1L }
+  }
+  let before = lock_inode()
+  let fs = FsPort::{ ..base, lstat: fn(path : String) -> Option[FsStat] {
+    let st = (base.lstat)(path)?
+    if path == cache + "/cargo-target-idle/debug/obj" || path == go + hash + "-a" {
+      Some(FsStat::{ ..st, size: 32L * MIB })
+    } else if path == part + latest + "/bin" {
+      Some(FsStat::{ ..st, size: 9L * 1073741824L })
+    } else { Some(st) }
+  } }
+  let calls = [0]
+  let ports = DedicatedCachePorts::{
+    homedir: fn() -> Option[String] { calls[0] = calls[0] + 1; Some("/home/u") },
+    current_uid: fn() -> Int { 1 },
+    lstat_uid: fn(_ : String) -> Option[Int] { Some(1) },
+    disk_free: fn(_ : String) -> Option[Int64] { Some(1L) },
+    try_flock: fn(_ : String, create : Bool) -> FlockProbeOutcome {
+      expect(!create, "never create Cargo locks")
+      FlockProbeOutcome::Acquired(fn() -> Unit { () })
+    },
+  }
+  let ng = [0L]
+  expect(begin_dedicated_mbc_cursor(fs, "/data", false, "low", now, ng, ports) is None && calls[0] == 0, "personal")
+  let run = fn(data : String, tier : String) -> Int {
+    let c = match begin_dedicated_mbc_cursor(fs, data, true, tier, now, ng, ports) { Some(c) => c; None => return -1 }
+    for _ in 0..<100 {
+      match step_dedicated_mbc_cursor(fs, data, c, ng, max_buckets=1, max_units=1) {
+        Some(r) => return r.cache_entries_removed
+        None => ()
+      }
+    }
+    -1
+  }
+  expect(run("/other", "low") == 0, "cross-volume clamp and prune lock")
+  expect((fs.rmdir)(native + "/.prune.lock"), "release producer")
+  expect(run("/data", "soft") == 2, "idle and over-budget native versions")
+  expect(!(fs.exists)(access + a) && !(fs.exists)(part + b), "native access and LRU")
+  for name in [latest, locked, cold] { expect((fs.exists)(part + name), "protected " + name) }
+  expect(run("/data", "low") == 3, "count partial Cargo cleanup too")
+  expect((fs.exists)(partial + "/foreign") && !(fs.exists)(partial + "/obj"), "skip cross-device child")
+  expect(ng[0] == now + EXTERNAL_NO_GAIN_BACKOFF_MS, "combined 64 MiB backoff")
+  expect(!(fs.exists)(go + hash + "-a") && (fs.exists)(go + hash + "-d"), "go age")
+  expect((fs.exists)(go + "README") && (fs.exists)(go + "trim.txt") && (fs.exists)(go + "z" + hash.slice(1, 64) + "-d"), "go metadata")
+  expect((fs.lstat)(go + "f" + hash.slice(1, 64) + "-d") is Some(_), "go link")
+  for name in ["vf-foo-target", "Vesperforge-target", "app-target", "bad-target"] {
+    expect((fs.exists)(cache + "/" + name + "/debug/obj"), "protected cargo " + name)
+  }
+  expect(!(fs.exists)(target + "/debug"), "remove incremental locks with the build")
+  expect(before >= 0L && lock_inode() == before && (fs.exists)(target + "/CACHEDIR.TAG"), "keep lock inode and tag")
 }

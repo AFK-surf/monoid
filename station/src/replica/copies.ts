@@ -499,6 +499,7 @@ export class Copies {
   /// Transient low-disk pause (`nextDiskLowPaused` hysteresis): refuses new incoming `replica.put` and announces
   /// `acceptCopies: false`, without ever handing over or dropping already-kept copies.
   #diskLowPaused = false;
+  #diskPressure = false;
   /// Peers recently heard from (online).
   readonly #online = new Set<string>();
   /// The stand-in whose first copy is being brought, by workspace (`#level`): one at a time.
@@ -645,6 +646,7 @@ export class Copies {
     for (const k of this.#keeping.values()) k.known = null;
     if (this.#d.diskTier !== undefined) {
       const tier = await this.#d.diskTier().catch(() => "ok" as const);
+      this.#diskPressure = tier !== "ok";
       this.#diskLowPaused = nextDiskLowPaused(this.#diskLowPaused, tier);
     }
     await this.#sweepChatWork();
@@ -1392,9 +1394,14 @@ export class Copies {
     return this.#diskLowPaused;
   }
 
+  diskPressure(): boolean {
+    return this.#diskLowPaused || this.#diskPressure;
+  }
+
   /// Updates the low-disk pause state with hysteresis (`low` pauses new incoming `replica.put` and announces
   /// `acceptCopies: false`, `ok` resumes, `soft` holds). Never hands over or drops already-kept copies.
   setDiskTier(tier: DiskTier): void {
+    this.#diskPressure = tier !== "ok";
     const next = nextDiskLowPaused(this.#diskLowPaused, tier);
     if (next === this.#diskLowPaused) return;
     this.#diskLowPaused = next;

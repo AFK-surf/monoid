@@ -147,6 +147,7 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
+const CLOUD_PRESSURE_KICK_EVERY_MS = 5 * 60_000;
 /// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
 /// `hub.handOver(HANDOVER_SETTLE_MS, closeDoor)` aborts in-flight `node.open` calls and
 /// drains actors before closing the MCP door, with three explicitly bounded steps: `hub.handOver` settling
@@ -1480,6 +1481,7 @@ export const AgentsLive = (control: Control) =>
       // The disk of the station's data getting full: what is made again when asked for goes, then the mirrors of other
       // stations' tasks not in use; below low, runs a full pass across idle unarchived rebuildables, archived
       // workspaces, orphan UUID transcripts, and unreferenced shared clones (throttled to once per RELIEVE_FULL_EVERY_MS).
+      let lastCloudPressureKickAt: number | null = null;
       const relieving = async () => {
         const free = () => diskFree(data).catch(() => Infinity);
         let tier: DiskTier = "ok";
@@ -1491,6 +1493,11 @@ export const AgentsLive = (control: Control) =>
           remote.setDiskTier(tier);
           const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           if (tier !== "ok") {
+            if (hub.cloudArchive && (lastCloudPressureKickAt === null || now < lastCloudPressureKickAt ||
+              now - lastCloudPressureKickAt >= CLOUD_PRESSURE_KICK_EVERY_MS)) {
+              lastCloudPressureKickAt = now;
+              hub.cloudArchive.kick(now);
+            }
             await upkeep.renewables(now, tier);
             if (tier === "low") {
               await remote.relieve(now, low, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
