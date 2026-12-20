@@ -11,19 +11,29 @@ enum VolatileDiff {
   VolatileOnly(Option[base_codec::Json])
 }
 
+/// Node reports an active process. Pure Pion can report a cold process with an active run.
+fn summary_is_running(summary : base_codec::Json, process : Option[String]) -> Bool {
+  process == Some("running") || j_bool(summary, "running")
+}
+
 fn running_summary_diff(old : HotSessionRow, written : HotSessionRow, moved : Array[String], snapshot : Bool, summary : base_codec::Json) -> VolatileDiff {
   if snapshot || old.listed != written.listed || moved.length() != 1 || moved[0] != "summary" ||
-  old.process != Some("running") || written.process != Some("running") {
+  !summary_is_running(summary, written.process) {
     return VolatileDiff::Durable
   }
-  summary_volatile_diff(old.summary, summary)
+  summary_volatile_diff_inner(old.summary, summary, true, old.process)
 }
 
 fn summary_volatile_diff(old_json : String, incoming : base_codec::Json) -> VolatileDiff {
+  summary_volatile_diff_inner(old_json, incoming, false, None)
+}
+
+fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, require_old_running : Bool, old_process : Option[String]) -> VolatileDiff {
   let old = match base_codec::json_parse(old_json) {
     base_codec::JsonParseResult::Ok(v) => v
     _ => return VolatileDiff::Durable
   }
+  if require_old_running && !summary_is_running(old, old_process) { return VolatileDiff::Durable }
   if base_codec::json_stringify(old) != old_json { return VolatileDiff::Durable }
   match (old, incoming) {
     (base_codec::Json::Obj(before), base_codec::Json::Obj(after)) => {

@@ -1285,7 +1285,7 @@ fn StationEvents::put_summary_in_burst(
   let connect = j_opt_str(summary, "connect")
   let archived_at = j_opt_int64(summary, "archivedAt")
   let turns = j_opt_u64(summary, "turns")
-  let running = match process { Some(p) => p == "running"; None => j_bool(summary, "running") }
+  let running = summary_is_running(summary, process)
   let status = SessionStatus::{
     key: key,
     running: running,
