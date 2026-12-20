@@ -704,6 +704,24 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
   assert.match(waitBlock, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
 });
 
+test("beta-station: only the Mac job uses the keychain and its handoff gates signing", () => {
+  const mac = jobBlock(betaStation, "station-mac");
+  const merge = jobBlock(betaStation, "station");
+  assert.match(mac, /runs-on: macos-26/);
+  assert.match(mac, /MACOS_DEVELOPER_ID_KEYCHAIN_B64_1/);
+  assert.match(mac, /KEYCHAIN_PASSWORD_AFK/);
+  assert.match(mac, /release\.sh station --station-mac/);
+  assert.doesNotMatch(mac, /RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.match(merge, /runs-on: ubuntu-24\.04/);
+  assert.doesNotMatch(merge, /KEYCHAIN/);
+  assert.match(merge, /RELEASE_SIGNING_KEY/);
+  assert.match(merge, /release\.sh station --station-merge/);
+  assert.match(merge, /STILLFAIL_UNSTAGE_MATCH=stillfail-station-darwin-arm64\.tar\.gz /);
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evalStationJob("station", { "station-mac": result }, { outputs: { station: "true" } }), false);
+  }
+});
+
 test("beta-station: put-station is independent of client jobs, ignores deltas failure/skip, and drops nothing", () => {
   const putBlock = jobBlock(betaStation, "put-station");
   assert.deepEqual(needsOf(putBlock).sort(), ["changelog-build", "deltas-station", "plan", "station"]);

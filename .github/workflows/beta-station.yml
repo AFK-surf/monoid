@@ -165,14 +165,14 @@ jobs:
             sleep $(( rem < 15 ? rem : 15 ))
           done
 
-  # The station's (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64): what a station on the test channel
-  # updates to.
-  station:
+  station-mac:
     needs: [plan, wait-natives]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) }}
     runs-on: macos-26
     outputs:
       hand: ${{ steps.hand.outputs.key }}
+      hand_sha256: ${{ steps.hand.outputs.digest }}
+      archive_sha256: ${{ steps.stage.outputs.digest }}
     environment: production
     timeout-minutes: 5
     steps:
@@ -207,6 +207,58 @@ jobs:
           sparse-checkout: *beta-station-station-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
+      - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
+      - uses: ./.github/actions/natives
+      - name: Sign and pack the Mac station
+        env:
+          STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+          GH_TOKEN: ${{ github.token }}
+          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
+          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
+          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: sh .github/release.sh station --station-mac
+      - id: stage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          digest=$(shasum -a 256 "$RUNNER_TEMP/release/beta/stillfail-station-darwin-arm64.tar.gz")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+          sh scripts/release-put.sh --stage "$RUNNER_TEMP/release"
+      - id: hand
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          STILLFAIL_HAND_SHA256_OUT="$RUNNER_TEMP/digest" sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
+          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+
+  station:
+    needs: [plan, wait-natives, station-mac]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-station-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # scripts/release-included.ts needs history for the signed list of changes
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
@@ -215,16 +267,23 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-build/station-ts/node
           key: station-node-dist-${{ hashFiles('.node-version') }}
-      - name: Build the station's release (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64)
+      - name: Get the Mac archive for the signed feed
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HANDED: ${{ needs.station-mac.outputs.hand }}
+          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.station-mac.outputs.hand_sha256 }}
+        run: |
+          : "${STILLFAIL_HAND_EXPECT_SHA256:?missing handoff digest}"
+          sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" "${HANDED:?missing Mac handoff}"
+          STILLFAIL_UNSTAGE_MATCH=stillfail-station-darwin-arm64.tar.gz sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
+      - name: Pack Linux and Windows and sign all five builds
         env:
           STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
           GH_TOKEN: ${{ github.token }}
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
-          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          STATION_MAC_SHA256: ${{ needs.station-mac.outputs.archive_sha256 }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_DIR: ${{ runner.temp }}/release
-        run: sh .github/release.sh station
+        run: sh .github/release.sh station --station-merge
       - name: Stage its files in the bucket
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -391,7 +450,7 @@ jobs:
       - if: env.RELEASES != ''
         uses: actions/download-artifact@v8
         with: { name: "${{ env.RELEASES }}", path: "${{ runner.temp }}/release" }
-      - name: What macos-ci's job handed over
+      - name: Get the station release
         if: env.HANDED != ''
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
