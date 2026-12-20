@@ -3,7 +3,8 @@
 // speak to it. An update is taken only once the hub has kept it, and only then is its offset kept (state.ts), so what
 // the station was killed in the middle of comes again, and the hub's `(thread, ts)` drops it. Telegram gives a bot's
 // updates to one reader: another reader's request ends this one's (409), and the polling then stops until a person
-// reconnects it, as it does for a refused token.
+// reconnects it, as it does for a refused token. An album's items (album.ts) are taken as one message: a batch that ends
+// in an album not yet full keeps no offset past its first item and asks again after a short quiet time.
 import { stat } from "node:fs/promises";
 import { Clock, Duration, Effect, Exit, FiberSet, Result, Scope } from "effect";
 import type { BotIdentity, Connection, SocketStatus } from "../connects/connections.ts";
@@ -16,6 +17,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
 import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, tokenRefused } from "./client.ts";
+import { type AlbumWait, MAX_ALBUM_ITEMS, albumGroup, albumKey, albumStep, nextAlbumRun, forwardPrefix, mergeAlbum } from "./album.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import { mediaGroupJson, postPlan } from "./plan.ts";
 import { ThreadReactions } from "./reaction.ts";
@@ -228,8 +230,7 @@ export function parseUpdate(update: Json, bot: { id: string; username: string },
   const quoted = replied && !replied.forum_topic_created && replied.message_id !== topic ? String(replied.message_id) : undefined;
   // (said last, after what is taken from the words: a forwarded message's own `@bot` and entities speak of its text alone)
   const origin = forwardName(msg.forward_origin);
-  const cut = forwardedFrom.indexOf("{name}");
-  const prefix = cut < 0 ? forwardedFrom : `${forwardedFrom.slice(0, cut)}${origin}${forwardedFrom.slice(cut + 6)}`;
+  const prefix = forwardPrefix(forwardedFrom, origin);
   const said = origin === "" ? words : `${prefix}${words !== "" ? `\n${words}` : ""}`;
   return {
     type: "event",
@@ -678,6 +679,7 @@ export class TelegramSurface implements Connection {
       let waitMs = self.backoffMs;
       let failures = 0;
       let batchFailures = 0;
+      let albumWait: AlbumWait | null = null;
       // (a halt may come from any send while the loop waits: nothing after an await says a status before this is asked)
       const over = () => self.stopped || self.status.halted === true;
       while (!over()) {
@@ -715,15 +717,53 @@ export class TelegramSurface implements Connection {
         failures = 0;
         if (batchFailures < QUIET_FAILURES && !self.state.unwritable()) self.setStatus(true, null);
         let batchFailed = false;
-        for (const update of res.success) {
+        let holdMs = 0;
+        const updates: Json[] = res.success;
+        let i = 0;
+        while (i < updates.length) {
           if (over()) return;
-          const delivered = yield* Effect.result(Effect.tryPromise({ try: () => self.handleUpdate(update, handler), catch: (e) => e as Error }));
+          // (cut as it goes: an item before this one may have paired or unbound a person, or the language may have changed)
+          const users = self.users();
+          const forwarded = self.forwardedFrom();
+          // (each update of the run is parsed once, as its key is asked)
+          const looked = new Map<number, { parsed: Parsed; key: string | null }>();
+          const keyAt = (at: number): string | null => {
+            const group = albumGroup(updates[at]);
+            if (group === "") return null;
+            const parsed = parseUpdate(updates[at], { id: self.botIdValue, username: self.username }, users, forwarded);
+            const key = albumKey(group, parsed);
+            looked.set(at, { parsed, key });
+            return key;
+          };
+          const run = nextAlbumRun(updates.length, i, keyAt);
+          const j = run.to;
+          const parsedOf: Parsed[] = [];
+          if (run.album) for (let at = i; at < j; at++) parsedOf.push(looked.get(at)!.parsed);
+          if (run.album && !run.closed) {
+            // (the batch ends in an album not full: no offset is kept past its first item, so Telegram keeps it all)
+            const open = { key: looked.get(i)!.key!, first: Number(updates[i].update_id), count: j - i };
+            const step = albumStep(albumWait, open, yield* Clock.currentTimeMillis);
+            albumWait = step.wait;
+            if (step.ms > 0) {
+              holdMs = step.ms;
+              break;
+            }
+          }
+          const members = updates.slice(i, j);
+          const delivered = yield* Effect.result(
+            Effect.tryPromise({
+              try: () => (run.album ? self.handleAlbum(members, parsedOf, forwarded, handler) : self.handleUpdate(members[0], handler)),
+              catch: (e) => e as Error,
+            }),
+          );
           if (Result.isFailure(delivered)) {
             log.warn("telegram", "update not delivered; keeping its offset for retry", { connect: self.connect, error: (delivered.failure as Error).message, waitMs });
             batchFailed = true;
             break;
           }
-          self.state.setOffset(self.stateKey, Number(update.update_id) + 1);
+          const lastId = Number(members[members.length - 1].update_id);
+          if (Number.isSafeInteger(lastId)) self.state.setOffset(self.stateKey, lastId + 1);
+          i = j;
         }
         if (over()) return;
         if (batchFailed) {
@@ -742,12 +782,40 @@ export class TelegramSurface implements Connection {
         if (self.state.unwritable()) self.setStatus(false, tr(stationLang(), "station.telegram.stateUnwritable"));
         else self.setStatus(true, null);
         waitMs = self.backoffMs;
+        if (holdMs > 0) {
+          // timer: burst debouncing: an album's later items come as updates of their own, and Telegram marks no end of one
+          yield* self.nap(holdMs);
+        }
       }
     });
   }
 
+  private forwardedFrom = () => tr(stationLang(), "station.telegram.forwardedFrom", { name: "{name}" });
+
+  private parse(update: Json): Parsed {
+    return parseUpdate(update, { id: this.botIdValue, username: this.username }, this.users(), this.forwardedFrom());
+  }
+
+  /// An album's items (in the order they came, as raw updates and as parsed) as the one message they are.
+  private async handleAlbum(updates: Json[], parsed: Parsed[], forwarded: string, handler: Handler): Promise<void> {
+    const members = updates.map((u, i) => ({ parsed: parsed[i]!, origin: forwardName(u.message?.forward_origin) }));
+    const merged = mergeAlbum(members, forwarded);
+    // (the notes are of the first item's sender; what an item quotes is read from the first that quotes one)
+    const said = (i: number) => {
+      const p = parsed[i]!;
+      return p.type === "event" && p.event.type === "message" ? p.event.message : null;
+    };
+    const firstOf = updates.find((_, i) => said(i) !== null);
+    const quoting = updates.find((_, i) => said(i)?.quoted !== undefined);
+    return this.handleParsed(firstOf ?? updates[0], merged, handler, quoting?.message);
+  }
+
   private async handleUpdate(update: Json, handler: Handler): Promise<void> {
-    const parsed = parseUpdate(update, { id: this.botIdValue, username: this.username }, this.users(), tr(stationLang(), "station.telegram.forwardedFrom", { name: "{name}" }));
+    return this.handleParsed(update, this.parse(update), handler, update?.message);
+  }
+
+  /// `update` is what the notes of the sender are taken from, `quotedIn` the message whose reply is kept for `quoted`.
+  private async handleParsed(update: Json, parsed: Parsed, handler: Handler, quotedIn: Json): Promise<void> {
     if (parsed.type === "ignore") return;
     if (parsed.type === "pair") return this.paired(parsed);
     if (parsed.type === "callback") {
@@ -760,7 +828,7 @@ export class TelegramSurface implements Connection {
     this.book?.person(personKey(this.connect, user.id), async () => ({ name: user.name, email: "" }), (known) => known.name !== user.name);
     if (title !== null && event.type === "message") this.book?.channel(channelKey(this.connect, event.message.channel), async () => title);
     if (event.type === "message" && event.message.quoted !== undefined) {
-      const quoted = repliedOf(update.message, { id: this.botIdValue });
+      const quoted = repliedOf(quotedIn, { id: this.botIdValue });
       const key = `${event.message.channel}:${event.message.quoted}`;
       this.replied.delete(key);
       if (quoted !== null) this.replied.set(key, quoted);

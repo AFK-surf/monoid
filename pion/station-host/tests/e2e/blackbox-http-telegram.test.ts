@@ -80,16 +80,21 @@ class FakeBot {
 
   /// An update for the long poll: answered to a poll that waits, else kept for the next.
   push(update: Json): void {
-    this.#queue.push(update);
+    this.pushAll([update]);
+  }
+
+  /// Updates that come together (an album's items): one answer carries them all.
+  pushAll(updates: Json[]): void {
+    this.#queue.push(...updates);
     this.#flush();
   }
 
+  /// As Telegram keeps them: an update stays until a poll asks for an offset past it, however often it was answered.
   #flush(): void {
     for (const p of [...this.#parked]) {
       const ready = this.#queue.filter((u) => u.update_id >= p.offset);
       if (ready.length === 0) continue;
       this.#parked.splice(this.#parked.indexOf(p), 1);
-      this.#queue = this.#queue.filter((u) => !ready.includes(u));
       this.#answer(p.res, { ok: true, result: ready });
     }
   }
@@ -142,6 +147,7 @@ class FakeBot {
           return;
         }
         const offset = Number(json?.offset ?? 0);
+        this.#queue = this.#queue.filter((u) => u.update_id >= offset);
         this.#parked.push({ res, offset });
         res.on("close", () => { this.#parked = this.#parked.filter((p) => p.res !== res); });
         return this.#flush();
@@ -344,10 +350,28 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     bot.push({ update_id: 109, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
     assert.ok((await ended).json.text.length > 0, "the card's words were changed to say it ended");
 
+    // an album comes as an update for each item: the station keeps none of them, asks again from the first until the
+    // album is whole, and gives the agent one message with all its files
+    const photo = (n: number, extra: Json = {}) => ({ update_id: 110 + n, message: { message_id: 20 + n, date: 6, chat, from: user, media_group_id: "mg1", photo: [{ file_id: `ph${n}`, file_unique_id: `up${n}`, width: 8, height: 8, file_size: 4 }], ...extra } });
+    const asksFrom = (offset: number) => bot.expect("getUpdates", (c) => Number(c.json?.offset ?? 0) === offset);
+    await asksFrom(110);
+    const filesBefore = new Set(readdirSync(out));
+    const held = asksFrom(110);
+    const settled = asksFrom(113);
+    const albumReply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-4"));
+    bot.pushAll([photo(0, { caption: "three views of the album" }), photo(1), photo(2)]);
+    await held;
+    await settled;
+    assert.equal((await albumReply).json.chat_id, 555, "the agent answered the album");
+    // (the directory outlives a run: only the files made since the album was sent count)
+    const albumPrompts = readdirSync(out).filter((f) => f.startsWith("prompt-") && !filesBefore.has(f)).map((f) => readFileSync(join(out, f), "utf8").replaceAll('\\"', '"')).filter((t) => t.includes("three views of the album"));
+    assert.equal(albumPrompts.length, 1, "one message for the album");
+    for (const n of [0, 1, 2]) assert.ok(albumPrompts[0]!.includes(`photo-${20 + n}.jpg`), `photo ${n} in the album's message`);
+
     // a second reader of the bot (409) stops the worker; a reconnect starts it again
     const stopped = bot.conflicted();
     bot.conflict = true;
-    bot.push({ update_id: 110, message: { message_id: 3, date: 4, chat, from: user, text: "wake the poll" } });
+    bot.push({ update_id: 114, message: { message_id: 3, date: 4, chat, from: user, text: "wake the poll" } });
     await stopped;
     const polls = () => bot.calls.filter((c) => c.method === "getUpdates").length;
     const before = polls();
@@ -360,7 +384,7 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     await station.stop();
     const state = JSON.parse(readFileSync(join(a.data, "telegram-state.json"), "utf8"));
     const offset = Object.values(state.bots as Record<string, Json>)[0]!.offset as number;
-    assert.ok(offset >= 110, `an offset kept: ${offset}`);
+    assert.ok(offset >= 114, `an offset kept: ${offset}`);
     const resumedPoll = bot.next("getUpdates");
     station = await launch(a.data, a.app, env);
     const resumedAt = await resumedPoll;

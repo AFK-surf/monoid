@@ -2294,6 +2294,38 @@
           ]
         },
         {
+          "assertion": "an album's items (media_group_id) taken as one message in order, at most ten, held at the end of a batch with no offset kept past its first item, and let go after a short quiet time: the grouping, the merge and the wait on both stations' shared vectors",
+          "why": "Node's TestClock and fetch double and the pure functions the vectors hold both stations to; the binary's own album step is the black-box case's",
+          "node_tests": [
+            "merges an album's photos and its caption into one message on the first photo's id, and keeps no offset past it until then",
+            "takes an album of ten at once, with no wait",
+            "takes an album whose later items come with the next batch as one message",
+            "delivers an album that keeps growing after 1.5 s at most",
+            "takes what comes between an album's items in order: the album so far, then the other message",
+            "says a forwarded album's origin once, in the station's language",
+            "keeps what an album's reply quotes for its one message, and nothing for items not taken",
+            "a stop while an album is held delivers nothing, keeps no offset past it, and asks nothing more",
+            "a 409 while an album is held delivers nothing; reconnected, the album comes whole",
+            "an album the hub does not keep comes again whole and is taken once",
+            "an edited album caption changes the first item's message",
+            "groups, merges and waits for album items as the vectors say (shared with the Pion station)"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: the limits",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: which updates are of an album, and their key",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: a batch cut into runs",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: items merged into one message",
+            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: how long an album at the end of a batch is waited for",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a last album that is not full is held, handed over nothing, and no offset is kept past its first item",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album another update follows is taken whole and in order, then that update",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: the offset of an album is its last item's, kept once, and a taken album's neighbours keep theirs",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album of ten is taken at once and an eleventh item begins another, which is asked of hold",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a failed taking stops the batch with the offset kept before the album",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album not held is taken at once, to its last item",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: with a state file that cannot be written a held album does not move the offset in memory either"
+          ]
+        },
+        {
           "assertion": "the worker's poll loop on Node's fake fetch and test clock: waits and back-offs as Telegram's retry_after says, a long poll ended at stop, a refused token or set webhook halting it, an offset kept only once the update was taken, a duplicate update taken once, a stranger's message taken for nothing",
           "why": "Node's TestClock and fetch double; the binary's own poll, 409 stop and offset resume are the black-box case's",
           "node_tests": [
