@@ -19,6 +19,7 @@ let ROUTE_INTENT_MOST_MS : Int64 = 604800000L
 let ROUTE_INTENTS_DDL : String = "CREATE TABLE IF NOT EXISTS connect_route_intents (connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, station TEXT NOT NULL, attempt INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (connect, channel, thread_ts))"
 
 fn route_intents_ensure(db : sql_db::Db) -> Result[Unit, String] {
+  if db.has_schema("table", "connect_route_intents").unwrap_or(false) { return Ok(()) }
   match db.exec(ROUTE_INTENTS_DDL) {
     Ok(_) => Ok(())
     Err(e) => Err("cannot make the connect route intents' table: " + e.message)
@@ -35,7 +36,7 @@ fn route_intent_write(db : sql_db::Db, connect : String, channel : String, threa
   let key = ri_key(connect, channel, thread_ts)
   let with_station = [key[0], key[1], key[2], base_codec::json_str(station)]
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    t.exec(ROUTE_INTENTS_DDL)?
+    if !t.has_schema("table", "connect_route_intents")? { t.exec(ROUTE_INTENTS_DDL)? }
     let _ = t.run("INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) VALUES(?1,?2,?3,?4)", with_station)?
     let _ = t.run("INSERT OR REPLACE INTO connect_route_intents(connect, channel, thread_ts, station, attempt, at) VALUES(?1,?2,?3,?4,?5,?6)", [key[0], key[1], key[2], base_codec::json_str(station), base_codec::json_int(attempt), sql_db::int64_to_json(at)])?
     Ok(())

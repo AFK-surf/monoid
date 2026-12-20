@@ -60,11 +60,14 @@ fn write_persisted_rig_add(
     Err(e) => return Err(e.message)
   }
   let ddl = "CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))"
-  let res = match db.exec(ddl) {
+  let ready = if db.has_schema("table", "rig_adds").unwrap_or(false) { Ok(()) } else { db.exec(ddl) }
+  let res = match ready {
     Err(e) => Err(e.message)
     Ok(_) => {
       // Forward-only migration for DBs created before `pin` was stored alongside `body` (1:1 with Node `adds.ts:58`).
-      let _ = db.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT")
+      if !db.has_column("rig_adds", "pin").unwrap_or(false) {
+        let _ = db.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT")
+      }
       let pin_val = match pin_opt {
         Some(p) => match station_rig::parse_signed_add(p) {
           Some(sa) if sa.body.ws == ws && sa.body.rig == rig && sa.body.sub == rig_owner =>

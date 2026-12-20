@@ -663,7 +663,11 @@ pub fn session_counts_worker_step(db : sql_db::Db, limit~ : Int = 256) -> Result
 ///   immediately without blocking startup, leaving `run_session_counts_worker` to finish asynchronously.
 pub fn prewarm_session_counts(db_path : String, limit~ : Int = 256) -> Result[Bool, String] {
   clear_session_counts_done(db_path)
-  let db = match sql_db::Db::create(db_path, wait_ms=0) {
+  let opened = match sql_db::Db::attach(db_path, wait_ms=0) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create(db_path, wait_ms=0)
+    other => other
+  }
+  let db = match opened {
     Ok(d) => d
     Err(e) => return if sql_db::is_busy(e) { Ok(false) } else { Err(e.message) }
   }
@@ -684,7 +688,11 @@ pub fn prewarm_session_counts(db_path : String, limit~ : Int = 256) -> Result[Bo
 /// drives bounded `builders_core::session_counts_step` batches to completion without blocking startup or member reads.
 pub fn run_session_counts_worker(w : World, db_path : String, stop : host_runtime::CancelToken) -> Unit {
   clear_session_counts_done(db_path)
-  let db = match sql_db::Db::create(db_path, wait_ms=100) {
+  let opened = match sql_db::Db::attach(db_path, wait_ms=100) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create(db_path, wait_ms=100)
+    other => other
+  }
+  let db = match opened {
     Ok(d) => d
     Err(e) => {
       io_eprintln(w, "session_counts worker open failed: " + e.message)

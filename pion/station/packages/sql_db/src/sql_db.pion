@@ -241,6 +241,7 @@ pub struct Db {
   /// How many statements this connection prepared (each a miss of `kept`).
   mut prepares : Int
   mut changed : Int
+  mut isolated_shared_writes : Bool
   mut closed : Bool
   mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
   mut timing : Option[(String, String, Int64, Int, Option[String]) -> Unit]
@@ -810,6 +811,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
+    isolated_shared_writes: false,
     closed: false,
     observer: None,
     timing: None,
@@ -952,6 +954,26 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   Ok(db)
 }
 
+/// Only for separate files whose writes cannot change any shared main-database answer.
+/// All writers of that file must use the same isolation policy.
+pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let db = open_db(path, 0, wait_ms)?
+  db.isolated_shared_writes = true
+  Ok(db)
+}
+
+/// Create or reopen a separate file, invalidating only its own schema and file stamp.
+pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
+  db.isolated_shared_writes = true
+  shared_schema_forget_path(path)
+  file_stamp_forget_path(path)
+  db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
+  Ok(db)
+}
+
+pub fn Db::is_isolated_shared_writes(self : Db) -> Bool { self.isolated_shared_writes }
+
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
 /// without linking `sqlite_ffi` C FFI symbols.
 pub fn Db::mock_for_test(handle : Int64) -> Db {
@@ -961,6 +983,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
+    isolated_shared_writes: false,
     closed: false,
     observer: None,
     timing: None,
@@ -1426,7 +1449,7 @@ fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError
       shared_schema_forget_path(self.path)
       file_stamp_forget_path(self.path)
       self.file_stamp_key = file_stamp_key_for_path(self.path).unwrap_or("")
-      bump_all_shared_writes()
+      if !self.isolated_shared_writes { bump_all_shared_writes() }
       self.kept.drop_all()
       Ok(())
     }
