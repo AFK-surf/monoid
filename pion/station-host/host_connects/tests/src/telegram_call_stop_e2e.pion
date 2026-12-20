@@ -114,7 +114,7 @@ fn test_telegram_call_stop_e2e(w : World, base : String) -> Result[Unit, String]
   let mut result : Result[Unit, String] = Ok(())
   let names = [
     "telegram_download_file", "telegram_post_job_message", "telegram_peer_post_typed", "post_connect_route_notice_told",
-    "telegram_peer_working", "telegram_peer_card_ended", "TelegramShowJob working", "TelegramShowJob card end",
+    "telegram_peer_working", "telegram_peer_card_ended", "TelegramShowJob working", "TelegramShowJob react", "TelegramShowJob card end",
   ]
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {

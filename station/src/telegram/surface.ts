@@ -18,6 +18,7 @@ import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type 
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, tokenRefused } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import { mediaGroupJson, postPlan } from "./plan.ts";
+import { ThreadReactions } from "./reaction.ts";
 import type { TailHow, TelegramState } from "./state.ts";
 
 type Json = any;
@@ -455,6 +456,8 @@ export class TelegramSurface implements Connection {
   private handler: Handler | null = null;
   private pollAbort: AbortController | null = null;
   private outboundAbort = new AbortController();
+  /// Each working thread's 👀 (reaction.ts).
+  private readonly reactions = new ThreadReactions((chat, message, on, signal) => this.client.setMessageReaction(chat, message, on, signal), () => this.outboundAbort.signal);
   /// Cards answered (`<chat>:<message>`), the oldest let go once there are many.
   private answered = new Set<string>();
   /// The options each multi-select card (`<chat>:<message>`) was last set to and by whom, so presses quicker than Telegram's edits
@@ -1092,11 +1095,12 @@ export class TelegramSurface implements Connection {
     return this.client.download(file.url.slice(FILE_SCHEME.length), MAX_DOWNLOAD_BYTES, this.outboundAbort.signal);
   }
 
-  /// "typing" once, as the agent starts working; nothing more (best effort).
-  working(thread: ThreadRef, _messageTs: string | null, status: string): void {
+  /// "typing" as the agent works, and a 👀 on the message it works on until it stops (reaction.ts); best effort.
+  working(thread: ThreadRef, messageTs: string | null, status: string): void {
     const address = addressOf(thread.channel, thread.threadTs);
-    if (address === null || status.trim() === "") return;
-    this.client.sendChatAction(address.chat, address.topic, this.outboundAbort.signal).catch(() => {});
+    if (address === null) return;
+    if (status.trim() !== "") this.client.sendChatAction(address.chat, address.topic, this.outboundAbort.signal).catch(() => {});
+    this.reactions.want(`${thread.channel}/${thread.threadTs}`, address.chat, messageTs, status);
   }
 
   /// A question that stopped waiting other than by its buttons: its buttons taken away, and why said under its words.

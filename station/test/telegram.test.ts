@@ -11,6 +11,7 @@ import { Duration } from "effect";
 import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient, retryAfterHeader, tokenRefused } from "../src/telegram/client.ts";
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
+import { type ReactOutcome, type ReactStep, nextWant, reactStep, reactionParams, reactionTarget, shownAfter } from "../src/telegram/reaction.ts";
 import { TelegramState } from "../src/telegram/state.ts";
 import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, parseUpdate, pickKeyboard, pickStep, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
@@ -2772,5 +2773,217 @@ describe("telegram answered cards and quoted replies", () => {
       await settle();
       assert.equal((w.received[0] as Json).message.text, "转发自 Zed\nhi");
     });
+  });
+});
+
+describe("telegram working reactions", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  /// The reactions asked, as [message, on].
+  const asked = (w: World) => w.fake.of("setMessageReaction").map((c) => [c.params.message_id, c.params.reaction.length === 1]);
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((r) => (open = r));
+    return { opened, open };
+  };
+
+  it("marks the message that started the work with 👀 and takes it off when the work ends", async () => {
+    await withWorld({}, async (w) => {
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      assert.deepEqual(w.fake.of("setMessageReaction")[0]!.params, { chat_id: 987654321, message_id: 42, reaction: [{ type: "emoji", emoji: "👀" }] });
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false]]);
+      assert.deepEqual(w.fake.of("setMessageReaction")[1]!.params.reaction, []);
+    });
+  });
+
+  it("asks for 👀 once for one message, while it still says typing as before", async () => {
+    await withWorld({}, async (w) => {
+      for (const status of ["thinking", "running a tool", "thinking"]) w.surface().working(thread, "42", status);
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      assert.equal(w.fake.of("sendChatAction").length, 3);
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.equal(w.fake.of("sendChatAction").length, 3);
+    });
+  });
+
+  it("takes the 👀 off when the work ends while the first request is still out, and asks nothing after", async () => {
+    await withWorld({}, async (w) => {
+      const g = gate();
+      w.fake.handlers.setMessageReaction = (p) => (p.reaction.length === 1 ? g.opened.then(() => true) : true);
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      g.open();
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false]]);
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.equal(asked(w).length, 2);
+    });
+  });
+
+  it("moves the 👀 to a newer message: off the old one first, then on the new one", async () => {
+    await withWorld({}, async (w) => {
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "43", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false], [43, true]]);
+      // (a newer one while the old one's request is out, then the end: only the old one comes off)
+      const g = gate();
+      w.fake.handlers.setMessageReaction = (p) => (p.message_id === 43 && p.reaction.length === 0 ? g.opened.then(() => true) : true);
+      w.surface().working(thread, "44", "thinking");
+      await settle();
+      w.surface().working(thread, "45", "thinking");
+      w.surface().working(thread, "45", "");
+      g.open();
+      await settle();
+      assert.deepEqual(asked(w).slice(3), [[43, false]]);
+    });
+  });
+
+  it("puts no 👀 on a button press, a message id that is not a number or one too long, and none outside a Telegram thread", async () => {
+    await withWorld({}, async (w) => {
+      for (const ts of ["cb-77", null, "abc", "0", "1234567890123456"]) w.surface().working(thread, ts, "thinking");
+      w.surface().working({ channel: "C123", threadTs: "1.2" }, "42", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), []);
+      assert.equal(w.fake.of("sendChatAction").length, 5);
+      // (a button press keeps the 👀 where it is, and the end still takes it off)
+      w.surface().working(thread, "42", "thinking");
+      w.surface().working(thread, "cb-1", "thinking");
+      await settle();
+      w.surface().working(thread, "cb-1", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, false]]);
+    });
+  });
+
+  it("keeps typing only where Telegram refuses the reaction, and takes nothing off after a refusal", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.handlers.setMessageReaction = () => w.fake.fail(400, "Bad Request: REACTION_INVALID") as unknown as Json;
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+      assert.equal(w.fake.of("sendChatAction").length, 2);
+      assert.notEqual(w.surface().socket().halted, true);
+    });
+  });
+
+  it("forgets a late refusal once the work ended or moved on, and keeps an old one through a button, a blank id and the same message", async () => {
+    await withWorld({}, async (w) => {
+      const reactions = (w.surface() as unknown as { reactions: { size: number } }).reactions;
+      // a refusal that comes after the end leaves no entry, and the message is asked for again later
+      const g = gate();
+      w.fake.handlers.setMessageReaction = () => g.opened.then(() => w.fake.fail(429, "Too Many Requests: retry after 5", { retry_after: 5 }) as unknown as Json);
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      w.surface().working(thread, "42", "");
+      g.open();
+      await settle();
+      assert.equal(reactions.size, 0);
+      w.fake.handlers.setMessageReaction = undefined as never;
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true], [42, true]]);
+      w.surface().working(thread, "42", "");
+      await settle();
+      // a refused message stays refused through a button, a missing id and itself, but not through another message
+      w.fake.handlers.setMessageReaction = (p) => (p.message_id === 7 && p.reaction.length === 1 ? (w.fake.fail(400, "Bad Request: REACTION_INVALID") as unknown as Json) : true);
+      const base = asked(w).length;
+      for (const ts of ["7", "cb-1", null, "7"]) w.surface().working(thread, ts, "thinking");
+      await settle();
+      assert.deepEqual(asked(w).slice(base), [[7, true]]);
+      w.surface().working(thread, "8", "thinking");
+      await settle();
+      w.surface().working(thread, "7", "thinking");
+      await settle();
+      assert.deepEqual(asked(w).slice(base), [[7, true], [8, true], [8, false], [7, true]]);
+    });
+  });
+
+  it("halts for no failure of a reaction but a refused token: not a refusal, a block, a limit, a server error or a lost network", async () => {
+    await withWorld({}, async (w) => {
+      const failures: Array<() => Json> = [
+        () => w.fake.fail(400, "Bad Request: message to react not found"),
+        () => w.fake.fail(403, "Forbidden: bot was blocked by the user"),
+        () => w.fake.fail(429, "Too Many Requests: retry after 5", { retry_after: 5 }),
+        () => w.fake.fail(500, "Internal Server Error"),
+        () => {
+          throw new Error("socket hang up");
+        },
+      ];
+      for (const [i, failure] of failures.entries()) {
+        w.fake.handlers.setMessageReaction = () => failure();
+        const ts = String(100 + i);
+        w.surface().working(thread, ts, "thinking");
+        await settle();
+        w.surface().working(thread, ts, "");
+        await settle();
+        assert.notEqual(w.surface().socket().halted, true, ts);
+      }
+      // (a 429 is not waited for or tried again; a request that may have landed is taken off, a refused one is not)
+      assert.deepEqual(asked(w), [[100, true], [101, true], [102, true], [103, true], [103, false], [104, true], [104, false]]);
+      w.fake.handlers.setMessageReaction = () => w.fake.fail(401, "Unauthorized") as unknown as Json;
+      w.surface().working(thread, "200", "thinking");
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+    });
+  });
+
+  it("asks nothing more once the connect stops, even with a reaction out", async () => {
+    await withWorld({}, async (w) => {
+      const g = gate();
+      w.fake.handlers.setMessageReaction = () => g.opened.then(() => true);
+      w.surface().working(thread, "42", "thinking");
+      await settle();
+      const surface = w.surface();
+      await surface.stop();
+      g.open();
+      await settle();
+      surface.working(thread, "42", "");
+      surface.working(thread, "43", "thinking");
+      await settle();
+      assert.deepEqual(asked(w), [[42, true]]);
+    });
+  });
+
+  it("keeps at most 500 threads' reactions, letting the oldest idle one go", async () => {
+    await withWorld({}, async (w) => {
+      const at = (i: number) => ({ channel: "tg_1", threadTs: `tg_1.t${i}` });
+      for (let i = 1; i <= 500; i++) w.surface().working(at(i), String(i), "thinking");
+      await settle();
+      const reactions = (w.surface() as unknown as { reactions: { size: number } }).reactions;
+      assert.equal(reactions.size, 500);
+      w.surface().working(at(501), "501", "thinking");
+      await settle();
+      assert.equal(reactions.size, 500);
+      assert.equal(asked(w).length, 501);
+      // (the oldest one let go: its end asks nothing; a thread kept is taken off)
+      w.surface().working(at(1), "1", "");
+      w.surface().working(at(2), "2", "");
+      await settle();
+      assert.deepEqual(asked(w).slice(501), [[2, false]]);
+    });
+  });
+
+  it("reacts as the vectors say (shared with the Pion station)", () => {
+    const v = vectors.reactions;
+    for (const t of v.target) assert.equal(reactionTarget(t.input), t.out, String(t.input));
+    for (const t of v.nextWant) assert.equal(nextWant(t.want, t.ts, t.status), t.out, `${t.want} ${t.ts}`);
+    for (const t of v.step) assert.deepEqual(reactStep(t.want, t.shown), t.out, `${t.want} ${t.shown}`);
+    for (const t of v.shownAfter) assert.equal(shownAfter(t.step as ReactStep, t.outcome as ReactOutcome), t.out, `${t.step.kind} ${t.outcome}`);
+    for (const t of v.params) assert.equal(JSON.stringify(reactionParams(t.chat, t.message, t.on)), t.out);
   });
 });

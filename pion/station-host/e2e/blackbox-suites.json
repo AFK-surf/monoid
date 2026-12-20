@@ -2229,6 +2229,7 @@
           "takes the buttons off a question that ended some other way",
           "takes no keyboard off a text card (it has none): Telegram refuses that, and the words still say why it ended",
           "names its sender to the agent as Telegram calls them, with their @username in the parentheses (`from=\\\"<name> (@<username>)\\\"`)",
+          "marks the message that started the work with 👀 and takes it off when the work ends",
           "stops for a conflict, tries nothing by itself, and starts again once reconnected",
           "asks from the offset it kept after a restart",
           "checks and unchecks a multi-select card's options in place, and sends the checked ones once on Submit",
@@ -2260,6 +2261,30 @@
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: thread addresses",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: post plan and album media vectors"
+          ]
+        },
+        {
+          "assertion": "a working thread's 👀 on Node's fake Bot API: asked once for one message while typing goes as before, taken off after a request still out, moved to a newer message off the old one first, none for a button or an id that is no number, a refused reaction not asked again, no halt but for a refused token, nothing once the connect stops, at most 500 threads, and the shared vectors",
+          "why": "a fake fetch with held requests and the surface's in-process `working`; the binary's own request and its end are the black-box case's, and the Pion table is held to the same vectors and sequences by its own tests",
+          "node_tests": [
+            "asks for 👀 once for one message, while it still says typing as before",
+            "takes the 👀 off when the work ends while the first request is still out, and asks nothing after",
+            "moves the 👀 to a newer message: off the old one first, then on the new one",
+            "puts no 👀 on a button press, a message id that is not a number or one too long, and none outside a Telegram thread",
+            "keeps typing only where Telegram refuses the reaction, and takes nothing off after a refusal",
+            "halts for no failure of a reaction but a refused token: not a refusal, a block, a limit, a server error or a lost network",
+            "asks nothing more once the connect stops, even with a reaction out",
+            "keeps at most 500 threads' reactions, letting the oldest idle one go",
+            "reacts as the vectors say (shared with the Pion station)"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: reaction vectors (which message, what to ask, what Telegram carries after)",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a clear that comes while the 👀 is going on takes it off after",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a newer message gets the 👀 once the old one has lost it",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: no 👀 for a button, an id that is no number, or a thread that is not Telegram's",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a refused 👀 is not asked for again, and nothing is taken off after it",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a request that may have landed is taken off, a stopped connect asks nothing and mends itself",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: at most 500 threads are kept, the oldest idle one let go"
           ]
         },
         {

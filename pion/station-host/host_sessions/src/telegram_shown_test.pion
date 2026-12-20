@@ -366,3 +366,27 @@ test "telegram cards cross a large gap in one look and keep the page bounded" (w
   store.close()
   d4_cleanup_dir(dir, path)
 }
+
+test "telegram(working): the 👀's wanted state is set before its job is queued, a refused job lets go of it, and a clear with nothing to take off queues none" {
+  let pool = WaitPool::new(1, 4)
+  let waits = WaitPool::new(1, 4)
+  // a thread begun: one job; the same message again (typing only) and an end that is not asked for: no run begun, no more reaction work
+  telegram_working_submit(pool, waits, "/none", "ts1", "tg_5", "tg_5", "Working", Some("42"))
+  debug_assert(pool.held.load() == 1, "one job queued")
+  telegram_working_submit(pool, waits, "/none", "ts1", "tg_9", "tg_9", "", None)
+  debug_assert(pool.held.load() == 1, "a clear of a thread that has nothing: no job")
+  telegram_working_submit(pool, waits, "/none", "ts1", "tg_5", "tg_5", "", None)
+  debug_assert(pool.held.load() == 1, "the clear of a thread whose run is begun queues none: that run takes the 👀 off")
+  // a job no pool takes lets the thread be asked for again
+  let none = WaitPool::new(1, 0)
+  let none2 = WaitPool::new(1, 0)
+  telegram_working_submit(none, none2, "/none", "ts2", "tg_5", "tg_5", "Working", Some("42"))
+  debug_assert(host_connects::telegram_react_want("ts2", "tg_5", "tg_5", "42", "Working"), "refused by both pools: released")
+  // a job a stopping pool never ran, and a job whose connect is gone
+  let job = TelegramShowJob::{ data: "/none", connect_id: "ts3", channel: "tg_5", thread_ts: "tg_5", status: "", react: true, ts: "", text: "", card: "", ended: "", by: "" }
+  debug_assert(host_connects::telegram_react_want("ts3", "tg_5", "tg_5", "42", "Working"), "begun")
+  job.refuse()
+  debug_assert(host_connects::telegram_react_want("ts3", "tg_5", "tg_5", "42", "Working"), "refused: released")
+  let card = TelegramShowJob::{ data: "/none", connect_id: "ts4", channel: "tg_5", thread_ts: "tg_5", status: "", react: false, ts: "", text: "", card: "", ended: "", by: "" }
+  card.refuse()
+}

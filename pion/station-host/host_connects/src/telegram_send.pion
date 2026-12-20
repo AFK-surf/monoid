@@ -1,7 +1,7 @@
 // What a Telegram connect says outward (station/src/telegram/surface.ts `post`, `sendText`, `sending`, `working`,
 // `cardEnded`, `download`): the agent's words as MarkdownV2 (plain words where Telegram cannot read its markup, numbered
 // words where it refuses a keyboard, the supergroup a group became), photos as an album (short words their caption, see
-// telegram_send_media.pion) and other files each as a message of their own, a card's end, "typing". Every function takes
+// telegram_send_media.pion) and other files each as a message of their own, a card's end, "typing" (a working thread's 👀 is telegram_react.pion's). Every function takes
 // the stop of its connect and the station's words, and every error it gives is worded for people and carries neither the
 // token nor a URL.
 

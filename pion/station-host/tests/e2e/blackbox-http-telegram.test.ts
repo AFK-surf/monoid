@@ -251,6 +251,14 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     bot.push({ update_id: 101, message: { message_id: 2, date: 2, chat, from: user, text: "hello from telegram" } });
     const replied = await reply;
     assert.equal(replied.json.chat_id, 555);
+    // the message the agent works on carries a 👀 while it works, and loses it when the turn ends (their order against
+    // "typing" is not asserted)
+    const reacted = await bot.expect("setMessageReaction", (c) => c.json?.message_id === 2 && c.json.reaction.length === 1);
+    // (the fake server reads the body as latin1, so the emoji is read back from its bytes)
+    assert.deepEqual(reacted.json.reaction.map((r: Json) => [r.type, Buffer.from(r.emoji, "latin1").toString("utf8")]), [["emoji", "👀"]]);
+    assert.equal(reacted.json.chat_id, 555);
+    const unreacted = await bot.expect("setMessageReaction", (c) => c.json?.message_id === 2 && c.json.reaction.length === 0);
+    assert.equal(unreacted.json.chat_id, 555);
     // the agent is told the message as Node tells it: via telegram, from the person's name and @username
     const prompts = readdirSync(out).filter((f) => /^prompt-.*-1\.json$/.test(f)).map((f) => ({ at: statSync(join(out, f)).mtimeMs, text: readFileSync(join(out, f), "utf8").replaceAll('\\"', '"') }));
     const prompt = prompts.filter((p) => p.text.includes("hello from telegram")).sort((x, y) => y.at - x.at)[0]?.text; // (the newest: the directory outlives a run)
