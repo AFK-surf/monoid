@@ -657,6 +657,13 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
           at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
           continue
         }
+        // room.trim ends with wal_checkpoint(TRUNCATE), pausing the WAL worker and syncing on the core thread.
+        (MaintJob::Trim, Some(q)) if !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
+          let when = q.since + store::MAINT_IDLE_MS
+          skip.set(t.name, true)
+          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          continue
+        }
         _ => ()
       }
       pick = Some(t)
