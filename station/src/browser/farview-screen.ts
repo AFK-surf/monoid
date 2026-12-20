@@ -526,6 +526,18 @@ class FarviewView implements ScreenView {
     return this.#closed || this.#link.closed;
   }
 
+  async freshFrame(): Promise<Frame | null> {
+    if (this.#closed || this.#link.closed) return null;
+    const got = await this.#link.picture();
+    if (got === null || this.#closed) return null;
+    this.#sent = Math.max(this.#sent, this.#seq, Number(got.header.seq) || 0);
+    const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
+    const config: FrameConfig = { codec: "jpeg", width, height };
+    this.#config = config;
+    this.#ts += 1;
+    return { config, key: true, ts: this.#ts, data: got.data };
+  }
+
   async input(event: ScreenInput): Promise<void> {
     if (
       (event.t === "pointer" && (event.kind === "down" || event.kind === "up")) ||

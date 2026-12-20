@@ -96,7 +96,9 @@ fn computer_pixels_run_pipe(
   if action == "screenshot" {
     if let Some(v) = views {
       if v.acting(screen, false).is_none() && v.has_held_inputs(screen) {
-        (raw_pipe.release_holds)()?
+        let rel_res = (raw_pipe.release_holds)()
+        computer_views.mark_screen_uncertain(screen)
+        rel_res?
       }
     }
     let obs_human_gen = sample_human_gen()
@@ -141,8 +143,10 @@ fn computer_pixels_run_pipe(
     validate_desktop_action(action, first, args)?
     if let Some(v) = views {
       if v.has_held_inputs(screen) {
-        (raw_pipe.release_holds)()?
+        let rel_res = (raw_pipe.release_holds)()
+        computer_views.mark_screen_uncertain(screen)
         computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        rel_res?
         return Err("Released stuck input on " + screen + " from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.")
       }
     }
@@ -171,7 +175,14 @@ fn computer_pixels_run_pipe(
   let said = match said_res {
     Ok(s) => s
     Err(e) => {
+      let had_holds = match views {
+        Some(v) => v.has_held_inputs(screen)
+        None => false
+      }
       let _ = (pipe.release_holds)()
+      if had_holds {
+        computer_views.mark_screen_uncertain(screen)
+      }
       let n = sent.load()
       if n > 0 {
         computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)

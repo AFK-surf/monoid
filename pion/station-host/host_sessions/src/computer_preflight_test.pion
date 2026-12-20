@@ -527,3 +527,69 @@ test "ComputerPixelsJob::run rejects uncertain blind retry after sweep_idle for 
     debug_assert(values(prop(snap, "viewers")).length() == 0, "0 viewers joined on rejected blind retry for " + screen)
   }
 }
+
+test "Pion recovery drain invalidates other sessions' observations on the same screen" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "browser:T6"
+  let av = views.join(screen, host_connects::ScreenReader::{ name: "agent: sA", device: "agent:sA", app: "", client: "", self_id: "" }, true, false, 1000L, agent=true)
+  let input_calls = AtomicInt::new(0)
+  let pipe = ComputerPipe::{
+    picture: fn() -> Result[host_connects::DesktopPicture, String] {
+      Ok(host_connects::DesktopPicture::{ width: 640, height: 360, jpeg: Bytes::new(4) })
+    },
+    input: fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json, _h : String, _r : String, _rel : Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit, String] {
+      let _ = input_calls.fetch_add(1)
+      Ok(())
+    },
+    release_holds: fn() -> Result[Unit, String] {
+      views.agent_release_holds(w, screen, fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) })
+    },
+  }
+  let click_args = base_codec::json_obj([
+    ("x", base_codec::json_num(10.0)),
+    ("y", base_codec::json_num(10.0)),
+    ("screenshot", base_codec::json_bool(false)),
+  ])
+  let seed_hold = fn() -> Unit {
+    let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+    let _ = views.agent_input(
+      w, screen, "mouse:0", "",
+      fn() -> Result[Unit, String] { Ok(()) },
+      Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+      fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+      expected_gen=gen, expected_view_id=av.id,
+    )
+  }
+
+  // Case 1: Session B screenshots, Session A leaves a held input, Session A recovers via screenshot -> Session B's click refused with 0 events, succeeds after fresh screenshot.
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sB initial screenshot")
+  seed_hold()
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sA", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sA recovery screenshot")
+  let before1 = input_calls.load()
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "click", click_args, pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }) {
+    Err(e) => debug_assert(e.contains("interrupted mid-action"), "sB refused after sA screenshot drain: " + e)
+    Ok(_) => debug_assert(false, "sB click must be refused after sA screenshot drain")
+  }
+  debug_assert(input_calls.load() == before1, "0 events emitted for refused sB click (case 1)")
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sB fresh screenshot")
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "click", click_args, pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sB click succeeds after fresh screenshot")
+
+  // Case 2: Session B screenshots, Session A leaves a held input, Session A recovers via write-action drain -> Session B's click refused with 0 events, succeeds after fresh screenshot.
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sB screenshot before case 2")
+  seed_hold()
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "sA", screen, "click", click_args, pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }) {
+    Err(e) => debug_assert(e.contains("Released stuck input"), "sA write-action drain refuses: " + e)
+    Ok(_) => debug_assert(false, "sA write-action drain must refuse")
+  }
+  let before2 = input_calls.load()
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "click", click_args, pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }) {
+    Err(e) => debug_assert(e.contains("interrupted mid-action"), "sB refused after sA write-action drain: " + e)
+    Ok(_) => debug_assert(false, "sB click must be refused after sA write-action drain")
+  }
+  debug_assert(input_calls.load() == before2, "0 events emitted for refused sB click (case 2)")
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sB fresh screenshot (case 2)")
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "sB", screen, "click", click_args, pipe, fn() -> String { "Docs" }, fn() -> String { "https://example.com/same" }).is_ok(), "sB click succeeds after fresh screenshot (case 2)")
+  views.leave(av.id)
+}

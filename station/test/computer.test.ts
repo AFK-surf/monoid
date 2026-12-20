@@ -1467,8 +1467,11 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
 
   // Shared loopback Farview mock server (100% unwrapped production FarviewScreen & FarviewView).
   let destroyOnDownConn = -1;
+  let hangAfterDownConn = -1;
   let destroyImmediatelyConn = -1;
+  let freshFrameAfterInputConn = -1;
   let onServerUp: (() => void) | null = null;
+  let onHungFrameReq: (() => void) | null = null;
   const received: any[][] = [];
   const server = createServer((socket) => {
     socket.on("error", () => {});
@@ -1479,6 +1482,8 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
       socket.destroy();
       return;
     }
+    let sawDown = false;
+    let frameCount = 0;
     let buf = "";
     socket.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -1490,11 +1495,22 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
         const msg = JSON.parse(line);
         msgs.push(msg);
         if (msg.frame) {
-          const data = Buffer.from(picture(connIdx + 1));
-          socket.write(`${JSON.stringify({ frame: { seq: 1, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`);
+          frameCount++;
+          if (sawDown && connIdx === hangAfterDownConn) {
+            const cb = onHungFrameReq;
+            onHungFrameReq = null;
+            cb?.();
+            continue;
+          }
+          const picId = connIdx === freshFrameAfterInputConn && frameCount >= 2 ? 99 : connIdx + 1;
+          const data = Buffer.from(picture(picId));
+          socket.write(`${JSON.stringify({ frame: { seq: frameCount, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`);
           socket.write(data);
-        } else if (msg.pointer?.type === "down" && connIdx === destroyOnDownConn) {
-          socket.destroy();
+        } else if (msg.pointer?.type === "down") {
+          sawDown = true;
+          if (connIdx === destroyOnDownConn) {
+            socket.destroy();
+          }
         } else if (msg.pointer?.type === "up" && onServerUp !== null) {
           const cb = onServerUp;
           onServerUp = null;
@@ -1532,37 +1548,14 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
     );
     destroyImmediatelyConn = -1;
 
-    // (c) Real unwrapped FarviewScreen + Computer (ZERO wrapper): drag(right, screenshot: true) while peer destroys socket on pointer down.
+    // (c1) 100% unwrapped FarviewScreen + Computer (screenshot: true, wait: 0): peer destroys socket on pointer down.
     computer.closeAll();
-    const dragConn = received.length;
-    destroyOnDownConn = dragConn;
+    destroyOnDownConn = received.length;
     await computer.act("s-fv", { screen: screen.id });
-    let resolveViewGone!: () => void;
-    const viewGone = new Promise<void>((r) => { resolveViewGone = r; });
-    const leaveObs = hub.join(screen.id, {
-      name: "obs",
-      control: false,
-      tell: (p) => {
-        if ((p.views as { agent?: boolean }[]).every((v) => !v.agent)) resolveViewGone();
-      },
-    });
-    let resolveSettle!: () => void;
-    const settleScheduled = new Promise<void>((r) => { resolveSettle = r; });
-    const origLater = timers.later.bind(timers);
-    timers.later = (ms, f) => {
-      if (ms === SETTLE_MS) resolveSettle();
-      return origLater(ms, f);
-    };
-    const dragPromise = computer.act("s-fv", { screen: screen.id, action: "drag", from: [10, 10], to: [100, 100], button: "right" });
-    await Promise.race([dragPromise.catch(() => {}), Promise.all([viewGone, settleScheduled])]);
-    leaveObs();
-    timers.later = origLater;
-    timers.advance(SETTLE_MS);
     await assert.rejects(
-      dragPromise,
+      computer.act("s-fv", { screen: screen.id, action: "drag", from: [10, 10], to: [100, 100], button: "right", screenshot: true, wait: 0 }),
       /Dragged from \(10, 10\) to \(100, 100\)\. However, taking the follow-up screenshot on .* failed .*: do not blindly retry/,
     );
-    // Marked uncertain -> blind retry refused, fresh screenshot opens next connection and recovers.
     const connsBeforeRetry = received.length;
     await assert.rejects(
       computer.act("s-fv", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false }),
@@ -1572,6 +1565,34 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
     destroyOnDownConn = -1;
     await computer.act("s-fv", { screen: screen.id });
     assert.equal(received.length, connsBeforeRetry + 1, "fresh screenshot opens recovery connection");
+
+    // (c2) 100% unwrapped FarviewScreen + Computer (screenshot: true, wait: 0): peer hangs without closing on pointer down.
+    computer.closeAll();
+    hangAfterDownConn = received.length;
+    await computer.act("s-fv", { screen: screen.id });
+    const hungFrameAsked = new Promise<void>((r) => { onHungFrameReq = r; });
+    const hangPromise = computer.act("s-fv", { screen: screen.id, action: "drag", from: [10, 10], to: [100, 100], button: "right", screenshot: true, wait: 0 });
+    await hungFrameAsked;
+    await flush();
+    timers.advance(10_000);
+    await assert.rejects(
+      hangPromise,
+      /Dragged from \(10, 10\) to \(100, 100\)\. However, taking the follow-up screenshot on .* showed nothing within 10 s.*do not blindly retry/,
+    );
+    await assert.rejects(
+      computer.act("s-fv", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false }),
+      /interrupted mid-action/,
+    );
+    hangAfterDownConn = -1;
+
+    // (c3) 100% unwrapped FarviewScreen + Computer (screenshot: true, wait: 0): live peer returns fresh frame 2 after input (distinct from cached frame 1).
+    computer.closeAll();
+    freshFrameAfterInputConn = received.length;
+    const shot1 = await computer.act("s-fv", { screen: screen.id });
+    const shot2 = await computer.act("s-fv", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: true, wait: 0 });
+    assert.notDeepEqual(shot2.content[1], shot1.content[1], "post-action screenshot must not return cached pre-action frame");
+    assert.deepEqual(shot2.content[1], { type: "image", data: Buffer.from(picture(99)).toString("base64"), mimeType: "image/jpeg" });
+    freshFrameAfterInputConn = -1;
   } finally {
     computer.closeAll();
     screen.close();
@@ -1687,4 +1708,65 @@ test("in-flight #openView during concurrent recovery drain: Session B screenshot
 
   await runCrossSession("screenshot");
   await runCrossSession("click");
+});
+
+test("immediate end-of-stream (next() null or rejecting) refuses after exactly 1 source.open", async () => {
+  for (const mode of ["null", "reject"] as const) {
+    let opens = 0;
+    const source: ScreenSource = {
+      id: "browser:eof",
+      kind: "browser",
+      title: () => "EOF",
+      size: () => ({ width: 640, height: 360 }),
+      open: async () => {
+        opens++;
+        return {
+          next: () => (mode === "null" ? Promise.resolve(null) : Promise.reject(new Error("stream broke"))),
+          keyframe: () => {},
+          input: async () => {},
+          close: () => {},
+        };
+      },
+    };
+    const hub = new ScreenHub();
+    hub.add(source);
+    const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers: new FakeTimers() });
+    await assert.rejects(computer.act("s1", { screen: "browser:eof" }), /went away/);
+    assert.equal(opens, 1, `source.open must be called exactly once when next() returns ${mode}`);
+  }
+});
+
+test("direct same-ID hub.add(source2) clears humanControlState, #recoveryEpoch, and #pendingReleases", async () => {
+  const source1 = new FakeSource("browser:T1", "browser");
+  const { computer, hub } = setup(source1);
+  // Seed human control, recovery epoch, and pending release on source1.
+  const leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  leavePat();
+  assert.deepEqual(hub.humanControlState("browser:T1"), { gen: 1, by: "Pat" });
+
+  await computer.act("s1", { screen: "browser:T1" });
+  source1.views[0]!.failAt = 2;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 2 of 3/,
+  );
+  // Drain once to bump #recoveryEpoch for browser:T1, then seed another pending release.
+  await computer.act("s1", { screen: "browser:T1" });
+  source1.views.at(-1)!.failAt = 2;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 2 of 3/,
+  );
+
+  // Directly replace source1 under the same ID without removing source1 first.
+  const source2 = new FakeSource("browser:T1", "browser");
+  hub.add(source2);
+  assert.deepEqual(hub.humanControlState("browser:T1"), { gen: 0, by: "" }, "humanControlState cleared on direct replacement");
+
+  // Recovery screenshot on source2 must NOT emit source1's stale pending up.
+  await computer.act("s1", { screen: "browser:T1" });
+  assert.equal(source2.views.length, 1, "single clean open on source2 (no recovery reopen)");
+  assert.equal(source2.views[0]!.inputs.length, 0, "stale pending releases from source1 must not be sent to source2");
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source2.views[0]!.inputs.filter((e) => e.t === "pointer" && e.kind === "down").length, 1);
 });

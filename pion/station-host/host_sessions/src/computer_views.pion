@@ -142,6 +142,21 @@ fn ComputerViews::mark_uncertain(self : ComputerViews, session : String, screen 
   })
 }
 
+fn ComputerViews::mark_screen_uncertain(self : ComputerViews, screen : String) -> Unit {
+  let suffix = "\n" + screen
+  self.state.with_lock(fn(st) {
+    let keys : Array[String] = []
+    for key in st.observations.keys() {
+      if key.ends_with(suffix) { keys.push(key) }
+    }
+    for key in keys {
+      if let Some(prev) = st.observations.get(key) {
+        st.observations.set(key, PixelObservation::{ ..prev, uncertain: true })
+      }
+    }
+  })
+}
+
 /// Acquires or reuses the agent view for `(session, screen)` at `now_ms`, refreshing its 60 s idle deadline.
 /// When `expected_epoch >= 0` and `session` has been archived/closed since `expected_epoch` was captured,
 /// returns `None` without joining `ScreenViews` or creating a slot.

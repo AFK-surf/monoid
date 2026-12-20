@@ -304,9 +304,40 @@ class AgentView {
   }
 
   /// The newest frame, waiting up to FIRST_MS for the first (or for a frame matching the live browser page).
-  async frame(opts?: { matchLivePage?: boolean }): Promise<{ frame: Frame; size: Size; codec: string; pageKey: string }> {
+  /// When `fresh` is true and the underlying view supports `freshFrame`, requests a fresh round-trip frame instead of
+  /// returning a cached pre-action frame.
+  async frame(opts?: { matchLivePage?: boolean; fresh?: boolean }): Promise<{ frame: Frame; size: Size; codec: string; pageKey: string }> {
     const matchLivePage = opts?.matchLivePage === true;
     const livePage = () => (matchLivePage ? pageKeyOfBrowserUrl(this.source.address?.() ?? "") : "");
+    if (opts?.fresh && this.#view.freshFrame) {
+      if (this.#ended) throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+      let stop = () => {};
+      const raced = await Promise.race([
+        this.#view.freshFrame().catch(() => null).then((frame) => ({ kind: "frame" as const, frame })),
+        new Promise<{ kind: "timeout" }>((resolve) => {
+          stop = this.#timers.later(FIRST_MS, () => resolve({ kind: "timeout" }));
+        }),
+      ]).finally(() => stop());
+      if (raced.kind === "timeout") {
+        throw new Refused(`The screen ${this.id} showed nothing within ${FIRST_MS / 1000} s; try again.`);
+      }
+      if (raced.frame === null || this.#ended) {
+        this.close();
+        throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+      }
+      if (raced.frame.config) {
+        this.#size = { width: raced.frame.config.width, height: raced.frame.config.height };
+        this.#codec = raced.frame.config.codec;
+      }
+      this.#latest = raced.frame;
+      this.#latestPageKey = pageKeyOfBrowserUrl(this.source.address?.() ?? "");
+      if (this.#size === null) throw new Refused(`The screen ${this.id} showed nothing within ${FIRST_MS / 1000} s; try again.`);
+      const curPage = livePage();
+      if (matchLivePage && curPage !== "" && this.#latestPageKey !== curPage) {
+        throw new Refused(`The screen ${this.id} has not shown a frame for ${curPage} within ${FIRST_MS / 1000} s; try again.`);
+      }
+      return { frame: this.#latest, size: this.#size, codec: this.#codec ?? "", pageKey: this.#latestPageKey };
+    }
     const ready = () => {
       if (this.#latest === null) return false;
       if (!matchLivePage) return true;
@@ -465,7 +496,7 @@ export class Computer {
   /// Per-screen serialization lock for draining `#pendingReleases` so concurrent calls never double-emit releases.
   readonly #drainLock = new Map<string, Promise<boolean>>();
   /// Monotonic per-screen recovery epoch bumped whenever stuck releases are drained, invalidating in-flight opens.
-  readonly #recoveryEpoch = new Map<string, number>();
+  readonly #recoveryEpoch = new Map<string, { source: ScreenSource; epoch: number }>();
   #nextRecoveryEpoch = 1;
   /// Per-session and global lifetime epochs guarding late writes against `closeSession`/`closeAll` races (kept only for active calls).
   readonly #sessionEpoch = new Map<string, number>();
@@ -483,19 +514,20 @@ export class Computer {
       for (const [id, entry] of [...this.#pendingReleases.entries()]) {
         if (parts.hub.get(id) !== entry.source) this.#pendingReleases.delete(id);
       }
-      for (const id of [...this.#recoveryEpoch.keys()]) {
-        if (parts.hub.get(id) === undefined) this.#recoveryEpoch.delete(id);
+      for (const [id, entry] of [...this.#recoveryEpoch.entries()]) {
+        if (parts.hub.get(id) !== entry.source) this.#recoveryEpoch.delete(id);
       }
     });
   }
 
   #recoveryOf(id: string): number {
-    return this.#recoveryEpoch.get(id) ?? 0;
+    const entry = this.#recoveryEpoch.get(id);
+    return entry !== undefined && this.#p.hub.get(id) === entry.source ? entry.epoch : 0;
   }
 
-  #bumpRecovery(id: string): number {
+  #bumpRecovery(id: string, source: ScreenSource): number {
     const next = this.#nextRecoveryEpoch++;
-    this.#recoveryEpoch.set(id, next);
+    this.#recoveryEpoch.set(id, { source, epoch: next });
     return next;
   }
 
@@ -593,7 +625,9 @@ export class Computer {
       if (opening) {
         if (opening.epoch === callEpoch && opening.recovery === curRecovery) {
           const got = await opening.promise;
-          if (got !== null && !got.ended && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
+          if (got !== null && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
+          got?.close();
+          if (this.#drainLock.has(source.id)) await this.#drainLock.get(source.id);
           continue;
         }
         await opening.promise.catch(() => {});
@@ -605,7 +639,8 @@ export class Computer {
       });
       this.#opening.set(key, entry);
       const got = await entry.promise;
-      if (got !== null && !got.ended && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
+      if (got !== null && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
+      got?.close();
       if (this.#drainLock.has(source.id)) await this.#drainLock.get(source.id);
     }
   }
@@ -696,7 +731,7 @@ export class Computer {
       return emitted > 0 || waitedDrained;
     } finally {
       if (emitted > 0) {
-        this.#bumpRecovery(id);
+        this.#bumpRecovery(id, source);
         const suffix = `\n${id}`;
         for (const [k, existing] of this.#pixelObs.entries()) {
           if (k.endsWith(suffix)) {
@@ -875,6 +910,7 @@ export class Computer {
         did = `Waited ${Math.round(ms)} ms.`;
       } else if (action === "screenshot") {
         let drained = false;
+        let waitedDrain = false;
         if (this.#persons(id).length === 0) {
           // Drain unconfirmed releases BEFORE taking a recovery screenshot (strictly skipped while a human controls the screen).
           drained = await this.#drainPending(id, source, view, callGlobalEpoch, () => {
@@ -886,9 +922,9 @@ export class Computer {
             }
           });
         } else if (this.#drainLock.has(id)) {
-          await this.#drainLock.get(id);
+          waitedDrain = (await this.#drainLock.get(id)) === true;
         }
-        if (drained || view.ended || view.recoveryEpoch !== this.#recoveryOf(id)) {
+        if (drained || waitedDrain || view.recoveryEpoch !== this.#recoveryOf(id)) {
           view = await this.#view(session, source, callEpoch);
           if (this.#epochOf(session) !== callEpoch) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
@@ -906,7 +942,7 @@ export class Computer {
       try {
         if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
         obsHumanGen = hub.humanControlState(id).gen;
-        const got = await view.frame({ matchLivePage: true });
+        const got = await view.frame({ matchLivePage: true, fresh: acting });
         frame = got.frame;
         size = got.size;
         codec = got.codec;

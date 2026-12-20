@@ -112,6 +112,8 @@ export class ScreenHub implements Screens {
   }
 
   add(source: ScreenSource): () => void {
+    const prev = this.#sources.get(source.id);
+    if (prev !== undefined && prev !== source) this.#humanControl.delete(source.id);
     const remove = this.#sources.add(source);
     return () => {
       remove();
@@ -324,6 +326,7 @@ export class ScreenHub implements Screens {
       keyframe: () => view.keyframe(),
       input: (event) => view.input(event),
       ...(view.isEnded ? { isEnded: () => view.isEnded!() } : {}),
+      ...(view.freshFrame ? { freshFrame: () => view.freshFrame!() } : {}),
       close: () => {
         leave();
         view.close();

@@ -148,6 +148,8 @@ export interface ScreenView {
   close(): void;
   /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).
   isEnded?(): boolean;
+  /// Requests a fresh frame directly from the source (e.g. a round-trip after input on one-way streams), or null when ended.
+  freshFrame?(): Promise<Frame | null>;
   /// The source's clipboard set (of a type its `clipboard()` names), then, with `paste`, pasted where its focus is (the
   /// machine's paste key, a tab's insertion). Only a view a person drives is asked.
   setClipboard?(clip: Clip, paste: boolean): Promise<void>;
