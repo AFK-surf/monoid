@@ -12,6 +12,7 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { tr } from "../ops/i18n.ts";
+import { pageKeyOfBrowserUrl } from "../browser/url.ts";
 import { type ScreenHub, ScreenRefused, accessShown, viewOn } from "../screens/hub.ts";
 import { treeText } from "../screens/ui.ts";
 import type { Frame, ScreenInput, ScreenSource, ScreenView } from "../screens/source.ts";
@@ -216,6 +217,9 @@ export function dragging(from: Point, to: Point, button: keyof typeof BUTTON_BIT
 /// A refusal the agent reads (a tool error).
 class Refused extends Error {}
 
+/// A refusal thrown when input failed after at least one event was already sent, leaving the screen state uncertain.
+class PartialInputError extends Refused {}
+
 /// A session's view of one screen while it uses it: the frames drained as they come, the newest kept (a source sends a
 /// new one only when the screen changed, so the newest is what it shows now).
 class AgentView {
@@ -292,7 +296,20 @@ class AgentView {
   }
 
   async input(events: ScreenInput[]) {
-    for (const e of events) await this.#view.input(e);
+    let sent = 0;
+    for (const e of events) {
+      try {
+        await this.#view.input(e);
+      } catch (error) {
+        if (sent === 0) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        this.close();
+        throw new PartialInputError(
+          `Input on ${this.id} was interrupted after sending ${sent} of ${events.length} events (${reason}): take a screenshot to check the screen before retrying.`,
+        );
+      }
+      sent++;
+    }
   }
 
   close() {
@@ -310,6 +327,9 @@ const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
 /// The tree a session read last on a screen: its refs are that snapshot's, and an action by ref reads it again so.
 type Tree = { snapshot: string; app: string; window: string };
+
+/// The last screenshot observation for a session and screen, used for deterministic pre-action preflight checks.
+type PixelObservation = { width: number; height: number; pageKey: string; humanGen: number; uncertain: boolean };
 
 /// agent-desktop's envelope (screens/ui.ts): its data, or what it said went wrong as the agent reads it.
 function answered(envelope: any, what: string): any {
@@ -334,6 +354,8 @@ export class Computer {
   readonly #opening = new Map<string, Promise<AgentView>>();
   /// Each session's latest tree on a screen, by `session\nscreen`.
   readonly #trees = new Map<string, Tree>();
+  /// Each session's latest screenshot observation on a screen, by `session\nscreen`.
+  readonly #pixelObs = new Map<string, PixelObservation>();
   /// Lightweight agent activity registrations while `#byTree` write actions are in flight, by session.
   readonly #treeOps = new Map<string, Set<() => void>>();
 
@@ -352,6 +374,7 @@ export class Computer {
   closeSession(session: string) {
     for (const v of [...this.#views.values()]) if (v.session === session) v.close();
     for (const key of [...this.#trees.keys()]) if (key.startsWith(`${session}\n`)) this.#trees.delete(key);
+    for (const key of [...this.#pixelObs.keys()]) if (key.startsWith(`${session}\n`)) this.#pixelObs.delete(key);
     const ops = this.#treeOps.get(session);
     if (ops) {
       this.#treeOps.delete(session);
@@ -361,6 +384,7 @@ export class Computer {
 
   closeAll() {
     for (const v of [...this.#views.values()]) v.close();
+    this.#pixelObs.clear();
     for (const ops of [...this.#treeOps.values()]) for (const leave of [...ops]) leave();
     this.#treeOps.clear();
   }
@@ -417,7 +441,10 @@ export class Computer {
     const v = new AgentView({
       session, id: source.id, source, view, name: this.#p.name(session), timers: this.#timers,
       gone: (gone) => {
-        if (this.#views.get(key) === gone) this.#views.delete(key);
+        if (this.#views.get(key) === gone) {
+          this.#views.delete(key);
+          this.#pixelObs.delete(key);
+        }
       },
     });
     this.#views.set(key, v);
@@ -454,13 +481,52 @@ export class Computer {
       }
     }
 
+    const key = `${session}\n${source.id}`;
     const view = await this.#view(session, source);
     view.touch();
     let did = "";
     if (plan !== null) {
       const { size } = await view.frame();
+      const obs = this.#pixelObs.get(key);
+      if (obs !== undefined) {
+        if (obs.uncertain) {
+          throw new Refused(
+            `Your previous input on ${id} was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying.`,
+          );
+        }
+        const hc = hub.humanControlState(id);
+        if (hc.gen !== obs.humanGen) {
+          throw new Refused(
+            `${hc.by || "A person"} controlled ${id} after your last screenshot, so your input was not sent: take a screenshot to check the current screen first.`,
+          );
+        }
+        const curPage = pageKeyOfBrowserUrl(source.address?.() ?? "");
+        if (obs.pageKey !== "" && curPage !== "" && curPage !== obs.pageKey) {
+          throw new Refused(
+            `The page on ${id} navigated from ${obs.pageKey} to ${curPage} after your last screenshot, so your input was not sent: take a screenshot first.`,
+          );
+        }
+        if ((action === "click" || action === "move" || action === "drag" || action === "scroll") && (size.width !== obs.width || size.height !== obs.height)) {
+          throw new Refused(
+            `The screen ${id} changed size from ${obs.width}×${obs.height} to ${size.width}×${size.height} after your last screenshot, so your input was not sent: take a screenshot and give coordinates in the new screenshot's pixels.`,
+          );
+        }
+      }
       const events = plan.events(size);
-      await view.input(events);
+      try {
+        await view.input(events);
+      } catch (error) {
+        if (error instanceof PartialInputError) {
+          this.#pixelObs.set(key, {
+            width: obs?.width ?? 0,
+            height: obs?.height ?? 0,
+            pageKey: obs?.pageKey ?? "",
+            humanGen: obs?.humanGen ?? 0,
+            uncertain: true,
+          });
+        }
+        throw error;
+      }
       did = plan.said;
     } else if (action === "wait") {
       const ms = num(args.ms) ? Math.min(WAIT_MAX, Math.max(0, args.ms)) : 1000;
@@ -471,9 +537,19 @@ export class Computer {
     const shoot = action === "screenshot" || action === "wait" || args.screenshot !== false;
     if (!shoot) return { content: [{ type: "text", text: did || "Done." }] };
     if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
+    const obsHumanGen = hub.humanControlState(id).gen;
     const { frame, size, codec } = await view.frame();
     view.touch();
     if (codec !== "jpeg") throw new Refused(`The screen ${id} sent ${codec || "no"} pictures, not JPEG: an agent cannot take them on this station yet (update the station).`);
+    if (!view.ended && this.#views.get(key) === view) {
+      this.#pixelObs.set(key, {
+        width: size.width,
+        height: size.height,
+        pageKey: pageKeyOfBrowserUrl(source.address?.() ?? ""),
+        humanGen: obsHumanGen,
+        uncertain: false,
+      });
+    }
     const content: Content[] = [{ type: "text", text: [did, this.#described(source, size, view)].filter(Boolean).join("\n") }];
     content.push({ type: "image", data: Buffer.from(frame.data).toString("base64"), mimeType: "image/jpeg" });
     return { content };

@@ -17,6 +17,8 @@ struct FarviewAgentLink {
   mut received : String
   mut viewport : BrowserViewFit
   mut supports_jpeg : Bool
+  mut url : String
+  mut title : String
 }
 
 struct ChromeAgentLink {
@@ -32,6 +34,7 @@ pub struct BrowserAgentSession {
   pub owner : String
   pub target : String
   pub mut title : String
+  pub mut url : String
   engine : String
   abort_token : host_runtime::CancelToken
   stop : host_runtime::CancelToken
@@ -79,6 +82,11 @@ fn farview_view_frame(link : FarviewAgentLink, wake : Int, format : String, qual
             if rw > 0 && rw <= 8192 && rh > 0 && rh <= 8192 {
               link.viewport = BrowserViewFit::{ width: rw, height: rh, scale: link.viewport.scale }
             }
+          } else if let Some(page) = base_codec::json_get(doc, "page") {
+            let u = tab_string(page, "url").trim()
+            let t = tab_string(page, "title").trim()
+            if u != "" { link.url = u }
+            if t != "" { link.title = t }
           }
         }
       }
@@ -111,7 +119,7 @@ fn open_farview_agent(w : World, source : BrowserViewOpen, stop : host_runtime::
     }
   }
   let size = BrowserViewFit::{ width: 1280, height: 800, scale: 1.0 }
-  let link = FarviewAgentLink::{ sock, received: "", viewport: size, supports_jpeg: true }
+  let link = FarviewAgentLink::{ sock, received: "", viewport: size, supports_jpeg: true, url: "", title: "" }
   let sent = farview_view_write(link, wake, "size", base_codec::json_obj([
     input_int("width", size.width),
     input_int("height", size.height),
@@ -127,7 +135,7 @@ fn open_farview_agent(w : World, source : BrowserViewOpen, stop : host_runtime::
   }
 }
 
-fn chrome_agent_refresh(link : ChromeAgentLink, wake : Int) -> Result[(Double, Double, String), String] {
+fn chrome_agent_refresh(link : ChromeAgentLink, wake : Int) -> Result[(Double, Double, String, String), String] {
   link.call += 1
   let metrics = chrome_cdp_exchange(link.conn, wake, "Page.getLayoutMetrics", base_codec::json_obj([]), call_id=link.call, session=link.sid)?
   let viewport = base_codec::json_get(metrics, "cssVisualViewport").unwrap_or(base_codec::json_null())
@@ -145,7 +153,7 @@ fn chrome_agent_refresh(link : ChromeAgentLink, wake : Int) -> Result[(Double, D
     wake,
     "Runtime.evaluate",
     base_codec::json_obj([
-      input_word("expression", "({dpr:window.devicePixelRatio||1,title:document.title||''})"),
+      input_word("expression", "({dpr:window.devicePixelRatio||1,title:document.title||'',url:location.href||''})"),
       ("returnByValue", base_codec::json_bool(true)),
     ]),
     call_id=link.call,
@@ -162,10 +170,11 @@ fn chrome_agent_refresh(link : ChromeAgentLink, wake : Int) -> Result[(Double, D
   link.height = height
   link.scale = (if reduced < 1.0 { reduced } else { 1.0 }) / dpr
   let title = match ev_val { Obj(_) => tab_string(ev_val, "title").trim(); _ => "" }
-  Ok((page_x, page_y, title))
+  let url = match ev_val { Obj(_) => tab_string(ev_val, "url").trim(); _ => "" }
+  Ok((page_x, page_y, title, url))
 }
 
-fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::CancelToken) -> Result[(ChromeAgentLink, String), String] {
+fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::CancelToken) -> Result[(ChromeAgentLink, String, String), String] {
   let conn = hc_ws_connect(source.ws.as_cstr(), 5000)
   let _ = source.ws.length()
   if conn == 0L { return Err("the browser's DevTools did not answer") }
@@ -174,7 +183,7 @@ fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::C
     hc_ws_close(conn)
     return Err("the browser is stopping")
   }
-  let opened : Result[(ChromeAgentLink, String), String] = (fn() -> Result[(ChromeAgentLink, String), String] {
+  let opened : Result[(ChromeAgentLink, String, String), String] = (fn() -> Result[(ChromeAgentLink, String, String), String] {
     let attached = chrome_cdp_exchange(
       conn,
       wake,
@@ -187,8 +196,8 @@ fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::C
       None => return Err("Chrome did not attach to the browser tab")
     }
     let link = ChromeAgentLink::{ conn, sid, call: 1, width: 1280, height: 900, scale: 1.0 }
-    let (_, _, title) = chrome_agent_refresh(link, wake)?
-    Ok((link, title))
+    let (_, _, title, url) = chrome_agent_refresh(link, wake)?
+    Ok((link, title, url))
   })()
   host_runtime::unsubscribe(w, stop, wake)
   if opened.is_err() { hc_ws_close(conn) }
@@ -224,6 +233,7 @@ pub fn BrowserAgentSession::open(
       owner: source.owner,
       target: source.target,
       title: source.title,
+      url: source.url,
       engine: "farview",
       abort_token,
       stop,
@@ -232,12 +242,14 @@ pub fn BrowserAgentSession::open(
       chrome: None,
     })
   } else {
-    let (link, live_title) = open_chrome_agent(w, source, stop)?
+    let (link, live_title, live_url) = open_chrome_agent(w, source, stop)?
     let title = if live_title != "" { live_title } else { source.title }
+    let url = if live_url != "" { live_url } else { source.url }
     Ok(BrowserAgentSession::{
       owner: source.owner,
       target: source.target,
       title,
+      url,
       engine: "chrome",
       abort_token,
       stop,
@@ -290,7 +302,11 @@ pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Re
             match encoded {
               Err(e) => Err(e)
               Ok(jpeg) => match farview_validate_jpeg(jpeg, wake) {
-                Ok((jw, jh, valid_jpeg)) => Ok(DesktopPicture::{ width: jw, height: jh, jpeg: valid_jpeg })
+                Ok((jw, jh, valid_jpeg)) => {
+                  if link.url != "" { self.url = link.url }
+                  if link.title != "" { self.title = link.title }
+                  Ok(DesktopPicture::{ width: jw, height: jh, jpeg: valid_jpeg })
+                }
                 Err(e) => Err(e)
               }
             }
@@ -301,8 +317,9 @@ pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Re
   } else if let Some(link) = self.chrome {
     match chrome_agent_refresh(link, wake) {
       Err(e) => Err(e)
-      Ok((x, y, live_title)) => {
+      Ok((x, y, live_title, live_url)) => {
         if live_title != "" { self.title = live_title }
+        if live_url != "" { self.url = live_url }
         let clip = base_codec::json_obj([
           input_num("x", x),
           input_num("y", y),

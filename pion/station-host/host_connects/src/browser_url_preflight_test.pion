@@ -1,0 +1,58 @@
+test "page_key_of_browser_url matches TS canonical page identity" {
+  debug_assert(page_key_of_browser_url("https://Example.COM:443/app/page?token=secret#frag") == "https://example.com/app/page", "https default port + query/hash stripped")
+  debug_assert(page_key_of_browser_url("http://Example.COM:80") == "http://example.com/", "http default port + empty path normalized")
+  debug_assert(page_key_of_browser_url("https://Example.COM:8443/app?a=1#b") == "https://example.com:8443/app", "non-default port kept")
+  debug_assert(page_key_of_browser_url("https://alice:hunter2@Example.COM/login?code=123") == "https://example.com/login", "userinfo stripped")
+  debug_assert(page_key_of_browser_url("  ABOUT:BLANK#hash?q=1  ") == "about:blank", "about:blank lowercased and trimmed")
+  debug_assert(page_key_of_browser_url("about:srcdoc") == "about:srcdoc", "about:srcdoc kept")
+  debug_assert(page_key_of_browser_url("data:text/html,hi") == "", "data URL rejected")
+  debug_assert(page_key_of_browser_url("chrome://settings") == "", "chrome URL rejected")
+  debug_assert(page_key_of_browser_url("   ") == "", "whitespace empty")
+  debug_assert(page_key_of_browser_url("") == "", "empty")
+}
+
+test "ScreenViews::human_control_state tracks human takeovers without creating input_gate (R11)" (w : World) {
+  let views = ScreenViews::new()
+  let screen = "browser:T1"
+  debug_assert(views.human_control_state(screen) == (0, ""), "initial state is (0, empty)")
+  debug_assert(!views.has_input_gate(screen), "human_control_state must not create input_gate")
+
+  // Agent join does not bump human control.
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s1", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 100L, agent=true)
+  debug_assert(views.human_control_state(screen) == (0, ""), "agent join does not bump")
+
+  // Watch-only human join does not bump human control.
+  let vic = ScreenReader::{ name: "Vic", device: "dev-vic", client: "web", app: "still.fail", self_id: "" }
+  let vv = views.join(screen, vic, false, false, 200L)
+  debug_assert(views.human_control_state(screen) == (0, ""), "watch-only join does not bump")
+  views.leave(vv.id)
+  debug_assert(views.human_control_state(screen) == (0, ""), "watch-only leave does not bump")
+  debug_assert(!views.has_input_gate(screen), "still no input_gate created")
+
+  // Controlling human join bumps; watch/take_control/leave do not bump.
+  let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
+  let pv = views.join(screen, pat, true, false, 300L)
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "controlling human join bumps to 1")
+  let _ = views.change_view(screen, pv.id, "watch", "agent")
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "watch-only downgrade does not bump")
+  views.leave(pv.id)
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "leave does not bump")
+  debug_assert(!views.has_input_gate(screen), "read-only checks never create input_gate")
+
+  // Handoff during active gate also bumps human_control_state.
+  let _ = views.admit_agent_input(screen, view_id=av.id)
+  debug_assert(views.has_input_gate(screen), "admit creates input_gate")
+  let pat2 = views.join(screen, pat, true, true, 400L)
+  debug_assert(views.human_control_state(screen) == (2, "Pat"), "second controlling join bumps to 2")
+  let pipe = ScreenCapture::from_backend(
+    screen,
+    "Tab",
+    fn(_f : Bool, _k : Bool) -> Result[Option[ScreenVideo], String] { Ok(None) },
+    fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(views.handoff_agent_input(w, pipe).is_ok(), "handoff succeeds")
+  debug_assert(views.human_control_state(screen) == (3, "Pat"), "handoff_agent_input bumps to 3")
+  views.leave(pat2.id)
+  views.leave(av.id)
+}

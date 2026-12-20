@@ -4,6 +4,7 @@
 // screenshot as MCP image content. Time is the test's own (FakeTimers).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { pageKeyOfBrowserUrl } from "../src/browser/url.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import type { Frame, ScreenAccess, ScreenInput, ScreenSource, ScreenView, ViewOptions } from "../src/screens/source.ts";
 import { Computer, FIRST_MS, IDLE_MS, SETTLE_MS, type Timers, computerTools, keyPresses, toUnit, typing } from "../src/tools/computer.ts";
@@ -44,6 +45,8 @@ const picture = (n: number) => new Uint8Array([0xff, 0xd8, n, 0xff, 0xd9]);
 class FakeView implements ScreenView {
   inputs: ScreenInput[] = [];
   closed = false;
+  failAt: number | null = null;
+  failError: Error = new Error("input transport failed");
   #queue: Frame[] = [];
   #waiter: ((f: Frame | null) => void) | null = null;
   #ts = 0;
@@ -67,6 +70,9 @@ class FakeView implements ScreenView {
   }
   keyframe() {}
   async input(event: ScreenInput) {
+    if (this.failAt !== null && this.inputs.length >= this.failAt) {
+      throw this.failError;
+    }
     this.inputs.push(event);
   }
   close() {
@@ -90,12 +96,16 @@ class FakeSource implements ScreenSource {
   granted: ScreenAccess | null = null;
   /// The first picture a view shows as it opens (none: it shows nothing yet).
   first: number | null = 1;
+  url = "";
   constructor(id = "browser:T1", kind: "browser" | "desktop" = "browser") {
     this.id = id;
     this.kind = kind;
   }
   title() {
     return "Docs";
+  }
+  address() {
+    return this.url;
   }
   size() {
     return { width: 1280, height: 720 };
@@ -141,10 +151,16 @@ test("coordinates: screenshot pixels → 0..1 of the frame, at any scale", async
   const { computer, source } = setup();
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 160, y: 270, wait: 0 });
   assert.deepEqual(source.views[0]!.inputs, [pointer("move", 0.25, 0.75, 0), pointer("down", 0.25, 0.75, 1), pointer("up", 0.25, 0.75, 0)]);
-  // The screen's frames got bigger: the same point is now elsewhere in 0..1.
+  // The screen's frames got bigger: moving without a fresh screenshot is refused.
   source.views[0]!.show(2, { width: 1280, height: 720 });
   await flush();
   source.views[0]!.inputs = [];
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "move", x: 160, y: 270, screenshot: false }),
+    /changed size from 640×360 to 1280×720/,
+  );
+  assert.deepEqual(source.views[0]!.inputs, []);
+  await computer.act("s1", { screen: "browser:T1", action: "screenshot" });
   await computer.act("s1", { screen: "browser:T1", action: "move", x: 160, y: 270, screenshot: false });
   assert.deepEqual(source.views[0]!.inputs, [pointer("move", 0.125, 0.375, 0)]);
   await assert.rejects(computer.act("s1", { screen: "browser:T1", action: "click", x: 1281, y: 10 }), /outside the screenshot \(1280×720\)/);
@@ -567,4 +583,180 @@ test("computer uses each session's workspace base for handover/letGo links and h
     leave();
     computer.closeAll();
   }
+});
+
+test("pageKeyOfBrowserUrl normalizes host/port, strips userinfo/query/hash, handles about:, and rejects opaque/empty", () => {
+  assert.equal(pageKeyOfBrowserUrl("https://Example.COM:443/app/page?token=secret#frag"), "https://example.com/app/page");
+  assert.equal(pageKeyOfBrowserUrl("http://Example.COM:80"), "http://example.com/");
+  assert.equal(pageKeyOfBrowserUrl("https://Example.COM:8443/app?a=1#b"), "https://example.com:8443/app");
+  assert.equal(pageKeyOfBrowserUrl("https://alice:hunter2@Example.COM/login?code=123"), "https://example.com/login");
+  assert.equal(pageKeyOfBrowserUrl("  ABOUT:BLANK#hash?q=1  "), "about:blank");
+  assert.equal(pageKeyOfBrowserUrl("about:srcdoc"), "about:srcdoc");
+  assert.equal(pageKeyOfBrowserUrl("data:text/html,hi"), "");
+  assert.equal(pageKeyOfBrowserUrl("chrome://settings"), "");
+  assert.equal(pageKeyOfBrowserUrl("   "), "");
+  assert.equal(pageKeyOfBrowserUrl(""), "");
+});
+
+test("pixel preflight: resize refuses coordinate actions (click/move/drag/scroll) but allows type/key", async () => {
+  const { computer, source } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+  source.views[0]!.show(2, { width: 1280, height: 720 });
+  await flush();
+  source.views[0]!.inputs = [];
+
+  for (const args of [
+    { action: "click", x: 10, y: 10 },
+    { action: "move", x: 10, y: 10 },
+    { action: "drag", from: [10, 10], to: [20, 20] },
+    { action: "scroll", x: 10, y: 10, dy: 100 },
+  ]) {
+    await assert.rejects(
+      computer.act("s1", { screen: "browser:T1", screenshot: false, ...args }),
+      /The screen browser:T1 changed size from 640×360 to 1280×720 after your last screenshot/,
+    );
+  }
+  assert.deepEqual(source.views[0]!.inputs, []);
+
+  // Keyboard actions are coordinate-independent and still succeed without re-screenshotting.
+  await computer.act("s1", { screen: "browser:T1", action: "type", text: "ok", screenshot: false });
+  await computer.act("s1", { screen: "browser:T1", action: "key", key: "Enter", screenshot: false });
+  assert.equal(source.views[0]!.inputs.length, 3);
+});
+
+test("pixel preflight: browser navigation refuses path/origin change without leaking query secrets, allows query/hash-only change", async () => {
+  const source = new FakeSource("browser:T1", "browser");
+  source.url = "https://example.com/inbox?session=topsecret#row1";
+  const { computer } = setup(source);
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Query/hash-only change is allowed.
+  source.url = "https://example.com/inbox?session=othersecret#row2";
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source.views[0]!.inputs.length, 3);
+
+  // Path change is refused without leaking query secrets.
+  source.views[0]!.inputs = [];
+  source.url = "https://example.com/settings?api_key=leakme#sec";
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    (e: Error) =>
+      e.message.includes("The page on browser:T1 navigated from https://example.com/inbox to https://example.com/settings after your last screenshot") &&
+      !e.message.includes("topsecret") &&
+      !e.message.includes("leakme"),
+  );
+  assert.deepEqual(source.views[0]!.inputs, []);
+
+  // Fresh screenshot unblocks.
+  await computer.act("s1", { screen: "browser:T1" });
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source.views[0]!.inputs.length, 3);
+});
+
+test("pixel preflight: post-screenshot human control refuses until fresh screenshot; watch-only never trips", async () => {
+  const { computer, source, hub } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Watch-only human joining and leaving does not trip preflight.
+  const vic = hub.join("browser:T1", { name: "Vic", control: false, tell: () => {} });
+  vic();
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source.views[0]!.inputs.length, 3);
+
+  // Controlling human joins and leaves: next click and type are refused until fresh screenshot.
+  source.views[0]!.inputs = [];
+  const pat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  pat();
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /Pat controlled browser:T1 after your last screenshot, so your input was not sent: take a screenshot to check the current screen first\./,
+  );
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "type", text: "hi", screenshot: false }),
+    /Pat controlled browser:T1 after your last screenshot/,
+  );
+  assert.deepEqual(source.views[0]!.inputs, []);
+
+  // Fresh screenshot clears the human-control mismatch.
+  await computer.act("s1", { screen: "browser:T1" });
+  await computer.act("s1", { screen: "browser:T1", action: "type", text: "hi", screenshot: false });
+  assert.deepEqual(source.views[0]!.inputs, [{ t: "text", text: "hi" }]);
+});
+
+test("pixel preflight: screenshot=false does not overwrite observation", async () => {
+  const { computer, source } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+  // Resize while taking a keyboard action with screenshot=false: observation must stay 640x360.
+  source.views[0]!.show(2, { width: 1280, height: 720 });
+  await flush();
+  await computer.act("s1", { screen: "browser:T1", action: "key", key: "Enter", screenshot: false });
+  // Subsequent click must still see the old 640x360 observation and refuse.
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /changed size from 640×360 to 1280×720/,
+  );
+});
+
+test("partial-send disposition: sent==0 preserves error and allows retry; sent>0 closes view, marks uncertain, and unblocks after screenshot", async () => {
+  const { computer, source } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Fail on event 0 (sent === 0): original error preserved, view stays open, retry succeeds without screenshot.
+  source.views[0]!.failAt = 0;
+  source.views[0]!.failError = new Error("transient send failure");
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /transient send failure/,
+  );
+  assert.equal(source.views[0]!.closed, false);
+  source.views[0]!.failAt = null;
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source.views[0]!.inputs.length, 3);
+
+  // Fail on event 2 (sent === 2 > 0): view closes, throws interrupted-after-sending, blind retry refused, fresh screenshot unblocks.
+  source.views[0]!.inputs = [];
+  source.views[0]!.failAt = 2;
+  source.views[0]!.failError = new Error("socket reset");
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /Input on browser:T1 was interrupted after sending 2 of 3 events \(socket reset\): take a screenshot to check the screen before retrying\./,
+  );
+  assert.equal(source.views[0]!.closed, true);
+
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /Your previous input on browser:T1 was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying\./,
+  );
+  // Fresh screenshot opens a new view and clears uncertain.
+  await computer.act("s1", { screen: "browser:T1" });
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source.views.at(-1)!.inputs.length, 3);
+});
+
+test("pixel preflight: fail-open with no prior screenshot and cleanup on closeSession, closeAll, and idle close", async () => {
+  const { computer, source, timers, hub } = setup();
+  // First action without prior screenshot succeeds (fail-open).
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source.views[0]!.inputs.length, 3);
+
+  // Record observation, then expire view by idle: next action is fail-open again even after Pat controlled.
+  await computer.act("s1", { screen: "browser:T1" });
+  const pat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  pat();
+  timers.advance(IDLE_MS);
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+
+  // closeSession clears uncertain marker even when view is already closed.
+  source.views.at(-1)!.inputs = [];
+  source.views.at(-1)!.failAt = 1;
+  await assert.rejects(computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }), /interrupted after sending 1 of 3/);
+  computer.closeSession("s1");
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+
+  // closeAll clears uncertain marker too.
+  source.views.at(-1)!.inputs = [];
+  source.views.at(-1)!.failAt = 1;
+  await assert.rejects(computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }), /interrupted after sending 1 of 3/);
+  computer.closeAll();
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
 });

@@ -483,6 +483,20 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
             let m = bf_str(row, "method")
             if m.starts_with("Input.") { return Err("takeover during screenshot still sent input: " + m) }
           }
+          // Preflight check: Pat controlled the screen after the last screenshot, so acting before re-screenshotting MUST be refused.
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          let stale_after_shot = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("click")),
+            ("x", base_codec::json_num(100.0)), ("y", base_codec::json_num(100.0)), ("screenshot", base_codec::json_bool(false)),
+          ]))?
+          let stale_after_shot_raw = base_codec::json_stringify(stale_after_shot)
+          if !stale_after_shot_raw.contains("\"isError\":true") || !stale_after_shot_raw.contains("Pat controlled") || !stale_after_shot_raw.contains("after your last screenshot") {
+            return Err("expected preflight refusal after Pat screenshot takeover, got: " + stale_after_shot_raw)
+          }
+          let reshot_1 = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+          if base_codec::json_get(reshot_1, "isError") is Some(Bool(true)) {
+            return Err("fresh screenshot after Pat takeover failed: " + base_codec::json_stringify(reshot_1))
+          }
 
           // P1-1 (R2): Human takeover MID-DRAG (right after mousePressed) MUST abort all remaining moves and mouseReleased.
           let _ = station_sys::unlink(log_path); let _ = station_sys::unlink(gate_seen_path); let _ = station_sys::unlink(gate_go_path)
@@ -533,6 +547,11 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           }
           if !saw_press || after_press_moves != 0 || after_press_releases != 1 {
             return Err("mid-drag takeover expected 0 further moves and 1 left mouseReleased, got moves=" + after_press_moves.to_string() + " rel=" + after_press_releases.to_string() + " saw_press=" + saw_press.to_string())
+          }
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          let reshot_2 = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+          if base_codec::json_get(reshot_2, "isError") is Some(Bool(true)) {
+            return Err("fresh screenshot after mid-drag takeover failed: " + base_codec::json_stringify(reshot_2))
           }
 
           // P1-1 (R3): Human takeover MID-COMBO KEY (after Meta keyDown) MUST abort 'c' and release Meta back to neutral.
@@ -588,6 +607,11 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           }
           if meta_down != 1 || meta_up != 1 || c_events != 0 {
             return Err("mid-key takeover mismatch: meta_down=" + meta_down.to_string() + " meta_up=" + meta_up.to_string() + " c_events=" + c_events.to_string())
+          }
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          let reshot_3 = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+          if base_codec::json_get(reshot_3, "isError") is Some(Bool(true)) {
+            return Err("fresh screenshot after mid-key takeover failed: " + base_codec::json_stringify(reshot_3))
           }
 
           // P1-2 (R5): Symmetric real member-stream handoff regressions via production `screen_stream_loop`:
@@ -669,6 +693,11 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           if !ok_a {
             return Err("R5 P1-2(a) handoff order mismatch: " + ev_a.join(","))
           }
+          let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          let reshot_4 = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+          if base_codec::json_get(reshot_4, "isError") is Some(Bool(true)) {
+            return Err("fresh screenshot after R5(a) takeover failed: " + base_codec::json_stringify(reshot_4))
+          }
 
           // (b) P1 (R7): Brief takeover mid-combo (`cmd+c` after Meta down): member joins, releases Meta via
           //     handoff, sends ONLY a wheel through `screen_stream_loop`, AND LEAVES before old call's next step
@@ -730,8 +759,20 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
           views.agent_input(w, screen_id, "", "", fn() -> Result[Unit, String] { let _ = sent_c.fetch_add(1); Ok(()) }, None, fn(_a : String, _b : String, _c : String) -> Result[Unit, String] { Ok(()) }, expected_gen=g_new)?
           if sent_c.load() != 1 { return Err("R9: fresh admit_agent_input call did not execute") }
 
-          // Verify a fresh independent computer call succeeds normally after member Pat left.
+          // Verify acting before re-screenshotting is refused (uncertain from mid-combo interruption), then succeeds after fresh screenshot.
           let _ = fs_write(w, state_path, "{\"width\":800,\"height\":600,\"dpr\":2,\"title\":\"Resized Tab\",\"stall\":false}")
+          let stale_after_brief = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
+            ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("key")),
+            ("key", base_codec::json_str("Enter")), ("screenshot", base_codec::json_bool(false)),
+          ]))?
+          let stale_after_brief_raw = base_codec::json_stringify(stale_after_brief)
+          if !stale_after_brief_raw.contains("\"isError\":true") || !stale_after_brief_raw.contains("interrupted mid-action") {
+            return Err("expected preflight uncertain refusal before re-screenshot, got: " + stale_after_brief_raw)
+          }
+          let reshot_5 = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([("screen", base_codec::json_str(screen_id))]))?
+          if base_codec::json_get(reshot_5, "isError") is Some(Bool(true)) {
+            return Err("fresh screenshot after brief takeover failed: " + base_codec::json_stringify(reshot_5))
+          }
           let after_brief = bf_mcp_call(s_box, "tok_c1", "computer", base_codec::json_obj([
             ("screen", base_codec::json_str(screen_id)), ("action", base_codec::json_str("key")),
             ("key", base_codec::json_str("Enter")), ("screenshot", base_codec::json_bool(false)),

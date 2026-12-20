@@ -85,6 +85,28 @@ export function siteOfBrowserUrl(raw: string): string | undefined {
   return u ? u.host.toLowerCase() : undefined;
 }
 
+/// Canonical page identity for pre-action navigation checks: `scheme://host[:port]/path` for HTTP(S) (userinfo,
+/// query, fragment and default ports stripped), lowercase `about:<target>` without query/fragment, or `""` otherwise.
+export function pageKeyOfBrowserUrl(raw: string): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "") {
+      return `${u.protocol}//${u.host.toLowerCase()}${u.pathname}`;
+    }
+  } catch {
+    // Fall through to `about:` handling.
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("about:")) {
+    const cut = lower.search(/[?#]/);
+    return cut < 0 ? lower : lower.slice(0, cut);
+  }
+  return "";
+}
+
 /// A URL worth persisting for a sleeping user tab (`http:` or `https:`, never `about:blank` or `chrome-error://`).
 export function persistableBrowserUrl(raw: string): string | null {
   return validHttpUrl(raw)?.toString() ?? null;

@@ -83,6 +83,7 @@ export class ScreenHub implements Screens {
   readonly #sources = makeScreens();
   readonly #o: HubOptions;
   readonly #views = new Map<string, Map<string, Watcher & { at: number }>>();
+  readonly #humanControl = new Map<string, { gen: number; by: string }>();
   #viewCount = 0;
   /// Until when a device's views of a screen are held to only looking (`watchOnly`), by device and screen.
   readonly #held = new Map<string, number>();
@@ -168,6 +169,10 @@ export class ScreenHub implements Screens {
     const fromDrive = watcher.control && !watcher.agent && watcher.takenToken !== undefined && this.#taking.delete(watcher.takenToken);
     const taken = watcher.taken === true || fromDrive;
     on.set(view, Object.assign(watcher, { taken, at: wall.now() }));
+    if (watcher.control && !watcher.agent) {
+      const prev = this.#humanControl.get(id);
+      this.#humanControl.set(id, { gen: (prev?.gen ?? 0) + 1, by: watcher.name });
+    }
     this.#tellPeople(id);
     let left = false;
     return () => {
@@ -327,9 +332,15 @@ export class ScreenHub implements Screens {
     return () => this.#stopping.delete(stop);
   }
 
+  /// Monotonic human-control generation and last controller name for `id` (bumped only when a human joins with control).
+  humanControlState(id: string): { gen: number; by: string } {
+    return this.#humanControl.get(id) ?? { gen: 0, by: "" };
+  }
+
   /// The station stopping: every view ends, said so (`ended: "stopping"`).
   close() {
     for (const stop of [...this.#stopping]) stop();
+    this.#humanControl.clear();
   }
 
   /// POST /admin/api/screens/<id>/close: a screen closed from a person's app (a tab of the browser).
