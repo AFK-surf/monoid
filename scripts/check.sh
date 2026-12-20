@@ -869,7 +869,11 @@ if part ts; then
   # The workspace core_gate pc-scale grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, of
   # pion/client-core/test/scale/real-size.ts): checked in, as pion-client-core-test's sparse checkout runs no TypeScript.
   if touches '^pion/client-core/test/scale/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/client-core/test/fixtures/pc-scale\.json\.gz$'; then
-    step "pion client core scale gate fixture from the real-size workspace" node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
+    # real-size.ts imports the root packages. A clean checkout can reach it before pnpm links them.
+    scale_wait=""
+    if [ -z "${STILLFAIL_NO_PREP:-}" ]; then prep root deps .; scale_wait="after root"; fi
+    # shellcheck disable=SC2086 # step takes "after root" as two arguments.
+    step "pion client core scale gate fixture from the real-size workspace" $scale_wait node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
   fi
   # The app's words (sfbase's and settings' five tables) are client/i18n/catalog's, and the web's files a page of it
   # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are, and

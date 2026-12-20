@@ -2235,6 +2235,7 @@ def _history_jobs(*skipped: str) -> list[dict]:
 class MainPushTest(unittest.TestCase):
     """`--main` over a real git history and a made-up API."""
 
+    _git = ("git", "-c", "gc.auto=0", "-c", "maintenance.auto=false")
     _base_tmp: str = ""
     _base_shas: list[str] = []
 
@@ -2242,12 +2243,12 @@ class MainPushTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._base_tmp = tempfile.mkdtemp(prefix="pion-ui-main-base-")
         try:
-            subprocess.check_output(["git", "init", "-q"], cwd=cls._base_tmp)
-            subprocess.check_output(["git", "config", "user.email", "test@example.com"], cwd=cls._base_tmp)
-            subprocess.check_output(["git", "config", "user.name", "Test"], cwd=cls._base_tmp)
+            subprocess.check_output([*cls._git, "init", "-q"], cwd=cls._base_tmp)
+            subprocess.check_output([*cls._git, "config", "user.email", "test@example.com"], cwd=cls._base_tmp)
+            subprocess.check_output([*cls._git, "config", "user.name", "Test"], cwd=cls._base_tmp)
             os.makedirs(os.path.join(cls._base_tmp, ".github", "workflows"))
             shutil.copyfile(WORKFLOW_PATH, os.path.join(cls._base_tmp, ".github/workflows/pion-ui.yml"))
-            subprocess.check_output(["git", "add", "--", ".github/workflows/pion-ui.yml"], cwd=cls._base_tmp)
+            subprocess.check_output([*cls._git, "add", "--", ".github/workflows/pion-ui.yml"], cwd=cls._base_tmp)
             cls._base_shas = [
                 cls._commit_in(cls._base_tmp, p)
                 for p in ("a.txt", "client/i18n/present.ts", "pion/ui/packages/sf/src/b.pion")
@@ -2263,8 +2264,8 @@ class MainPushTest(unittest.TestCase):
             shutil.rmtree(cls._base_tmp, ignore_errors=True)
             cls._base_tmp = ""
 
-    @staticmethod
-    def _head_sha(repo: str) -> str:
+    @classmethod
+    def _head_sha(cls, repo: str) -> str:
         with open(os.path.join(repo, ".git", "HEAD"), encoding="utf-8") as fh:
             head = fh.read().strip()
         if head.startswith("ref: "):
@@ -2274,26 +2275,26 @@ class MainPushTest(unittest.TestCase):
                     return rfh.read().strip()
         elif len(head) == 40:
             return head
-        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo).decode().strip()
+        return subprocess.check_output([*cls._git, "rev-parse", "HEAD"], cwd=repo).decode().strip()
 
     @classmethod
     def _commit_in(cls, repo: str, p: str) -> str:
         os.makedirs(os.path.join(repo, os.path.dirname(p) or "."), exist_ok=True)
         with open(os.path.join(repo, p), "a", encoding="utf-8") as f:
             f.write(f"# {p}\n")
-        subprocess.check_output(["git", "add", "--", p], cwd=repo)
-        subprocess.check_output(["git", "commit", "-q", "-m", p], cwd=repo)
+        subprocess.check_output([*cls._git, "add", "--", p], cwd=repo)
+        subprocess.check_output([*cls._git, "commit", "-q", "-m", p], cwd=repo)
         return cls._head_sha(repo)
 
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="pion-ui-main-")
         os.rmdir(self.tmp)
-        shutil.copytree(self._base_tmp, self.tmp)
+        shutil.copytree(self._base_tmp, self.tmp, ignore=shutil.ignore_patterns("*.lock"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.shas = list(self._base_shas)
 
     def git(self, *a) -> str:
-        return subprocess.check_output(["git", *a], cwd=self.tmp).decode().strip()
+        return subprocess.check_output([*self._git, *a], cwd=self.tmp).decode().strip()
 
     def commit(self, p: str) -> str:
         return self._commit_in(self.tmp, p)

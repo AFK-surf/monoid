@@ -920,25 +920,39 @@ jobs:
     # Only x64 builds the client driver and runs the Node and cloud E2E suites.
     env:
       HOST_BUILD_PATHS: &station-host-build-paths |
-        .github/actions
-        scripts
-        shared
-        libs
-        vendor
-        client/shell
-        client/iroh-wasm
-        client/i18n
-        pion/client-core/test
-        pion/station-host
-        pion/station
-        pion/station-main
-        pion/sched
-        pion/rules
-        pion/base
-        pion/plugin_registry
-        pion/plugin_sdk
-        pion/tools/codecgen
-      HOST_E2E_PATHS: &station-host-core-paths |
+        /.gitignore
+        /.gitattributes
+        /.node-version
+        /package.json
+        /pnpm-lock.yaml
+        /tsconfig.json
+        /client/*.ts
+        /client/Cargo.toml
+        /client/Cargo.lock
+        /pion/client-core/pion.toml
+        /pion/client-core/pion.lock
+        /cloud/package.json
+        /cloud/pnpm-lock.yaml
+        /cloud/tsconfig.json
+        /.github/actions/
+        /scripts/
+        /shared/
+        /libs/
+        /vendor/
+        /client/shell/
+        /client/iroh-wasm/
+        /client/i18n/
+        /pion/client-core/test/ci-node-tmp.sh
+        /pion/station-host/
+        /pion/station/
+        /pion/station-main/
+        /pion/sched/
+        /pion/rules/
+        /pion/base/
+        /pion/plugin_registry/
+        /pion/plugin_sdk/
+        /pion/tools/codecgen/
+      HOST_E2E_PATHS: |
         /*
         !/*/
         /client/*
@@ -986,10 +1000,10 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &station-host-portable-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: ${{ matrix.target == 'linux-arm64' }}
-          sparse-checkout: &portable-paths ${{ matrix.target == 'linux-arm64' && env.HOST_BUILD_PATHS || env.HOST_E2E_PATHS }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ matrix.target == 'linux-arm64' && env.HOST_BUILD_PATHS || env.HOST_E2E_PATHS }}
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -997,10 +1011,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: ${{ matrix.target == 'linux-arm64' }}
-          sparse-checkout: *portable-paths
+        with: *station-host-portable-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: matrix.target != 'linux-x64'
@@ -1191,8 +1202,9 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &station-host-linux-bin-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
           sparse-checkout: *station-host-build-paths
         id: checkout
         timeout-minutes: 1
@@ -1201,9 +1213,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *station-host-build-paths
+        with: *station-host-linux-bin-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -1310,30 +1320,48 @@ jobs:
     # faults-0 installs the sample plugins. The black-box gate reads the Pion tests named in blackbox-suites.json.
     env:
       HOST_FAULTS_MOVES_PATHS: |
-        .github/actions
-        scripts
-        shared
-        station
-        libs/mesh-transport
-        vendor
-        bin
-        cloud/patches
-        client/shell
-        client/i18n
-        pion/client-core/test
-        pion/station-host/tests
-        pion/station-host/scripts
-        pion/station/scripts
-        pion/cli
-        pion/runner
-        pion/launcher
-        pion/rules/js
-        pion/station/packages/host_shim/native
-        pion/station-host/host_plugins/testdata
-        pion/plugin_sdk/examples/kv_counter
-        pion/plugin_sdk/examples/sched_vn_affinity
-        pion/sched/packages/sched_plugin/testdata
-        pion/sched/vectors
+        /.gitignore
+        /.gitattributes
+        /.node-version
+        /package.json
+        /pnpm-lock.yaml
+        /tsconfig.json
+        /client/*.ts
+        /client/Cargo.toml
+        /client/Cargo.lock
+        /pion/station/TOOLCHAIN
+        /pion/station-host/pion.toml
+        /pion/station-host/pion.lock
+        /pion/client-core/pion.toml
+        /pion/client-core/pion.lock
+        /cloud/package.json
+        /cloud/pnpm-lock.yaml
+        /cloud/tsconfig.json
+        /.github/actions/
+        /scripts/
+        /shared/
+        /station/
+        /libs/mesh-transport/
+        /vendor/
+        /bin/
+        /cloud/patches/
+        /client/shell/
+        /client/i18n/
+        /pion/client-core/test/ci-node-tmp.sh
+        /pion/client-core/test/fixtures/hub-open.json
+        /pion/station-host/tests/
+        /pion/station-host/scripts/
+        /pion/station/scripts/
+        /pion/cli/
+        /pion/runner/
+        /pion/launcher/
+        /pion/rules/js/
+        /pion/station/packages/host_shim/native/
+        /pion/station-host/host_plugins/testdata/
+        /pion/plugin_sdk/examples/kv_counter/
+        /pion/plugin_sdk/examples/sched_vn_affinity/
+        /pion/sched/packages/sched_plugin/testdata/
+        /pion/sched/vectors/
       HOST_BLACKBOX_PATHS: |
         /*
         !/*/
@@ -1376,10 +1404,10 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &station-host-e2e-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: ${{ !startsWith(matrix.shard, 'blackbox-') }}
-          sparse-checkout: &host-e2e-paths ${{ startsWith(matrix.shard, 'blackbox-') && env.HOST_BLACKBOX_PATHS || env.HOST_FAULTS_MOVES_PATHS }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ startsWith(matrix.shard, 'blackbox-') && env.HOST_BLACKBOX_PATHS || env.HOST_FAULTS_MOVES_PATHS }}
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1387,10 +1415,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: ${{ !startsWith(matrix.shard, 'blackbox-') }}
-          sparse-checkout: *host-e2e-paths
+        with: *station-host-e2e-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -2085,31 +2110,49 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &station-host-engines-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           # Rows parity checks CREATE TABLE in builders_legacy as well as station/src.
           # Both jobs can build the launcher and runner when their archives are missing.
+          sparse-checkout-cone-mode: false
           sparse-checkout: &host-engine-paths |
-            .github/actions
-            scripts
-            shared
-            station
-            libs/mesh-transport
-            vendor
-            bin
-            cloud/patches
-            client/shell
-            client/i18n
-            pion/client-core/test
-            pion/station-host/tests
-            pion/station-host/scripts
-            pion/station/scripts
-            pion/cli
-            pion/runner
-            pion/launcher
-            pion/rules/js
-            pion/station/packages/builders_legacy
-            pion/station/packages/host_shim/native
+            /.gitignore
+            /.gitattributes
+            /.node-version
+            /package.json
+            /pnpm-lock.yaml
+            /tsconfig.json
+            /client/*.ts
+            /client/Cargo.toml
+            /client/Cargo.lock
+            /pion/station/TOOLCHAIN
+            /pion/station-host/pion.toml
+            /pion/station-host/pion.lock
+            /pion/client-core/pion.toml
+            /pion/client-core/pion.lock
+            /cloud/package.json
+            /cloud/pnpm-lock.yaml
+            /cloud/tsconfig.json
+            /.github/actions/
+            /scripts/
+            /shared/
+            /station/
+            /libs/mesh-transport/
+            /vendor/
+            /bin/
+            /cloud/patches/
+            /client/shell/
+            /client/i18n/
+            /pion/client-core/test/ci-node-tmp.sh
+            /pion/station-host/tests/
+            /pion/station-host/scripts/
+            /pion/station/scripts/
+            /pion/cli/
+            /pion/runner/
+            /pion/launcher/
+            /pion/rules/js/
+            /pion/station/packages/builders_legacy/
+            /pion/station/packages/host_shim/native/
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2117,9 +2160,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *host-engine-paths
+        with: *station-host-engines-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -2252,8 +2293,9 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &station-host-rows-parity-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
           sparse-checkout: *host-engine-paths
         id: checkout
         timeout-minutes: 1
@@ -2262,9 +2304,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *host-engine-paths
+        with: *station-host-rows-parity-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -2724,11 +2764,12 @@ jobs:
           fi
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
       - uses: actions/checkout@v7
-        with:
+        with: &c-sys-shims-macos-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
           sparse-checkout: &c-sys-shims-paths |
-            pion/station/packages/host_shim/native
-            pion/station-main/packages/station_sys/native
+            /pion/station/packages/host_shim/native/
+            /pion/station-main/packages/station_sys/native/
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2736,9 +2777,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *c-sys-shims-paths
+        with: *c-sys-shims-macos-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2798,8 +2837,9 @@ jobs:
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v7
-        with:
+        with: &c-sys-shims-windows-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
           sparse-checkout: *c-sys-shims-paths
         id: checkout
         timeout-minutes: 1
@@ -2808,9 +2848,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *c-sys-shims-paths
+        with: *c-sys-shims-windows-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2850,11 +2888,15 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &wait-shell-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: &pion-station-main-wait-shell-paths |
-            .github/actions/node
-            scripts
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.node-version
+            /.github/actions/node/
+            /scripts/wait-shell.sh
+            /scripts/with-timeout.sh
+            /scripts/native.ts
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2862,9 +2904,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *pion-station-main-wait-shell-paths
+        with: *wait-shell-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
@@ -2916,25 +2956,47 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with:
+        with: &launcher-guards-and-harness-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: &pion-station-main-launcher-guards-and-harness-paths |
-            .github
-            scripts
-            shared
-            station
-            client/i18n
-            pion/app/scripts
-            pion/launcher
-            pion/cli/scripts
-            pion/station
-            pion/station-main
-            pion/station-test-harness
-            pion/station-host/host_main/src
-            pion/station-host/host_upkeep/tests
-            pion/base
-            pion/rules
-            pion/sched
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
+            /.gitattributes
+            /.node-version
+            /package.json
+            /pnpm-lock.yaml
+            /tsconfig.json
+            /client/*.ts
+            /client/Cargo.toml
+            /client/Cargo.lock
+            /pion/station-host/pion.toml
+            /pion/station-host/pion.lock
+            /pion/app/TOOLCHAIN
+            /pion/app/pion.*
+            /pion/cli/pion.*
+            /pion/client-core/pion.toml
+            /pion/client-core/pion.lock
+            /cloud/package.json
+            /cloud/pnpm-lock.yaml
+            /cloud/tsconfig.json
+            /.github/
+            /scripts/
+            /shared/
+            /station/
+            !/station/test/*.test.ts
+            /station/test/w10-0-station-pion-guards.test.ts
+            /client/i18n/
+            /pion/app/scripts/
+            /pion/launcher/
+            /pion/cli/scripts/
+            /pion/station/
+            /pion/station-main/
+            /pion/station-test-harness/
+            /pion/station-host/host_main/src/
+            /pion/station-host/host_upkeep/tests/
+            /pion/base/
+            /pion/rules/
+            /pion/sched/
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2942,9 +3004,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout: *pion-station-main-launcher-guards-and-harness-paths
+        with: *launcher-guards-and-harness-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 

@@ -1427,7 +1427,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     // Ignore generated siblings used only in bundles (e.g. repo-rules-hook.mjs).
     for (const m of source.matchAll(/new URL\(\s*["'](\.\.?\/[^"']+)["'],\s*import\.meta\.url/g)) {
       const path = posix.join(posix.dirname(file), m[1]!);
-      if (existsSync(join(root, path))) paths.push(path);
+      if (path !== "." && existsSync(join(root, path))) paths.push(path);
     }
     for (const m of source.matchAll(/\breadFile(?:Sync)?\(\s*["']([\w./-]+\/[\w./-]+)["']/g)) {
       if (existsSync(join(root, m[1]!))) paths.push(m[1]!);
@@ -1466,6 +1466,13 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
       let selectedFiles: Set<string> | undefined;
       let prefix = "";
       const seen = new Set<string>();
+      const mainCheckout = workflow === ".github/workflows/pion-station-main.yml" &&
+        ["station-host-portable", "station-host-linux-bin", "station-host-e2e", "station-host-engines",
+          "station-host-rows-parity", "c-sys-shims-macos", "c-sys-shims-windows", "wait-shell", "launcher-guards-and-harness"].includes(job);
+      let portableX64 = false;
+      let casScope = "";
+      let stationPnpm = false;
+      let setupNative = false;
       function visit(file: string) {
         if (seen.has(file)) return;
         seen.add(file);
@@ -1486,11 +1493,42 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
         }
         const action = docs[file]?.runs;
         if (action) {
-          for (const step of action.steps ?? []) check(step);
+          if (mainCheckout && file === ".github/actions/node/action.yml") visit(".node-version");
+          for (const step of action.steps ?? []) {
+            if (selectedFiles && mainCheckout && file === ".github/actions/setup/action.yml") {
+              if (!setupNative && step.if?.includes("inputs.native == 'true'")) continue;
+              if (stationPnpm && step.if?.includes("steps.pnpm.outputs.scope == ''")) continue;
+            }
+            if (casScope && file === ".github/actions/pion-cas/action.yml" && step.id === "key") {
+              const env = (step as Step & { env: Record<string, string> }).env;
+              for (const value of Object.values(env)) {
+                const guard = value.match(/steps\.scope\.outputs\.scope (==|!=) '([^']+)'/);
+                if (guard && (guard[1] === "==") !== (casScope === guard[2])) continue;
+                checkHashes(value, selectedFiles!);
+              }
+            } else check(step);
+          }
         } else if (/\.(?:ts|m?js)$/.test(file)) {
           for (const dep of dependencies(file)) visit(dep);
         } else if (file.endsWith(".sh")) {
           for (const dep of shellFiles(file)) visit(dep);
+        }
+      }
+      function checkHashes(value: unknown, filesInTree: Set<string>) {
+        for (const match of JSON.stringify(value).matchAll(/hashFiles\(([^()]*)\)/g)) {
+          const args = match[1]!;
+          let files = hashInputs.get(args);
+          if (!files) {
+            const patterns = [...args.matchAll(/'([^']+)'/g)].map(m => m[1]!);
+            const specs = patterns.map(p => p.startsWith("!") ? ":(exclude,glob)" + p.slice(1) : ":(glob)" + p);
+            files = execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: root, encoding: "utf8" })
+              .split("\0").filter(Boolean);
+            hashInputs.set(args, files);
+          }
+          for (const file of files) {
+            if (portableX64 && file.startsWith("pion/station-host/") && file.endsWith("_test.pion")) continue;
+            if (!filesInTree.has(file)) missing.add(job + " cache key needs " + file);
+          }
         }
       }
       function check(step: Step) {
@@ -1522,7 +1560,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             }).value;
             // ARM builds and packs the host. The x64 checkout also runs every E2E command below.
             cone = coneFor("linux-arm64");
-            assert.ok(cone);
+            assert.equal(cone, false, job + " linux-arm64");
+            selectedFiles = selected(String(pathsFor("linux-arm64")));
+            portableX64 = false;
+            casScope = "host";
             dirs = String(pathsFor("linux-arm64")).trim().split(/\s+/);
             seen.clear();
             for (const file of ["pion/client-core/test/ci-node-tmp.sh", "pion/station-host/scripts/build.sh",
@@ -1531,12 +1572,22 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             for (const part of ["station-pion", "shell-station"]) {
               for (const [file] of inputsByGit(inputsOf(part))) visit(file);
             }
+            portableX64 = true;
             paths = String(pathsFor("linux-x64"));
           }
           dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
           cone = coneFor(job === "natives-build" ? "linux-arm64" : "linux-x64");
           seen.clear();
+          if (mainCheckout) {
+            assert.equal(mode, false, job);
+            assert.equal(typeof paths, "string", job);
+            selectedFiles = selected(String(paths));
+            if (job.startsWith("c-sys-shims-")) {
+              visit("pion/station/packages/host_shim/native/");
+              visit("pion/station-main/packages/station_sys/native/");
+            }
+          }
           if (workflow === ".github/workflows/pipeline.yml" &&
               ["check-station", "check-station-pr", "station-win-arm64", "station-win-arm64-tests", "mac-build"].includes(job)) {
             assert.equal(cone, false, job);
@@ -1611,18 +1662,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             selectedFiles = selected(String(paths));
             // Check every tracked input to the workflow's hashFiles calls, including each lockfile
             // under a package. A missing file silently changes the cache key on the hosted runner.
-            for (const match of JSON.stringify(steps).matchAll(/hashFiles\(([^()]*)\)/g)) {
-              const args = match[1]!;
-              let files = hashInputs.get(args);
-              if (!files) {
-                const patterns = [...args.matchAll(/'([^']+)'/g)].map(m => m[1]!);
-                const specs = patterns.map(p => p.startsWith("!") ? ":(exclude,glob)" + p.slice(1) : ":(glob)" + p);
-                files = execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: root, encoding: "utf8" })
-                  .split("\0").filter(Boolean);
-                hashInputs.set(args, files);
-              }
-              for (const file of files) assert.ok(selectedFiles.has(file), job + " cache key needs " + file);
-            }
+            checkHashes(steps, selectedFiles);
             if (job !== "plan") visit("pion/app/TOOLCHAIN_SEED");
             visit("pion/app/TOOLCHAIN");
             if (job === "pion-ui-check") {
@@ -1724,6 +1764,15 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
         }
         if (!dirs.length) return;
+        if (selectedFiles && mainCheckout) checkHashes(step, selectedFiles);
+        if (step.uses === "./.github/actions/setup") {
+          stationPnpm = step.with?.["pnpm-cache-scope"] === "station";
+          setupNative = String(step.with?.native ?? false) !== "false";
+        }
+        if (selectedFiles && mainCheckout && step.uses === "./.github/actions/pion-cas") {
+          const slot = String(step.with?.slot);
+          casScope = slot.includes("station-host-token") ? "core" : /station-host|station-pion/.test(slot) ? "host" : "station";
+        }
         if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
         for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
           if (/^\s*#/.test(line)) continue;
@@ -1760,7 +1809,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
       }
     }
   }
-  assert.deepEqual([...missing], []);
+  assert.ok(!missing.size, [...missing].join("\n"));
 });
 
 test("both session gates restore mesh before tests and reject a skipped planned matrix", () => {
