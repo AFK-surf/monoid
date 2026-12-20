@@ -39,7 +39,7 @@ pub let CLOUD_ARCHIVE_DDL : String = EVICTED_ATTACHMENTS_DDL + "CREATE TABLE IF 
 "CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;" +
 "CREATE TABLE IF NOT EXISTS cloud_archive_objects (" +
 "  target_id TEXT NOT NULL, key TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0," +
-"  uploaded_at INTEGER NOT NULL, PRIMARY KEY (target_id, key)" +
+"  uploaded_at INTEGER NOT NULL, orig_sha256 TEXT, orig_size INTEGER, stored_sha256 TEXT, stored_size INTEGER, codec TEXT, PRIMARY KEY (target_id, key)" +
 ") WITHOUT ROWID;" +
 "CREATE INDEX IF NOT EXISTS threads_cloud_evicted ON threads (id) WHERE cloud_evicted_at IS NOT NULL;" +
 "CREATE INDEX IF NOT EXISTS sessions_cloud_evicted ON sessions (key) WHERE cloud_evicted_at IS NOT NULL;" +
