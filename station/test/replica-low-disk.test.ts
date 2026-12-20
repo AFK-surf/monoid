@@ -139,6 +139,9 @@ test("low disk pauses new incoming replica.put with hysteresis, keeps existing c
 
   // 1. Entering "soft" from healthy does NOT pause.
   lowPeer.copies.setDiskTier("soft");
+  assert.equal(lowPeer.copies.diskPressure(), true);
+  const softHello = await origin.bus.ask(lowPeer.id, { method: "replica.hello", workspace: HOME, formerly: [], acceptCopies: true });
+  assert.equal(softHello.acceptCopies, true);
   assert.equal(lowPeer.copies.diskLowPaused(), false);
 
   // 2. Entering "low" pauses incoming replica.put, announces acceptCopies: false via replica.hello,
@@ -194,6 +197,7 @@ test("low disk pauses new incoming replica.put with hysteresis, keeps existing c
   // 4. Recovering to "ok" clears pause, re-announces replica.hello, and origin resumes syncing to lowPeer.
   mesh.log.length = 0;
   lowPeer.copies.setDiskTier("ok");
+  assert.equal(lowPeer.copies.diskPressure(), false);
   assert.equal(lowPeer.copies.diskLowPaused(), false);
   await mesh.settle();
 

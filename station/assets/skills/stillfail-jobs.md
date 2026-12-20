@@ -143,7 +143,7 @@ on the host station. The chat's next task gets the same VM while it is kept (3 m
 tasks left in it; tasks wait in turn when every account holds its 3 of that GPU. All tasks of this session share one directory on the target (the working
 directory of each task), so a later task can build in what an earlier one cloned. Keep checkouts, worktrees and build
 output inside it rather than elsewhere on that machine (or over ssh): it is removed with anything still running when
-this chat is archived or deleted, or after 14 days unused, which is what keeps the target's disk free. Pin inputs and
+this chat is archived or deleted, or after 3 days unused, which is what keeps the target's disk free. Pin inputs and
 versions: clone or fetch the intended revision there, or upload a bundle.
 
 If prepare fails or is interrupted, start refuses that key until a prepare succeeds. Retry the intended prepare; use a

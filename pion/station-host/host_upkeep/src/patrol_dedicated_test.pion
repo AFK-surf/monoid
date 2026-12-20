@@ -484,3 +484,16 @@ test "patrol-dedicated: upkeep-state.json read/parse/write failures fall back to
   }
   pd_cleanup(data)
 }
+
+test "cloud archive pressure kicks on soft every five minutes, only with sessions" {
+  let state = DedicatedCacheState::new()
+  let times : Array[Int64] = []
+  let kick = fn(n : Int64) -> Unit { times.push(n) }
+  kick_on_pressure(state, false, station_ops::DiskTier::Soft, 0L, kick)
+  kick_on_pressure(state, true, station_ops::DiskTier::Ok, 0L, kick)
+  kick_on_pressure(state, true, station_ops::DiskTier::Soft, 0L, kick)
+  kick_on_pressure(state, true, station_ops::DiskTier::Soft, 240000L, kick)
+  kick_on_pressure(state, true, station_ops::DiskTier::Soft, 300000L, kick)
+  kick_on_pressure(state, true, station_ops::DiskTier::Low, 10L, kick)
+  debug_assert(times.length() == 3 && times[0] == 0L && times[1] == 300000L && times[2] == 10L)
+}

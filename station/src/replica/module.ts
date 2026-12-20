@@ -123,7 +123,7 @@ export const CopiesLive = Layer.effectDiscard(
         return out;
       },
       s3: { pace: copies.pace },
-      diskLow: () => copies.diskLowPaused(),
+      diskLow: () => copies.diskPressure(),
     });
     hub.cloudArchive = cloudArchive;
     store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(agents.config.raw()), key.id, copies.formerly(), cloud.home());

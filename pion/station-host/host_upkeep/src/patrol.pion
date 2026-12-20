@@ -170,6 +170,7 @@ fn UpkeepTimestamps::set_orphan_rooms(self : UpkeepTimestamps, at : Int64) -> Un
 }
 
 struct DedicatedCacheInner {
+  mut last_cloud_kick_at : Option[Int64]
   mut last_external_caches_at : Option[Int64]
   external_no_gain_until : Array[Int64]
 }
@@ -185,9 +186,28 @@ pub fn DedicatedCacheState::new() -> DedicatedCacheState {
   DedicatedCacheState::{
     scan_lock: Mutex::new(0),
     inner: Mutex::new(DedicatedCacheInner::{
+      last_cloud_kick_at: None,
       last_external_caches_at: None,
       external_no_gain_until: [0L],
     }),
+  }
+}
+
+pub fn DedicatedCacheState::should_kick_cloud_pressure(self : DedicatedCacheState, now : Int64, every_ms : Int64) -> Bool {
+  self.inner.with_lock(fn(f) {
+    match f.last_cloud_kick_at {
+      Some(prev) if now >= prev && now - prev < every_ms => false
+      _ => {
+        f.last_cloud_kick_at = Some(now)
+        true
+      }
+    }
+  })
+}
+
+fn kick_on_pressure(state : DedicatedCacheState, sessions : Bool, tier : station_ops::DiskTier, now : Int64, kick : (Int64) -> Unit) -> Unit {
+  if sessions && !(tier is Ok) && state.should_kick_cloud_pressure(now, CLOUD_DISK_LOW_EVICT_EVERY_MS) {
+    kick(now)
   }
 }
 
@@ -529,7 +549,7 @@ fn run_dedicated_caches_locked(
         if host_runtime::cancelled(t) || !is_dedicated() {
           break
         }
-        match station_jobs::step_dedicated_mbc_cursor(fs, data, cur, no_gain, max_buckets=max_b, max_units=max_u) {
+        match station_jobs::step_dedicated_mbc_cursor(fs, data, cur, no_gain, max_buckets=max_b, max_units=max_u, is_dedicated=is_dedicated) {
           Some(_) => break
           None => ()
         }
@@ -604,6 +624,7 @@ pub fn relieve_if_low(
   clones_active : () -> Bool = fn() -> Bool { false },
   dedicated : Option[DedicatedCacheState] = None,
   dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+  cloud_kick : (Int64) -> Unit = cloud_archive_kick,
 ) -> Int64 {
   let (free, total) = match (world.disk)() {
     Some(d) => d
@@ -624,6 +645,7 @@ pub fn relieve_if_low(
     Some(d) => d
     None => DedicatedCacheState::new()
   }
+  kick_on_pressure(ded_state, p.sessions is Some(_), tier, now, cloud_kick)
   renewables(w, t, data, p, lock, ded_state, tier_str, now, dedicated_hooks=dedicated_hooks)
   if host_runtime::cancelled(t) { return delay }
   let done = ReliefDone::new()

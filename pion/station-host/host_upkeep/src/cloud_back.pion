@@ -354,7 +354,7 @@ fn worker_archive(
     seal_most: CLOUD_SEAL_MOST,
     evict_most: CLOUD_EVICT_MOST,
     evict_every_ms: CLOUD_EVICT_EVERY_MS,
-    disk_low: fn() -> Bool { read_disk_low_paused(data) || station_ops::is_disk_low(data) },
+    disk_low: fn() -> Bool { read_disk_low_paused(data) || station_ops::is_disk_soft_or_low(data) },
     disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
     disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
