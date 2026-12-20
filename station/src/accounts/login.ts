@@ -67,6 +67,8 @@ import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { VIBE_MIN_VERSION, vibeHome, vibeProbeEnv, vibeScrubbed, vibeVersionOk } from "../agents/vibe.ts";
 import { AGY_LOGIN_ENV, AGY_NO_UPDATES, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { applyLoginEgressProxyEnv } from "../ops/agent-env.ts";
+import { PoolEgressTcpProxy } from "../ops/pool-egress-tcp-proxy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -185,10 +187,10 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// chose by itself before the way could be chosen).
 /// `plan`: the subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's, its harness's sign-in).
 /// `pool`: started by the pool's console (`LoginJob.pool`).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean };
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean; egressProxyUrl?: string };
 /// What a sign-in of the station's own (no command) is for: a profile's id and home, and whether the pool's console
 /// started it.
-type SignInProfile = { id: string; home: string; pool?: boolean };
+type SignInProfile = { id: string; home: string; pool?: boolean; egressProxyUrl?: string };
 const poolMark = (p: { pool?: boolean }): { pool?: true } => (p.pool === true ? { pool: true } : {});
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
@@ -204,6 +206,7 @@ type Running = {
   output: string;
   cancelTimer: () => void;
   letGo: () => void;
+  egressProxy?: PoolEgressTcpProxy;
   exited: boolean;
   lang: Lang;
   stop?: () => void;
@@ -417,7 +420,7 @@ export class LoginManager {
     return this.pages?.poolBrowser(pageKey(profile)) ?? null;
   }
 
-  async openPoolPage(profile: string, run: number | undefined, egress?: { sourceIp: string; dnsServer?: string }): Promise<PoolBrowserLike> {
+  async openPoolPage(profile: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<PoolBrowserLike> {
     const running = this.jobs.get(profile);
     if (!running?.job.pool || running.job.run !== run) throw new Error("the pool sign-in has changed");
     await this.#openPage(profile, running.lang, null, true, egress);
@@ -426,7 +429,7 @@ export class LoginManager {
     return browser;
   }
 
-  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean, poolEgress?: { sourceIp: string; dnsServer?: string }): Promise<string> {
+  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<string> {
     const running = this.jobs.get(profile);
     if (!running || Boolean(running.job.pool) !== pool) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (this.pages === null || !this.pages.can()) throw new Error(tr(lang, "station.loginPage.noBrowser"));
@@ -539,6 +542,17 @@ export class LoginManager {
     } else {
       return this.refused(profile.id, profile.runtime, `unknown runtime ${profile.runtime}`);
     }
+    let egressProxy: PoolEgressTcpProxy | undefined;
+    if (profile.egressProxyUrl !== undefined) {
+      try {
+        egressProxy = new PoolEgressTcpProxy({ upstreamProxyUrl: profile.egressProxyUrl, hosts: [] });
+        const localUrl = await egressProxy.listen();
+        env = applyLoginEgressProxyEnv(env, localUrl);
+      } catch (e) {
+        if (egressProxy !== undefined) await egressProxy.close().catch(() => {});
+        return this.refused(profile.id, profile.runtime, tr(lang, "station.login.cannotRun", { error: (e as Error).message }), undefined, profile.pool === true);
+      }
+    }
     const now = this.background.now();
     const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
     const id = profile.id;
@@ -549,6 +563,7 @@ export class LoginManager {
       ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
       ...(profile.runtime === "vibe" ? { vibe: { buf: "", step: "init" } } : {}),
       ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, da1: false, da2: false } } : {}),
+      ...(egressProxy !== undefined ? { egressProxy } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
       letGo: holdUpdates(),
     };
@@ -720,8 +735,8 @@ export class LoginManager {
   /// github.com/login/device, then the token the profile keeps for its sessions.
   startCopilot(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "copilot", lang, {
-      start: () => startCopilotDevice(),
-      ask: (code) => copilotDeviceToken(code),
+      start: () => startCopilotDevice(profile.egressProxyUrl),
+      ask: (code) => copilotDeviceToken(code, profile.egressProxyUrl),
       keep: async (token) => () => writeCopilotToken(profile.home, token.access),
     });
   }
@@ -1379,6 +1394,11 @@ export class LoginManager {
     running.cancelTimer();
     running.stop?.();
     running.letGo();
+    if (running.egressProxy !== undefined) {
+      const p = running.egressProxy;
+      running.egressProxy = undefined;
+      void p.close().catch(() => {});
+    }
     // (a command still running is waited for before its files are touched: `gone`)
     const gone = !running.exited && running.child ? new Promise<void>((done) => running.child!.once("close", () => done())) : Promise.resolve();
     if (!running.exited && running.child) {

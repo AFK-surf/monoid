@@ -25,6 +25,7 @@ import { LoginCommitting, type LoginJob, type LoginState } from "../accounts/log
 import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
 import type { Viewer } from "../mesh/credential.ts";
+import { clearAllLoginEgressOverrides, clearLoginEgressOverride, isPoolEgressStrict, markLoginEgressOverrideDone, setLoginEgressOverride } from "../ops/agent-env.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { LANGS, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -76,6 +77,83 @@ const IP_LITERAL_CHARS = /^[0-9A-Fa-f:.]{2,45}$/;
 /// Strict IPv4 or IPv6 literal check (no brackets, zone IDs, CIDR, whitespace, or shell metacharacters).
 export function isPoolIpLiteral(v: unknown): v is string {
   return typeof v === "string" && IP_LITERAL_CHARS.test(v) && isIP(v) !== 0;
+}
+
+const POOL_PROXY_URL_MOST = 2048;
+
+function isPrivateOrLoopbackIp(ip: string): boolean {
+  const kind = isIP(ip);
+  if (kind === 4) {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+    const [a, b] = parts as [number, number, number, number];
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (kind === 6) {
+    const clean = ip.split("%")[0]!.toLowerCase();
+    let v6: string;
+    try {
+      v6 = new URL(`http://[${clean}]/`).hostname.slice(1, -1).toLowerCase();
+    } catch {
+      return false;
+    }
+    return v6 === "::1" || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6);
+  }
+  return false;
+}
+
+/// Validates an explicit upstream HTTP CONNECT proxy URL:
+/// only `http://`, loopback or private IPv4/IPv6 literal host (127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12,
+/// 192.168.0.0/16, 100.64.0.0/10, ::1, fc00::/7, fe80::/10), explicit valid port 1..65535, no path/query/hash.
+export function isPoolProxyUrl(v: unknown): v is string {
+  if (typeof v !== "string" || v.length === 0 || v.length > POOL_PROXY_URL_MOST || /[\s\r\n\0]/.test(v)) return false;
+  if (!v.startsWith("http://")) return false;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" || (u.pathname !== "" && u.pathname !== "/") || u.search !== "" || u.hash !== "") return false;
+  // Require explicit :port in the raw authority (new URL omits port 80 from u.port).
+  const rest = v.slice("http://".length);
+  const slash = rest.indexOf("/");
+  const authority = slash >= 0 ? rest.slice(0, slash) : rest;
+  const at = authority.lastIndexOf("@");
+  const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
+  let portStr = "";
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close < 2 || hostPort[close + 1] !== ":") return false;
+    portStr = hostPort.slice(close + 2);
+  } else {
+    const colon = hostPort.lastIndexOf(":");
+    if (colon <= 0 || hostPort.indexOf(":") !== colon) return false;
+    portStr = hostPort.slice(colon + 1);
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  if (port < 1 || port > 65535) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  return isPrivateOrLoopbackIp(host);
+}
+
+/// Redacts credentials from a proxy URL for safe logging (prints only `host:port` or `[redacted]`).
+export function redactPoolProxyUrl(v: string): string {
+  try {
+    const u = new URL(v);
+    if (!u.hostname) return "[redacted]";
+    const port = u.port || (u.protocol === "http:" ? "80" : u.protocol === "https:" ? "443" : "");
+    return port ? `${u.hostname}:${port}` : u.hostname;
+  } catch {
+    return "[redacted]";
+  }
 }
 
 export const POOL_NOT_POOL = "machine is not a pool host";
@@ -260,8 +338,8 @@ const only = (o: Record<string, unknown>, keys: string[], what: string) => {
 
 /// A sign-in asked for: a new account of `runtime` (`enterprise`: a company's Google account, the Antigravity CLI's
 /// alone), or profile `profile_id` signed in again (its `runtime` checked against the profile's where both are given);
-/// with a code to apply at once, by its sequence or not, and optional transparent egress IP/DNS for `pool-netns`.
-export type PoolLoginStart = { id: string; runtime?: PoolLoginRuntime; profile_id?: string; enterprise?: boolean; code?: string; code_seq?: number; egress_source_ip?: string; egress_dns?: string };
+/// with a code to apply at once, by its sequence or not, and optional egress proxy URL or IP/DNS for `pool-netns`.
+export type PoolLoginStart = { id: string; runtime?: PoolLoginRuntime; profile_id?: string; enterprise?: boolean; code?: string; code_seq?: number; egress_source_ip?: string; egress_dns?: string; egress_proxy_url?: string };
 /// A `login` of `PUT /v1/pool/config` (DESIGN-CONTRACT §3.2): what the console wants of its sign-in, put again as it
 /// stands; `code_seq` alone (0 before any code, or once the console let a code go) asks no code to be typed in.
 export type PoolLoginDirective = PoolLoginStart & { action: "run" | "cancel" };
@@ -300,13 +378,17 @@ function startOf(o: Record<string, unknown>, what: string, needSeq: boolean): Po
     if (isIP(out.egress_source_ip) !== isIP(o.egress_dns)) throw new PoolLoginRefused(400, `${what}: egress_source_ip and egress_dns must use the same IP family`);
     out.egress_dns = o.egress_dns;
   }
+  if (o.egress_proxy_url !== undefined && o.egress_proxy_url !== null) {
+    if (!isPoolProxyUrl(o.egress_proxy_url)) throw new PoolLoginRefused(400, `${what}: egress_proxy_url must be a valid http:// private or loopback IP literal URL with port`);
+    out.egress_proxy_url = o.egress_proxy_url;
+  }
   return out;
 }
 
 /// `POST /v1/pool/logins`'s body, or why not.
 export function parsePoolLoginStart(body: unknown): PoolLoginStart {
   if (!isObject(body)) throw new PoolLoginRefused(400, "a pool login is a JSON object");
-  only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "pool login");
+  only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "pool login");
   return startOf(body, "pool login", false);
 }
 
@@ -321,7 +403,7 @@ export function parsePoolLoginCode(body: unknown): { code: string; seq?: number 
 /// A config's `login`, or why not (share/pool.ts `parsePoolConfig` words it as a PoolConfigError).
 export function parsePoolLoginDirective(v: unknown): PoolLoginDirective {
   if (!isObject(v)) throw new PoolLoginRefused(400, "login must be an object");
-  only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "login");
+  only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "login");
   if (v.action === "cancel") {
     if (typeof v.id !== "string" || !ID.test(v.id)) throw new PoolLoginRefused(400, "login: id must be an id of at most 128 characters");
     return { id: v.id, action: "cancel" };
@@ -337,8 +419,8 @@ export type PoolLoginDeps = {
   isPool(): boolean;
   now(): number;
   profile(id: string): Json | undefined;
-  newLogin(input: Record<string, unknown>): Promise<{ id: string; job: LoginJob }>;
-  startLogin(profile: string): Promise<LoginJob>;
+  newLogin(input: Record<string, unknown>, opts?: { egressProxyUrl?: string }): Promise<{ id: string; job: LoginJob }>;
+  startLogin(profile: string, opts?: { egressProxyUrl?: string }): Promise<LoginJob>;
   /// Each false where the sign-in is writing what it signed in with, or its profile is being made: it ends as that does.
   dropLogin(key: string): Promise<boolean>;
   cancel(key: string): boolean;
@@ -347,7 +429,9 @@ export type PoolLoginDeps = {
   submitCode(key: string, code: string): Promise<LoginJob>;
   browserAvailable?(): boolean;
   browser?(key: string): PoolBrowserLike | null;
-  openBrowser?(key: string, run: number | undefined, egress?: { sourceIp: string; dnsServer?: string }): Promise<PoolBrowserLike>;
+  openBrowser?(key: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<PoolBrowserLike>;
+  /// Whether `egress_strict` is enabled (defaults to `isPoolEgressStrict()`).
+  egressStrict?: () => boolean;
   changes?: (listener: () => void) => () => void;
   file?: string;
   /// How `file` is read (tests hold a read back; none: from disk).
@@ -377,9 +461,10 @@ type Entry = {
   endedAt: number | null;
   /// Whether it is one of the kept (started, or read back): a refusal said in its place is not, and its id may start.
   kept: boolean;
-  /// Optional transparent egress IP/DNS carried on the login directive for `pool-netns`.
+  /// Optional transparent egress IP/DNS or explicit proxy URL carried on the login directive.
   egressSourceIp?: string;
   egressDns?: string;
+  egressProxyUrl?: string;
 };
 /// One that ended, kept POOL_LOGIN_KEPT_MS for its id asked again: its public fields alone (no link, no code).
 type Recent = Omit<PoolLoginSnapshot, "url" | "user_code" | "browser_available" | "browser_open"> & { ended_at: number };
@@ -781,7 +866,10 @@ export class PoolLogins {
     };
   }
 
-  roleLost(): void { this.#closeBrowser("not_pool"); }
+  roleLost(): void {
+    this.#closeBrowser("not_pool");
+    clearAllLoginEgressOverrides();
+  }
 
   #closeBrowser(reason: PoolBrowserEnd): void {
     for (const e of this.#entries.values()) {
@@ -805,7 +893,19 @@ export class PoolLogins {
       const e = this.#browserEntry(id, gen, true);
       if (!this.deps.browserAvailable?.() || !this.deps.openBrowser) throw new PoolLoginRefused(409, "the station browser is unavailable");
       try {
-        const egress = e.egressSourceIp !== undefined ? { sourceIp: e.egressSourceIp, ...(e.egressDns !== undefined ? { dnsServer: e.egressDns } : {}) } : undefined;
+        const strict = this.deps.egressStrict?.() ?? isPoolEgressStrict();
+        if (strict && e.egressProxyUrl === undefined && e.egressSourceIp === undefined) {
+          throw new PoolLoginRefused(409, "egress_strict requires egress_proxy_url or egress_source_ip for pool browser launch");
+        }
+        const egress =
+          e.egressProxyUrl !== undefined || e.egressSourceIp !== undefined || strict
+            ? {
+                ...(e.egressProxyUrl !== undefined ? { proxyUrl: e.egressProxyUrl } : {}),
+                ...(e.egressSourceIp !== undefined ? { sourceIp: e.egressSourceIp } : {}),
+                ...(e.egressDns !== undefined ? { dnsServer: e.egressDns } : {}),
+                ...(strict ? { strict: true } : {}),
+              }
+            : undefined;
         const browser = await this.deps.openBrowser(e.key, e.run, egress);
         try {
           if (this.#browserEntry(id, gen, true) !== e || !browser.open) throw new PoolLoginRefused(409, "the sign-in browser closed");
@@ -882,6 +982,11 @@ export class PoolLogins {
     // (every id that ended within POOL_LOGIN_KEPT_MS stays answerable: past as many, none is started)
     const window = this.#recent.filter((r) => this.deps.now() - r.ended_at <= POOL_LOGIN_KEPT_MS).length;
     if (window >= POOL_LOGIN_RECENT_MOST) throw new PoolLoginRefused(429, "too many pool sign-ins within ten minutes; ask again later");
+    const strict = this.deps.egressStrict?.() ?? isPoolEgressStrict();
+    if (strict && asked.egress_proxy_url === undefined && asked.egress_source_ip === undefined) {
+      throw new PoolLoginRefused(409, "egress_strict requires egress_proxy_url or egress_source_ip for pool sign-in");
+    }
+    const loginOpts = asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : undefined;
     let entry: Entry;
     if (asked.profile_id !== undefined) {
       const p = this.deps.profile(asked.profile_id);
@@ -891,23 +996,37 @@ export class PoolLogins {
       if (p.machine === true) throw new PoolLoginRefused(409, "the machine's own login is signed in on the machine");
       if (!isPoolLoginRuntime(p.runtime)) throw new PoolLoginRefused(409, `only ${POOL_LOGIN_RUNTIMES.join(", ")} subscriptions are signed in for the pool`);
       if (asked.runtime !== undefined && asked.runtime !== p.runtime) throw new PoolLoginRefused(409, `profile ${asked.profile_id} is not a ${asked.runtime} subscription`);
-      const job = await started(this.deps.startLogin(asked.profile_id));
+      if (asked.egress_proxy_url !== undefined) {
+        setLoginEgressOverride(asked.profile_id, asked.egress_proxy_url);
+      }
+      let job: LoginJob;
+      try {
+        job = await started(this.deps.startLogin(asked.profile_id, loginOpts));
+      } catch (err) {
+        if (asked.egress_proxy_url !== undefined) clearLoginEgressOverride(asked.profile_id);
+        throw err;
+      }
       // (another start took the profile meanwhile: its run is not this one's to follow)
-      if (job.state === "cancelled" || this.deps.job(asked.profile_id)?.run !== job.run) throw new PoolLoginRefused(409, POOL_LOGIN_WORDS.replaced);
-      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}) };
+      if (job.state === "cancelled" || this.deps.job(asked.profile_id)?.run !== job.run) {
+        if (asked.egress_proxy_url !== undefined) clearLoginEgressOverride(asked.profile_id);
+        throw new PoolLoginRefused(409, POOL_LOGIN_WORDS.replaced);
+      }
+      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}), ...(asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : {}) };
       if (this.#leftMeanwhile(gen)) {
         // (one the accounts are already finishing is followed on until it ends)
         if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) {
           this.#entries.set(asked.id, entry);
           this.#syncHold();
+        } else if (asked.egress_proxy_url !== undefined) {
+          clearLoginEgressOverride(asked.profile_id);
         }
         throw new PoolLoginRefused(409, POOL_NOT_POOL);
       }
       this.#entries.set(asked.id, entry);
     } else {
       const runtime = asked.runtime!;
-      const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }));
-      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}) };
+      const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }, loginOpts));
+      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}), ...(asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : {}) };
       if (this.#leftMeanwhile(gen)) {
         if (!(await this.deps.dropLogin(key))) {
           this.#entries.set(asked.id, entry);
@@ -997,6 +1116,11 @@ export class PoolLogins {
   #end(e: Entry, keep: boolean, s: PoolLoginSnapshot) {
     e.ended = { ...s, browser_open: false };
     this.#syncHold();
+    const pid = s.profile_id ?? e.profile;
+    if (e.egressProxyUrl !== undefined && pid !== null) {
+      if (s.state === "done") markLoginEgressOverrideDone(pid, this.deps.now());
+      else clearLoginEgressOverride(pid);
+    }
     this.deps.browser?.(e.key)?.close(s.state === "done" ? "done" : s.state === "cancelled" ? "cancelled" : s.error === POOL_LOGIN_WORDS.replaced ? "replaced" : "error");
     e.endedAt = this.deps.now();
     this.#noteOrder(e.id, e.endedAt);

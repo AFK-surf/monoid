@@ -34,9 +34,10 @@ struct PoolLoginEntry {
   mut ended_at : Int64
   // Whether it is one of the kept (started, or read back): a refusal said in its place is not, and its id may start.
   kept : Bool
-  // Optional transparent `pool-netns` egress IP/DNS carried on the login directive.
+  // Optional transparent `pool-netns` egress IP/DNS or explicit HTTP CONNECT proxy URL carried on the login directive.
   egress_source_ip : Option[String]
   egress_dns : Option[String]
+  egress_proxy_url : Option[String]
 }
 
 fn pool_login_terminal(state : String) -> Bool { state == "done" || state == "failed" || state == "cancelled" }
@@ -196,6 +197,14 @@ fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_co
   if let Some(p) = self.pending.get(e.key) {
     if p.event_id == e.run {
       p.page.end_pool_browser(match field(s,"state") { "done" => "done"; "cancelled" => "cancelled"; _ => "error" })
+    }
+  }
+  let pid = if field(s, "profile_id") != "" { field(s, "profile_id") } else { e.profile }
+  if e.egress_proxy_url.is_some() && pid != "" {
+    if field(s, "state") == "done" {
+      host_upkeep::pool_login_egress_override_mark_done(self.data, pid, now_ms=now)
+    } else {
+      host_upkeep::pool_login_egress_override_clear(self.data, pid)
     }
   }
   if !keep { return }
@@ -520,6 +529,9 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
   // (common pre-launch role/generation check so no stale request ever starts a sign-in engine)
   let (cur_left, cur_pool) = q.pool_role_state()
   if !cur_pool || cur_left != left { return Err(pool_refused(409, host_upkeep::POOL_NOT_POOL, None)) }
+  if host_upkeep::pool_egress_is_strict(None, self.data) && ask.egress_proxy_url.is_none() && ask.egress_source_ip.is_none() {
+    return Err(pool_refused(409, "pool egress proxy is required in strict mode", None))
+  }
   if ask.profile_id != "" {
     let p = match config_profile_local(self.data, ask.profile_id) { Some(p) => p; None => return Err(pool_refused(404, "unknown profile " + ask.profile_id, None)) }
     if is_borrowed(p) { return Err(pool_refused(409, "a profile borrowed from another station is signed in where it is kept", None)) }
@@ -528,22 +540,29 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     let runtime = field(p, "runtime")
     if !host_upkeep::pool_login_runtime(runtime) { return Err(pool_refused(409, "only claude, codex, agy, vibe, copilot subscriptions are signed in for the pool", None)) }
     if ask.runtime != "" && ask.runtime != runtime { return Err(pool_refused(409, "profile " + ask.profile_id + " is not a " + ask.runtime + " subscription", None)) }
-    let r = self.login_profile(ask.profile_id, words)
+    match ask.egress_proxy_url { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, ask.profile_id, u); None => () }
+    let r = self.login_profile(ask.profile_id, words, egress_proxy_url=ask.egress_proxy_url)
     // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)
-    if r.status == 409 && pool_error_of(r) == LOGIN_COMMITTING { return Err(pool_refused(409, host_upkeep::POOL_LOGIN_BUSY, None)) }
-    if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
+    if r.status == 409 && pool_error_of(r) == LOGIN_COMMITTING {
+      if ask.egress_proxy_url.is_some() { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
+      return Err(pool_refused(409, host_upkeep::POOL_LOGIN_BUSY, None))
+    }
+    if r.status != 200 {
+      if ask.egress_proxy_url.is_some() { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
+      return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None))
+    }
     let (run, started, expires) = match logins.pending.get(ask.profile_id) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
   } else {
     let body = if ask.enterprise { base_codec::json_obj([("access", base_codec::json_str("agy-enterprise"))]) } else { base_codec::json_obj([("runtime", base_codec::json_str(ask.runtime))]) }
-    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words))
+    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words), egress_proxy_url=ask.egress_proxy_url)
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let key = match base_codec::json_parse(r.body) { Ok(j) => field(j, "id"); Err(_) => "" }
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
@@ -622,7 +641,7 @@ fn ProfileDoor::pool_refused_login(self : ProfileDoor, ask : host_upkeep::PoolLo
   // (a profile of no runtime lent here said as Claude's: the field is never empty, the failure says why)
   let had = match config_profile_local(self.data, ask.profile_id) { Some(p) if ask.profile_id != "" => field(p, "runtime"); _ => "" }
   let runtime = if ask.runtime != "" { ask.runtime } else if host_upkeep::pool_login_runtime(had) { had } else { "claude" }
-  let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: false, egress_source_ip: None, egress_dns: None }
+  let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None }
   logins.pool_logins.set(ask.id, entry)
   let word = host_upkeep::pool_login_word(Some(why), fallback=host_upkeep::POOL_WORD_NOT_STARTED)
   // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)
@@ -668,6 +687,7 @@ fn ProfileDoor::pool_configured(
     if op.left_gen != logins.pool_seen_left || !op.is_pool || !now_pool {
       logins.pool_seen_left = op.left_gen
       logins.pool_cancel_all("not_pool")
+      host_upkeep::pool_login_egress_override_clear_all(self.data)
     }
     let (patched, settled_ops) = if op.is_pool && now_pool && op.left_gen == now_left && op.profile_ops != "" {
       self.apply_pool_profile_ops(q, op.left_gen, op.profile_ops, w_opt, db_opt, owner_opt, updater=updater)

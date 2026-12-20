@@ -148,7 +148,7 @@ fn account_fake_chrome(log_path : String) -> String {
 }
 
 fn account_ask(id : String, generation : Int64, workspace : String, home : String, life : host_connects::LoginPageLife, pool : Bool) -> host_connects::LoginPageAsk {
-  host_connects::LoginPageAsk::{id, generation, workspace, home, url: "https://login.example.com/start", life, pool, pool_port: None, own: true, egress_source_ip: None, egress_dns: None}
+  host_connects::LoginPageAsk::{id, generation, workspace, home, url: "https://login.example.com/start", life, pool, pool_port: None, own: true, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_strict: false}
 }
 
 /// The log's lines of `method` from the Chrome whose profile is under `home`.

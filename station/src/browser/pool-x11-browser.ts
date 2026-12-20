@@ -230,6 +230,7 @@ export function x11PoolLaunchArgs(o: {
   lang?: string;
   width?: number;
   height?: number;
+  egressProxyUrl?: string;
   egressSourceIp?: string;
   egressDns?: string;
   callbackPort?: number;
@@ -1001,6 +1002,7 @@ export type X11PoolBrowserOptions = {
   chromium: string;
   helper?: string;
   env?: NodeJS.ProcessEnv;
+  egressProxyUrl?: string;
   egressSourceIp?: string;
   egressDns?: string;
   noteRequest: (url: string) => void;
@@ -1064,9 +1066,11 @@ export class X11PoolBrowser implements PoolBrowserLike {
         socketPath: this.#egressSock,
         callbackPort,
         noteRequest: (asked) => this.#o.noteRequest(asked),
+        ...(this.#o.egressProxyUrl !== undefined ? { upstreamProxyUrl: this.#o.egressProxyUrl } : {}),
       });
       await this.#proxy.listen();
 
+      const useUpstreamProxy = typeof this.#o.egressProxyUrl === "string" && this.#o.egressProxyUrl !== "";
       const launch = x11PoolLaunchArgs({
         helper,
         uid,
@@ -1081,8 +1085,8 @@ export class X11PoolBrowser implements PoolBrowserLike {
         lang: baseEnv.LANG,
         width: this.#size.width,
         height: this.#size.height,
-        ...(this.#o.egressSourceIp !== undefined ? { egressSourceIp: this.#o.egressSourceIp } : {}),
-        ...(this.#o.egressDns !== undefined ? { egressDns: this.#o.egressDns } : {}),
+        ...(!useUpstreamProxy && this.#o.egressSourceIp !== undefined ? { egressSourceIp: this.#o.egressSourceIp } : {}),
+        ...(!useUpstreamProxy && this.#o.egressDns !== undefined ? { egressDns: this.#o.egressDns } : {}),
         ...(callbackPort != null ? { callbackPort } : {}),
       });
       // Keep stdin pipe open so `pool-netns --watch-stdin` tears down isolated Chromium cleanly on EOF;

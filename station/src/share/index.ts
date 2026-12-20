@@ -78,7 +78,7 @@ import { FollowedTree } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
 import { link } from "../ops/links.ts";
 import { joinPath, portableName } from "../ops/paths.ts";
-import { profileFetch, withProfileEgress } from "../ops/agent-env.ts";
+import { clearAllLoginEgressOverrides, profileFetch, pruneSyncedLoginEgressOverrides, withProfileEgress } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
@@ -476,7 +476,7 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
       const bh = b.hosts ?? [];
       const nh = n?.hosts ?? [];
       const sameHosts = bh.length === nh.length && bh.every((h, i) => h === nh[i]);
-      if (n !== undefined && n.source_ip === b.source_ip && n.dns_server === b.dns_server && sameHosts) {
+      if (n !== undefined && n.proxy_url === b.proxy_url && n.source_ip === b.source_ip && n.dns_server === b.dns_server && sameHosts) {
         both[pid] = { ...b, ...(b.hosts !== undefined ? { hosts: [...b.hosts] } : {}) };
       }
     }
@@ -4913,6 +4913,11 @@ export class Sharing {
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (this.pool.role !== "pool") {
+      clearAllLoginEgressOverrides();
+    } else if (this.pool.account_egress !== undefined) {
+      pruneSyncedLoginEgressOverrides(this.pool.account_egress);
+    }
     if (kept && pendingOps.length > 0) {
       const settled: string[] = [];
       for (const op of pendingOps) {
@@ -5144,6 +5149,7 @@ export class Sharing {
       profile_mode_supported: true,
       egress_bind_supported: true,
       consumer_egress_bind_supported: true,
+      egress_proxy_supported: true,
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,

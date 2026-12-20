@@ -271,6 +271,20 @@ pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : St
   env_put(env, "no_proxy", merged)
 }
 
+/// Injects a dedicated login-CLI loopback TCP proxy URL into `env`:
+/// sets `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (and lowercase variants) and resets `NO_PROXY`/`no_proxy`
+/// to `localhost,127.0.0.1,::1` so host residue cannot bypass the login proxy.
+pub fn pool_login_apply_proxy_env(env : Array[(String, String)], local_proxy_url : String) -> Unit {
+  env_put(env, "HTTPS_PROXY", local_proxy_url)
+  env_put(env, "https_proxy", local_proxy_url)
+  env_put(env, "HTTP_PROXY", local_proxy_url)
+  env_put(env, "http_proxy", local_proxy_url)
+  env_put(env, "ALL_PROXY", local_proxy_url)
+  env_put(env, "all_proxy", local_proxy_url)
+  env_put(env, "NO_PROXY", "localhost,127.0.0.1,::1")
+  env_put(env, "no_proxy", "localhost,127.0.0.1,::1")
+}
+
 /// Applies an already-resolved `PoolEgressRoute` to a CLI `DriverLaunchSpec`.
 fn apply_pool_egress_route_to_launch(
   route : host_upkeep::PoolEgressRoute,
@@ -279,6 +293,12 @@ fn apply_pool_egress_route_to_launch(
   match route {
     host_upkeep::PoolEgressRoute::EgressDefault => Ok(spec)
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
+      let env = spec.env.to_array()
+      pool_egress_apply_proxy_env(env, proxy_url, hosts=hosts)
+      Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
+    }
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
       let env = spec.env.to_array()
@@ -317,6 +337,16 @@ fn apply_pool_egress_to_env_map(
   match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
     host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
+      let arr : Array[(String, String)] = []
+      for k in env_map.keys() { arr.push((k, env_map[k])) }
+      pool_egress_apply_proxy_env(arr, proxy_url, hosts=hosts)
+      let _ = env_map.remove("ALL_PROXY")
+      let _ = env_map.remove("all_proxy")
+      for kv in arr { env_map.set(kv.0, kv.1) }
+      Ok(())
+    }
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
       let arr : Array[(String, String)] = []
@@ -343,6 +373,11 @@ fn apply_pool_egress_to_env_pairs(
   match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
     host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
+      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
+      Ok(())
+    }
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
       pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
@@ -361,7 +396,23 @@ pub fn profile_http_request(
   body : String,
   timeout_ms : Int,
   profile_id~ : String = "",
+  proxy_url~ : Option[String] = None,
 ) -> Result[(Int, String, String), String] {
+  if let Some(u) = proxy_url {
+    if !host_upkeep::pool_is_proxy_url(u) {
+      return Err("invalid egress proxy URL: " + host_upkeep::pool_redact_proxy_url(u))
+    }
+    return host_connects::http_request_cancel_proxy(
+      w,
+      stop,
+      method,
+      url,
+      headers,
+      body,
+      timeout_ms,
+      host_connects::HttpProxyMode::Proxy(u),
+    )
+  }
   if data != "" && profile_id != "" {
     let raw_profile = profile_entry_json(w, data, profile_id)
     let share_id = field(prop(raw_profile, "share"), "id")
@@ -370,6 +421,20 @@ pub fn profile_http_request(
       _ => None
     }
     match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
+      host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+        if pool_egress_url_matches_hosts(url, hosts) {
+          return host_connects::http_request_cancel_proxy(
+            w,
+            stop,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+            host_connects::HttpProxyMode::Proxy(upstream_url),
+          )
+        }
+      }
       host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
         if pool_egress_url_matches_hosts(url, hosts) {
           return host_connects::http_request_cancel_bound(

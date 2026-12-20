@@ -44,8 +44,8 @@ import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
-import { readPoolEgressFrom, setPoolEgressTcpProxyEnsurer } from "../ops/agent-env.ts";
-import { closeAllPoolEgressTcpProxies, ensurePoolEgressTcpProxy } from "../ops/pool-egress-tcp-proxy.ts";
+import { readPoolEgressFrom, setPoolEgressTcpProxyEnsurer, setPoolEgressUpstreamTcpProxyEnsurer } from "../ops/agent-env.ts";
+import { closeAllPoolEgressTcpProxies, ensurePoolEgressTcpProxy, ensurePoolEgressUpstreamTcpProxy } from "../ops/pool-egress-tcp-proxy.ts";
 import { log } from "../ops/log.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
@@ -957,8 +957,8 @@ export const AgentsLive = (control: Control) =>
           return { check: h.check ?? null, quota: h.quota ?? null, ...(accounts.isAuthRevoked(id) ? { authRevoked: true } : {}) };
         },
         poolLogins: {
-          newLogin: (input) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true),
-          startLogin: (id) => accounts.startLogin(id, POOL_LOGIN_VIEWER, undefined, true),
+          newLogin: (input, opts) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true, opts),
+          startLogin: (id, opts) => accounts.startLogin(id, POOL_LOGIN_VIEWER, undefined, true, opts),
           dropLogin: (key) => accounts.dropLogin(key),
           cancel: (key) => accounts.logins.cancel(key),
           job: (key) => accounts.logins.get(key),
@@ -984,8 +984,10 @@ export const AgentsLive = (control: Control) =>
       hub.setSlotCoordinator(sharing);
       readPoolEgressFrom(() => sharing?.poolEgressConfig() ?? null);
       setPoolEgressTcpProxyEnsurer((sourceIp, hosts) => ensurePoolEgressTcpProxy(sourceIp, hosts));
+      setPoolEgressUpstreamTcpProxyEnsurer((proxyUrl, hosts) => ensurePoolEgressUpstreamTcpProxy(proxyUrl, hosts));
       yield* Effect.addFinalizer(() => Effect.promise(async () => {
         setPoolEgressTcpProxyEnsurer(null);
+        setPoolEgressUpstreamTcpProxyEnsurer(null);
         await closeAllPoolEgressTcpProxies();
       }));
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));

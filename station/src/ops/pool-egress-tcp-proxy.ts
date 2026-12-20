@@ -19,7 +19,8 @@ const HEADER_END = Buffer.from("\r\n\r\n");
 export type ConnectAuthority = { host: string; port: number };
 
 export type PoolEgressTcpOptions = {
-  sourceIp: string;
+  sourceIp?: string;
+  upstreamProxyUrl?: string;
   hosts?: readonly string[];
   /// Injectable DNS resolver for deterministic unit tests.
   resolve?: (host: string) => Promise<{ address: string }[]>;
@@ -29,6 +30,104 @@ export type PoolEgressTcpOptions = {
   dialTimeoutMs?: number;
   maxConnections?: number;
 };
+
+export type ParsedUpstreamProxy = {
+  host: string;
+  port: number;
+  authHeader?: string;
+};
+
+/// Parses an `http://[user:pass@]host:port` upstream proxy URL into host, port, and optional Basic auth header.
+export function parseUpstreamProxyUrl(raw: string): ParsedUpstreamProxy | null {
+  if (typeof raw !== "string" || raw === "" || !raw.startsWith("http://")) return null;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:") return null;
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  if (host === "") return null;
+  const port = u.port !== "" ? Number(u.port) : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  let authHeader: string | undefined;
+  if (u.username !== "" || u.password !== "") {
+    const user = decodeURIComponent(u.username);
+    const pass = decodeURIComponent(u.password);
+    authHeader = `Basic ${Buffer.from(`${user}:${pass}`, "utf8").toString("base64")}`;
+  }
+  return { host, port, ...(authHeader !== undefined ? { authHeader } : {}) };
+}
+
+/// Dials an upstream HTTP CONNECT proxy directly (no local DNS for the target), sends `CONNECT target`,
+/// and returns `{ socket, trailing }` only on a `200` response. Fails closed (`null`) on 407, non-200, error, or timeout.
+export async function dialUpstreamProxyConnect(
+  upstream: ParsedUpstreamProxy,
+  targetHost: string,
+  targetPort: number,
+  timeoutMs: number,
+  dial: (host: string, port: number) => Socket = (host, port) => netConnect({ host, port }),
+): Promise<{ socket: Socket; trailing: Buffer } | null> {
+  const authority = targetHost.includes(":") ? `[${targetHost}]:${targetPort}` : `${targetHost}:${targetPort}`;
+  return await new Promise<{ socket: Socket; trailing: Buffer } | null>((resolve) => {
+    let settled = false;
+    let s: Socket;
+    try {
+      s = dial(upstream.host, upstream.port);
+    } catch {
+      resolve(null);
+      return;
+    }
+    let buf: Buffer = Buffer.alloc(0);
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      stopTimer();
+      s.off("connect", onConnect);
+      s.off("data", onData);
+      s.off("error", fail);
+      s.off("close", fail);
+      s.destroy();
+      resolve(null);
+    };
+    const stopTimer = wall.after(timeoutMs, fail); // timer: cap upstream HTTP CONNECT handshake
+    const onConnect = () => {
+      if (settled) return;
+      const lines = [`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`];
+      if (upstream.authHeader !== undefined) lines.push(`Proxy-Authorization: ${upstream.authHeader}`);
+      lines.push("", "");
+      s.write(lines.join("\r\n"));
+    };
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf(HEADER_END);
+      if (idx < 0) {
+        if (buf.length > POOL_EGRESS_TCP_HEADER_MOST) fail();
+        return;
+      }
+      const head = buf.subarray(0, idx).toString("latin1");
+      const firstLine = head.split("\r\n")[0] ?? "";
+      if (!/^HTTP\/1\.[01]\s+200(?:\s|$)/.test(firstLine)) {
+        fail();
+        return;
+      }
+      settled = true;
+      stopTimer();
+      s.off("connect", onConnect);
+      s.off("data", onData);
+      s.off("error", fail);
+      s.off("close", fail);
+      const trailing = buf.subarray(idx + 4);
+      resolve({ socket: s, trailing });
+    };
+    s.once("connect", onConnect);
+    s.on("data", onData);
+    s.once("error", fail);
+    s.once("close", fail);
+  });
+}
 
 function isPublicIp(address: string): boolean {
   const kind = isIP(address);
@@ -134,6 +233,8 @@ function reply407AndClose(socket: Socket): void {
 
 export class PoolEgressTcpProxy {
   readonly sourceIp: string;
+  readonly upstreamProxyUrl: string | undefined;
+  readonly #upstream: ParsedUpstreamProxy | null;
   readonly hosts: readonly string[];
   readonly token: string;
   readonly #expectedAuth: string;
@@ -149,7 +250,15 @@ export class PoolEgressTcpProxy {
   #closed = false;
 
   constructor(options: PoolEgressTcpOptions) {
-    this.sourceIp = options.sourceIp;
+    this.sourceIp = options.sourceIp ?? "";
+    this.upstreamProxyUrl = options.upstreamProxyUrl;
+    if (options.upstreamProxyUrl !== undefined) {
+      const parsed = parseUpstreamProxyUrl(options.upstreamProxyUrl);
+      if (parsed === null) throw new Error("invalid upstream proxy URL");
+      this.#upstream = parsed;
+    } else {
+      this.#upstream = null;
+    }
     this.hosts = [...(options.hosts ?? [])];
     this.token = randomBytes(16).toString("hex");
     this.#expectedAuth = `Basic ${Buffer.from(`u:${this.token}`, "utf8").toString("base64")}`;
@@ -301,6 +410,81 @@ export class PoolEgressTcpProxy {
       replyAndClose(client, "403 Forbidden");
       return;
     }
+    if (this.#upstream !== null) {
+      const matched = poolEgressHostMatches(parsedAny.host, this.hosts);
+      if (this.hosts.length === 0) {
+        // Strict pool/login mode: reject any non-public/private/loopback/metadata target with 403, never direct.
+        if (!isPublicProxyHost(parsedAny.host)) {
+          replyAndClose(client, "403 Forbidden");
+          return;
+        }
+      }
+      if (matched) {
+        if (!isPublicProxyHost(parsedAny.host)) {
+          replyAndClose(client, "403 Forbidden");
+          return;
+        }
+        // Zero local DNS: forward CONNECT directly to upstream proxy_url; fail closed with 502 on any error.
+        const tun = await dialUpstreamProxyConnect(this.#upstream, parsedAny.host, parsedAny.port, this.#dialTimeoutMs);
+        if (tun === null) {
+          replyAndClose(client, "502 Bad Gateway");
+          return;
+        }
+        if (this.#closed || client.destroyed) {
+          tun.socket.destroy();
+          return;
+        }
+        this.#track(tun.socket);
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (tun.trailing.length > 0) client.write(tun.trailing);
+        if (rest.length > 0) tun.socket.write(rest);
+        const shut = () => {
+          if (!client.destroyed) client.destroy();
+          if (!tun.socket.destroyed) tun.socket.destroy();
+        };
+        client.on("error", shut);
+        tun.socket.on("error", shut);
+        client.pipe(tun.socket);
+        tun.socket.pipe(client);
+        client.resume();
+        return;
+      }
+      // Non-empty `hosts` and unmatched target: direct via host default route (no source_ip bind).
+      let directPinned: string[];
+      if (isIP(parsedAny.host) !== 0) {
+        directPinned = [parsedAny.host];
+      } else {
+        const addresses = await this.#resolve(parsedAny.host).catch(() => []);
+        if (addresses.length === 0) {
+          replyAndClose(client, "502 Bad Gateway");
+          return;
+        }
+        directPinned = addresses.map((a) => a.address);
+      }
+      if (this.#closed || client.destroyed) return;
+      const direct = await this.#dialPinned(directPinned, parsedAny.port, undefined);
+      if (direct === null) {
+        replyAndClose(client, "502 Bad Gateway");
+        return;
+      }
+      if (this.#closed || client.destroyed) {
+        direct.destroy();
+        return;
+      }
+      this.#track(direct);
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (rest.length > 0) direct.write(rest);
+      const shut = () => {
+        if (!client.destroyed) client.destroy();
+        if (!direct.destroyed) direct.destroy();
+      };
+      client.on("error", shut);
+      direct.on("error", shut);
+      client.pipe(direct);
+      direct.pipe(client);
+      client.resume();
+      return;
+    }
     const wantsBind = poolEgressHostMatches(parsedAny.host, this.hosts);
     let bindThis = false;
     let pinned: string[];
@@ -433,14 +617,12 @@ export class PoolEgressTcpProxy {
 
 const tcpProxyCache = new Map<string, Promise<PoolEgressTcpProxy>>();
 
-function tcpProxyCacheKey(sourceIp: string, hosts: readonly string[]): string {
+function tcpProxyCacheKey(mode: string, target: string, hosts: readonly string[]): string {
   const norm = [...new Set(hosts.filter((h) => h.length > 0))].sort();
-  return `${sourceIp}\n${norm.join(",")}`;
+  return `${mode}\n${target}\n${norm.join(",")}`;
 }
 
-/// Lazily starts and caches a loopback TCP CONNECT egress proxy per `(sourceIp, hosts)` for the station's lifetime.
-export async function ensurePoolEgressTcpProxy(sourceIp: string, hosts: readonly string[] = []): Promise<string> {
-  const key = tcpProxyCacheKey(sourceIp, hosts);
+async function ensureCachedTcpProxy(key: string, make: () => PoolEgressTcpProxy): Promise<string> {
   let pending = tcpProxyCache.get(key);
   if (pending !== undefined) {
     try {
@@ -451,8 +633,8 @@ export async function ensurePoolEgressTcpProxy(sourceIp: string, hosts: readonly
     if (tcpProxyCache.get(key) === pending) tcpProxyCache.delete(key);
     pending = undefined;
   }
-  const proxy = new PoolEgressTcpProxy({ sourceIp, hosts });
-  pending = proxy.listen().then(
+  const proxy = make();
+  pending = proxy.listen().then( // local-listen: PoolEgressTcpProxy always binds 127.0.0.1
     () => proxy,
     (err) => {
       if (tcpProxyCache.get(key) === pending) tcpProxyCache.delete(key);
@@ -462,6 +644,19 @@ export async function ensurePoolEgressTcpProxy(sourceIp: string, hosts: readonly
   tcpProxyCache.set(key, pending);
   const ready = await pending;
   return ready.url;
+}
+
+/// Lazily starts and caches a loopback TCP CONNECT egress proxy per `(sourceIp, hosts)` for the station's lifetime.
+export async function ensurePoolEgressTcpProxy(sourceIp: string, hosts: readonly string[] = []): Promise<string> {
+  return ensureCachedTcpProxy(tcpProxyCacheKey("bind", sourceIp, hosts), () => new PoolEgressTcpProxy({ sourceIp, hosts }));
+}
+
+/// Lazily starts and caches a loopback TCP CONNECT egress proxy per `(upstreamProxyUrl, hosts)` for the station's lifetime.
+export async function ensurePoolEgressUpstreamTcpProxy(upstreamProxyUrl: string, hosts: readonly string[] = []): Promise<string> {
+  return ensureCachedTcpProxy(
+    tcpProxyCacheKey("proxy", upstreamProxyUrl, hosts),
+    () => new PoolEgressTcpProxy({ upstreamProxyUrl, hosts }),
+  );
 }
 
 /// Closes all cached loopback TCP CONNECT egress proxies (called on station shutdown and in tests).

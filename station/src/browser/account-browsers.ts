@@ -61,7 +61,7 @@ export type AccountBrowsersOptions = {
   /// Resolved browser launch settings (`binary`, `headless`), evaluated per start so config changes take effect on the next sign-in.
   browser?: () => { binary?: string; headless?: boolean };
   /// Optional factory override for zero-CDP X11 pool browsers (tests).
-  x11Pool?: (o: { runDir: string; profile: string; chromium: string; egressSourceIp?: string; egressDns?: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
+  x11Pool?: (o: { runDir: string; profile: string; chromium: string; egressProxyUrl?: string; egressSourceIp?: string; egressDns?: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
   clock?: Clock.Clock;
   later?: (ms: number, f: () => void) => () => void;
   most?: number;
@@ -227,10 +227,18 @@ export class AccountBrowsers {
           pool &&
           (this.#o.x11Pool !== undefined ||
             (this.#o.chrome === undefined && (await shouldUseX11PoolBrowser(profile, { binary: settings?.binary }))));
-        if (options?.poolEgress !== undefined && !useX11) {
-          throw new Error("egress_source_ip requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)");
+        const pe = options?.poolEgress;
+        if (pe?.strict === true && pe.proxyUrl === undefined && pe.sourceIp === undefined) {
+          throw new Error("egress_strict requires egress_proxy_url or egress_source_ip for pool browser launch");
         }
-        inst = useX11 ? await this.#startX11(real, profile, given, generation, workspace, options?.poolEgress) : this.#start(real, profile, given, generation, pool, workspace);
+        if ((pe?.proxyUrl !== undefined || pe?.sourceIp !== undefined) && !useX11) {
+          throw new Error(
+            pe.proxyUrl !== undefined
+              ? "egress_proxy_url requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)"
+              : "egress_source_ip requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)",
+          );
+        }
+        inst = useX11 ? await this.#startX11(real, profile, given, generation, workspace, pe) : this.#start(real, profile, given, generation, pool, workspace);
       } finally {
         this.#beginning--;
       }
@@ -307,7 +315,7 @@ export class AccountBrowsers {
   }
 
   /// Zero-CDP X11 + netns pool browser for an account's pool sign-in (no `--remote-debugging-port`).
-  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null, poolEgress?: { sourceIp: string; dnsServer?: string }): Promise<Instance> {
+  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<Instance> {
     const seq = ++this.#seq;
     const run = this.#runOf(real);
     const settings = this.#o.browser?.();
@@ -325,6 +333,7 @@ export class AccountBrowsers {
           runDir: run,
           profile,
           chromium,
+          ...(poolEgress?.proxyUrl !== undefined ? { egressProxyUrl: poolEgress.proxyUrl } : {}),
           ...(poolEgress?.sourceIp !== undefined ? { egressSourceIp: poolEgress.sourceIp } : {}),
           ...(poolEgress?.dnsServer !== undefined ? { egressDns: poolEgress.dnsServer } : {}),
           noteRequest: noteCallback,
@@ -334,6 +343,7 @@ export class AccountBrowsers {
           runDir: run,
           profile,
           chromium,
+          ...(poolEgress?.proxyUrl !== undefined ? { egressProxyUrl: poolEgress.proxyUrl } : {}),
           ...(poolEgress?.sourceIp !== undefined ? { egressSourceIp: poolEgress.sourceIp } : {}),
           ...(poolEgress?.dnsServer !== undefined ? { egressDns: poolEgress.dnsServer } : {}),
           noteRequest: noteCallback,

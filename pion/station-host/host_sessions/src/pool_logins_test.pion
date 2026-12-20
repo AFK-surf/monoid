@@ -52,7 +52,7 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
 
 // The pool's entry for sign-in `p` (its run: `p`'s start).
 fn plt_entry(id : String, p : ProfileLogin) -> PoolLoginEntry {
-  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: None, egress_dns: None }
+  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: None, egress_dns: None, egress_proxy_url: None }
 }
 
 // A config put as the share actor hands it on: how often the station had left the pool's role, and its `login`.
@@ -295,7 +295,7 @@ test "pool logins: a person's sign-in over the pool's replaces it untouched; a c
   let gate = LoginCommitGate::new()
   let tok = host_runtime::CancelToken::new()
   debug_assert(gate.try_begin_commit(tok), "the worker took it")
-  door.logins.interactive.set("login-cp", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", auth_base: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None })
+  door.logins.interactive.set("login-cp", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", auth_base: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None, egress_proxy_url: None })
   door.logins.pool_logins.set("plg_cp", PoolLoginEntry::{ ..plt_entry("plg_cp", cp), runtime: "copilot" })
   let c = plt_body(door.pool_login_route(w, q, "cancel", "plg_cp", "", false))
   debug_assert(field(prop(c, "login"), "state") == "verifying", base_codec::json_stringify(c))
@@ -391,7 +391,7 @@ test "pool logins: a takeover of one past its deadline whose profile is being wr
   let gate = LoginCommitGate::new()
   let tok = host_runtime::CancelToken::new()
   debug_assert(gate.try_begin_commit(tok), "the worker took it")
-  door.logins.interactive.set("login-cp", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", auth_base: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None })
+  door.logins.interactive.set("login-cp", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", auth_base: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None, egress_proxy_url: None })
   door.logins.pool_logins.set("plg_cp", PoolLoginEntry::{ ..plt_entry("plg_cp", late), runtime: "copilot" })
   let f2 = plt_login("login-cp2", true, root + "/homes/login-cp2", "needs_code", 9402L)
   let f3 = plt_login("login-cp3", true, root + "/homes/login-cp3", "needs_code", 9403L)
@@ -603,7 +603,7 @@ test "pool logins: an id refused while the window was full is tried again with r
   let gate = LoginCommitGate::new()
   let tok = host_runtime::CancelToken::new()
   debug_assert(gate.try_begin_commit(tok), "the worker took it")
-  door.logins.interactive.set("lin-example-com", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", auth_base: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None })
+  door.logins.interactive.set("lin-example-com", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", auth_base: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None, egress_proxy_url: None })
   let busy = door.pool_login_route(w, q, "start", "", "{\"id\":\"p-cp\",\"profile_id\":\"lin-example-com\"}", false)
   debug_assert(busy.status == 409 && field(plt_body(busy), "error") == host_upkeep::POOL_LOGIN_BUSY, busy.body)
   debug_assert(door.logins.pending.contains("lin-example-com") && theirs.state == "verifying", "theirs kept")
