@@ -73,6 +73,7 @@ fn heap_request_at(
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
+  if station_sys::lstat_raw(req).is_none() { return false }
   let claimed = req + "." + pid_str
   if !station_sys::rename(req, claimed) { return false }
   let _ = station_sys::unlink(claimed)

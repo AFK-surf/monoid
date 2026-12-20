@@ -129,6 +129,7 @@ fn CpuProfileCoordinator::claim_and_answer_with(
   log_err : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> Bool {
   let req = dir + "/" + CPU_PROFILE_REQUEST
+  if station_sys::lstat_raw(req).is_none() { return false }
   let seq = self.claim_seq.fetch_add(1) + 1
   let claimed = req + "." + pid.to_string() + "." + seq.to_string()
   if !station_sys::rename(req, claimed) { return false }
