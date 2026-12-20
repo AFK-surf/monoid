@@ -1,0 +1,185 @@
+import "base_codec"
+import "readops_local"
+import "sql_db"
+import "sqlite_ffi"
+
+fn uqt_write(db : sql_db::Db, q : Int64, n : Int) -> Unit {
+  ugc_record(db, ugc_write("grow-" + q.to_string(), (q * 900000L + 1000L).to_double(), n.to_double(), 0.0))
+}
+
+fn uqt_read(db : sql_db::Db, off : Int64, v : Option[readops_local::Viewer], to : Int64, what : String) -> Array[(Int64, Int64)] {
+  let (scans, _, _, _) = ugc_scans(db, ugc_midnight(0L, off), to, off, v, what)
+  scans
+}
+
+test "today quarters: growth across offsets and viewers" (w : World) {
+  for off in [0L, 480L, -480L] {
+    let db = ugc_store(w, "uqt-offset-" + off.to_string())
+    let lo = ugc_today_q(off) + 96L
+    let top = readops_local::i64_top()
+    uqt_write(db, lo + 60L, 1)
+    uqt_write(db, lo + 5L, 1)
+    let mut n = 1
+    for v in ugc_viewers() {
+      let _ = uqt_read(db, off, v, top, "cold")
+      n += 1
+      uqt_write(db, lo + 5L, n)
+      let scans = uqt_read(db, off, v, top, "grow")
+      debug_assert(scans.length() == 1 && scans[0] == (lo + 5L, lo + 6L), "one of sixty")
+    }
+    db.close()
+  }
+}
+
+test "today quarters: simultaneous roll and growth, then repair after append" (w : World) {
+  let db = ugc_store(w, "uqt-roll")
+  let q = ugc_populate_60q(db)
+  let top = readops_local::i64_top()
+  uqt_write(db, q - 2L, 1)
+  let _ = uqt_read(db, 0L, None, top, "cold")
+  uqt_write(db, q + 1L, 1)
+  uqt_write(db, q - 2L, 2)
+  let s = uqt_read(db, 0L, None, top, "roll")
+  debug_assert(s.length() == 3 && s[0] == (q - 2L, q - 1L) && s[1] == (q, q + 1L) && s[2] == (q + 1L, q + 2L), "roll scans")
+  uqt_write(db, q + 2L, 1)
+  let _ = uqt_read(db, 0L, None, top, "append")
+  uqt_write(db, q - 2L, 3)
+  let after = uqt_read(db, 0L, None, top, "after append")
+  debug_assert(after.length() == 1 && after[0] == (q - 2L, q - 1L), "appended bucket retained")
+  db.close()
+}
+
+test "today quarters: four runs and five runs" (w : World) {
+  let db = ugc_store(w, "uqt-runs")
+  let q = ugc_populate_60q(db)
+  let top = readops_local::i64_top()
+  let _ = uqt_read(db, 0L, None, top, "cold")
+  for n in [4, 5] {
+    for i in 1..<(n + 1) { uqt_write(db, q - i.to_int64() * 2L, n) }
+    let s = uqt_read(db, 0L, None, top, "runs")
+    if n == 4 {
+      debug_assert(s.length() == 4, "four seeks")
+      for i in 0..<4 {
+        let x = q - 8L + i.to_int64() * 2L
+        debug_assert(s[i] == (x, x + 1L), "point seek")
+      }
+    } else {
+      debug_assert(s.length() == 1 && s[0] == (q - 10L, q - 1L), "bounded span")
+    }
+  }
+  uqt_write(db, q - 7L, 6)
+  let inner = uqt_read(db, 0L, None, top, "inside previous span")
+  debug_assert(inner.length() == 1 && inner[0] == (q - 7L, q - 6L), "interior bucket retained once")
+  db.close()
+}
+
+test "today quarters: adoption with and without an intervening history read" (w : World) {
+  let db = ugc_store(w, "uqt-adopt")
+  let q = ugc_populate_60q(db)
+  let top = readops_local::i64_top()
+  let v = Some(readops_local::Viewer::{ workspace: "W", home: true })
+  let mut n = 0
+  for history in [false, true] {
+    for x in [q - 5L, q] {
+      n += 1
+      let key = "orphan-" + n.to_string()
+      ugc_call(db, key, x * 900000L + 1000L, key, "m", 1)
+      let _ = uqt_read(db, 0L, v, top, "before adoption")
+      ugc_session(db, key, Some("W"))
+      if history {
+        let _ = uqt_read(db, 0L, v, ugc_midnight(UGC_TODAY, 0L), "history")
+      }
+      if x == q {
+        let partial = uqt_read(db, 0L, v, q * 900000L + 2000L, "partial")
+        debug_assert(partial.length() == 0, "no completed quarters")
+      }
+      let s = uqt_read(db, 0L, v, top, "adopted")
+      let lo = if history && x < q { ugc_today_q(0L) } else { x }
+      debug_assert(s.length() == (if history && x < q { 2 } else { 1 }) && s[0] == (lo, if lo == x { x + 1L } else { q }), "adoption scans")
+    }
+  }
+  db.close()
+}
+
+test "today quarters: deleting the newest quarter moves the boundary back" (w : World) {
+  let db = ugc_store(w, "uqt-back")
+  let q = ugc_populate_60q(db)
+  let top = readops_local::i64_top()
+  let _ = uqt_read(db, 0L, None, top, "cold")
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("open") }
+  debug_assert(raw.exec("DELETE FROM usage WHERE id IN ('q60-a-59','q60-b-59')").is_ok(), "delete")
+  let _ = raw.close()
+  let s = uqt_read(db, 0L, None, top, "rollback")
+  debug_assert(s.length() == 1 && s[0] == (q - 1L, q), "only new current")
+  db.close()
+}
+
+test "today quarters: append past the quarter cap retains the merged day" (w : World) {
+  let db = ugc_store(w, "uqt-cap")
+  let lo = ugc_today_q(0L) + 96L
+  let top = readops_local::i64_top()
+  readops_local::set_usage_groups_cache_rows(0, 2)
+  for i in 0..<9 { uqt_write(db, lo + i.to_int64(), 1) }
+  let _ = uqt_read(db, 0L, None, top, "cold")
+  uqt_write(db, lo, 2)
+  let at_cap = uqt_read(db, 0L, None, top, "at cap")
+  debug_assert(at_cap.length() == 1 && at_cap[0] == (lo, lo + 1L), "eight rows fit")
+  uqt_write(db, lo + 9L, 1)
+  let _ = uqt_read(db, 0L, None, top, "over cap")
+  debug_assert(uqt_read(db, 0L, None, top, "idle").length() == 0, "merged day retained")
+  uqt_write(db, lo, 3)
+  let s = uqt_read(db, 0L, None, top, "fallback")
+  debug_assert(s.length() == 1 && s[0] == (lo, lo + 9L), "all nine rebuilt")
+  readops_local::set_usage_groups_cache_rows(0, 0)
+  readops_local::clear_usage_groups_cache()
+  db.close()
+}
+
+test "today quarters: quarter validation seeks before and after ANALYZE" (w : World) {
+  let db = ugc_store(w, "uqt-plan")
+  let q = ugc_populate_60q(db)
+  let top = readops_local::i64_top()
+  let mut n = 0
+  for analyzed in [false, true] {
+    if analyzed { debug_assert(db.exec("ANALYZE").is_ok(), "analyze") }
+    for v in ugc_viewers() {
+      let _ = uqt_read(db, 0L, v, top, "warm")
+      n += 1
+      uqt_write(db, q - 1L, n)
+      let seen : Array[(String, Array[base_codec::Json])] = []
+      db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+        if s.starts_with("SELECT t.quarter, t.calls, t.tokens FROM ") { seen.push((s, p)) }
+      }))
+      let _ = readops_local::usage_groups(db, ugc_midnight(0L, 0L), top, 0L, v)
+      db.set_query_observer(None)
+      debug_assert(seen.length() == 1, "one validation")
+      let plan = rpl_plan(db, seen[0].0, seen[0].1)
+      debug_assert(plan.contains("SEARCH t USING PRIMARY KEY") && plan.contains("quarter>? AND quarter<?") && !plan.contains("SCAN t") && !plan.contains("TEMP B-TREE"), plan)
+    }
+  }
+  db.close()
+}
+
+test "today quarters: partial current reads only its raw prefix" (w : World) {
+  let db = ugc_store(w, "uqt-prefix")
+  let q = ugc_populate_60q(db)
+  let from = ugc_midnight(0L, 0L)
+  let to = q * 900000L + 2000L
+  uqt_write(db, q - 1L, 1)
+  let _ = uqt_read(db, 0L, None, to, "cold")
+  uqt_write(db, q - 1L, 2)
+  let want = ugc_text(readops_local::usage_groups_uncached(db, from, to, 0L, None))
+  let spans : Array[(Int64, Int64)] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.starts_with("SELECT c.quarter") || s.starts_with("SELECT u.at,") {
+      match (p[p.length() - 2], p[p.length() - 1]) {
+        (base_codec::Json::Num(lo, _), base_codec::Json::Num(hi, _)) => spans.push((lo.to_int64(), hi.to_int64()))
+        _ => panic("bounds")
+      }
+    }
+  }))
+  let got = ugc_text(readops_local::usage_groups(db, from, to, 0L, None))
+  db.set_query_observer(None)
+  debug_assert(got == want && spans.length() == 2 && spans[0] == (q - 1L, q) && spans[1] == (q * 900000L, to), "one quarter and raw prefix")
+  db.close()
+}

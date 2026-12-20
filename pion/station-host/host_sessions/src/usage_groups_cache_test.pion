@@ -701,7 +701,7 @@ test "usage_groups_cache: today 60 quarters idle hit, hot-quarter 1-q scan, and 
 
 test "usage_groups_cache: external edit to earlier today quarter detected at 0ms" (w : World) {
   let db = ugc_store(w, "ugc-today-ext")
-  let max_q = ugc_populate_60q(db)
+  let _ = ugc_populate_60q(db)
   let day_q0 = ugc_today_q(0L)
   let from = ugc_midnight(0L, 0L)
   let top = readops_local::i64_top()
@@ -713,14 +713,14 @@ test "usage_groups_cache: external edit to earlier today quarter detected at 0ms
   debug_assert(raw.exec("UPDATE usage SET output = output + 77 WHERE id = 'q60-a-2'").is_ok(), "raw update")
   let _ = raw.close()
   let (se, fe, _, he) = ugc_scans(db, from, top, 0L, None, "after ext update")
-  debug_assert(fe == 0 && he == 1 && se.length() == 1 && se[0].0 == day_q0 && se[0].1 == max_q, "past days and the unchanged newest quarter kept, today's done quarters rebuilt on done_tokens change")
+  debug_assert(fe == 0 && he == 1 && se.length() == 1 && se[0].0 == day_q0 + 2L && se[0].1 == day_q0 + 3L, "only the updated quarter")
   debug_assert(ugc_text(readops_local::usage_groups(db, from, top, 0L, None)) != before, "external edit visible immediately")
   // Delete an earlier quarter row from another connection.
   let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open 2") }
   debug_assert(raw2.exec("DELETE FROM usage WHERE id = 'q60-b-3'").is_ok(), "raw delete")
   let _ = raw2.close()
   let (sd, fd, _, _) = ugc_scans(db, from, top, 0L, None, "after ext delete")
-  debug_assert(fd == 0 && sd.length() == 1 && sd[0].0 == day_q0 && sd[0].1 == max_q, "external delete on earlier today quarter detected immediately")
+  debug_assert(fd == 0 && sd.length() == 1 && sd[0].0 == day_q0 + 3L && sd[0].1 == day_q0 + 4L, "external delete on earlier today quarter detected immediately")
   db.close()
 }
 
@@ -745,7 +745,7 @@ test "usage_groups_cache: today-only query hits cache on idle and scans 1 quarte
   db.close()
 }
 
-test "usage_groups_cache: orphan today row adopted drops only today and keeps 31 past days" (w : World) {
+test "usage_groups_cache: orphan today row adopted refreshes only its quarter and keeps 31 past days" (w : World) {
   let db = ugc_store(w, "ugc-orphan-today")
   let top = readops_local::i64_top()
   let from = ugc_midnight(0L, 0L)
@@ -758,7 +758,7 @@ test "usage_groups_cache: orphan today row adopted drops only today and keeps 31
   let _ = ugc_scans(db, from, top, 0L, v_home, "home cold")
   let before_w = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
   ugc_session(db, "s-orphan-td", Some("W"))
-  // Verify probe hits COVERING INDEX usage_15m_session and drops only today (0 past-day fills).
+  // Verify probe hits COVERING INDEX usage_15m_session and refreshes only its quarter (0 past-day fills).
   let seen_probe : Array[(String, Array[base_codec::Json])] = []
   let (f0, _, h0) = readops_local::usage_groups_cache_counts()
   db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
@@ -773,9 +773,9 @@ test "usage_groups_cache: orphan today row adopted drops only today and keeps 31
   debug_assert(seen_probe.length() == 1, "one probe")
   let plan = rpl_plan(db, seen_probe[0].0, seen_probe[0].1)
   debug_assert(plan.contains("COVERING INDEX usage_15m_session") && !plan.contains("TEMP B-TREE"), "probe plan: " + plan)
-  // Home viewer also keeps 31 past days and drops today cache when today orphan is adopted.
+  // Home viewer also keeps 31 past days and refreshes one quarter when today orphan is adopted.
   let (sh_home, fh, _, hh) = ugc_scans(db, from, top, 0L, v_home, "home after today orphan")
-  debug_assert(fh == 0 && hh == 1 && sh_home.length() == 2, "home keeps past days and re-scans today when today orphan adopted")
+  debug_assert(fh == 0 && hh == 1 && sh_home.length() == 1 && sh_home[0] == (today_at / 900000L, today_at / 900000L + 1L), "home reads only the adopted quarter")
   db.close()
 }
 
