@@ -26,6 +26,10 @@ const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us"]);
 
+// An identifier can precede the arguments, type arguments, an optional chain or a comment.
+// Let the parser handle Unicode escapes, non-ASCII trivia and merge conflict markers.
+const callStart = new RegExp(String.raw`(?:${[...WAITS, ...SLEEPS].join("|")})\s*[(<?/\u0085\u200b]|\\u|=======|>>>>>>>|\|{7}`);
+
 type Ts = typeof import("typescript");
 let tsLoaded: Ts | undefined;
 const typescript = (): Ts => (tsLoaded ??= createRequire(import.meta.url)("typescript") as Ts);
@@ -35,9 +39,10 @@ const langOf = (file: string): Lang | "ts" => (file.endsWith(".rs") ? "rust" : f
 /// How many real waits a source holds (`file` says its language), a line saying `test-clock:` aside.
 export function waits(text: string, file = "x.ts"): number {
   if (!/setTimeout|setInterval|usleep|nanosleep|waitFor|until|sleep/.test(text)) return 0;
+  const lang = langOf(file);
+  if (lang === "ts" && !callStart.test(text)) return 0;
   const lines = text.split("\n");
   const clocked = (line: number) => (lines[line - 1] ?? "").includes("test-clock:");
-  const lang = langOf(file);
   let n = 0;
   if (lang === "ts") {
     const ts = typescript();
