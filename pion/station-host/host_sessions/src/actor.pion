@@ -1742,6 +1742,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       unbind_replay()
       live.forget()
       watch.at(STEP_STOPPING)
+      watch.at_sub(SUB_STOP_SETTLE)
       let stopping_since = clock_monotonic_us()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
       engine.hooks.close()
@@ -1755,10 +1756,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for broken in route_intent_without_pin(db) { io_eprintln(w,"WARN " + broken) }
       let settled = host_upkeep::stop_step(w, "sessions settle", stopping_since)
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
+      watch.at_sub(SUB_STOP_LENGTHS_FLUSH)
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
       // (the kept sends for the next process, once, as Node's: taking no more, before handover.json, before it holds the store)
+      watch.at_sub(SUB_STOP_HANDOVER)
       owner.once.stopping()
       let handed_leases = hand_over(w,data,db,owner,left_turns,told,handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
+      watch.at_sub(SUB_STOP_POOLS)
       profile_logins.close()
       match cards_roster { Some(l) => l.close(); None => () }
       remoting.close()
@@ -1804,12 +1808,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       drain_mcp_traces(traces, mcp_trace_done)
       traces.close()
       trace_tx.close()
+      watch.at_sub(SUB_STOP_PROFILES_FLUSH)
       let _ = profiles.flush_status_writes(db, owner.mono_ms())
       schedule.stop_pending_replies(); fail_pending_move_stops_stopping(pending_move_stops); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       for p in owner.rooms.drain_cascades_stopping() { p.answer(said(503, "station stopping")) }
       drain_pausing_stopping(pausing)
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
+      watch.at_sub(SUB_STOP_ACTIVE_LEASES)
       while owner.rooms.has_active_leases() {
         let mut progressed = false
         while true {
@@ -1821,6 +1827,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if !owner.rooms.has_active_leases() { break }
         if !progressed { let _ = host_shim::wait(20L) }
       }
+      watch.at_sub(SUB_STOP_TAR_WAITERS)
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
       let tar_deadline = clock_monotonic_us() / 1000L + TAR_SETTLE_MS
@@ -1831,6 +1838,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       refuse_message_preps()
       slack_hooks_close(slack_hooks)
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
+      watch.at_sub(SUB_STOP_FINISH_ACTIVE)
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
       // (every turn is settled and told: the hooks tying the owner, the profiles door and remoting together go;
@@ -1838,6 +1846,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if handed_leases { owner.failover.account_leases.clear_for_handover() } else { owner.failover.account_leases.release_all(owner.borrow.share) }
       unwire_failover_profile_hooks(owner, profiles)
       owner.clear_hooks()
+      watch.at_sub(SUB_STOP_SCOPE_JOIN)
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
