@@ -30,9 +30,47 @@ import { HubConnectSurface, bareStationId, describeFromEntry, hasRequiredCredent
 import { manages } from "../api/routes/connects.ts";
 import { BOTS, CALL, CLAIM, DIRECTORY, EVENT, HOLDS, LIST, MOVED, ROUTE, ROUTED, RemoteConnects, RemoteSurface, TAKE, THREADS_OWNED, type Described, type Known, answerCall, describe, knownIn, knownOf, localOf, threadOfEvent } from "./remote.ts";
 import { type ConnectClaim, ConnectDirectory, claimIn, claimOfEntry, compareClaims, nextClaimEpoch, sameClaim, sealed, shownClaim } from "./directory.ts";
-import { connectBoundProfiles, hasConnectBinding } from "../move/console-pool.ts";
 
 type Json = any;
+
+/// Single source of truth for all account bindings carried by a connect entry (1:1 with Pion `connects_move.pion`):
+/// `bind.profile`, `bind.profiles`, `bind.auto.tiers.*.profile`, `bind.auto.tiers.*.profiles`,
+/// `workerBind.profile`, and `workerBind.profiles`.
+export function connectBoundProfiles(entry: unknown): string[] {
+  if (entry === null || typeof entry !== "object") return [];
+  const e = entry as Record<string, any>;
+  const out: string[] = [];
+  const pushStr = (v: unknown) => {
+    if (typeof v === "string" && v !== "" && !out.includes(v)) out.push(v);
+  };
+  const pushArr = (v: unknown) => {
+    if (Array.isArray(v)) for (const x of v) pushStr(x);
+  };
+  const bind = e.bind;
+  if (bind !== null && typeof bind === "object") {
+    pushStr(bind.profile);
+    pushArr(bind.profiles);
+    const tiers = bind.auto?.tiers;
+    if (tiers !== null && typeof tiers === "object" && !Array.isArray(tiers)) {
+      for (const tier of Object.values(tiers)) {
+        if (tier !== null && typeof tier === "object") {
+          pushStr((tier as Record<string, unknown>).profile);
+          pushArr((tier as Record<string, unknown>).profiles);
+        }
+      }
+    }
+  }
+  const wb = e.workerBind;
+  if (wb !== null && typeof wb === "object") {
+    pushStr(wb.profile);
+    pushArr(wb.profiles);
+  }
+  return out;
+}
+
+export function hasConnectBinding(entry: unknown): boolean {
+  return connectBoundProfiles(entry).length > 0;
+}
 
 /// What a connect's secret is known by across the workspace without being said: its platform's token (Slack's bot
 /// token, a Comma line's token, a group connect's key) or its app (Feishu's), hashed. Null: one that has none yet.
