@@ -636,6 +636,9 @@ let PT_FIT : Int = 1
 
 let PT_SIBLINGS : Int = 2
 
+// Skip only the top-level Markdown and word arrays of a drawn preview row.
+let PT_SKIP_DRAWN_AST : Int = 4
+
 /// The fewest items a list or object has to have to be looked for in the object before (`pt_sib_kept`): a smaller one is
 /// walked in about the time the look takes.
 let PT_SIB_MIN : Int = 4
@@ -760,6 +763,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     let key = from[i].0
     let v = from[i].1
+    if (mode & PT_SKIP_DRAWN_AST) != 0 && ((kl == 2 && key == "md") || (kl == 5 && key == "words")) && v is base_codec::Json::Arr(_) { continue }
     if key == "windows" {
       if !windows_arr_checked {
         windows_arr_checked = true
@@ -786,7 +790,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
         drop_scoped = true
       } else {
-        let next = pt_times(v, c, made, mode)
+        let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT))
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -805,7 +809,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if !windows_is_arr {
-        let next = pt_times(v, c, made, mode)
+        let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT))
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -822,7 +826,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       if sib && pt_big(v) && pt_sib_kept(v, key, i, n, prev_out) {
         continue
       }
-      let next = pt_times(v, c, made, mode)
+      let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT))
       if !physical_equal(next, v) {
         let arr = match out {
           Some(a) => a
@@ -1206,4 +1210,41 @@ pub fn present_pick_times(value : base_codec::Json, c : PresentClock) -> base_co
     out.push((key, if key == "account" || key == "accounts" { pt_times(x, c, made, PT_SIBLINGS) } else { x }))
   }
   base_codec::Json::Obj(out)
+}
+
+// Only preview_shown's flat messages have this fixed set of fields. In the drawn
+// list only top-level Markdown and words are leaves. Cards still need the full walk.
+pub fn present_preview_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  let from = match value { base_codec::Json::Obj(fs) => fs; _ => return present_times(value, c) }
+  let made = PtMade::{ stamps: None }
+  let out = from.copy()
+  for i in 0..<from.length() {
+    let (key, x) = from[i]
+    if key == "files" { continue }
+    if (key == "list" || key == "messages") && x is base_codec::Json::Arr(xs) {
+      let rows : Array[base_codec::Json] = Array::with_capacity(xs.length())
+      for row in xs {
+        match row {
+          base_codec::Json::Obj(fs) => if key == "list" {
+            rows.push(pt_times_obj(row, fs, c, made, PT_SKIP_DRAWN_AST, base_codec::Json::Null))
+          } else {
+            let at = pp_n(row, "createdAt")
+            if at > 0.0 {
+              let times = match base_codec::json_obj_get(fs, "time") {
+                Some(base_codec::Json::Obj(had)) => had.copy()
+                _ => []
+              }
+              base_codec::json_obj_set(times, "createdAt", pt_stamp(at, c, made, false))
+              rows.push(base_codec::json_obj(pt_with(fs, false, "time", base_codec::json_obj(times))))
+            } else { rows.push(row) }
+          }
+          _ => rows.push(pt_times(row, c, made, 0))
+        }
+      }
+      out[i] = (key, base_codec::json_arr(rows))
+    } else {
+      out[i] = (key, pt_times(x, c, made, 0))
+    }
+  }
+  base_codec::json_obj(out)
 }
