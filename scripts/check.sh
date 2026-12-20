@@ -326,9 +326,8 @@ cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json clie
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
-  for p in $1; do
-    printf '%s\n' "^$(printf '%s' "$p" | sed 's/[.]/\\./g')(/|\$)"
-  done | paste -sd '|' -
+  for p in $1; do printf '%s\n' "$p"; done |
+    sed 's/[.]/\\./g; s/^/^/; s@$@(/|$)@' | paste -sd '|' -
 }
 ts_cloud=$(paths_re "$cloud_inputs")
 # The gates that read code by TypeScript's parser: the ts part's (check-linux), and the station part's where this run

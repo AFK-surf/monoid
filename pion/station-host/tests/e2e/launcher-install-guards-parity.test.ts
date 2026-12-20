@@ -54,7 +54,7 @@ function parseWorkflowPaths(workflowPath: string, event: "push" | "pull_request"
   return out;
 }
 
-function globMatch(pattern: string, filePath: string): boolean {
+function globPattern(pattern: string): RegExp {
   let rx = "^";
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
@@ -77,11 +77,11 @@ function globMatch(pattern: string, filePath: string): boolean {
     }
   }
   rx += "$";
-  return new RegExp(rx).test(filePath);
+  return new RegExp(rx);
 }
 
-function matchesAny(patterns: string[], filePath: string): boolean {
-  return patterns.some((p) => globMatch(p, filePath));
+function matchesAny(patterns: RegExp[], filePath: string): boolean {
+  return patterns.some((p) => p.test(filePath));
 }
 
 type NativeTree = ReturnType<typeof tree>;
@@ -180,14 +180,15 @@ function concWorktreeRepo(dir: string): { repo: string; gitEnv: NodeJS.ProcessEn
   return { repo, gitEnv, head };
 }
 
-describe("launcher-install-guards-parity", () => {
+// Each subprocess check stages its files in a separate temporary repository or home.
+describe("launcher-install-guards-parity", { concurrency: 2 }, () => {
   test("cache-key isolation and pion-station-main.yml paths dispatch cover exhaustive native inputs", () => {
     // The key a single command reads by git, the default (two git processes a part), before the keys below are read
     // off one listing (some 30 of them, each recipe's shell part by git, took 50-90 s of a 4 vCPU runner).
     const byGit = key("station-pion", "linux-x64");
     readInputsOffListing();
     assert.equal(key("station-pion", "linux-x64"), byGit, "one listing and git read station-pion's inputs alike");
-    const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push");
+    const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push").map(globPattern);
     const prPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "pull_request");
     assert.ok(pushPaths.length > 0, "pion-station-main.yml must declare on.push.paths");
     assert.deepEqual(
