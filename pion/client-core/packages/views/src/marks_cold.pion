@@ -60,14 +60,14 @@ pub fn MarksMemo::has_pending_marks_rows(self : MarksMemo) -> Bool {
 
 /// Writes of `chat` from `gen_before` to `gen_after` whose rows are all of `station`, carried over what is held to be
 /// kept (`store::MarksRowPending::advance_over_chat_writes`) and over every other station kept as counts that stood at
-/// `gen_before` with no write lost since: `station`'s own kept counts are left to be read again.
+/// `gen_before` with no write lost since. Only live writes invalidate the station's own counts.
 pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
-  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false) -> Unit {
-  self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~)
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false) -> Unit {
+  self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~)
   if station.length() == 0 || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
   let losses = db.soon_rollback_count()
   for addr in self.stations.keys() {
-    if addr == station { continue }
+    if addr == station && !archived_only { continue }
     match self.stations.get(addr) {
       Some(st) => match st.sum_snapshot {
         Some(snap) => if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }

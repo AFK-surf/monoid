@@ -418,7 +418,8 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
         self.opened_meta.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
         self.opened_pack.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
         self.job_chats_memo.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, agent_before, agent_after, drop_station_all=true, archived=true)
-        self.workspace_marks.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, drop_station_all=true)
+        self.inbox_memo.advance_kept_over_chat_writes(self.db, r.station, [], ArchivedTold::{ touched: false, keys: [], all: false }, chat_before, chat_after)
+        self.workspace_marks.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, archived_only=true)
       }
       if page.clear { self.archives_unconfirmed.remove(r.station) }
       r.ord = put.last

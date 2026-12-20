@@ -96,7 +96,7 @@ test "untracked writes naming no row read again only their station's kept chats"
   let told = UnreadTold::{ rows: [], archived: ArchivedTold::{ touched: true, keys: [], all: true }, threads: None }
   (core.events.on_rows_untracked)(pcs_address(1), Some(span), Some(told), None)
   ku_check(core, widths, [12], "archived rows not named")
-  // (a span not known, a write told to none, a write rolled back, a move, a change asked from here: all read again)
+  // (a span not known, a write told to none, a write rolled back, a move: all read again)
   let _ = ku_span(core, "UPDATE chat SET json = json_set(json, '$.title', 'Again') WHERE station = ? AND id = 'c1-2'", [st1])
   (core.events.on_rows_untracked)(pcs_address(1), None, None, None)
   ku_check(core, widths, [36, 1], "span not known")
@@ -108,8 +108,9 @@ test "untracked writes naming no row read again only their station's kept chats"
   ku_check(core, widths, [36, 1], "rolled back")
   ikb_run(core, "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'nowhere', ?, 1, NULL, 1, 0)", [st1, base_codec::json_str(pcs_address(2))])
   ku_check(core, widths, [36, 1], "a move")
+  // An archive requested here changes only the matching kept chat.
   ikb_run(core, "INSERT INTO changing (station, id, json) VALUES (?, 1, ?)", [st1, base_codec::json_str("{\"kind\":\"archive\",\"archived\":true,\"id\":\"c1-5\"}")])
-  ku_check(core, widths, [36, 1], "being archived")
+  ku_check(core, widths, [1], "being archived")
   ku_must(!kio_marks(core).contains("T c1-5"), "being archived is not listed")
 }
 
