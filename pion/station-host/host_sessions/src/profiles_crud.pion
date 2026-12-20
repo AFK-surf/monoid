@@ -548,6 +548,11 @@ fn ProfileDoor::edit_profile_with(
   }
 }
 
+fn ProfileDoor::delete_profile_status(self : ProfileDoor, db : sql_db::Db, id : String) -> Unit {
+  self.tokens.status_writes.drop(id)
+  let _ = db.run_profile_status_profile("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)], id)
+}
+
 // P1-2: Delete owned profile only, clearing profile_status + profile_quota_hours and evicting/stopping warm/active sessions on it.
 fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
   // (accounts/index.ts `deleteProfile`: an unknown one throws in its config edit, which `save` refuses 400)
@@ -585,7 +590,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     Ok(true)
   }) {
     Ok(_) => {
-      let _ = db.run_profile_status_profile("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)], id)
+      self.delete_profile_status(db, id)
       if db.run("DELETE FROM profile_quota_hours WHERE profile=?1", [base_codec::json_str(id)]) is Ok(_) {
         pace_read_note_quota_delete(self.data, id)
       }

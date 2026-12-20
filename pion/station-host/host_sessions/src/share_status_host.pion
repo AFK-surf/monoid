@@ -144,6 +144,7 @@ fn ProfileDoor::handle_host_status_ask(
   owner_opt~ : Option[TurnOwner] = None,
   verify_restricted~ : Bool = false,
 ) -> Bool {
+  self.flush_pending_profile(db, profile_id)
   let (_, stored_q) = status_of(db, profile_id)
   if restricted != "" && station_drivers::account_restricted(restricted) {
     let was_restricted = stored_is_restricted_blocked(stored_q)
@@ -312,6 +313,7 @@ fn ProfileDoor::block_local_restricted(
   if reason == "" { return false }
   let prof = match profile_from_config(w_opt, self.data, id) { Some(p) => p; None => return false }
   if prop(prof, "enabled") is Bool(false) || is_borrowed(prof) { return false }
+  self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   let was_restricted = stored_is_restricted_blocked(stored_q)
   write_restricted_quota_status(db, id, reason, now_ms)
@@ -331,6 +333,9 @@ fn ProfileDoor::settle_lent_health_for(
   w_opt~ : Option[World] = None,
 ) -> Unit {
   let gate = self.tokens.borrowed.lent_gate
+  if (from_recheck && gate.pending_outside_verify.contains(profile_id)) || gate.waiters.length() > 0 {
+    let _ = self.flush_status_writes(db, clock_monotonic_us() / 1000L)
+  }
   let unans = if from_recheck {
     let v = gate.recheck_unanswered.get(profile_id).unwrap_or(false)
     let _ = gate.recheck_unanswered.remove(profile_id)
@@ -400,6 +405,7 @@ fn ProfileDoor::apply_outside_restricted_verified(
     }
   }
   if gate.waiters.length() > 0 {
+    self.flush_pending_profile(db, profile_id)
     let payload = status_payload_from_db(db, profile_id, quota_unanswered=!changed && unans)
     let kept : Array[LentHealthWaiter] = []
     for wt in gate.waiters {
@@ -423,6 +429,7 @@ fn ProfileDoor::tick_lent_health(self : ProfileDoor, db : sql_db::Db, now_ms : I
   for wt in gate.waiters {
     match wt.deadline_ms {
       Some(d) if d <= now_ms => {
+        self.flush_pending_profile(db, wt.profile_id)
         answer_peer_status(wt.req, status_payload_from_db(db, wt.profile_id))
         answered += 1
       }
@@ -493,6 +500,7 @@ fn ProfileDoor::recheck_borrowed(self : ProfileDoor, w_opt : Option[World], host
 // Clears any local restricted block before asking the host so host recovery restores the borrower (P1-4),
 // while routine background `round()` polling still protects local restriction against older hosts.
 fn ProfileDoor::shared_changed(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
+  self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   if stored_is_restricted_blocked(stored_q) {
     let _ = db.run_profile_status_profile("UPDATE profile_status SET quota_json=NULL WHERE profile=?1", [base_codec::json_str(id)], id)
@@ -594,6 +602,7 @@ fn ProfileDoor::handle_restricted_report(
   reason : String,
   now_ms : Int64,
 ) -> String {
+  self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   let was_restricted = stored_is_restricted_blocked(stored_q)
   write_restricted_quota_status(db, id, reason, now_ms)
@@ -676,7 +685,7 @@ fn ProfileDoor::checked_stale_or_missing(
       let _ = self.tokens.borrowed.lent_gate.pending_outside_verify.remove(id)
       self.settle_lent_health_for(db, id, true, now_ms)
     }
-    let (kept, _) = status_of(db, id)
+    let (kept, _) = self.status_of_with_pending(db, id)
     return Some(kept.unwrap_or(base_codec::json_null()))
   }
   None

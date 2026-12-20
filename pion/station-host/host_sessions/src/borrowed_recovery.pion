@@ -218,14 +218,13 @@ fn ProfileDoor::release_borrowed_host_slot(self : ProfileDoor, token : Int64) ->
 //    when an older host still answers `ok` with newer timestamps (`protect_restricted_quota`).
 // 2. Non-blocked incoming quota with an older `checkedAt` regressing a newer stored reading.
 fn protect_borrowed_quota(
-  db : sql_db::Db,
-  id : String,
+  stored : Option[base_codec::Json],
   incoming : Option[base_codec::Json],
   stands : Bool,
 ) -> Option[base_codec::Json] {
-  let q = match protect_restricted_quota(db, id, incoming, stands) { Some(v) => v; None => return None }
+  if stands && stored_is_restricted_blocked(stored) { return None }
+  let q = match incoming { Some(v) => v; None => return None }
   if field(q, "state") == "blocked" { return Some(q) }
-  let (_, stored) = status_of(db, id)
   match stored {
     Some(prev) => {
       let prev_at = match prop(prev, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
@@ -280,13 +279,22 @@ fn ProfileDoor::apply_host_said_core(
   explicit : Bool,
   offline_detail : String,
   now_ms : Int64,
+  coalesce~ : Bool = false,
+  now_mono~ : Int64 = 0L,
 ) -> Result[(Bool, base_codec::Json), (Int, String)] {
   self.release_borrowed_host_slot(token)
   let _ = self.tokens.borrowed.lent_gate.rechecking_borrowed.remove(id)
   let unrestrict = self.tokens.borrowed.lent_gate.allow_unrestrict.get(token).unwrap_or(false)
   let _ = self.tokens.borrowed.lent_gate.allow_unrestrict.remove(token)
+  let deferred = coalesce && !explicit
+  if !deferred && self.tokens.status_writes.rows.contains(id) {
+    match self.flush_status_writes(db, now_mono) {
+      Err(e) => return Err((500, "failed to persist profile status: " + e.message))
+      Ok(_) => ()
+    }
+  }
+  let (prev_check, prev_quota) = self.status_of_with_pending(db, id)
   if why != "" {
-    let (prev_check, _) = status_of(db, id)
     let prev_ok = match prev_check { Some(c) => field(c, "state") == "ok"; None => false }
     if !explicit && prev_ok {
       return Ok((false, prev_check.unwrap_or(base_codec::json_null())))
@@ -320,9 +328,26 @@ fn ProfileDoor::apply_host_said_core(
     }
     None => raw_check
   }
-  let (prev_check, prev_quota) = status_of(db, id)
-  let quota = protect_borrowed_quota(db, id, raw_quota, !explicit && !unrestrict)
-  match keep_check_and_quota_at(db, id, check, quota, now_ms) {
+  let quota = protect_borrowed_quota(prev_quota, raw_quota, !explicit && !unrestrict)
+  let saved = if deferred {
+    let cp = match check {
+      Some(c) if !same_check_ignoring_at(prev_check, c) => Some((base_codec::json_stringify(c), Some(now_ms)))
+      _ => None
+    }
+    let qp = match quota {
+      Some(q) => {
+        let value = base_codec::json_stringify(q)
+        match prev_quota {
+          Some(old) if base_codec::json_stringify(old) == value => None
+          _ => Some((value, Some(now_ms)))
+        }
+      }
+      None => None
+    }
+    self.tokens.status_writes.queue(id, cp, qp, now_mono)
+    Ok(cp.is_some() || qp.is_some())
+  } else { keep_check_and_quota_at(db, id, check, quota, now_ms) }
+  match saved {
     Ok(db_changed) => {
       let check_changed = match check {
         Some(c) => !same_check_ignoring_at(prev_check, c)
@@ -336,12 +361,12 @@ fn ProfileDoor::apply_host_said_core(
       let ans = if as_check {
         match check {
           Some(c) => c
-          None => match status_of(db, id).0 { Some(kept) => kept; None => prop(said, "check") }
+          None => match prev_check { Some(kept) => kept; None => prop(said, "check") }
         }
       } else {
         match quota {
           Some(q) => q
-          None => match status_of(db, id).1 { Some(kept) => kept; None => prop(said, "quota") }
+          None => match prev_quota { Some(kept) => kept; None => prop(said, "quota") }
         }
       }
       Ok((changed, ans))
@@ -359,8 +384,12 @@ fn ProfileDoor::handle_host_said(
   as_check : Bool,
   text : String,
   why : String,
+  now_mono : Int64,
 ) -> Bool {
   let ask = self.asker(token)
+  if self.tokens.status_writes.rows.contains(id) && (self.tokens.borrowed.recheck_prior.contains(token) || self.tokens.borrowed.lent_gate.restricted_asks.contains(token)) {
+    let _ = self.flush_status_writes(db, now_mono)
+  }
   if self.apply_restricted_host_said(Some(w), db, token, id, text, why, clock_now_ms(w)) {
     return true
   }
@@ -384,7 +413,7 @@ fn ProfileDoor::handle_host_said(
   } else {
     ""
   }
-  match self.apply_host_said_core(db, token, id, as_check, text, why, ask.is_some(), offline_detail, clock_now_ms(w)) {
+  match self.apply_host_said_core(db, token, id, as_check, text, why, ask.is_some(), offline_detail, clock_now_ms(w), coalesce=ask.is_none(), now_mono=now_mono) {
     Ok((changed, out)) => {
       answer_json(ask, out)
       changed
