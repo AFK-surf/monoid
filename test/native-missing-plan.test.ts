@@ -2556,27 +2556,19 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
       assert.match(wf, /git rev-parse -q --verify HEAD\^1 \|\| git merge-base origin\/main HEAD/);
       assert.ok(!wf.includes(expectedRef));
     }
-    const lines = wf.split("\n");
+    // Read the same ref for a literal mapping and for the retry's YAML alias.
+    const jobs: Record<string, { steps?: { uses?: string; with?: { ref?: string } }[] }> =
+      JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e",
+        'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true).fetch("jobs"))',
+      ], { input: wf, encoding: "utf8" }));
     let count = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const step = lines[i]!.trim();
-      if (!/^(?:-\s+)?uses:\s*["']?actions\/checkout@/.test(step)) continue;
-      assert.equal(step, "- uses: actions/checkout@v7", `${name}:${i + 1} must use actions/checkout@v7`);
-      count++;
-      if (name === "pion-station.yml") {
-        if (lines[i + 1]?.trim() === "with:") {
-          const withIndent = lines[i + 1]!.search(/\S/);
-          for (let j = i + 2; j < lines.length; j++) {
-            const l = lines[j]!;
-            if (!l.trim()) continue;
-            if (l.search(/\S/) <= withIndent) break;
-            assert.ok(!/^\s+ref:/.test(l), `${name}:${j + 1} must use the default checkout of github.sha (no ref:)`);
-          }
-        }
-        continue;
+    for (const [job, config] of Object.entries(jobs)) {
+      for (const step of config.steps ?? []) {
+        if (!step.uses?.startsWith("actions/checkout@")) continue;
+        count++;
+        assert.equal(step.uses, "actions/checkout@v7", job);
+        assert.equal(step.with?.ref, name === "pion-station-main.yml" ? expectedRef.slice(5) : undefined, job);
       }
-      assert.equal(lines[i + 1]?.trim(), "with:", `${name}:${i + 1} actions/checkout@v7 must declare with:`);
-      assert.equal(lines[i + 2]?.trim(), expectedRef, `${name}:${i + 1} actions/checkout@v7 must pin PR ref to head.sha`);
     }
     assert.ok(count >= minCount, `${name}: expected >= ${minCount} actions/checkout@v7 steps, got ${count}`);
   }
