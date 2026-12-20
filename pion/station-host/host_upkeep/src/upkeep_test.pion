@@ -89,7 +89,7 @@ test "file_size pre-stat reports regular file size and rejects symlinks/dirs" (w
   debug_assert(safe_entry_name("person1"), "valid entry name")
   let _ = unlink(link.as_cstr())
   let _ = unlink(p.as_cstr())
-  let _ = rmdir(base.as_cstr())
+  let _ = station_sys::rmdir(base)
 }
 
 test "is_protected_path blocks station data directory and symlink targets into it" (w : World) {
@@ -108,9 +108,9 @@ test "is_protected_path blocks station data directory and symlink targets into i
   debug_assert(!is_protected_path(other, protect), "sibling dir is allowed")
   let _ = unlink(link.as_cstr())
   let _ = unlink((data + "/secret.txt").as_cstr())
-  let _ = rmdir(data.as_cstr())
-  let _ = rmdir(other.as_cstr())
-  let _ = rmdir(base.as_cstr())
+  let _ = station_sys::rmdir(data)
+  let _ = station_sys::rmdir(other)
+  let _ = station_sys::rmdir(base)
 }
 
 test "orphan room pruning preserves room referenced only by another session cwd" (w : World) {
@@ -133,14 +133,14 @@ test "orphan room pruning preserves room referenced only by another session cwd"
   let (refs2, live2) = match collect_live_room_refs(db) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(!room_is_referenced(real_room, room, refs2, live2), "unreferenced room becomes prunable")
   db.close()
-  let _ = rmdir(sub.as_cstr())
-  let _ = rmdir((room + "/workspace").as_cstr())
-  let _ = rmdir(room.as_cstr())
-  let _ = rmdir(other_ws.as_cstr())
-  let _ = rmdir((base + "/sessions/chat/active_room").as_cstr())
-  let _ = rmdir((base + "/sessions/chat").as_cstr())
-  let _ = rmdir((base + "/sessions").as_cstr())
-  let _ = rmdir(base.as_cstr())
+  let _ = station_sys::rmdir(sub)
+  let _ = station_sys::rmdir(room + "/workspace")
+  let _ = station_sys::rmdir(room)
+  let _ = station_sys::rmdir(other_ws)
+  let _ = station_sys::rmdir(base + "/sessions/chat/active_room")
+  let _ = station_sys::rmdir(base + "/sessions/chat")
+  let _ = station_sys::rmdir(base + "/sessions")
+  let _ = station_sys::rmdir(base)
 }
 
 test "validated_sessions_root rejects symlinked data/sessions and accepts real directory" (w : World) {
@@ -158,10 +158,10 @@ test "validated_sessions_root rejects symlinked data/sessions and accepts real d
     Ok(Some((r, rs))) => debug_assert(within(rs, r) && rs == r + "/sessions", "real sessions dir accepted")
     _ => panic("real data/sessions should succeed")
   }
-  let _ = rmdir(link.as_cstr())
-  let _ = rmdir(data.as_cstr())
-  let _ = rmdir(outside.as_cstr())
-  let _ = rmdir(base.as_cstr())
+  let _ = station_sys::rmdir(link)
+  let _ = station_sys::rmdir(data)
+  let _ = station_sys::rmdir(outside)
+  let _ = station_sys::rmdir(base)
 }
 
 test "confirm_orphan_unreferenced blocks deletion when a new job or cwd reference arrives after scan" (w : World) {
@@ -180,12 +180,12 @@ test "confirm_orphan_unreferenced blocks deletion when a new job or cwd referenc
   let _ = db.run("INSERT INTO jobs(id,state,port,cwd) VALUES('j1','running',NULL,?)", [base_codec::json_str(sub)])
   debug_assert(confirm_orphan_unreferenced(db, real_room, room) is Ok(false), "re-check must block deletion when new job cwd appears")
   db.close()
-  let _ = rmdir(sub.as_cstr())
-  let _ = rmdir((room + "/workspace").as_cstr())
-  let _ = rmdir(room.as_cstr())
-  let _ = rmdir((base + "/sessions/chat").as_cstr())
-  let _ = rmdir((base + "/sessions").as_cstr())
-  let _ = rmdir(base.as_cstr())
+  let _ = station_sys::rmdir(sub)
+  let _ = station_sys::rmdir(room + "/workspace")
+  let _ = station_sys::rmdir(room)
+  let _ = station_sys::rmdir(base + "/sessions/chat")
+  let _ = station_sys::rmdir(base + "/sessions")
+  let _ = station_sys::rmdir(base)
 }
 
 test "remove_tree_under_root refuses symlinks in intermediate segments, cross-device, and traversal" (w : World) {

@@ -1,0 +1,27 @@
+import "station_sys"
+
+test "Windows release staging uses TMPDIR, TEMP, TMP, then the system directory" {
+  let temp = "C:\\Users\\alice\\AppData\\Local\\Temp"
+  let tmp = "C:\\Temp"
+  debug_assert(staging_temp_root_of("win32", None, Some(temp), Some(tmp), "/tmp") == temp, "TEMP overrides TMP")
+  debug_assert(staging_temp_root_of("win32", None, None, Some(tmp), "C:\\Windows\\Temp") == tmp, "TMP overrides the system directory")
+  debug_assert(staging_temp_root_of("win32", None, None, None, temp) == temp, "system directory")
+  debug_assert(staging_temp_root_of("win32", None, None, None, "/tmp") == ".", "ignore the POSIX fallback")
+  debug_assert(staging_temp_root_of("win32", Some("D:\\custom"), Some(temp), Some(tmp), temp) == "D:\\custom", "explicit TMPDIR")
+  debug_assert(staging_temp_root_of("win32", Some(" "), Some(""), Some(" C:\\Temp "), "") == tmp, "skip blank values and trim paths")
+  debug_assert(staging_temp_root_of("win32", None, None, Some(" "), " ") == ".", "no system directory")
+}
+
+test "POSIX release staging ignores TEMP and TMP" {
+  for os in ["linux", "darwin"] {
+    debug_assert(staging_temp_root_of(os, None, Some("/ignored"), Some("/ignored"), "/var/tmp") == "/var/tmp", "system directory")
+    debug_assert(staging_temp_root_of(os, None, Some("/ignored"), None, "") == "/tmp", "POSIX fallback")
+    debug_assert(staging_temp_root_of(os, Some(" /custom "), None, None, "/var/tmp") == "/custom", "explicit TMPDIR")
+  }
+}
+
+test "release staging creates and removes a private directory" (w : World) {
+  let dir = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
+  let removed = station_sys::rmdir(dir)
+  debug_assert(removed && !fs_exists(w, dir), "remove staging directory")
+}
