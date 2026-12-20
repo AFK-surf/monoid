@@ -567,3 +567,66 @@ test "chat_opened split edits reuse live and restored entries until order, lengt
     sh.dispose()
   }
 }
+
+test "opened delta reads edit a copy and keep one entry through a cold rebuild" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "opened-base"
+  let c = oct_core(rt, sh, name, [])
+  let row = nr_json("{\"id\":\"c1\",\"~opened\":[1,0,0]}")
+  let k = c.opened_kept
+  let key = opened_raw_cache_key(CO_ST, row)
+  let wire = od_wire(400)
+  od_put(c, 1, wire)
+  let base = match k.raw_base.get(key) { Some((_, xs)) => xs; None => panic("missing base") }
+  let _ = c.chat_opened_cached(CO_ST, row, "en")
+  let renamed = od_wire(402).replace("child 17\"", "edited\"")
+  let mut at = 1
+  for step in [(od_wire(401), 2), (od_wire(402), 3), (renamed, 4), (od_wire(398), 1), (wire, 0), (od_wire(401), 2)] {
+    let (next, edits) = step
+    at += 1
+    od_put(c, at, next)
+    om_must(od_count(c.db) == edits, "delta shape")
+    let got = c.chat_opened_cached(CO_ST, row, "en")
+    om_must(pack_array(got.0) == w140_cold(rt, sh, c, name, row), "cold list")
+    om_must(k.entries.length() == 1 && k.order.length() == 1, "one parent slot")
+    match k.raw_base.get(key) {
+      Some((_, xs)) => om_must(physical_equal(xs, base) && pack_array(xs) == wire, "unchanged base")
+      None => panic("lost base")
+    }
+  }
+  k.clear_parsed()
+  om_must(k.raw_base.length() == 0, "clear parsed")
+  let _ = c.chat_opened_raw(CO_ST, row)
+  om_must(k.raw_base.contains(key), "read after clear")
+  let _ = c.drop_workspace(CO_WS)
+  om_must(k.raw_base.length() == 0, "drop workspace")
+  sh.dispose()
+}
+
+test "opened base follows the chosen archive and compares the entire wire" {
+  let bases : Map[String, (String, Array[base_codec::Json])] = Map::new()
+  for wire in ["[1]", "[2]"] {
+    let got = opened_restore([(1, -2L, wire)], 0, bases=bases, station=CO_ST, id="p")
+    om_must(pack_array(got.unwrap_or([])) == wire, "new wire")
+    om_must(bases.length() == 1 && bases.contains(opened_raw_key(CO_ST, "p", 1)), "fallback archive")
+  }
+}
+
+test "opened keeps a large parent after 24 visits and evicts it at capacity" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = opb_core(rt, sh, "opened-cap")
+  split_seed(c, 400)
+  let row = w140_row(c, 7)
+  let entry = w140_entry(c, opened_raw_cache_key(CO_ST, row))
+  for i in 0..<24 { let _ = pack_show(c, pack_children(1), id="other-" + i.to_string()) }
+  let start = sh.ran.length()
+  let got = c.chat_opened(CO_ST, row, "en")
+  om_must(physical_equal(got, entry.items) && sh.ran.length() == start, "zero SQL revisit")
+  for i in 0..<(OPENED_KEPT_MAX - 1) { let _ = pack_show(c, pack_children(1), id="new-" + i.to_string()) }
+  om_must(c.opened_kept.order[0] == entry.parent_key, "oldest after touch")
+  let _ = pack_show(c, pack_children(1), id="last")
+  om_must(!c.opened_kept.entries.contains(entry.parent_key), "evicted at capacity")
+  sh.dispose()
+}

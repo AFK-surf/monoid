@@ -227,7 +227,7 @@ test "opened pack rejects uncertain writes, other generations, lost commits and 
         for i in 0..<OPENED_KEPT_MAX {
           let _ = pack_show(c, pack_children(i + 1), id="small-" + i.to_string())
         }
-        om_must(!c.opened_kept.by_parent.contains(entry.parent_key) && c.opened_pack.pending.contains(entry.parent_key), "evicted but pending")
+        om_must(!c.opened_kept.entries.contains(entry.parent_key) && c.opened_pack.pending.contains(entry.parent_key), "evicted but pending")
         pack_update(c, 1, 1, 2)
         om_must(entry.dirty_targets.length() == 0, "evicted list did not observe write")
       }
