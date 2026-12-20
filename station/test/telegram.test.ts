@@ -12,7 +12,7 @@ import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, Teleg
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
 import { TelegramState } from "../src/telegram/state.ts";
-import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, parseUpdate, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
+import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, parseUpdate, pickKeyboard, pickStep, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
@@ -285,7 +285,7 @@ describe("telegram markdown and cards", () => {
   });
 
   it("says a refused keyboard's last message in numbered words as the vectors say", () => {
-    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), v.options, v.limit), v.out, v.name);
+    for (const v of vectors.fallbacks) assert.deepEqual(fallbackChunks(markdownChunks(v.text, v.limit), v.options, v.hint ?? "", v.limit), v.out, v.name);
   });
 
   it("makes the card of a question as the vectors say, its callback data within 64 bytes", () => {
@@ -299,6 +299,13 @@ describe("telegram markdown and cards", () => {
     const { keyboard } = formatCard("q", { type: "options", options }, "en");
     assert.equal(keyboard.inline_keyboard.at(-1)[0].text, "option 3");
     for (const [row] of keyboard.inline_keyboard) assert.ok(Buffer.byteLength(row.callback_data) <= 64);
+    // (every button of a multi-select card is as short: `sf:m:<i>:<b>`, `sf:r:<i>:<b>`, `sf:ok`)
+    for (const v of vectors.cards) for (const [row] of v.out.keyboard?.inline_keyboard ?? []) assert.ok(Buffer.byteLength(row.callback_data) <= 64, v.name);
+  });
+
+  it("makes the buttons of a multi-select card and what a press of them comes to as the vectors say", () => {
+    for (const v of vectors.picks.keyboards) assert.deepEqual(pickKeyboard(v.options, v.mask, v.confirm), v.out, v.name);
+    for (const v of vectors.picks.steps) assert.deepEqual(pickStep(v.picks, v.latest), v.out, v.name);
   });
 });
 
@@ -1693,6 +1700,188 @@ describe("telegram cards", () => {
       assert.equal(w.fake.of("editMessageText").length, 1);
       await w.surface().cardEnded({ channel: "tg_987654321", threadTs: "tg_987654321" }, "30", "Pick", { type: "options", options: [] }, { why: "message", by: "u", byTs: "cb-1" });
       assert.equal(w.fake.of("editMessageReplyMarkup").length, 1);
+    });
+  });
+});
+
+describe("telegram multi-select cards", () => {
+  const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+  const card = { type: "options", multiple: true, options: [{ label: "A", recommended: true }, { label: "B" }, { label: "C" }] };
+  /// The keyboard of `card` as a message shows it with the options of `bits` checked.
+  const keyboard = (bits: number[]) => [
+    ...["A ⭐", "B", "C"].map((t, i) => [{ text: `${bits[i] ? "☑" : "☐"} ${t}`, callback_data: `sf:${i === 0 ? "r" : "m"}:${i}:${bits[i] ? 1 : 0}` }]),
+    [{ text: tr("zh", "station.slack.confirm"), callback_data: "sf:ok" }],
+  ];
+  /// A press of `data` on message `mid`, whose keyboard shows `bits`.
+  const press = (id: string, data: string, bits: number[], over: Json = {}, mid = 30) => ({
+    id,
+    from: ALICE,
+    data,
+    message: { message_id: mid, date: 1, chat: PRIVATE, text: "Pick any", reply_markup: { inline_keyboard: keyboard(bits) } },
+    ...over,
+  });
+  const marks = (call: { params: Json }) => call.params.reply_markup.inline_keyboard.map((r: Json) => `${r[0].text}|${r[0].callback_data}`);
+
+  it("checks and unchecks a multi-select card's options in place, and sends the checked ones once on Submit", async () => {
+    await withWorld({}, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      await send(press("q1", "sf:r:0:0", [0, 0, 0]));
+      assert.equal(w.received.length, 0, "a toggle is no answer");
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup")[0]!), ["☑ A ⭐|sf:r:0:1", "☐ B|sf:m:1:0", "☐ C|sf:m:2:0", `${tr("zh", "station.slack.confirm")}|sf:ok`]);
+      assert.equal(w.fake.of("answerCallbackQuery")[0]!.params.text, undefined);
+      // (a press that carries the keyboard from before the last edit shows builds on it all the same)
+      await send(press("q2", "sf:m:2:0", [0, 0, 0]));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup")[1]!).slice(0, 3), ["☑ A ⭐|sf:r:0:1", "☐ B|sf:m:1:0", "☑ C|sf:m:2:1"]);
+      // (a stranger changes nothing)
+      await send(press("q3", "sf:m:1:0", [0, 0, 0], { from: { id: 5, is_bot: false, first_name: "Eve" } }));
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 2);
+      assert.equal(w.fake.of("answerCallbackQuery")[2]!.params.text, undefined);
+      await send(press("q4", "sf:ok", [0, 0, 0]));
+      assert.equal(w.received.length, 1);
+      const said = (w.received[0] as Json).message;
+      assert.deepEqual([said.ts, said.text, said.addressed], ["cb-q4", "- A\n- C", true]);
+      assert.equal(w.fake.of("answerCallbackQuery")[3]!.params.text, tr("zh", "station.telegram.sent"));
+      assert.deepEqual(w.fake.of("editMessageReplyMarkup").at(-1)!.params.reply_markup, { inline_keyboard: [] });
+      const done = w.fake.of("editMessageText").at(-1)!.params;
+      assert.equal(done.text, `Pick any\n\n${tr("zh", "station.telegram.answeredBy", { name: "Alice", answer: "- A\n- C" })}`);
+      assert.equal(done.entities.at(-1).type, "italic");
+      await send(press("q5", "sf:ok", [0, 0, 0]));
+      assert.equal(w.received.length, 1, "Submit is taken once");
+      assert.equal(w.fake.of("answerCallbackQuery")[4]!.params.text, tr("zh", "station.telegram.answeredBefore"));
+    });
+  });
+
+  it("asks for a choice before Submit, and keeps the keyboard", async () => {
+    await withWorld({ users: [{ id: String(ALICE.id), name: "Alice", by: "alice@example.com", at: 1 }, { id: "77", name: "Bob", by: "alice@example.com", at: 1 }] }, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      await send(press("q1", "sf:ok", [0, 0, 0]));
+      assert.equal(w.fake.of("answerCallbackQuery")[0]!.params.text, tr("zh", "station.slack.chooseFirst"));
+      assert.equal(w.received.length, 0);
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0);
+      await send(press("q2", "sf:m:1:0", [0, 0, 0]));
+      // (what Alice ticked is not on the keyboard Bob sees: his Submit is no choice of his)
+      await send(press("q2b", "sf:ok", [0, 0, 0], { from: { id: 77, is_bot: false, first_name: "Bob" } }));
+      assert.equal(w.fake.of("answerCallbackQuery").at(-1)!.params.text, tr("zh", "station.slack.chooseFirst"));
+      assert.equal(w.received.length, 0);
+      // (nor does his toggle build on it: Alice's B, not rendered on his keyboard, is not his to send)
+      const bob = { from: { id: 77, is_bot: false, first_name: "Bob" } };
+      await send(press("q2c", "sf:m:0:0", [0, 0, 0], bob));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup").at(-1)!).slice(0, 3), ["☑ A ⭐|sf:r:0:1", "☐ B|sf:m:1:0", "☐ C|sf:m:2:0"]);
+      assert.equal(w.received.length, 0);
+      await send(press("q3", "sf:ok", [1, 0, 0], bob));
+      assert.equal((w.received[0] as Json).message.text, "A", "one option is sent as its label, and only what he chose");
+    });
+  });
+
+  it("reads a multi-select card's state from its keyboard after a restart, and a replayed press sets what it showed", async () => {
+    await withWorld({}, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      // (nothing is known of the card: the keyboard of the press is its state)
+      await send(press("q1", "sf:m:1:0", [1, 0, 1]));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup")[0]!).slice(0, 3), ["☑ A ⭐|sf:r:0:1", "☑ B|sf:m:1:1", "☑ C|sf:m:2:1"]);
+      // (the same update again, Telegram saying it changed nothing)
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(400, "Bad Request: message is not modified") as unknown as Json;
+      await send(press("q1", "sf:m:1:0", [1, 0, 1]));
+      assert.equal(w.fake.of("answerCallbackQuery")[1]!.params.text, undefined);
+      delete w.fake.handlers.editMessageReplyMarkup;
+      await send(press("q2", "sf:ok", [1, 0, 1], {}, 31));
+      assert.equal((w.received[0] as Json).message.text, "- A\n- C", "Submit reads the bits of its own keyboard");
+    });
+  });
+
+  it("leaves an ended multi-select card ended: a press is told it was answered, and a keyboard a press put back is taken off", async () => {
+    await withWorld({}, async (w) => {
+      const id = await w.surface().post(thread, "Pick any", [], card);
+      await w.surface().cardEnded(thread, id, "Pick any", card, { why: "replaced" });
+      const edits = w.fake.of("editMessageReplyMarkup").length;
+      w.fake.push([update(1, press("q1", "sf:m:1:0", [0, 0, 0], {}, Number(id)), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, edits, "no keyboard is put back");
+      assert.equal(w.fake.of("answerCallbackQuery").at(-1)!.params.text, tr("zh", "station.telegram.answeredBefore"));
+      // (the card ends while the edit of a press is on its way)
+      const id2 = await w.surface().post(thread, "Pick any", [], card);
+      w.fake.handlers.editMessageReplyMarkup = async (p) => {
+        if (p.reply_markup.inline_keyboard.length > 0) await w.surface().cardEnded(thread, id2, "Pick any", card, { why: "replaced" });
+        return true as unknown as Json;
+      };
+      w.fake.push([update(2, press("q2", "sf:m:1:0", [0, 0, 0], {}, Number(id2)), "callback_query")]);
+      await settle();
+      assert.deepEqual(w.fake.of("editMessageReplyMarkup").at(-1)!.params.reply_markup, { inline_keyboard: [] });
+      assert.equal(w.received.length, 0);
+    });
+    // (the card ends while Submit's message is on its way to the hub: its closed words are never written over)
+    let ending: (() => Promise<void>) | null = null;
+    await withWorld({ receive: async () => void (await ending?.()) }, async (w) => {
+      const id = await w.surface().post(thread, "Pick any", [], card);
+      ending = () => w.surface().cardEnded(thread, id, "Pick any", card, { why: "replaced" });
+      w.fake.push([update(3, press("q3", "sf:ok", [1, 0, 0], {}, Number(id)), "callback_query")]);
+      await settle();
+      assert.equal(w.fake.of("editMessageText").length, 1, "only the end's words, no answered line over them");
+      assert.equal(w.fake.of("answerCallbackQuery").at(-1)!.params.text, tr("zh", "station.telegram.answeredBefore"));
+    });
+    // (a card of 7 options has no keyboard: its end takes none off)
+    await withWorld({}, async (w) => {
+      const wide = { type: "options", multiple: true, options: Array.from({ length: 7 }, (_, i) => ({ label: `o${i}` })) };
+      const id = await w.surface().post(thread, "Pick any", [], wide);
+      await w.surface().cardEnded(thread, id, "Pick any", wide, { why: "replaced" });
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0);
+      assert.equal(w.fake.of("editMessageText").length, 1);
+    });
+  });
+
+  it("says a refused toggle's rate limit, and changes nothing else when Telegram refuses the edit", async () => {
+    await withWorld({}, async (w) => {
+      let n = 1;
+      const send = async (p: Json) => {
+        w.fake.push([update(n++, p, "callback_query")]);
+        await settle();
+      };
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(429, "Too Many Requests: retry after 7", { retry_after: 7 }) as unknown as Json;
+      await send(press("q1", "sf:r:0:0", [0, 0, 0]));
+      assert.equal(w.fake.of("answerCallbackQuery")[0]!.params.text, tr("zh", "station.telegram.rateLimited", { seconds: 7 }));
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(400, "Bad Request: chat not found") as unknown as Json;
+      await send(press("q2", "sf:r:0:0", [0, 0, 0]));
+      assert.equal(w.fake.of("answerCallbackQuery")[1]!.params.text, undefined);
+      delete w.fake.handlers.editMessageReplyMarkup;
+      // (neither refused press was kept: the next one starts from its own keyboard)
+      await send(press("q3", "sf:m:1:0", [0, 0, 0]));
+      assert.deepEqual(marks(w.fake.of("editMessageReplyMarkup").at(-1)!).slice(0, 3), ["☐ A ⭐|sf:r:0:0", "☑ B|sf:m:1:1", "☐ C|sf:m:2:0"]);
+      assert.equal(w.received.length, 0);
+      // (an edit whose outcome is not known leaves nothing kept: Submit then trusts the keyboard it is pressed on, not the
+      // B that was kept before)
+      w.fake.handlers.editMessageReplyMarkup = () => w.fake.fail(500, "Internal Server Error") as unknown as Json;
+      await send(press("q4", "sf:m:2:0", [0, 1, 0]));
+      delete w.fake.handlers.editMessageReplyMarkup;
+      await send(press("q5", "sf:ok", [0, 0, 1]));
+      assert.equal((w.received[0] as Json).message.text, "C");
+    });
+  });
+
+  it("sends a multi-select card whose keyboard is refused as numbered words with the multi hint, and ends it so", async () => {
+    await withWorld({}, async (w) => {
+      const buttons = { type: "options", multiple: true, options: [{ label: "A", recommended: true }, { label: "B", detail: "why" }] };
+      w.fake.handlers.sendMessage = (p) => (p.reply_markup !== undefined ? (w.fake.fail(400, "Bad Request: BUTTON_DATA_INVALID") as unknown as Json) : { message_id: 720 });
+      const id = await w.surface().post(thread, "Pick any", [], buttons);
+      const last = w.fake.of("sendMessage").at(-1)!.params;
+      assert.equal(last.reply_markup, undefined);
+      assert.match(last.text, /^Pick any\n\n1\\\. A ⭐\n2\\\. B — why\n\n/);
+      assert.ok(last.text.includes(tr("zh", "station.telegram.replyMultiHint").slice(0, 4)));
+      await w.surface().cardEnded(thread, id, "Pick any", buttons, { why: "replaced" });
+      const edit = w.fake.of("editMessageText").at(-1)!.params;
+      assert.match(edit.text, /^Pick any\n\n1\\\. A ⭐\n2\\\. B — why\n\n/);
+      assert.equal(w.fake.of("editMessageReplyMarkup").length, 0, "no keyboard is there to take off");
     });
   });
 });

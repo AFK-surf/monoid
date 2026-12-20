@@ -2230,7 +2230,9 @@
           "takes no keyboard off a text card (it has none): Telegram refuses that, and the words still say why it ended",
           "names its sender to the agent as Telegram calls them, with their @username in the parentheses (`from=\\\"<name> (@<username>)\\\"`)",
           "stops for a conflict, tries nothing by itself, and starts again once reconnected",
-          "asks from the offset it kept after a restart"
+          "asks from the offset it kept after a restart",
+          "checks and unchecks a multi-select card's options in place, and sends the checked ones once on Submit",
+          "asks for a choice before Submit, and keeps the keyboard"
         ]
       },
       "node_internal": [
@@ -2549,6 +2551,26 @@
           "pion_refs": [
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: Retry-After header vectors",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: token refusal vectors"
+          ]
+        },
+        {
+          "assertion": "a multi-select card's state beyond what the black-box press shows: read from its own keyboard after a restart and a replayed press setting what it showed, an ended card told answered and a keyboard a press put back taken off, a rate limit told and any other refusal of the edit left unheard, the buttons and the press of them as the vectors say, and a refused keyboard sent as numbered words with the multi hint",
+          "why": "Node's surface against a fake Bot API in process; the binary's own boxes, empty Submit and Submit are the black-box case's, and the Pion station keeps the same state and words by the shared vectors and by its overlay and card-end tests",
+          "node_tests": [
+            "makes the buttons of a multi-select card and what a press of them comes to as the vectors say",
+            "reads a multi-select card's state from its keyboard after a restart, and a replayed press sets what it showed",
+            "leaves an ended multi-select card ended: a press is told it was answered, and a keyboard a press put back is taken off",
+            "says a refused toggle's rate limit, and changes nothing else when Telegram refuses the edit",
+            "sends a multi-select card whose keyboard is refused as numbered words with the multi hint, and ends it so"
+          ],
+          "pion_refs": [
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: multi-select keyboard and press vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: card vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: keyboard fallback vectors",
+            "pion/station-host/host_connects/src/telegram_picks_test.pion::telegram picks: the state a press last set is kept by connect and card, dropped once the card is claimed, and bounded",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram card end: a multi-select card ends as it was sent: its keyboard taken off, or numbered words with the multi hint",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words"
           ]
         }
       ]

@@ -182,8 +182,14 @@ pub fn tg_replied_json(r : Option[TgReplied]) -> base_codec::Json {
   }
 }
 
+/// Whether Telegram refused an edit only because the message is already as it would make it ("message is not modified"):
+/// the edit counts as made.
+pub fn tg_not_modified(status : Int, description : String) -> Bool {
+  status == 400 && tg_contains_ci(description, "message is not modified")
+}
+
 /// Whether an answered card's edit that Telegram refused is tried once more as plain words: a refusal (400) other than "not
 /// modified" (the card is as the edit would make it). A stop given or a failure of the network (status 0) is never tried again.
 pub fn tg_answered_retry(status : Int, description : String) -> Bool {
-  status == 400 && !tg_contains_ci(description, "message is not modified")
+  status == 400 && !tg_not_modified(status, description)
 }
