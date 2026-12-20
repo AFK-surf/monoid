@@ -260,6 +260,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
           Some(below) => match (self.disk_fn)() { Some(sp) => sp.free < below; None => false }
           None => self.disk_low()
         }
+        if self.relieve_below.is_some() { self.note_upkeep_progress() }
         reply(Ok(base_codec::json_bool(low)))
         return
       }
@@ -284,7 +285,10 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     "seen" => reply(Ok(self.note_room_seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
-    "closeRoom" => reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
+    "closeRoom" => {
+      self.note_upkeep_progress()
+      reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
+    }
     "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => self.remote_tree(op, arg_str(args,0), reply)
     "notify" => { self.notify(arg_str(args,0),arg_str(args,1)); reply(Ok(base_codec::json_null())) }
     "resolve" => {
