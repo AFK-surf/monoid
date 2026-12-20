@@ -50,7 +50,7 @@ test "model name width reserves the unselected hint when borrowing and follows f
   if width("a", false) != local { panic("width did not return to the original size") }
 }
 
-test "pick effort note wraps in the parameter column and phone sheet at both font sizes" {
+test "pick effort note opens from the footer only when there are no levels" {
   for phone in [false, true] {
     for scale in [1.0, 1.3] {
       for lang in ["zh", "en"] {
@@ -60,7 +60,7 @@ test "pick effort note wraps in the parameter column and phone sheet at both fon
           sf::presenters_reset()
           sfbase::reset()
           triple_reset()
-          let raw = #|{"option":"gemini-4-neon","options":[{"model":"gemini-4-neon","name":"Gemini 4 Neon","runtimes":["agy"]}],"draft":{"model":"gemini-4-neon","runtime":"agy","effort":"high"},"accounts":[{"id":"a","name":"Example"}],"efforts":[]}
+          let raw = #|{"option":"gemini-4-neon","options":[{"model":"gemini-4-neon","name":"Gemini 4 Neon","runtimes":["agy"]}],"draft":{"model":"gemini-4-neon","runtime":"agy","effort":"high"},"accounts":[{"id":"a","name":"Example"}],"who":"Example","efforts":[]}
           let pick = match codec::parse_json(raw) {
             Ok(codec::Json::Object(o)) => {
               o.set("effortNote", codec::Json::String(note))
@@ -87,34 +87,48 @@ test "pick effort note wraps in the parameter column and phone sheet at both fon
           t.run_for(ui::move_most_ms)
           let title = if lang == "zh" { "思考深度" } else { "Effort" }
           if t.find(title).is_none() { panic("missing title " + title) }
-          if t.find(note).is_some() == levels { panic("wrong visibility for " + note) }
-          if levels && t.find("High").is_none() { panic("missing effort choices") }
-          let tree = collections::opt_unwrap(ui::view_tree())
-          let drawn = tree.drawn()
+          if t.find(note).is_some() { panic("effort note shown before pressing the chip") }
+          if t.audit() != [] { panic("closed: " + t.audit().join("; ")) }
           let visible = fn(words : String) {
-            guard collections::arr_iter(drawn).find_first(fn(d) { d.words == words && d.alpha > 0.0 }) is Some(d) else { panic("missing " + words) }
+            let tree = collections::opt_unwrap(ui::view_tree())
+            guard collections::arr_iter(tree.drawn()).find_first(fn(d) { d.words == words && d.alpha > 0.0 }) is Some(d) else { panic("missing " + words) }
             let w = if phone { 390.0 } else { 1280.0 }
             let h = if phone { 844.0 } else { 800.0 }
-            if d.w <= 0.0 || d.h <= 0.0 || d.x < 0.0 || d.y < 0.0 || d.x + d.w > w || d.y + d.h > h {
-              panic("outside viewport: " + words)
-            }
+            if d.w <= 0.0 || d.h <= 0.0 || d.x < 0.0 || d.y < 0.0 || d.x + d.w > w || d.y + d.h > h { panic("outside viewport: " + words) }
             let clip = tree.draw_clip_bounds(d.id)
             if d.x < clip.0 || d.y < clip.1 || d.x + d.w > clip.2 || d.y + d.h > clip.3 { panic("clipped: " + words) }
-            (d.y, d.y + d.h)
+            d
           }
-          if !levels {
-            let text = visible(note)
-            if visible(title).1 > text.0 { panic("effort label overlaps note") }
-            if mode == "coexist" {
-              let speed = visible(sf::t("web-main.model.speed"))
-              let context = visible(sf::t("web-main.model.context"))
-              if text.1 > speed.0 || text.1 > context.0 { panic("note overlaps controls") }
-              if !phone && speed.1 > context.0 { panic("wrong parameter order") }
-              visible(sf::t("web-main.model.standard")) |> ignore
-              visible("128K") |> ignore
+          if levels {
+            if t.query(.Button, label=title).is_some() || t.find("High").is_none() { panic("expected effort choices only") }
+          } else {
+            visible(title) |> ignore
+            let chip = t.get(.Button, label=title).rect
+            let separate = fn(label : String) {
+              let r = t.get(.Button, label=label).rect
+              if r.0 < chip.0 + chip.2 && chip.0 < r.0 + r.2 && r.1 < chip.1 + chip.3 && chip.1 < r.1 + r.3 { panic("chip overlaps " + label) }
             }
+            separate("Example")
+            if mode == "coexist" {
+              visible(sf::t("web-main.model.speed")) |> ignore
+              visible(sf::t("web-main.model.context")) |> ignore
+              if phone {
+                separate(sf::t("web-main.model.standard"))
+                separate("128K")
+              }
+            } else if !phone && t.get(.Dialog).rect.2 >= 2.0 * triple_models_least {
+              panic("note opened an extra column")
+            }
+            t.click(.Button, label=title)
+            t.run_for(ui::move_most_ms)
+            let text = visible(note)
+            for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+              if d.words == title && d.alpha > 0.0 && d.y < text.y + text.h && text.y < d.y + d.h && d.x < text.x + text.w && text.x < d.x + d.w {
+                panic("title overlaps effort note")
+              }
+            }
+            if t.audit() != [] { panic("open: " + t.audit().join("; ")) }
           }
-          if t.audit() != [] { panic("effort section: " + t.audit().join("; ")) }
           sf::close_all_presented()
           t.run_for(ui::move_most_ms)
         }

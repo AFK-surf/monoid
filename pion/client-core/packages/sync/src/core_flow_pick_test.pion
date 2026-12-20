@@ -717,6 +717,8 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   )
   let _ = ch_ok(qoder, 1, "pick.set", flow_pick_params("new", ",\"model\":\"\",\"runtime\":\"acp\",\"profile\":\"q\""))
   let agent = ch_pick(qoder, 2, ch_st("st1"), "new")
+  let option = present::option_of(present::cj_arr(agent, "options"), present::cj_string(agent, "option"), lang, runtime=Some("acp"), profile=Some("q")).unwrap_or(base_codec::Json::Null)
+  ch_must(present::cj_true(option, "acpDefault"), "Qoder default model option")
   ch_must(!present::cj_arr(agent, "accounts").is_empty() && ch_s(agent, "effortNote") == "absent", "agent chooses model: " + base_codec::json_stringify(agent))
   let nil = base_codec::Json::Null
   ch_must(present::pick_effort_note([], false, Some("agy"), Some(base_codec::json_obj([("model", base_codec::json_str("example"))])), nil, nil, [], fn(_) { true }, fn(_) { nil }, lang) == "", "no accounts")
