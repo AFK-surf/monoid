@@ -51,9 +51,12 @@ function installed(data: string, build: string, channel: string | null, more: Pa
   writeFileSync(join(app, "BUILD"), build);
   if (channel !== null) writeFileSync(join(app, "CHANNEL"), channel);
   if (installer !== undefined) writeFileSync(join(app, "bin", "install.zh.sh"), installer);
+  const env = more.env ?? { PATH: "/nowhere" };
+  // Without a home of its own, a missing command makes the test search the host's shell PATH.
+  env.HOME ??= data;
   const updates = new Updates({
-    app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" },
-    timing: { followLook: 200 }, trusted, ...more,
+    app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1",
+    timing: { followLook: 200 }, trusted, ...more, env,
   });
   return updates;
 }
@@ -719,7 +722,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const elsewhere = temp();
     mkdirSync(join(elsewhere, "x"));
     writeFileSync(join(elsewhere, "x", "BUILD"), "1300");
-    const other = new Updates({ app: join(elsewhere, "x"), data: elsewhere, config: new ConfigFile(elsewhere), origin: () => null, env: { PATH: "/nowhere" }, stationOnly: true });
+    const other = new Updates({ app: join(elsewhere, "x"), data: elsewhere, config: new ConfigFile(elsewhere), origin: () => null, env: { PATH: "/nowhere", HOME: elsewhere }, stationOnly: true });
     t.after(() => other.close());
     assert.deepEqual([station(other).installed, station(other).version, station(other).note], [true, "0.1.1300", "并非通过安装脚本安装，无法在此更新"]);
   });
@@ -1044,7 +1047,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const app = join(dir, "elsewhere");
     mkdirSync(app);
     writeFileSync(join(app, "BUILD"), "1300");
-    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
+    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere", HOME: dir } });
     t.after(() => updates.close());
     await updates.check();
     let line = station(updates);
