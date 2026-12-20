@@ -150,7 +150,11 @@ pub fn plan_back(w : World, source : ReleaseSource, token : host_runtime::Cancel
 
 // `plan_back`, a refusal with its code where it has one: a local OVERRIDE (`update.localOverride`, which Node does not
 // refuse: it goes back as it is) and a feed that is no JSON (`update.feedInvalid`).
-pub fn plan_back_coded(w : World, source : ReleaseSource, token : host_runtime::CancelToken, app : String, version : String, lang : String) -> Result[BackPlan,(String,Option[base_codec::Json])] {
+pub fn plan_back_coded(
+  w : World, source : ReleaseSource, token : host_runtime::CancelToken, app : String, version : String, lang : String,
+  display_lang~ : Option[station_ops::Lang] = None,
+  product~ : Option[station_ops::Product] = None,
+) -> Result[BackPlan,(String,Option[base_codec::Json])] {
   if fs_exists(w,app + "/OVERRIDE") { return Err(("remove the local OVERRIDE before rolling back",Some(station_ops::notice_code("station.refused.update.localOverride")))) }
   if lang != "en" && lang != "zh" { return Err(("unknown installer language",None)) }
   let current = match station_cli::version_build(Some("0.1." + (match fs_read(w,app + "/BUILD") { Ok(t) => t; Err(e) => return Err((e,None)) }).trim())) {
@@ -158,18 +162,34 @@ pub fn plan_back_coded(w : World, source : ReleaseSource, token : host_runtime::
     None => return Err(("cannot determine the running station build",None))
   }
   let feed = source.feed_coded(w,token)?
+  plan_back_from_feed(w, source, app, version, lang, current, feed, display_lang=display_lang, product=product)
+}
+
+fn plan_back_from_feed(
+  w : World, source : ReleaseSource, app : String, version : String, lang : String, current : Int64, feed : base_codec::Json,
+  display_lang~ : Option[station_ops::Lang] = None,
+  product~ : Option[station_ops::Product] = None,
+) -> Result[BackPlan,(String,Option[base_codec::Json])] {
+  let ui_lang = match display_lang { Some(l) => l; None => station_ops::lang_of(Some(lang)) }
+  let ui_product = match product { Some(p) => p; None => station_ops::product_of(source.origin) }
+  let current_version = "0.1." + current.to_string()
   let (releases,_) = station_cli::earlier_in(feed,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))
   for release in releases {
     if release.version != version { continue }
-    if release.build >= current { return Err(("target must be older than the running station",None)) }
-    let build = match station_cli::expected_build(release,Some(source.platform)) { Ok(b) => b; Err(e) => return Err((e,None)) }
+    if release.build >= current {
+      return Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.backNotOlder", [("version", release.version), ("current", current_version)]), None))
+    }
+    let build = match station_cli::expected_build(release,Some(source.platform)) {
+      Ok(b) => b
+      Err(_) => return Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.noBuild", [("version", release.version)]), None))
+    }
     let script = app + "/bin/install." + lang + ".sh"
-    if !fs_exists(w,script) { return Err(("this release lacks the bundled installer",None)) }
+    if !fs_exists(w,script) { return Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.noInstaller", []), None)) }
     let url = source.origin + "/releases/station/archive/" + source.channel + "/" +
     release.build.to_string() + "-" + build.sha256 + "-" + source.platform + ".tar.gz"
     return Ok(BackPlan::{ app:app,current:current,feed:feed,source:source, build:build, url:url, script:script, lang:lang, version:version })
   }
-  Err(("no signed earlier release matches the requested version",None))
+  Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.backUnknown", [("version", version)]), None))
 }
 
 pub fn take_archive(w : World, plan : BackPlan, token : host_runtime::CancelToken) -> Result[String,String] {
