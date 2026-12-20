@@ -15,3 +15,9 @@ c_sources = ["native/sock_fin.c", "native/process_identity.c", "native/dir_watch
 [link.windows]
 c_sources = ["native/sock_fin.c", "native/process_identity.c", "native/dir_watch.c"]
 libs = ["ws2_32", "advapi32", "kernel32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

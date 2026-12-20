@@ -58,3 +58,9 @@ libs = ["pthread"]
 [link.windows]
 c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["ws2_32", "iphlpapi"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

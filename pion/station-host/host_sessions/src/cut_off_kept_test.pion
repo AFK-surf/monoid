@@ -20,7 +20,8 @@ fn ck_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
 
 test "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing" (w : World) {
   station_sys::set_world(w)
-  let db = ck_db(scratch("cut-off-kept"))
+  let dir = scratch("cut-off-kept")
+  let db = ck_db(dir)
   let day = 86400000L
   let now = 30L * day
   ck_ok(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s-cut','cl','thread','claude','cc','/w','t1',1,1),('s-old','cl','thread','claude','cc','/w','t2',1,1),('s-led','cl','thread','claude','cc','/w','t3',1,1),('s-on','cl','thread','claude','cc','/w','t4',1,1)", []), "sessions")
@@ -38,6 +39,8 @@ test "cut_off_kept: offered after a second restart until let be, again for a lat
   // (cut off again by a later restart: offered again)
   ck_ok(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('a2','s-cut','user',?1,?2,'aborted','other: cut off by restart')", [sql_db::int64_to_json(now - 5L), sql_db::int64_to_json(now - 4L)]), "turn a2")
   debug_assert(cut_off_kept(db, now).contains("s-cut"), "a later cut off offered again")
+  db.close()
+  ds_rm_rf(dir)
 }
 
 // station/test/handover-recovery.test.ts's fifty: the overview says the first 20, GET /interrupted all 50 in the same
@@ -85,6 +88,8 @@ test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one 
   // (the 50th let be alone: the 49 others still, in their order)
   let _ = owner.interrupted.remove(order[49])
   debug_assert(ck_keys(interrupted_all(db, owner, "", true)) == ck_first(order, 49), "the other 49 in their order")
+  db.close()
+  ds_rm_rf(dir)
 }
 
 // store.ts `CUT_OFF_KEPT` read as station/test/cut-off-kept-bounded.test.ts holds it: by the open sessions
@@ -109,12 +114,15 @@ fn ck_turn(db : sql_db::Db, id : String, key : String, started : Int64, cut : Bo
 
 test "cut_off_kept: read by the open sessions and their latest turns, never turns_ended" (w : World) {
   station_sys::set_world(w)
-  let db = ck_db(scratch("cut-off-kept-plan"))
+  let dir = scratch("cut-off-kept-plan")
+  let db = ck_db(dir)
   let plan = ck_plan(db)
   debug_assert(plan.contains("SCAN s USING INDEX sessions_live") || plan.contains("SEARCH s USING COVERING INDEX sessions_live"), "sessions_live: " + plan)
   debug_assert(plan.contains("SEARCH u USING COVERING INDEX turns_by_session"), "turns_by_session: " + plan)
   debug_assert(plan.contains("SEARCH t USING INTEGER PRIMARY KEY (rowid=?)"), "latest turn by rowid: " + plan)
   debug_assert(!plan.contains("turns_ended") && !plan.contains("SCAN t") && !plan.contains("SCAN u") && !plan.contains("SCAN turns"), "no turns scan: " + plan)
+  db.close()
+  ds_rm_rf(dir)
 }
 
 // What the statement read before (by turns_ended): it went through every turn ended since ?1, archived chats' too.
@@ -122,7 +130,8 @@ let CK_BY_TURNS_ENDED : String = "SELECT t.session_key FROM turns t WHERE t.ende
 
 test "cut_off_kept: a hundred archived chats cut off with a long past cost nothing and are not offered, the open one is" (w : World) {
   station_sys::set_world(w)
-  let db = ck_db(scratch("cut-off-kept-archived"))
+  let dir = scratch("cut-off-kept-archived")
+  let db = ck_db(dir)
   let day = 86400000L
   let now = 30L * day
   for n in 0..<100 {
@@ -148,11 +157,14 @@ test "cut_off_kept: a hundred archived chats cut off with a long past cost nothi
     Out(_) => ()
     _ => panic("by turns_ended it fit in the budget: the case does not tell the two apart")
   }
+  db.close()
+  ds_rm_rf(dir)
 }
 
 test "cut_off_kept: the latest of turns started at once by rowid, let be until cut off again, a chat left running too" (w : World) {
   station_sys::set_world(w)
-  let db = ck_db(scratch("cut-off-kept-tie"))
+  let dir = scratch("cut-off-kept-tie")
+  let db = ck_db(dir)
   let day = 86400000L
   let now = 30L * day
   ck_session(db, "tie-cut", false)
@@ -175,4 +187,6 @@ test "cut_off_kept: the latest of turns started at once by rowid, let be until c
   debug_assert(cut_off_kept(db, now) == ["running"], "let be stays let be")
   ck_turn(db, "a3", "tie-cut", now - 10L, true)
   debug_assert(cut_off_kept(db, now) == ["tie-cut", "running"], "a later cut off offered again")
+  db.close()
+  ds_rm_rf(dir)
 }

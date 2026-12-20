@@ -104,3 +104,9 @@ libs = ["pthread"]
 [link.windows]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c", "native/login_pty.c"]
 libs = ["ws2_32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

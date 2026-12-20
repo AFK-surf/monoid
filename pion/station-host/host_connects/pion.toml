@@ -53,3 +53,9 @@ frameworks = ["CoreGraphics", "ImageIO"]
 [link.windows]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
 libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]
