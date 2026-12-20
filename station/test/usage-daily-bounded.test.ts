@@ -188,14 +188,18 @@ test("GET /usage daily gives the full rollup before any blocks and reads only th
   assert.notEqual(unpriced.blocks[0].sha256, repriced.blocks[0].sha256);
   store.db.prepare("UPDATE threads SET title = 'changed' WHERE id = ?").run(thread);
   assert.notEqual((await request(index)).value.blocks[0].sha256, unpriced.blocks[0].sha256);
-  // More old quarters must add no work to a single day's group query.
+  // Older quarters keep March 1 cached. Change March 1 itself to compare cold scans.
   store.db.prepare(`INSERT INTO usage_15m SELECT 'a', ? - 2000, 'old', 0, '', '', 'claude', '', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0`).run(today / 900_000);
+  assert.equal((await readToday()).groups.length, 0);
+  store.db.prepare("UPDATE usage_15m SET input = input + 1 WHERE scope = 'a' AND quarter = ?").run(today / 900_000);
   const coldBefore = (await readToday()).groups;
   assert.equal(coldBefore.length, 1);
   assert.equal(coldBefore[0].calls, 1);
   const steps = coldBefore[0].steps;
   store.db.prepare(`WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM q WHERE n < 1024)
     INSERT INTO usage_15m SELECT 'a', ? - n, 'old', 0, '', '', 'claude', '', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0 FROM q`).run(today / 900_000);
+  assert.equal((await readToday()).groups.length, 0);
+  store.db.prepare("UPDATE usage_15m SET input = input + 1 WHERE scope = 'a' AND quarter = ?").run(today / 900_000);
   const coldAfter = (await readToday()).groups;
   assert.equal(coldAfter.length, 1);
   assert.equal(coldAfter[0].calls, 1);
