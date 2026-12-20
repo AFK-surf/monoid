@@ -114,7 +114,12 @@ class MockS3Server {
         resolve();
       });
     });
-    closing.push(() => new Promise<void>((resolve) => this.#server.close(() => resolve())));
+    closing.push(() => new Promise<void>((resolve) => {
+      this.#server.close(() => resolve());
+      // After an aborted upload the client can open a replacement socket and send no request.
+      // The test has already checked the disconnect. Do not wait for that socket to time out.
+      this.#server.closeAllConnections();
+    }));
   }
 
   target(overrides: Partial<NormalizedS3Target> = {}): NormalizedS3Target {
