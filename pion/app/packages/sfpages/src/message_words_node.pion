@@ -665,7 +665,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     if !embedded_at_start {
       if comma_bubble {
         b
-        .padding(.Is((13.0, 10.0, 13.0, 10.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+        .padding(.Is((13.0, comma_bubble_in_y, 13.0, comma_bubble_in_y)), loc="src/sfpages/message_words_node.pion@stillfail")
         .min_width(.Is(Some(50.0)), loc="src/sfpages/message_words_node.pion@stillfail")
         .max_width(.By(comma_bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
         .radius(.Is(comma_bubble_radius), loc="src/sfpages/message_words_node.pion@stillfail")
