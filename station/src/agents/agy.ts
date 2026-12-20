@@ -919,6 +919,7 @@ export function noticeFailure(said: string): FailureReason | null {
   if (lower.startsWith(AGY_VERIFICATION_REQUIRED)) return "auth";
   if (AGY_QUOTA_REACHED.some((prefix) => lower.startsWith(prefix))) return classifyFailure(last);
   if (lower.startsWith("⚠") && lower.includes(AGY_LOCATION_REFUSED)) return "refused";
+  if (serviceDisabled(text) !== null) return "auth";
   if (!text.startsWith("⚠") || text.includes("\n")) return null;
   if (lower.startsWith(AGY_PERMISSION_DENIED) && lower.includes("denied")) return "auth";
   if (lower.startsWith(AGY_UNABLE_TO_SUBMIT)) return "other";
@@ -939,6 +940,22 @@ const AGY_QUOTA_REACHED = ["⚠ individual quota reached", "⚠ third-party quot
 /// FAILED_PRECONDITION (code 400): User location is not supported for the API use." read as a process missing the
 /// station's tools, every agy account passed over).
 const AGY_LOCATION_REFUSED = "user location is not supported";
+/// Google closing the account itself, its notice followed only by the appeal's link (2026-12-20: "⚠ This service has
+/// been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this
+/// product.\n\nSubmit Appeal: https://antigravity.google.com/appeal" every turn, on an account the station had moved
+/// sessions to: read as finished turns that ended with no state, so the sessions stayed on it and said nothing).
+const AGY_SERVICE_DISABLED = "⚠ this service has been disabled in this account";
+const AGY_APPEAL = "submit appeal:";
+/// The lines of that notice, from its own on, where what `said` ends on is it: its last line of its own (⚠) that
+/// notice, every line after it the appeal's link; else null.
+export function serviceDisabled(said: string): string[] | null {
+  const lines = said.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  let at = lines.length - 1;
+  while (at >= 0 && !lines[at]!.startsWith("⚠")) at--;
+  if (at < 0 || !lines[at]!.toLowerCase().startsWith(AGY_SERVICE_DISABLED)) return null;
+  const rest = lines.slice(at);
+  return rest.slice(1).every((line) => line.toLowerCase().startsWith(AGY_APPEAL)) ? rest : null;
+}
 const AGY_PERMISSION_DENIED = "⚠ permission '";
 const AGY_UNABLE_TO_SUBMIT = "⚠ unable to submit request";
 
@@ -1522,7 +1539,8 @@ export const AGY_TERMINAL_NOTICE_GRACE_MS = 15_000;
 
 function agyNoticeMessage(said: string): string {
   const text = said.trim();
-  return chars(text.slice(text.lastIndexOf("\n") + 1).trim(), 1000);
+  const disabled = serviceDisabled(text);
+  return chars(disabled !== null ? disabled.join(" ") : text.slice(text.lastIndexOf("\n") + 1).trim(), 1000);
 }
 
 export class AgyDriver extends AcpDriver<AgySession> {
