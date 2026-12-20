@@ -227,8 +227,9 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let on = settings::notify_on(notify, notify is None || settings::flag(notify, "on"))
   let refused = settings::text(notify, "permission") == "denied"
   let device : Array[SettingsRow] = []
-  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, what a dropped file is sent as and clearing built-in browser data)
-  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words="通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 清除数据 general language drag drop swipe archive gesture browser"))
+  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, whether it starts at sign-in, what a dropped file is sent as and clearing built-in browser data)
+  let general_words = "通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 清除数据 general language drag drop swipe archive gesture browser"
+  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words=if desktop_auto_launch_here() { general_words + " " + general_auto_launch_words() } else { general_words }))
   device.push(settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance))
   device.push(settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
     sf::t("web-pages.permissions.state.denied")
@@ -555,6 +556,14 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
 ///|
 /// The settings found by name under a row of the list (its children): what each is called, the page that holds it, and
 /// what else it is found by. Only the children of rows offered now (a page this device has, a state the core says).
+///|
+/// What 开机自启 is found by in the settings' search (a computer's alone: desktop_auto_launch_here).
+fn general_auto_launch_words() -> String {
+  // non-ui: settings search keywords
+  "开机 自启 开机自启 登录 自动启动 launch login autostart startup"
+}
+
+///|
 fn settings_children_of(row : SettingsRow, core : settings::Core, here : settings::Here, wide : Bool) -> Array[(String, String, settings::Route, String)] {
   match row.key {
     "me" =>
@@ -639,6 +648,9 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
     "general" => {
       let a : Array[(String, String, settings::Route, String)] = [("language", sf::t("common.language"), .General, "中文 简体 繁体 繁體中文 英文 日语 日本語 韩语 한국어 English 多语言 界面语言 language locale zh zh-tw en ja ko")]
+      if desktop_auto_launch_here() {
+        a.push(("autoLaunch", sf::t("web-pages.general.autoLaunch.title"), .General, general_auto_launch_words()))
+      }
       if ui::takes_drops() {
         a.push(("drop", sf::t("web-pages.appearance.drop.title"), .General, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
       }
