@@ -870,6 +870,8 @@ fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlRes
       }
     }
   }
+  // A whole account open reads these indexes together with the rest of the schema.
+  if whole { return sql::SqlResult::Ok(true) }
   for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted()), (sql_has_changing_thread(), sql_ensure_changing_thread())] {
     match db.all(index.0) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

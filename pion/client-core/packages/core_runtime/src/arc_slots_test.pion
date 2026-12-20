@@ -10,6 +10,7 @@ test "Arc primary subscription follows every multi-account folder toggle without
   let h = Harness::new(rt=rt, sql_shell=Some(sqlite.sh))
   let a = sl_account("a")
   let b = sl_account("b")
+  sqlite.seed_empty_account(encode_account_db_name(a.sub))
   match store::open_account_db(h.sh, encode_account_db_name(a.sub)) {
     sql::SqlResult::Ok(handle) => handle.db.close()
     sql::SqlResult::Err(e) => panic(e.message)

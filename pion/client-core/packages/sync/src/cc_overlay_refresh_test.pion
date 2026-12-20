@@ -122,6 +122,7 @@ test "overlay scope: unresolved selectors and failed move reads keep the full re
 test "overlay scope: a pin below the window and an archive reproject the whole workspace" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("overlay-window")
   let db = match store::open_account_db(sh.sh, "overlay-window") {
     sql::SqlResult::Ok(h) => h.db
     _ => panic("open")

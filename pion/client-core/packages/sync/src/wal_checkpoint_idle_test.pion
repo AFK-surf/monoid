@@ -1,3 +1,4 @@
+import "sqlite_shell"
 // The account's WAL given back in a quiet (`cc_maint_wal.pion`), on a real WAL file on disk opened as the apps open it
 // (sql.rs, `sql_native`'s `OPEN_PRAGMAS`): a hidden app's after 5 s for 128 writes or 5 min for fewer, a shown app's after 30 s and
 // only once 512 are owed; nothing asked of SQLite where nothing is owed, on the web, of a temporary or read-only
@@ -225,7 +226,7 @@ fn wci_core(rt : effect::Runtime, s : WciShell) -> ClientCore {
   // (a new file starts as the empty account image; one this shell opened before is opened again as it is)
   let path = s.base + "-acct-wal.db"
   if !s.files.contains(path) {
-    seed_empty_account_file(path)
+    sqlite_shell::seed_empty_account_file(path)
   }
   let h = match store::open_account_db(s.sh, "acct-wal") {
     sql::SqlResult::Ok(h) => h

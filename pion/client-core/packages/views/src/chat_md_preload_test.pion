@@ -119,6 +119,7 @@ fn mp_drawn(v : base_codec::Json) -> Array[String] {
 
 test "a chat's page reads ahead the Markdown its view draws, no more, and the view reads none again" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("md-preload")
   let db = cab_ok(store::open_account_db(s.sh, "md-preload")).db
   let _ = cab_ok(store::ensure_md_kept_counted(db))
   let st = "ws/a"

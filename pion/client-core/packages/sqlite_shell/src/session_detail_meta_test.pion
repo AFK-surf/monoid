@@ -170,6 +170,7 @@ fn sdm_large_detail() -> String {
 
 test "changed large summaries reuse jobs until the codec needs the detail session" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-reuse")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-reuse")).db
   let st = "ws/a"
   sar_session(db, st, "k", 1, Some(sdm_summary("own")), None, Some(sdm_large_detail()))
@@ -201,6 +202,7 @@ test "changed large summaries reuse jobs until the codec needs the detail sessio
 
 test "cold reads of the kept rows answer as reads of the detail, and read none of it where a row answers" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-cold")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-cold")).db
   let st = "ws/a"
   let keys = sdm_seed(db, st)
@@ -284,6 +286,7 @@ test "cold reads of the kept rows answer as reads of the detail, and read none o
 
 test "each of the six triggers lets a session's row go, and its reads fall back to the detail" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-triggers")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-triggers")).db
   let st = "ws/a"
   let p = fn(k : String) -> Array[sql::SqlParam] { [sql::SqlParam::Text(st), sql::SqlParam::Text(k)] }
@@ -327,6 +330,7 @@ test "each of the six triggers lets a session's row go, and its reads fall back 
 
 test "a detail written writes its row at no other cost; summary and jobs writes keep it" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-write")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-write")).db
   let st = "ws/a"
   let answer = fn(connect : String) -> base_codec::Json {
@@ -365,6 +369,7 @@ test "a detail written writes its row at no other cost; summary and jobs writes 
 
 test "a session removed lets go of its own reads alone; a job patched keeps the others'" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-removed")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-removed")).db
   let a = "ws/a"
   let b = "ws/b"
@@ -488,6 +493,7 @@ test "rows for details from before are made a few a step, done once; drifted tri
 
 test "a detail's writer makes its row of the fields it wrote where sure of it, else SQLite does; both the same" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-fields")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-fields")).db
   let st = "ws/a"
   let parse = fn(text : String) -> base_codec::Json {
@@ -546,6 +552,7 @@ fn sdm_count_keys(text : String) -> Bool {
 
 test "session detail existence reads kept metadata cold and the shared projection warm" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("exists-meta")
   let db = sar_ok(store::open_account_db(s.sh, "exists-meta")).db
   let st = "ws/a"
   let keys = sdm_seed(db, st)
@@ -579,6 +586,7 @@ test "session detail existence reads kept metadata cold and the shared projectio
 
 test "session detail existence follows removal and both rollback paths" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("exists-loss")
   let db = sar_ok(store::open_account_db(s.sh, "exists-loss")).db
   let st = "ws/a"
   sar_session(db, st, "k", 1, Some("{}"), None, Some("{}"))

@@ -724,6 +724,7 @@ test "on real SQLite: cold start with on-disk pc_view_gen holds tombstone across
   core1.stop()
   // (second ClientCore on the exact same SQLite DB: cold memory, no profileDetail/profiles/pc_standing called yet)
   let st2 = ChStation::new()
+  s.seed_empty_account("acct-puts")
   let h = match store::open_account_db(s.sh, "acct-puts") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("reopen: " + e.message)

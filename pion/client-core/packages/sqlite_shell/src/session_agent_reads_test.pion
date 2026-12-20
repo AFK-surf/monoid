@@ -104,6 +104,7 @@ fn sar_cases(db : sql::Sql, st : String) -> Array[String] {
 
 test "session_detail_exists says what session_detail().is_some() says, of any text kept, in one statement and no thread read" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("detail-exists")
   let db = sar_ok(store::open_account_db(s.sh, "detail-exists")).db
   let st = "ws/a"
   sar_thread(db, st, 1)
@@ -130,6 +131,7 @@ test "session_detail_exists says what session_detail().is_some() says, of any te
 
 test "session_detail_session is session_detail's session of a session with no summary, reading no thread" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("detail-session")
   let db = sar_ok(store::open_account_db(s.sh, "detail-session")).db
   let st = "ws/a"
   let keys = sar_cases(db, st)
@@ -151,6 +153,7 @@ test "session_detail_session is session_detail's session of a session with no su
 
 test "session_agent_rows_many reads each row's detail and summary as session_detail does, in one statement" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agent-rows")
   let db = sar_ok(store::open_account_db(s.sh, "agent-rows")).db
   let st = "ws/a"
   sar_thread(db, st, 1)
@@ -211,6 +214,7 @@ fn sar_jobs(xs : Option[Array[base_codec::Json]]) -> String {
 
 test "agent cards agree with both readers on cold and cached reads" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("cards")
   let db = sar_ok(store::open_account_db(s.sh, "cards")).db
   let st = "ws/a"
   let keys = sar_cases(db, st)
@@ -271,6 +275,7 @@ test "agent cards agree with both readers on cold and cached reads" {
 
 test "agent cards cache only successful reads across both table generations" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("cards-cache")
   let db = sar_ok(store::open_account_db(s.sh, "cards-cache")).db
   let st = "ws/a"
   let read = fn(n : Int) -> Unit {
@@ -306,6 +311,7 @@ test "agent cards cache only successful reads across both table generations" {
 
 test "thread and outline projections match session_detail including marks, order and repeated keys" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("project-threads")
   let db = sar_ok(store::open_account_db(sh.sh, "project-threads")).db
   let st = "ws/a"
   let keys = sar_cases(db, st)
@@ -367,6 +373,7 @@ test "thread and outline projections match session_detail including marks, order
 
 test "split detail survives a heartbeat but never a trigger deletion or rollback" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("reuse")
   let db = sar_ok(store::open_account_db(s.sh, "reuse")).db
   let st = "ws/a"
   let run = fn(q : String) -> Unit { let _ = sar_ok(db.run_typed(q, params=[])) }
@@ -422,6 +429,7 @@ test "split detail survives a heartbeat but never a trigger deletion or rollback
 
 test "probe first shares split jobs and reloads a session omitted under a summary" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("probe-first")
   let db = sar_ok(store::open_account_db(s.sh, "probe-first")).db
   for key in ["a", "b"] {
     sar_session(db, "st", key, 1, Some("{}"), None, Some("{\"jobs\":[1],\"session\":2,\"session\":3}"))
@@ -443,6 +451,7 @@ test "probe first shares split jobs and reloads a session omitted under a summar
 
 test "session projections keep first connect apart from last session and support a database without the split table" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("connect-order")
   let db = sar_ok(store::open_account_db(s.sh, "connect-order")).db
   let detail = "{\"session\":{\"connect\":\"a\"},\"session\":{\"connect\":\"b\"},\"jobs\":[3]}"
   sar_session(db, "st", "k", 1, Some("broken"), None, Some(detail))
@@ -479,6 +488,7 @@ test "session projections keep first connect apart from last session and support
 
 test "the summary threshold matches SQLite for multibyte text" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("summary-bytes")
   let db = sar_ok(store::open_account_db(s.sh, "summary-bytes")).db
   sar_session(db, "st", "k", 1, Some("{}"), None, Some("{\"session\":42}"))
   let read = fn() -> store::SessionAgentCard {
@@ -507,6 +517,7 @@ test "the summary threshold matches SQLite for multibyte text" {
 
 test "a known detail write invalidates only its key and a raw write invalidates all keys" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("detail-write")
   let db = sar_ok(store::open_account_db(s.sh, "detail-write")).db
   for key in ["a", "b"] {
     sar_session(db, "st", key, 1, Some("{}"), None, Some("{\"jobs\":[1]}"))
@@ -561,6 +572,7 @@ fn sar_cold_card_of(db : sql::Sql, st : String, key : String) -> String {
 
 test "RC1a: cached jobs overlay skips session_job group_concat after summary batch update and fails closed on writes" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("rc1a-overlay")
   let db = sar_ok(store::open_account_db(s.sh, "rc1a-overlay")).db
   let st = "ws/a"
   for key in ["a", "b"] {
@@ -615,6 +627,7 @@ test "RC1a: cached jobs overlay skips session_job group_concat after summary bat
 
 test "RC1b: session_summary_caches_preserved_one updates card in place with 0 SQL and falls back on edge cases" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("rc1b-inplace")
   let db = sar_ok(store::open_account_db(s.sh, "rc1b-inplace")).db
   let st = "ws/a"
   sar_session(db, st, "a", 1, Some("{\"connect\":\"ember\",\"key\":\"a\",\"turns\":1}"), None, Some("{\"session\":{\"key\":\"a\"},\"jobs\":[]}"))

@@ -1,5 +1,5 @@
 // What an account's open asks SQLite of `chat`'s triggers, its checked indexes and `chat_counts` (`store`'s
-// `sql_chat_schema_had`) and of the logs' and trees' triggers (`sql_log_trigger_inventory`), on real SQLite: an object
+// shared schema read) and of the logs' and trees' triggers, on real SQLite: an object
 // kept as this core makes it answers 'match' in place of its statement; one differing in white space alone answers its
 // own statement and is made again by no one; one changed answers its statement and is made again (or upgraded) as
 // before. Each statement binds as many values as it has places.
@@ -10,13 +10,14 @@ import "shell"
 import "sql"
 import "store"
 
+let CTL_SCHEMA_HEAD : String = "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*'"
 let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
 let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
 
 /// The indexes whose statements an open reads of `chat` and `chat_tag`.
 let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive"]
 
-/// What one of the two reads answered at the last open: each name's answer ("" for none), its places, values and bytes.
+/// What the shared read answered for each group at the last open: each name's answer ("" for none), its places, values and bytes.
 struct CtlRead {
   answers : Map[String, String]
   mut places : Int
@@ -44,7 +45,7 @@ fn ctl_asked() -> CtlAsked {
 }
 
 /// `read` told what `stmt` asked with `args` and SQLite answered (`res`), its name in column `at`.
-fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell::AskResult, at : Int) -> Unit {
+fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell::AskResult, at : Int, group : String = "") -> Unit {
   read.answers.clear()
   read.bytes = 0
   read.asked += 1
@@ -56,12 +57,19 @@ fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell:
     Some(base_codec::Json::Arr(ps)) => ps.length()
     _ => 0
   }
+  let names : Map[String, Bool] = Map::new()
+  if group == "chat_" {
+    for n in ctl_chat_names() { names.set(n, true) }
+    for n in ["chat_project_folder", "chat_unread", "chat_watched", "chat_hidden", "chat_mine", "chat_visible", "chat_ws_group", "chat_tag_unread", "chat_station_active", "chat_station_archive", "chat_station_archive_project", "chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top", "chat_archived_at", "chat_origin_thread", "chat_running", "chat_desk", "chat_counts_rebuild"] { names.set(n, true) }
+  }
   match res {
     shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
       match r {
         base_codec::Json::Arr(cols) => {
           let n = match cols[at] { base_codec::Json::Str(t) => t; _ => "" }
           let v = match cols[at + 1] { base_codec::Json::Str(t) => t; _ => "" }
+          if group == "chat_" && !names.contains(n) { continue }
+          if group == "log_" && !n.starts_with("log_bytes_") && !n.starts_with("entry_preview_") { continue }
           read.bytes += n.to_bytes().length() + v.to_bytes().length()
           read.answers.set(n, v)
         }
@@ -79,7 +87,10 @@ fn ctl_open(s : SqliteShell, name : String, asked : CtlAsked) -> sql::Sql {
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let res = s.answer(op, args)
       match base_codec::json_get(args, "sql") {
-        Some(base_codec::Json::Str(stmt)) => if op == "sql.all" && stmt.starts_with(CTL_CHAT_HEAD) {
+        Some(base_codec::Json::Str(stmt)) => if op == "sql.all" && stmt.starts_with(CTL_SCHEMA_HEAD) {
+          ctl_note(asked.chat, stmt, args, res, 0, "chat_")
+          ctl_note(asked.log, stmt, args, res, 0, "log_")
+        } else if op == "sql.all" && stmt.starts_with(CTL_CHAT_HEAD) {
           ctl_note(asked.chat, stmt, args, res, 0)
         } else if op == "sql.all" && stmt.starts_with(CTL_LOG_HEAD) {
           ctl_note(asked.log, stmt, args, res, 1)
@@ -166,6 +177,7 @@ test "a current account's open reads chat's and the logs' objects as 'match', as
   let md = ctl_sql(db, "md_kept") != ""
   ctl_must(md, "md_kept kept")
   let (again, at) = ctl_reopen(s, db, "ctl-steady", asked)
+  ctl_must(ctl_ran(s, at, "FROM sqlite_master") == 1, "one shared schema scan")
   ctl_must(asked.chat.asked == 1 && asked.log.asked == 1, "each read once: " + asked.chat.asked.to_string() + " " + asked.log.asked.to_string())
   ctl_must(asked.chat.places > 20 && asked.chat.places == asked.chat.values, "chat places " + asked.chat.places.to_string() + " values " + asked.chat.values.to_string())
   ctl_must(asked.log.places > 10 && asked.log.places == asked.log.values, "log places " + asked.log.places.to_string() + " values " + asked.log.values.to_string())
@@ -269,5 +281,45 @@ test "a changed chat trigger, an index from before or a changed log trigger is t
   }
   ctl_must(ctl_ran(s, at3, "DROP ") == 0, "nothing made again after")
   third.close()
+  s.dispose()
+}
+
+test "query-only current accounts open without writes only when the required indexes exist" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "query-only-indexes"
+  let db = ctl_open(s, name, ctl_asked())
+  // query_only belongs to the connection, so set it on each new handle before the first read.
+  let reader = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard id_arg(info) is Some(id) else { panic("missing connection id") }
+        guard s.db_of(id) is Some(conn) else { panic("missing connection") }
+        if conn.exec("PRAGMA query_only=ON") is Err(e) { panic(e.message) }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let at = s.ran.length()
+  match store::open_account_db(reader, name) {
+    sql::SqlResult::Ok(h) => {
+      ctl_must(h.read_only && h.db.is_read_only(), "current account is read-only")
+      h.db.close()
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for i in at..<s.ran.length() {
+    let stmt = s.ran[i]
+    ctl_must(stmt.starts_with("SELECT ") || stmt == "PRAGMA user_version", "unexpected statement: " + stmt)
+  }
+  ctl_exec(db, "DROP INDEX pending_unlisted")
+  match store::open_account_db(reader, name) {
+    sql::SqlResult::Ok(_) => panic("opened without pending_unlisted")
+    sql::SqlResult::Err(e) => ctl_must(e.message.contains("readonly database"), e.message)
+  }
+  db.close()
   s.dispose()
 }
