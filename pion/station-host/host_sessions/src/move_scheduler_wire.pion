@@ -162,14 +162,22 @@ fn MoveHandle::move_chat_group_with(
   on_partial_went : (String) -> Unit,
   told_unused_one : (String) -> Unit,
   follow_jobs_group : (Array[String]) -> Unit,
+  peer_accounts~ : Option[base_codec::Json] = None,
+  peer_accounts_err~ : String = "",
+  here~ : String = "",
+  w_opt~ : Option[World] = None,
 ) -> Result[Unit, String] {
+  movable(data, home, ws, item_id)?
+  match chat_group_precheck(data, home, ws, lang, item_id, peer_accounts, peer_accounts_err, here=here, w=w_opt) {
+    ChatGroupPrecheck::Allowed => ()
+    ChatGroupPrecheck::Refused(why, _) | ChatGroupPrecheck::NotMovable(why) | ChatGroupPrecheck::DbError(why) => return Err(why)
+  }
   let keys = together_keys(data, item_id)
   for k in keys { movable(data, home, ws, k)? }
   match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, item_id, history_most, ask_history, history, lang, fresh=true) {
     Some(msg) => return Err(msg)
     None => ()
   }
-  for k in keys { ensure_vaults(k)? }
   let lends : Array[(String, host_upkeep::ChatLend)] = []
   let mut stopped_for = ""
   if eff_with_needs {
@@ -191,6 +199,15 @@ fn MoveHandle::move_chat_group_with(
         } else if !same_stopped_for(stopped_for, sf) {
           return Err("conversation members wait for different accounts; move their accounts first or pass withNeeds: true")
         }
+      }
+    }
+  }
+  for k in keys {
+    match ensure_vaults(k) {
+      Ok(_) => ()
+      Err(e) => {
+        undo_lends_reverse(lends, undo_lend)
+        return Err(e)
       }
     }
   }
@@ -217,6 +234,191 @@ fn MoveHandle::move_chat_group_with(
   Ok(())
 }
 
+enum ChatGroupPrecheck {
+  Allowed
+  Refused(String, Bool)
+  NotMovable(String)
+  DbError(String)
+}
+
+fn precheck_needed(peer_accounts : Option[base_codec::Json], peer_accounts_err : String) -> Bool {
+  peer_accounts_err != "" || match peer_accounts {
+    Some(ans) => prop(ans, "consoleOnly") is Bool(true)
+    None => false
+  }
+}
+
+fn precheck_covered_fallback(w : Option[World], data : String, here : String, peer_accounts : Option[base_codec::Json], peer_accounts_err : String, pids : Array[String]) -> Bool {
+  if peer_accounts_err != "" || here == "" || pids.length() == 0 { return false }
+  let world = match w { Some(x) => x; None => return false }
+  let ans = match peer_accounts { Some(v) => v; None => return false }
+  if !(prop(ans, "consoleOnly") is Bool(true)) { return false }
+  if prop(ans, "consolePoolRuntimes") is Arr(_) { return false }
+  let here_map = prop(ans, "here")
+  let cfg = base_codec::json_obj(read_config_obj(world, data))
+  let profiles = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
+  for pid in pids {
+    if pid == "" { return false }
+    let mut matched = false
+    for p in profiles {
+      if field(p, "id") == pid {
+        if prop(p, "machine") is Bool(true) { return false }
+        let item = host_upkeep::account_item_of(p, pid, here)
+        if prop(here_map, item) is Str(_) { matched = true }
+        break
+      }
+    }
+    if !matched { return false }
+  }
+  true
+}
+
+fn chat_group_precheck_on_db(
+  db : sql_db::Db,
+  data : String,
+  home : String,
+  ws : String,
+  lang : host_upkeep::Words,
+  chat_key : String,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  here~ : String = "",
+  w~ : Option[World] = None,
+) -> ChatGroupPrecheck {
+  if !precheck_needed(peer_accounts, peer_accounts_err) { return ChatGroupPrecheck::Allowed }
+  let sql = "SELECT s.runtime, s.profile FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)"
+  let rts : Array[String] = []
+  let pids : Array[String] = []
+  let collect_row = fn(r : Map[String, base_codec::Json]) -> Unit {
+    match sql_db::row_val(r, "runtime") {
+      Str(rt) if rt != "" && !rts.contains(rt) => rts.push(rt)
+      _ => ()
+    }
+    let pid = match sql_db::row_val(r, "profile") { Str(p) => p; _ => "" }
+    pids.push(pid)
+  }
+  match db.first(sql, [base_codec::json_str(chat_key), base_codec::json_str(home), base_codec::json_str(ws)]) {
+    Ok(None) => return ChatGroupPrecheck::NotMovable("no chat " + chat_key + " of this workspace here to move")
+    Err(e) => return ChatGroupPrecheck::DbError(e.message)
+    Ok(Some(r)) => collect_row(r)
+  }
+  let keys = host_upkeep::handover_together(db, chat_key)
+  for k in keys {
+    if k == chat_key { continue }
+    match db.first(sql, [base_codec::json_str(k), base_codec::json_str(home), base_codec::json_str(ws)]) {
+      Ok(None) => return ChatGroupPrecheck::NotMovable("no chat " + k + " of this workspace here to move")
+      Err(e) => return ChatGroupPrecheck::DbError(e.message)
+      Ok(Some(r)) => collect_row(r)
+    }
+  }
+  let covered_fb = precheck_covered_fallback(w, data, here, peer_accounts, peer_accounts_err, pids)
+  match host_upkeep::console_pool_runtimes_cannot(lang, peer_accounts, peer_accounts_err, rts, covered_fallback=covered_fb) {
+    (Some(why), again) => ChatGroupPrecheck::Refused(why, again)
+    (None, _) => ChatGroupPrecheck::Allowed
+  }
+}
+
+fn chat_group_precheck(
+  data : String,
+  home : String,
+  ws : String,
+  lang : host_upkeep::Words,
+  chat_key : String,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  here~ : String = "",
+  w~ : Option[World] = None,
+) -> ChatGroupPrecheck {
+  if !precheck_needed(peer_accounts, peer_accounts_err) { return ChatGroupPrecheck::Allowed }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return ChatGroupPrecheck::DbError(e.message)
+  }
+  let res = chat_group_precheck_on_db(db, data, home, ws, lang, chat_key, peer_accounts, peer_accounts_err, here=here, w=w)
+  db.close()
+  res
+}
+
+fn build_chat_move_items(
+  data : String,
+  home : String,
+  ws : String,
+  lang : host_upkeep::Words,
+  chat_keys : Array[String],
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  here~ : String = "",
+  w~ : Option[World] = None,
+) -> Result[Array[station_replica::MoveItem], String] {
+  let out : Array[station_replica::MoveItem] = []
+  if chat_keys.length() == 0 || !precheck_needed(peer_accounts, peer_accounts_err) {
+    for ck in chat_keys {
+      out.push(station_replica::MoveItem::{ module_id: "chats", id: ck, label: ck, needs: [], cannot: None, again: false, size: None, leaves: None })
+    }
+    return Ok(out)
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  for ck in chat_keys {
+    match chat_group_precheck_on_db(db, data, home, ws, lang, ck, peer_accounts, peer_accounts_err, here=here, w=w) {
+      ChatGroupPrecheck::Allowed =>
+      out.push(station_replica::MoveItem::{ module_id: "chats", id: ck, label: ck, needs: [], cannot: None, again: false, size: None, leaves: None })
+      ChatGroupPrecheck::Refused(why, again) =>
+      out.push(station_replica::MoveItem::{ module_id: "chats", id: ck, label: ck, needs: [], cannot: Some(why), again: again, size: None, leaves: None })
+      ChatGroupPrecheck::NotMovable(why) =>
+      out.push(station_replica::MoveItem::{ module_id: "chats", id: ck, label: ck, needs: [], cannot: Some(why), again: false, size: None, leaves: None })
+      ChatGroupPrecheck::DbError(e) => {
+        db.close()
+        return Err(e)
+      }
+    }
+  }
+  db.close()
+  Ok(out)
+}
+
+fn build_job_move_items(
+  data : String,
+  home : String,
+  ws : String,
+  to : String,
+  lang : host_upkeep::Words,
+  item : String,
+  eff_with_needs : Bool,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  here~ : String = "",
+  w~ : Option[World] = None,
+) -> Result[Array[station_replica::MoveItem], String] {
+  let mk = fn(cannot : Option[String], again : Bool) -> Array[station_replica::MoveItem] {
+    [station_replica::MoveItem::{ module_id: "jobs", id: item, label: item, needs: [], cannot: cannot, again: again, size: None, leaves: None }]
+  }
+  let hash_i = item.index_of("#")
+  if !eff_with_needs || !precheck_needed(peer_accounts, peer_accounts_err) || hash_i <= 0 {
+    return Ok(mk(None, false))
+  }
+  let session = item.slice(0, hash_i)
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session=?1 AND station=?2", [base_codec::json_str(session), base_codec::json_str(to)]) {
+    Ok(Some(_)) => { db.close(); return Ok(mk(None, false)) }
+    Err(e) => { db.close(); return Err(e.message) }
+    Ok(None) => ()
+  }
+  let res = match chat_group_precheck_on_db(db, data, home, ws, lang, session, peer_accounts, peer_accounts_err, here=here, w=w) {
+    ChatGroupPrecheck::Allowed => Ok(mk(None, false))
+    ChatGroupPrecheck::Refused(why, again) => Ok(mk(Some(why), again))
+    ChatGroupPrecheck::NotMovable(why) => Ok(mk(Some(why), false))
+    ChatGroupPrecheck::DbError(e) => Err(e)
+  }
+  db.close()
+  res
+}
+
 // Drives a single-item or whole-station `Go` turn through `station_replica::MoveScheduler::move_forward`.
 fn MoveHandle::run_scheduled_go(
   self : MoveHandle,
@@ -237,8 +439,10 @@ fn MoveHandle::run_scheduled_go(
   ask_history : Bool = false,
   history : String = "",
   wait_busy : Bool = true,
+  peer_accounts~ : Option[base_codec::Json] = None,
+  peer_accounts_err~ : String = "",
 ) -> Unit {
-  let (_, home) = here_of(plane)
+  let (here_id, home) = here_of(plane)
   let whole = item == ""
   let eff_mod = if whole { "" } else if module == "" { "chats" } else { module }
   // Clear prior single-chat failure immediately when retrying that chat (Node `scheduler.ts:403`).
@@ -294,11 +498,7 @@ fn MoveHandle::run_scheduled_go(
       state_of),
     noop_move_module("chats", ["accounts"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
-        let out : Array[station_replica::MoveItem] = []
-        for ck in chat_keys {
-          out.push(station_replica::MoveItem::{ module_id: "chats", id: ck, label: ck, needs: [], cannot: None, again: false, size: None, leaves: None })
-        }
-        Ok(out)
+        build_chat_move_items(data, home, ws, lang, chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))
       },
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         self.move_chat_group_with(
@@ -314,13 +514,45 @@ fn MoveHandle::run_scheduled_go(
           fn(e : String) -> Unit { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e) },
           fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
           fn(ks : Array[String]) -> Unit { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) },
+          peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
         )
       },
       fn(_it : station_replica::MoveItem, _src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] { Ok(()) },
       state_of, has_stop=true),
-    noop_move_module("connects", ["chats"], mk_single_plan("connects"),
+    noop_move_module("connects", ["chats"],
+      fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+        if !whole && eff_mod == "connects" {
+          let mut cannot : Option[String] = None
+          let mut again = false
+          if !move_rest_should_move_accounts(peer_accounts, peer_accounts_err) {
+            if host_upkeep::connects_in(w, data, home, ws) is Ok(cs) {
+              let qualified = item.contains("@")
+              for c in cs {
+                let cid = field(c, "id")
+                let full = if cid.contains("@") { cid } else { cid + "@" + here_id }
+                if (qualified && full == item) || (!qualified && cid == item) {
+                  if prop(c, "routed") is Bool(true) {
+                    let is_bound = match raw_connect_entry(w, data, cid) {
+                      None => true
+                      Some(e) => host_upkeep::connect_has_binding(e)
+                    }
+                    if is_bound {
+                      cannot = Some(connect_refusal_words(peer_accounts_err, lang))
+                      again = peer_accounts_err != ""
+                    }
+                  }
+                  break
+                }
+              }
+            }
+          }
+          Ok([station_replica::MoveItem::{ module_id: "connects", id: item, label: item, needs: [], cannot, again, size: None, leaves: None }])
+        } else {
+          Ok([])
+        }
+      },
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, extra_done) {
+        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err) {
           Null => { moved_state.set("connects " + it.id, true); Ok(()) }
           f => Err(field(f, "error"))
         }
@@ -336,9 +568,16 @@ fn MoveHandle::run_scheduled_go(
       },
       fn(_it : station_replica::MoveItem, _src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] { Ok(()) },
       state_of),
-    noop_move_module("jobs", ["chats"], mk_single_plan("jobs"),
+    noop_move_module("jobs", ["chats"],
+      fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+        if !whole && eff_mod == "jobs" {
+          build_job_move_items(data, home, ws, to, lang, item, eff_with_needs, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))
+        } else {
+          Ok([])
+        }
+      },
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_job(w, data, plane, box, dst, name, ws, it.id, eff_with_needs, extra_done, lent, extra_failures) {
+        match self.move_single_job(w, data, plane, box, dst, name, ws, it.id, eff_with_needs, extra_done, lent, extra_failures, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w)) {
           Null => { moved_state.set("jobs " + it.id, true); Ok(()) }
           f => Err(field(f, "error"))
         }
@@ -404,7 +643,7 @@ fn MoveHandle::run_scheduled_go(
     if failed is Null { failed = f }
   }
   if whole && !self.stopping() && (failed is Null) {
-    failed = self.move_rest(w, data, plane, box, to, ws, paused_connects, done)
+    failed = self.move_rest(w, data, plane, box, to, ws, paused_connects, done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=refused)
   }
   if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
   // Persist single-chat failure in `<data>/move/chat-failures.json` (batch `all: true` moves are ignored).

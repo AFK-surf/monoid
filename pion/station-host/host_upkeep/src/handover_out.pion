@@ -101,36 +101,6 @@ fn note_out(w : World, o : HandOut, step : String, extra : Array[(String,base_co
   write_private(out_meta(o.data,o.id),base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
-// Each account the chat runs on or ran on (its sessions' accounts, those they keep to and those their runtime sessions
-// ran on: handover.ts `accountsOf`), as the workspace knows it (station.ts `accounts.of`, accounts_of.pion
-// `resolve_account_of`: this station's profile, else the identity `move/accounts-known.json` keeps of one removed, which
-// still goes as `nowhere` here): this machine's own login none, said by its tool in `machines`; one this station has no
-// profile or kept identity of is `nowhere`, as is one only ran on before that cannot go (`pastLeft`), which goes in no
-// `machines`. A chat whose rows cannot be read is not handed over.
-fn accounts_of(data : String, here : String, db : sql_db::Db, keys : Array[String]) -> Result[(base_codec::Json,Array[String],base_codec::Json),String] {
-  let rows = fetch_missing_session_rows(db,keys)?
-  let profiles = config_profiles_disk(data)
-  let known = load_accounts_known(data)
-  let (used, _, left) = chat_group_accounts(profiles,known,here,rows)
-  let out : Array[(String,base_codec::Json)] = []
-  let nowhere : Array[String] = []
-  let machines : Array[(String,base_codec::Json)] = []
-  for pid in used {
-    let p = profile_in(profiles,pid)
-    match resolve_account_of(profiles,known,here,pid) {
-      Some(a) => { out.push((pid,a)); if p is None || left.contains(pid) { nowhere.push(pid) } }
-      None => match p {
-        Some(p) => {
-          out.push((pid,base_codec::json_null()))
-          if left.contains(pid) { nowhere.push(pid) } else if jstr(p,"runtime") != "" { machines.push((pid,base_codec::json_str(jstr(p,"runtime")))) }
-        }
-        None => { out.push((pid,base_codec::json_obj([("name",base_codec::json_str(pid))]))); nowhere.push(pid) }
-      }
-    }
-  }
-  Ok((base_codec::json_obj(out),nowhere,base_codec::json_obj(machines)))
-}
-
 fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> Result[base_codec::Json,String] {
   let out : Array[base_codec::Json] = []
   for k in keys {
@@ -409,12 +379,12 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         Err(e) => return undo(o.lang.tr("station.move.cloudArchived",[("reason",e)]),false)
       }
     }
-    let (accounts,nowhere,machines) = match accounts_of(o.data,o.here,db,o.keys) { Ok(v) => v; Err(e) => return undo(e,false) }
+    let out_accounts = match accounts_of_full(o.data,o.here,db,o.keys) { Ok(v) => v; Err(e) => return undo(e,false) }
     match note_out(w,o,"files",[]) { Err(e) => return undo(e,false); Ok(_) => () }
     tell("begin")
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
-      ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",machines),
+      ("dataDir",base_codec::json_str(o.data)),("accounts",out_accounts.accounts),("nowhere",station_common::json_str_arr(out_accounts.nowhere)),("activeAccounts",station_common::json_str_arr(out_accounts.active_accounts)),("sessionRuntimes",station_common::json_str_arr(out_accounts.session_runtimes)),("machines",out_accounts.machines),("accountRuntimes",out_accounts.account_runtimes),
       ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match base_codec::json_parse(o.stopped_for) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }),("bindings",base_codec::json_obj([])),
       ("runtimeSessions",if o.no_history { base_codec::json_arr([]) } else { match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) } }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }

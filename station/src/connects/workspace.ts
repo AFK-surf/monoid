@@ -33,6 +33,45 @@ import { type ConnectClaim, ConnectDirectory, claimIn, claimOfEntry, compareClai
 
 type Json = any;
 
+/// Single source of truth for all account bindings carried by a connect entry (1:1 with Pion `connects_move.pion`):
+/// `bind.profile`, `bind.profiles`, `bind.auto.tiers.*.profile`, `bind.auto.tiers.*.profiles`,
+/// `workerBind.profile`, and `workerBind.profiles`.
+export function connectBoundProfiles(entry: unknown): string[] {
+  if (entry === null || typeof entry !== "object") return [];
+  const e = entry as Record<string, any>;
+  const out: string[] = [];
+  const pushStr = (v: unknown) => {
+    if (typeof v === "string" && v !== "" && !out.includes(v)) out.push(v);
+  };
+  const pushArr = (v: unknown) => {
+    if (Array.isArray(v)) for (const x of v) pushStr(x);
+  };
+  const bind = e.bind;
+  if (bind !== null && typeof bind === "object") {
+    pushStr(bind.profile);
+    pushArr(bind.profiles);
+    const tiers = bind.auto?.tiers;
+    if (tiers !== null && typeof tiers === "object" && !Array.isArray(tiers)) {
+      for (const tier of Object.values(tiers)) {
+        if (tier !== null && typeof tier === "object") {
+          pushStr((tier as Record<string, unknown>).profile);
+          pushArr((tier as Record<string, unknown>).profiles);
+        }
+      }
+    }
+  }
+  const wb = e.workerBind;
+  if (wb !== null && typeof wb === "object") {
+    pushStr(wb.profile);
+    pushArr(wb.profiles);
+  }
+  return out;
+}
+
+export function hasConnectBinding(entry: unknown): boolean {
+  return connectBoundProfiles(entry).length > 0;
+}
+
 /// What a connect's secret is known by across the workspace without being said: its platform's token (Slack's bot
 /// token, a Comma line's token, a group connect's key) or its app (Feishu's), hashed. Null: one that has none yet.
 export function fingerprint(kind: string, own: Json): string | null {
@@ -80,6 +119,8 @@ export type WorkspaceConnectsDeps = {
   probeMs?: number;
   /// How many claims a `connect.directory` page and threads a `connect.threadsOwned` page carry (default 500).
   pageSize?: number;
+  /// Whether this station is in `console_only` profile mode (share/index.ts `isConsoleOnly`).
+  isConsoleOnly?: () => boolean;
   /// Where a Feishu connect's chats' words go here (feishu/threads.ts): handed on with it as it moves (`move`), taken in
   /// before it runs here (`take`), let go once another station took it (`handedOff`). None: nothing handed on.
   /// `pause`: the connect stopped, what it was taking or reading kept (feishu/surface.ts `stop`), before its part is
@@ -399,6 +440,17 @@ export class WorkspaceConnects {
       const entry = this.entryOf(id);
       if (known === null || entry === undefined || typeof workspace !== "string" || this.workspaceOf(entry) !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
       if (typeof request?.channel !== "string" || typeof request?.threadTs !== "string") throw new Error("no such thread");
+      if (request?.read === true) {
+        const raw = this.d.store.connectThreadStation(id, request.channel, request.threadTs);
+        const cur = raw === null || raw === "" ? this.d.here() : raw;
+        return { ok: true, found: true, station: cur };
+      }
+      if (typeof request?.expectedStation === "string" && request.expectedStation !== "") {
+        const next = typeof request.station === "string" ? request.station : null;
+        const cas = this.d.store.casConnectThreadStation(id, request.channel, request.threadTs, request.expectedStation, this.d.here(), next);
+        if (!cas.ok) throw new Error(`thread route conflict: expected ${request.expectedStation}, owned by ${cas.current}`);
+        return { ok: true };
+      }
       this.routeHere(id, request.channel, request.threadTs, typeof request.station === "string" ? request.station : null);
       return { ok: true };
     });
@@ -1498,9 +1550,17 @@ export class WorkspaceConnects {
   ownIn(ws: string): string[] {
     return this.entries().filter((c) => this.workspaceOf(c) === ws && typeof c?.id === "string").map((c) => c.id as string);
   }
-  /// `ownIn`'s with their kind and mode (move/connects.ts).
-  ownKinds(ws: string): { id: string; name: string; kind: string; mode: string }[] {
-    return this.namedIn(ws).map((c) => ({ ...c, mode: this.entryOf(c.id)?.mode === "single-session" ? "single-session" : "multi-session" }));
+  /// Account profile IDs bound to connect `id` here (all 6 bind/workerBind fields).
+  boundProfiles(id: string): string[] {
+    return connectBoundProfiles(this.entryOf(id));
+  }
+  /// `ownIn`'s with their kind, mode, and any bound account profile IDs (move/connects.ts).
+  ownKinds(ws: string): { id: string; name: string; kind: string; mode: string; boundProfiles?: string[] }[] {
+    return this.namedIn(ws).map((c) => {
+      const entry = this.entryOf(c.id);
+      const bp = connectBoundProfiles(entry);
+      return { ...c, mode: entry?.mode === "single-session" ? "single-session" : "multi-session", ...(bp.length > 0 ? { boundProfiles: bp } : {}) };
+    });
   }
   /// The connects of `ws` added on this station that run on another one now (moved there).
   movedAway(ws: string): { id: string; name: string; kind: string; mode: string }[] {
@@ -1639,6 +1699,10 @@ export class WorkspaceConnects {
     const dir = this.directory.get(workspace, known);
     const given = isEpoch(entry.epoch) ? entry.epoch : null;
     if (dir !== undefined && !dir.removed && dir.holder !== peer && dir.holder !== this.d.here() && dir.epoch >= (given ?? 0)) throw new Error("that connect is held by another station in a newer term");
+    const targetConsoleOnly = this.d.isConsoleOnly?.() === true || this.d.config.raw()?.profileMode === "console_only";
+    if (targetConsoleOnly && hasConnectBinding(entry)) {
+      throw new Refused(403, tr(stationLang(), "station.refused.profile.consoleManaged"));
+    }
     // (one handed from here before, back: this station's again)
     this.handing.delete(id);
     // (one of its home workspace says none, as one added here would; the hand-over it came by kept with it, never one
@@ -1706,11 +1770,36 @@ export class WorkspaceConnects {
       if (this.moving.has(id)) throw new Refused(409, `connect ${id}'s move to that station is not settled yet: it goes once that station answers`);
       if (this.entryOf(id) === undefined) return;
     }
+    if (this.asking.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+    const cur = this.entryOf(id);
+    if (cur === undefined || cur.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
+    if (cur.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
     const known = knownOf(id, this.d.here());
-    const feishu = kindOf(entry) === "feishu";
+    const feishu = kindOf(cur) === "feishu";
+    const checkBoundTarget = async (): Promise<void> => {
+      let ans: Json;
+      try {
+        ans = await this.d.bus.ask(to, { method: "move.accounts", workspace: ws, accounts: {}, machines: {} });
+      } catch {
+        throw new Refused(502, tr(lang, "station.move.sched.unanswered"));
+      }
+      if (ans?.consoleOnly === true) {
+        throw new Refused(403, tr(lang, "station.refused.profile.consoleManaged"));
+      }
+    };
+    const wasBound = hasConnectBinding(cur);
     // (kept before it is asked: a stop from here on is settled by asking it, as this station starts; settled by its
     // answer meanwhile, not by a settling that asks it first)
     this.asking.add(id);
+    try {
+      if (wasBound) await checkBoundTarget();
+      const afterProbe = this.entryOf(id);
+      if (afterProbe === undefined || afterProbe.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
+      if (afterProbe.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+    } catch (e) {
+      this.asking.delete(id);
+      throw e;
+    }
     const taken = Promise.withResolvers<string | null>();
     // (this hand-over's own token, kept there as `movedIn`: what `connect.holds` proves it took; the entry one term on)
     const transferId = randomBytes(16).toString("hex");
@@ -1720,11 +1809,14 @@ export class WorkspaceConnects {
     let answer: Json = null;
     let asked = false;
     let drained = false;
+    let paused = false;
+    let kept = false;
     try {
       // (a Feishu connect stopped first, what it was taking kept: its threads' stations and its part of
       // feishu-threads.json are read still, and nothing it hears goes on here meanwhile; Feishu gives what it says to the
       // station that connects it next. Others go on here and hand what their socket gives to the holder, `handing`)
       if (feishu && this.d.feishuThreads?.pause !== undefined) {
+        paused = true;
         await this.d.feishuThreads.pause(id);
         drained = true;
       }
@@ -1732,15 +1824,25 @@ export class WorkspaceConnects {
       // as it was before; one deleted or turned off meanwhile does not go)
       const latest = this.entryOf(id);
       if (latest === undefined || latest.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
-      const { movedIn: _before, movedInFeishuThreads: _receipt, ...now } = latest;
+      if (latest.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+      let latestEntry = latest;
+      if (!wasBound && hasConnectBinding(latest)) {
+        await checkBoundTarget();
+        const rechecked = this.entryOf(id);
+        if (rechecked === undefined || rechecked.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
+        if (rechecked.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+        latestEntry = rechecked;
+      }
+      const { movedIn: _before, movedInFeishuThreads: _receipt, ...now } = latestEntry;
       given = now;
-      term = nextClaimEpoch(this.directory.get(ws, known)?.epoch, latest.epoch);
+      term = nextClaimEpoch(this.directory.get(ws, known)?.epoch, latestEntry.epoch);
       // (a thread routed elsewhere already, a chat of it handed from here to another station, goes on there)
       const routed = this.d.store.connectThreads(id);
       const seen = new Set(routed.map((t) => `${t.channel}\0${t.threadTs}`));
       const threads = [...routed, ...this.d.store.connectLocalThreads(id).filter((t) => !seen.has(`${t.channel}\0${t.threadTs}`)).map((t) => ({ ...t, station: localsTo }))].filter((t) => t.station !== to);
       feishuThreads = feishu ? (this.d.feishuThreads?.snapshot(id) ?? null) : null;
       this.handing.set(id, { to: taken.promise, ws });
+      kept = true;
       await this.keepMoving({ id, to, ws, localsTo, transferId, epoch: term });
       asked = true;
       answer = await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: term }, threads, transferId, ...(drained ? { drained: true } : {}), ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
@@ -1751,8 +1853,8 @@ export class WorkspaceConnects {
       // (not asked, or refused there: it did not take it, and runs here again; no answer: it may have, asked as it is
       // heard from, the record kept and the connect stopped until then)
       if (!asked || e instanceof Declined) {
-        await this.doneMoving(id);
-        await this.d.feishuThreads?.resume?.(id);
+        if (kept) await this.doneMoving(id);
+        if (paused) await this.d.feishuThreads?.resume?.(id);
       } else void this.settleMoving(to);
       throw e;
     }
@@ -2299,6 +2401,7 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
       selfLoad: (ws) => agents.remote.selfDescribe(ws),
       sleep: (ms) => Effect.runPromise(Effect.sleep(Duration.millis(ms)).pipe(Effect.provideService(Clock.Clock, clock))),
       connectsReady: () => agents.connectsReady,
+      isConsoleOnly: () => agents.sharing?.isConsoleOnly?.() === true,
       clock,
       // (read as a move asks: the Feishu part is made beside this one, in either order)
       feishuThreads: {

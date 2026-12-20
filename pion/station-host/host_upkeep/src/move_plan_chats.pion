@@ -144,7 +144,7 @@ fn fetch_missing_session_rows(
   for k in missing { keys_json.push(base_codec::json_str(k)) }
   let ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = s.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))"
   let sql =
-  "SELECT s.key, s.title, s.ws, s.connect, s.profile, s.profiles, s.workspace, s.last_active_at, s.archived_at, s.conv, h.station, " +
+  "SELECT s.key, s.title, s.ws, s.connect, s.profile, s.profiles, s.runtime, s.workspace, s.last_active_at, s.archived_at, s.conv, h.station, " +
   ran +
   " AS h_ran FROM sessions s LEFT JOIN handed_over h ON h.session = s.key WHERE s.key IN (SELECT value FROM json_each(?1))"
   match db.all(sql, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys_json)))]) {
@@ -254,6 +254,7 @@ fn chat_items(
   failed_err : (String) -> String,
   name : (String) -> String = fn(id : String) -> String { id },
   sizes : Option[MoveSizes] = None,
+  chat_runtimes : Option[Map[String, Array[String]]] = None,
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let (failed_key, _) = failed
@@ -333,7 +334,19 @@ fn chat_items(
       for k in keys {
         primary_by_session.set(k, chat_id)
         match row_by_key.get(k) {
-          Some(mr) => members.push(mr)
+          Some(mr) => {
+            members.push(mr)
+            match chat_runtimes {
+              Some(rt_map) => match sql_db::row_val(mr, "runtime") {
+                Str(rt) if rt != "" => {
+                  let list = rt_map.get(chat_id).unwrap_or([])
+                  if !list.contains(rt) { list.push(rt); rt_map.set(chat_id, list) }
+                }
+                _ => ()
+              }
+              None => ()
+            }
+          }
           None => return Err("move plan: missing member session row " + k + " of chat " + chat_id)
         }
       }
