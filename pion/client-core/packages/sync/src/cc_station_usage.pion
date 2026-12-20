@@ -358,6 +358,7 @@ struct UsageViewKept {
   account_meta_sig : String
   sources_sig : String
   core : present::UsageViewCore
+  mut allowances_kept : Option[(base_codec::Json, String, base_codec::Json)]
 }
 
 struct UsageMemoState {

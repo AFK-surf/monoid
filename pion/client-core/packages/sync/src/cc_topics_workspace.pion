@@ -503,6 +503,7 @@ struct ProfileRowsKept {
   auth : Int
   /// The stations its accounts' members name, each once in the order they name them (`listed_stations`), made once.
   mut named : Option[Array[String]]
+  mut usage_meta_sig : Option[String]
   /// Each station's part as the list reads it (`profile_rows_part`), by address, with what it was made of: made again
   /// only of a station whose part or rows are not the very ones it was made of.
   built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)]
@@ -800,6 +801,7 @@ fn ClientCore::profile_rows_cached(
     },
     auth,
     named: None,
+    usage_meta_sig: None,
     built,
     memo,
   }
@@ -1199,6 +1201,18 @@ fn ClientCore::profile_items(self : ClientCore, ws_scope : String, scope_ok : Bo
   )
 }
 
+fn ClientCore::overview_said(self : ClientCore, ws_scope : String) -> String {
+  // The pools compare this string only for equality. Keep the original bytes.
+  if ws_scope.length() == 0 {
+    "null"
+  } else {
+    match self.workspace_kept(ws_scope) {
+      sql::SqlResult::Ok(k) if k.doc.is_some() => k.text.unwrap_or("null")
+      _ => "null"
+    }
+  }
+}
+
 /// The `profilesOverview` topic.
 fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
@@ -1236,7 +1250,7 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     }
   }
   // (made again as the workspace's stations are said again, `views.ts` `profilesOverview`'s `#stationsOr`)
-  let said = base_codec::json_stringify(self.workspace_doc_json(ws_scope))
+  let said = self.overview_said(ws_scope)
   // (what is kept of every station's pace that none is held of yet, read at once: `pace_preload`)
   let raw = self.pace_preload_overview(ws_scope, stations)
   let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said, raw=Some(raw))

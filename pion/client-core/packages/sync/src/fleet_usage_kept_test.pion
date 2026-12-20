@@ -131,6 +131,7 @@ fn fuk_mark(core : ClientCore) -> Unit {
     members_rev: kept.members_rev,
     account_meta_sig: kept.account_meta_sig,
     sources_sig: kept.sources_sig,
+    allowances_kept: None,
     core: present::UsageViewCore::{ view: present::cj_with(kept.core.view, "tiles", base_codec::json_arr(marked)), spent_by: kept.core.spent_by },
   })
 }

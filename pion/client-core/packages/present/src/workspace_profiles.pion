@@ -107,6 +107,9 @@ fn wp_listed(s : ProfilesStation) -> Array[base_codec::Json] {
 
 /// What `workspaceProfiles` holds of the stations it is given.
 struct WpCtx {
+  mut visible : Option[Array[ProfilesStation]]
+  mut cut_by_id : Option[Map[String, Bool]]
+  mut auto_by_id : Option[Map[String, Bool]]
   stations : Array[ProfilesStation]
   by_id_map : Map[String, ProfilesStation]
   lang : String
@@ -125,7 +128,7 @@ fn WpCtx::new(stations : Array[ProfilesStation], lang : String, origin : String,
       by_id_map.set(s.id, s)
     }
   }
-  WpCtx::{ stations, by_id_map, lang, origin, overview_only, skip_station_rows }
+  WpCtx::{ visible: None, cut_by_id: None, auto_by_id: None, stations, by_id_map, lang, origin, overview_only, skip_station_rows }
 }
 
 fn WpCtx::by_id(self : WpCtx, id : String) -> Option[ProfilesStation] {
@@ -643,38 +646,7 @@ pub fn profile_kept(p : base_codec::Json, lang : String) -> base_codec::Json {
 /// its title and action; of its allowance `ROW_QUOTA_FIELDS`; of each window `ROW_WINDOW_FIELDS`, its moment, length
 /// and kind kept for the refill said at read and the overview's pools); no time in words, no refill.
 pub fn profile_listed_row(shown : base_codec::Json, lang : String) -> base_codec::Json {
-  // The top-level time labels are not row fields. Walk each selected subtree intact.
-  let picked = base_codec::json_obj(wp_picked(shown, WP_ROW_FIELDS))
-  let row = cj_fields(present_times(picked, PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" }))
-  let out : Array[(String, base_codec::Json)] = []
-  for f in row {
-    match f {
-      ("workspaces", base_codec::Json::Arr(xs)) => if xs.length() > 0 { out.push(f) }
-      ("trouble", base_codec::Json::Obj(_)) => out.push(("trouble", base_codec::json_obj(wp_picked(f.1, ["title", "action"]))))
-      // (as its shapes declare them, `Access` and `ProfileShare`, plus internal pool fields `origin`/`poolName` for index & availability)
-      ("access", base_codec::Json::Obj(_)) => out.push(("access", base_codec::json_obj(wp_picked(f.1, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"]))))
-      ("share", base_codec::Json::Obj(_)) => out.push(("share", base_codec::json_obj(wp_picked(f.1, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "hostOff", "users", "origin", "poolName"]))))
-      ("quota", base_codec::Json::Obj(_)) => {
-        let q = wp_picked(f.1, ["state", "detail", "creditsText", "windows"])
-        let quota : Array[(String, base_codec::Json)] = []
-        for g in q {
-          match g {
-            ("windows", base_codec::Json::Arr(ws)) => {
-              let windows : Array[base_codec::Json] = []
-              for w in ws {
-                windows.push(base_codec::json_obj(wp_picked(w, ["label", "scope", "mark", "left", "level", "resetsAt", "minutes", "kind"])))
-              }
-              quota.push(("windows", base_codec::json_arr(windows)))
-            }
-            other => quota.push(other)
-          }
-        }
-        out.push(("quota", base_codec::json_obj(quota)))
-      }
-      other => out.push(other)
-    }
-  }
-  base_codec::json_obj(out)
+  profile_listed_row_fast(shown, lang)
 }
 
 /// What the list's order reads of an account (`wp_order`), read once of its item: its kind's place, whether it is an
@@ -857,31 +829,21 @@ fn WpCtx::allowed(self : WpCtx, share : base_codec::Json, station_id : String) -
     return true
   }
   let allow = cj_get(share, "allow")
-  let listed = match allow {
-    Some(base_codec::Json::Arr(xs)) => ch_has(ch_strings(xs, empty=true), station_id)
-    _ => false
+  match allow {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        if x is base_codec::Json::Str(id) && id == station_id { return true }
+      }
+    }
+    _ => ()
   }
   if cj_true(share, "allowAuto") {
-    return listed || wp_on_whitelist(self.by_id(station_id))
+    return wp_on_whitelist(self.by_id(station_id))
   }
   match allow {
     None | Some(base_codec::Json::Null) => true
-    _ => listed
+    _ => false
   }
-}
-
-/// `allowedHere`: a pool's copy is for the stations of `list` that have it alone; any other share as `allowed`.
-/// `pooled`: the row's key is a pool's (`pool:<share>`), as `isPooled` says of its share.
-fn WpCtx::allowed_here(self : WpCtx, pooled : Bool, share : base_codec::Json, station_id : String, list : Array[(ProfilesStation, base_codec::Json)]) -> Bool {
-  if pooled {
-    for x in list {
-      if x.0.id == station_id {
-        return true
-      }
-    }
-    return false
-  }
-  self.allowed(share, station_id)
 }
 
 /// `hostLabel`: a pool's copy's host by the pool's name, any other by its station's.
@@ -1041,7 +1003,7 @@ fn WpCtx::item_of(self : WpCtx, key : String, list : Array[(ProfilesStation, bas
         _ => ()
       }
       let by = match authoritative { Some((sh, _)) => sh; None => share }
-      if !self.allowed_here(key.starts_with("pool:"), by, sid, list) {
+      if !key.starts_with("pool:") && !self.allowed(by, sid) {
         continue
       }
     }
@@ -1085,39 +1047,28 @@ fn WpCtx::item_of(self : WpCtx, key : String, list : Array[(ProfilesStation, bas
     places_by_id.set(sid, wp_place(m, cj_at(m, "profileId"), cj_true(m, "usable"), source_name, state))
   }
   // (allowed before a copy of it came: its place kept, waiting)
-  let serving_shares : Array[base_codec::Json] = []
-  for sid in share_ids {
-    match shares.get(sid) {
-      Some((sh, true)) => serving_shares.push(sh)
+  let serving : Array[WpSharePre] = []
+  for id in share_ids {
+    match shares.get(id) {
+      Some((sh, true)) => serving.push(self.prepare_share(sh, key.starts_with("pool:"), list))
       _ => ()
     }
   }
-  if serving_shares.length() > 0 {
+  if serving.length() > 0 {
+    let sources = if serving.length() > 1 { Some(wp_sources(serving)) } else { None }
     for st in self.stations {
-      if by_station.get(st.id).is_some() {
-        continue
-      }
-      let mut source : Option[base_codec::Json] = None
-      for sh in serving_shares {
-        if self.allowed_here(key.starts_with("pool:"), sh, st.id, list) {
-          source = Some(sh)
-          break
+      if by_station.contains(st.id) { continue }
+      let rule = match sources {
+        Some(m) => {
+          let i = m.first(self, st.id)
+          if i == serving.length() { continue }
+          serving[i]
         }
+        None => if serving[0].allows(self, st.id) { serving[0] } else { continue }
       }
-      let share = match source {
-        Some(x) => x
-        None => continue
-      }
-      let host = wp_str(cj_at(share, "host"))
-      let host_unprotected = match self.by_id(host) { Some(h) => h.unprotected; None => false }
-      let mismatch = st.id != host && st.unprotected != host_unprotected
-      let cut = fn(id : String) -> Bool {
-        match self.by_id(id) {
-          Some(x) => cj_false(cj_at(x.overview, "mesh"), "reached")
-          None => false
-        }
-      }
-      let cut_off = if cut(st.id) { Some(st.id) } else if cut(host) { Some(host) } else { None }
+      let host = rule.host
+      let mismatch = st.id != host && st.unprotected != rule.unprotected
+      let cut_off = if self.cut_of(st.id) { Some(st.id) } else if rule.cut { Some(host) } else { None }
       let state = if mismatch {
         if st.unprotected {
           wp_state(if st.too_old { i18n::tr(lang, "core-views.profiles.unprotectedTooOld") } else { i18n::tr(lang, "core-views.profiles.unprotected") }, "amber")
@@ -1206,10 +1157,6 @@ fn WpCtx::item_rest(
     }
   }
   let signed_in = wp_stations_of(owned)
-  let allow = match cj_get(share, "allow") {
-    Some(base_codec::Json::Arr(xs)) => if has_share { Some(xs) } else { None }
-    _ => None
-  }
   let host = if has_share { wp_js(cj_at(share, "host")) } else { s.id }
   let available : Array[base_codec::Json] = []
   for i in 0..<members.length() {
@@ -1217,8 +1164,6 @@ fn WpCtx::item_rest(
       available.push(members[i])
     }
   }
-  let available_at = wp_stations_of(available)
-  let where_ = if available_at.length() > 0 { i18n::tr(lang, "core-views.profiles.usableOn", [("stations", available_at.join(sep))]) } else { "" }
   let kind = profile_group(p)
   let mut usable = false
   let mut any_serves = false
@@ -1227,20 +1172,6 @@ fn WpCtx::item_rest(
     any_serves = any_serves || serves_here[i]
   }
   let host_online = match self.by_id(host) { Some(h) => h.online; None => false }
-  let can_share = cj_true(s.overview, "sharing")
-  let batch_why = if !editable {
-    Some("borrowed")
-  } else if several {
-    Some("several")
-  } else if !host_online {
-    Some("offline")
-  } else if !can_share {
-    Some("unsupported")
-  } else if !has_share && cj_false(p, "shareable") {
-    Some("unshareable")
-  } else {
-    None
-  }
   let mut nobody = true
   for i in 0..<members.length() {
     if cj_true(members[i], "online") && cj_true(members[i], "enabled") && serves_here[i] {
@@ -1297,6 +1228,26 @@ fn WpCtx::item_rest(
     }
     return base_codec::json_obj(fs)
   }
+  let allow = match cj_get(share, "allow") {
+    Some(base_codec::Json::Arr(xs)) => if has_share { Some(xs) } else { None }
+    _ => None
+  }
+  let available_at = wp_stations_of(available)
+  let where_ = if available_at.length() > 0 { i18n::tr(lang, "core-views.profiles.usableOn", [("stations", available_at.join(sep))]) } else { "" }
+  let can_share = cj_true(s.overview, "sharing")
+  let batch_why = if !editable {
+    Some("borrowed")
+  } else if several {
+    Some("several")
+  } else if !host_online {
+    Some("offline")
+  } else if !can_share {
+    Some("unsupported")
+  } else if !has_share && cj_false(p, "shareable") {
+    Some("unshareable")
+  } else {
+    None
+  }
   let fs : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
     ("group", base_codec::json_str(kind)),
@@ -1318,13 +1269,8 @@ fn WpCtx::item_rest(
       Some(xs) => {
         let names = wp_set(ch_strings(xs, empty=true))
         let mut n = 0
-        for x in self.stations {
-          if cj_string(x.overview, "profileMode") == Some("console_only") {
-            continue
-          }
-          if x.id == host || names.contains(x.id) {
-            n += 1
-          }
+        for x in self.visible_stations() {
+          if x.id == host || names.contains(x.id) { n += 1 }
         }
         fs.push(("shareStationCount", base_codec::json_int(n)))
       }
@@ -1361,16 +1307,9 @@ fn WpCtx::item_rest(
   fs.push(("allow", match allow { Some(xs) => base_codec::json_arr(xs); None => base_codec::Json::Null }))
   if !self.skip_station_rows {
     let rows : Array[base_codec::Json] = []
-    let allow_names = match allow { Some(xs) => Some(wp_set(ch_strings(xs, empty=true))); None => None }
-    for x in self.stations {
-      if cj_string(x.overview, "profileMode") == Some("console_only") {
-        continue
-      }
-      let allowed = if has_share {
-        self.allowed_here(key.starts_with("pool:"), share, x.id, list)
-      } else {
-        match allow_names { None => true; Some(ns) => ns.contains(x.id) } || x.id == host
-      }
+    let rule = if has_share { Some(self.prepare_share(share, key.starts_with("pool:"), list)) } else { None }
+    for x in self.visible_stations() {
+      let allowed = match rule { Some(sh) => sh.allows(self, x.id); None => true }
       let r : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(x.id)),
         ("station", base_codec::json_str(x.station)),
