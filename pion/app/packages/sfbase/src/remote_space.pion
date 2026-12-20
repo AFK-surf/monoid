@@ -1,6 +1,7 @@
 import "collections"
 import "sf"
 import "signals"
+import "utf16"
 
 // 远程's tabs, the one model of what is open of the stations' (a station's screen, a terminal) on every width: each a
 // tab kept going as another is shown, by workspace. On a desktop's wide frame 远程 is a browser's (Arc's) workspace of
@@ -91,12 +92,36 @@ pub fn remote_space_tab(ws : String, id : String) -> Option[RemoteTabItem] {
 }
 
 ///|
+/// The workspace a remote page's station belongs to (`"<ws>/<station>"` -> `"<ws>"`), or `""` when the station
+/// address carries no workspace prefix.
+pub fn remote_page_workspace(p : Page) -> String {
+  let station = match p {
+    Page::Screen(at) => at.station
+    Page::Terminal(at) => at.station
+    _ => ""
+  }
+  match utf16::find(station, "/") {
+    Some(i) if i > 0 => utf16::exact_view(station, end=i)
+    _ => ""
+  }
+}
+
+///|
+/// The workspace bucket where page `p` belongs in 远程: its station's own workspace when prefixed (`"<ws>/<station>"`),
+/// falling back to `ws` otherwise.
+pub fn remote_space_open_ws(ws : String, p : Page) -> String {
+  let own = remote_page_workspace(p)
+  if own != "" { own } else { ws }
+}
+
+///|
 /// Page `p` opened in workspace `ws`'s 远程 as a tab (one showing it already shown again), shown. A new
 /// terminal asked bare is one of its own each time (`new#<n>`, as
 /// open_window numbers it), its key its own as the station names it (remote_space_replace). Its key, "" where `p` is
 /// none a tab holds.
 pub fn remote_space_open(ws : String, p : Page) -> String {
   guard remote_space_kind(p) else { return "" }
+  let ws = remote_space_open_ws(ws, p)
   let p = remote_page_fresh(p)
   guard window_key(p) is Some(key) else { return "" }
   let s = remote_space_state_now(ws)
