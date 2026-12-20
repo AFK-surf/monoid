@@ -175,7 +175,9 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     if (done === undefined) {
       d.exec("BEGIN IMMEDIATE");
       try {
-        const has = (t: string) => d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== undefined;
+        // The destination schema stays fixed throughout the restore. Look it up once for all the rows.
+        const tables = new Set((d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
+        const has = (t: string) => tables.has(t);
         if (!has("threads") || !has("sessions")) throw new Error("this station's database is not made yet");
         const empty = d.prepare("SELECT 1 FROM threads LIMIT 1").get() === undefined && d.prepare("SELECT 1 FROM sessions LIMIT 1").get() === undefined;
         if (!empty && !merge) throw new NotEmpty();

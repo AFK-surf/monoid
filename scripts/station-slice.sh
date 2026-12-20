@@ -119,8 +119,9 @@ fi
 # takes less than a second. Keep it listed at 2 to preserve isolation. Both workload fixtures now fit at 2.
 # Scale move-plan-bounded (32 x 0.66) and replica-s3 (33 x 0.79) by their mean wall time ratios on four cores.
 # Scale cloud-archive-upkeep by its mean wall time ratio on four cores (44 x 0.89).
+# Scale replica-heap-bounded by its mean four-core wall time ratio after the fold and restore changes (56 x 0.75).
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/replica-heap-bounded.test.ts:56 test/rules-fork.test.ts:42 test/move-accounts.test.ts:37"
+long="test/replica-heap-bounded.test.ts:42 test/rules-fork.test.ts:42 test/move-accounts.test.ts:37"
 long="$long test/chat-handover-steps.test.ts:21 test/hub.test.ts:39 test/chat-handover-moves.test.ts:36"
 long="$long test/cloud-archive.test.ts:26 test/cloud-archive-upkeep.test.ts:39 test/replica-retire.test.ts:34"
 long="$long test/chat-handover-back.test.ts:29 test/chat-handover.test.ts:27 test/agy.test.ts:11"
