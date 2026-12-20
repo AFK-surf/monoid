@@ -1,4 +1,5 @@
 import "station_sys"
+import "sql_db"
 import "base_codec"
 import "form"
 import "station_cloud"
@@ -354,5 +355,47 @@ test "parity(rig-bootstrap-admission): drop_rig_add_if_matches_in_store flips vo
   }
   debug_assert(has_pin, "recovery payload must include stored pin")
 
+  rm_cleanup_dir(w.s0_dir)
+}
+
+test "parity(rig-bootstrap-admission): a delayed add can supply a pin without replacing a newer proof" (w : World) {
+  station_sys::set_world(w)
+  let w = rm_setup("add-order")
+  let body = fn(at : Int64) -> form::Json {
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("alice")),
+      ("ws", form::Json::Str(w.ws)),
+      ("rig", form::Json::Str(w.rig_id)),
+      ("at", form::Json::Num(at.to_double())),
+      ("lock", form::Json::Str(w.first_hash)),
+    ])
+  }
+  let newer = form::json_stringify(rvp_sign_add(body(RM_SECS), w.alice_s))
+  let earlier = body(RM_SECS - 2L)
+  let older = form::json_stringify(rvp_sign_add(earlier, w.alice_s))
+  let pin = form::json_stringify(rvp_sign_add(earlier, lp_seed(88)))
+  let check_body = fn() -> Unit {
+    let db = match sql_db::Db::attach(w.s0_dir + "/stillfail.db", 250) {
+      Ok(d) => d
+      Err(e) => panic(e.message)
+    }
+    let raw = match db.first("SELECT body FROM rig_adds WHERE ws = ?1 AND rig = ?2 LIMIT 1", [base_codec::json_str(w.ws), base_codec::json_str(w.rig_id)]) {
+      Ok(Some(row)) => match sql_db::row_val(row, "body") {
+        Str(s) => s
+        _ => panic("missing body")
+      }
+      _ => panic("missing rig add")
+    }
+    let _ = db.close()
+    debug_assert(raw == newer, "SQLite must retain the newer signed body")
+  }
+  debug_assert(take_rig_add_in_store(w.s0_store, w.ws, w.rig_id, "alice", newer, None, RM_SECS).is_ok(), "take newer add")
+  debug_assert(take_rig_add_in_store(w.s0_store, w.ws, w.rig_id, "alice", older, None, RM_SECS).is_ok(), "take delayed add")
+  check_body()
+  debug_assert(read_persisted_rig_add_pin(w.s0_store, w.ws, w.rig_id) == None, "initially pin-less")
+  debug_assert(take_rig_add_in_store(w.s0_store, w.ws, w.rig_id, "alice", older, Some(pin), RM_SECS).is_ok(), "take delayed pin")
+  check_body()
+  debug_assert(read_persisted_rig_add_pin(w.s0_store, w.ws, w.rig_id) == Some(pin), "SQLite merged the pin")
   rm_cleanup_dir(w.s0_dir)
 }

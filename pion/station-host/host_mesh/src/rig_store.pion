@@ -143,8 +143,15 @@ pub fn take_rig_add_in_store(
     }
     _ => None
   }
+  let has_valid_pin = match pin_parsed {
+    Some(p) => match station_rig::parse_signed_add(p) {
+      Some(sa) if sa.body.ws == ws && sa.body.rig == rig_id && sa.body.sub == rig_owner => true
+      _ => false
+    }
+    None => false
+  }
   let adds = make_mesh_rig_adds(store, now_secs, writable=true, rig_owner=rig_owner, pin_opt=pin_parsed)
-  match adds.take_result(ws, rig_id, rig_owner, signed_json) {
+  match adds.take_result(ws, rig_id, rig_owner, signed_json, has_pin=has_valid_pin) {
     Ok(()) => Ok(read_persisted_rig_add_pin(store, ws, rig_id))
     Err(station_rig::RigAddTakeError::Validation(w)) => Err((422, w))
     Err(station_rig::RigAddTakeError::Persist(e)) => Err((500, e))
