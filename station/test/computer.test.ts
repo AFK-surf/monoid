@@ -1789,3 +1789,201 @@ test("direct same-ID hub.add(source2) clears humanControlState, #recoveryEpoch, 
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
   assert.equal(source2.views[0]!.inputs.filter((e) => e.t === "pointer" && e.kind === "down").length, 1);
 });
+
+test("same-ID source replacement aborts pending first click and mid-action click on source1 without polluting source2", async () => {
+  // (a) Pending first click (first = null), Pat takes control & leaves, hub.add(source2), then deliver source1 frame -> 0 events on source1/source2, source1 view closed.
+  {
+    const source1 = new FakeSource("browser:T1", "browser");
+    source1.first = null;
+    const { computer, hub } = setup(source1);
+    const pendingClick = computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+    await flush();
+    const leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+    leavePat();
+    const source2 = new FakeSource("browser:T1", "browser");
+    hub.add(source2);
+    source1.views[0]!.show(1);
+    await assert.rejects(pendingClick, /went away/);
+    assert.equal(source1.views[0]!.inputs.length, 0, "0 events sent to replaced source1");
+    assert.equal(source1.views[0]!.closed, true, "replaced source1 view closed");
+    assert.equal(source2.views.length, 0, "0 events sent to source2");
+  }
+
+  // (b) Mid-action replacement right after move (event 1 of 3) on source1 -> down/up never sent to source1, source2 has no stale pendingReleases or pixelObs.
+  {
+    const source1 = new FakeSource("browser:T1", "browser");
+    const { computer, hub } = setup(source1);
+    await computer.act("s1", { screen: "browser:T1" });
+    const source2 = new FakeSource("browser:T1", "browser");
+    source1.views[0]!.onInput = (ev) => {
+      if (ev.t === "pointer" && ev.kind === "move") hub.add(source2);
+    };
+    await assert.rejects(
+      computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+      /interrupted after sending 1 of 3|went away/,
+    );
+    assert.equal(source1.views[0]!.inputs.filter((e) => e.t === "pointer" && (e.kind === "down" || e.kind === "up")).length, 0, "down/up must never be sent to replaced source1");
+    assert.equal(source1.views[0]!.closed, true, "source1 view closed on replacement");
+    // source2 must have no stale uncertain obs or pending releases: direct click (fail-open) works cleanly.
+    await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+    assert.equal(source2.views.length, 1);
+    assert.equal(source2.views[0]!.inputs.filter((e) => e.t === "pointer" && e.kind === "down").length, 1);
+  }
+});
+
+test("unwrapped Farview: batched frame2(/a) + page(/b) + changed(3) binds frame2 to /a and fetches frame3(/b) or refuses on timeout", async () => {
+  const runCase = async (replyFrame3: boolean) => {
+    let frameReqs = 0;
+    let onFrame3Req: (() => void) | null = null;
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.frame) {
+            frameReqs++;
+            if (frameReqs === 1) {
+              const data = Buffer.from(picture(1));
+              socket.write(Buffer.concat([
+                Buffer.from(`${JSON.stringify({ page: { url: "https://example.com/a", title: "A" } })}\n`),
+                Buffer.from(`${JSON.stringify({ frame: { seq: 1, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`),
+                data,
+              ]));
+            } else if (frameReqs === 2) {
+              // Single TCP write: frame 2 (page A) + page B + changed: 3.
+              const data = Buffer.from(picture(2));
+              socket.write(Buffer.concat([
+                Buffer.from(`${JSON.stringify({ frame: { seq: 2, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`),
+                data,
+                Buffer.from(`${JSON.stringify({ page: { url: "https://example.com/b", title: "B" } })}\n`),
+                Buffer.from(`${JSON.stringify({ changed: 3 })}\n`),
+              ]));
+            } else if (frameReqs === 3) {
+              const cb = onFrame3Req;
+              onFrame3Req = null;
+              cb?.();
+              if (replyFrame3) {
+                const data = Buffer.from(picture(3));
+                socket.write(Buffer.concat([
+                  Buffer.from(`${JSON.stringify({ frame: { seq: 3, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`),
+                  data,
+                ]));
+              }
+            }
+          }
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as AddressInfo).port;
+    const screen = new FarviewScreen({ session: "s-batch", port });
+    const hub = new ScreenHub();
+    hub.add(screen);
+    const timers = new FakeTimers();
+    const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers });
+    try {
+      await computer.act("s-batch", { screen: screen.id });
+      const frame3Asked = new Promise<void>((r) => { onFrame3Req = r; });
+      const clickPromise = computer.act("s-batch", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: true, wait: 0 });
+      await frame3Asked;
+      assert.equal(frameReqs, 3, "frame request #3 must be issued after changed: 3");
+      if (replyFrame3) {
+        const res = await clickPromise;
+        assert.deepEqual(res.content[1], { type: "image", data: Buffer.from(picture(3)).toString("base64"), mimeType: "image/jpeg" }, "must return JPEG 3 for /b, not JPEG 2 from /a");
+        // Next click on /b passes preflight!
+        await computer.act("s-batch", { screen: screen.id, action: "click", x: 20, y: 20, screenshot: false });
+      } else {
+        await flush();
+        timers.advance(10_000);
+        await assert.rejects(
+          clickPromise,
+          /has not shown a frame for https:\/\/example\.com\/b/,
+        );
+        await assert.rejects(
+          computer.act("s-batch", { screen: screen.id, action: "click", x: 20, y: 20, screenshot: false }),
+          /interrupted mid-action/,
+        );
+      }
+    } finally {
+      computer.closeAll();
+      screen.close();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  };
+
+  await runCase(true);
+  await runCase(false);
+});
+
+test("unwrapped Farview: empty (bytes: 0) screenshots are rejected without clearing uncertain until a non-empty JPEG arrives", async () => {
+  let emptyMode = false;
+  let seq = 0;
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.frame) {
+          seq++;
+          if (emptyMode) {
+            socket.write(`${JSON.stringify({ frame: { seq, width: 640, height: 360, format: "jpeg", bytes: 0 } })}\n`);
+          } else {
+            const data = Buffer.from(picture(seq));
+            socket.write(Buffer.concat([
+              Buffer.from(`${JSON.stringify({ frame: { seq, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`),
+              data,
+            ]));
+          }
+        }
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  const screen = new FarviewScreen({ session: "s-empty", port });
+  const hub = new ScreenHub();
+  hub.add(screen);
+  const timers = new FakeTimers();
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers });
+  try {
+    await computer.act("s-empty", { screen: screen.id });
+    emptyMode = true;
+    await assert.rejects(
+      computer.act("s-empty", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: true, wait: 0 }),
+      /Clicked .* However, taking the follow-up screenshot .* returned an empty screenshot.*do not blindly retry/,
+    );
+    await assert.rejects(
+      computer.act("s-empty", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false }),
+      /interrupted mid-action/,
+    );
+    // Recovery screenshot also receiving bytes: 0 must refuse WITHOUT clearing uncertain!
+    await assert.rejects(
+      computer.act("s-empty", { screen: screen.id }),
+      /returned an empty screenshot/,
+    );
+    await assert.rejects(
+      computer.act("s-empty", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false }),
+      /interrupted mid-action/,
+    );
+    // Once server returns a non-empty JPEG, recovery screenshot succeeds and unblocks next click.
+    emptyMode = false;
+    await computer.act("s-empty", { screen: screen.id });
+    await computer.act("s-empty", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false });
+  } finally {
+    computer.closeAll();
+    screen.close();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

@@ -283,12 +283,15 @@ class AgentView {
       }
       if (this.#ended) return;
       if (frame === null) return this.close();
-      if (frame.config) {
-        this.#size = { width: frame.config.width, height: frame.config.height };
-        this.#codec = frame.config.codec;
+      if (frame.data.byteLength === 0) continue;
+      if (this.#latest === null || frame.ts >= this.#latest.ts) {
+        if (frame.config) {
+          this.#size = { width: frame.config.width, height: frame.config.height };
+          this.#codec = frame.config.codec;
+        }
+        this.#latest = frame;
+        this.#latestPageKey = pageKeyOfBrowserUrl(frame.pageUrl ?? this.source.address?.() ?? "");
       }
-      this.#latest = frame;
-      this.#latestPageKey = pageKeyOfBrowserUrl(this.source.address?.() ?? "");
       const remaining: { matchLivePage?: boolean; resolve: (ok: boolean) => void }[] = [];
       for (const w of this.#waiters.splice(0)) {
         if (w.matchLivePage) {
@@ -328,19 +331,23 @@ class AgentView {
         this.close();
         throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
-      this.#needsFresh = false;
-      if (raced.frame.config) {
-        this.#size = { width: raced.frame.config.width, height: raced.frame.config.height };
-        this.#codec = raced.frame.config.codec;
+      if (raced.frame.data.byteLength === 0) {
+        throw new Refused(`The screen ${this.id} returned an empty screenshot; try again.`);
       }
-      this.#latest = raced.frame;
-      this.#latestPageKey = pageKeyOfBrowserUrl(this.source.address?.() ?? "");
+      this.#needsFresh = false;
+      if (this.#latest === null || raced.frame.ts >= this.#latest.ts) {
+        if (raced.frame.config) {
+          this.#size = { width: raced.frame.config.width, height: raced.frame.config.height };
+          this.#codec = raced.frame.config.codec;
+        }
+        this.#latest = raced.frame;
+        this.#latestPageKey = pageKeyOfBrowserUrl(raced.frame.pageUrl ?? this.source.address?.() ?? "");
+      }
       if (this.#size === null) throw new Refused(`The screen ${this.id} showed nothing within ${FIRST_MS / 1000} s; try again.`);
       const curPage = livePage();
-      if (matchLivePage && curPage !== "" && this.#latestPageKey !== curPage) {
-        throw new Refused(`The screen ${this.id} has not shown a frame for ${curPage} within ${FIRST_MS / 1000} s; try again.`);
+      if (!matchLivePage || curPage === "" || this.#latestPageKey === curPage) {
+        return { frame: this.#latest!, size: this.#size, codec: this.#codec ?? "", pageKey: this.#latestPageKey };
       }
-      return { frame: this.#latest, size: this.#size, codec: this.#codec ?? "", pageKey: this.#latestPageKey };
     }
     const ready = () => {
       if (this.#latest === null) return false;
@@ -469,7 +476,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 type Tree = { snapshot: string; app: string; window: string };
 
 /// The last screenshot observation for a session and screen, used for deterministic pre-action preflight checks.
-type PixelObservation = { width: number; height: number; pageKey: string; humanGen: number; uncertain: boolean };
+type PixelObservation = { width: number; height: number; pageKey: string; humanGen: number; uncertain: boolean; source?: ScreenSource };
 
 /// agent-desktop's envelope (screens/ui.ts): its data, or what it said went wrong as the agent reads it.
 function answered(envelope: any, what: string): any {
@@ -516,6 +523,12 @@ export class Computer {
     this.#timers = parts.timers ?? WALL;
     parts.hub.whenStopping(() => this.closeAll());
     parts.hub.watch(() => {
+      for (const v of [...this.#views.values()]) {
+        if (parts.hub.get(v.id) !== v.source) v.close();
+      }
+      for (const [k, obs] of [...this.#pixelObs.entries()]) {
+        if (obs.source !== undefined && parts.hub.get(obs.source.id) !== obs.source) this.#pixelObs.delete(k);
+      }
       for (const [id, entry] of [...this.#pendingReleases.entries()]) {
         if (parts.hub.get(id) !== entry.source) this.#pendingReleases.delete(id);
       }
@@ -612,7 +625,7 @@ export class Computer {
   async #view(session: string, source: ScreenSource, callEpoch: string, opts?: { acting?: boolean; startRecovery?: number }): Promise<AgentView> {
     const key = `${session}\n${source.id}`;
     for (;;) {
-      if (this.#epochOf(session) !== callEpoch) {
+      if (this.#epochOf(session) !== callEpoch || this.#p.hub.get(source.id) !== source) {
         throw new Refused(`The screen ${source.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
       if (opts?.acting && opts.startRecovery !== undefined && this.#recoveryOf(source.id) !== opts.startRecovery) {
@@ -630,6 +643,10 @@ export class Computer {
       if (opening) {
         if (opening.epoch === callEpoch && opening.recovery === curRecovery) {
           const got = await opening.promise;
+          if (this.#p.hub.get(source.id) !== source) {
+            got?.close();
+            throw new Refused(`The screen ${source.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+          }
           if (got !== null && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
           got?.close();
           if (this.#drainLock.has(source.id)) await this.#drainLock.get(source.id);
@@ -644,6 +661,10 @@ export class Computer {
       });
       this.#opening.set(key, entry);
       const got = await entry.promise;
+      if (this.#p.hub.get(source.id) !== source) {
+        got?.close();
+        throw new Refused(`The screen ${source.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+      }
       if (got !== null && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
       got?.close();
       if (this.#drainLock.has(source.id)) await this.#drainLock.get(source.id);
@@ -779,8 +800,12 @@ export class Computer {
         if (persons.length > 0)
           throw new Refused(`${persons.join(", ")} ${persons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
       }
+      const alive = () => this.#epochOf(session) === callEpoch && hub.get(id) === source;
       if (source.access) {
         await hub.refresh();
+        if (!alive()) {
+          throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
         const access = source.access();
         if (acting && access.capture && !access.control) {
           throw new Refused(`${accessShown(access, "en")?.message ?? ""}\nYour input was not sent.\n${this.#handOver(session, id)}`);
@@ -818,7 +843,7 @@ export class Computer {
       }
 
       let view = await this.#view(session, source, callEpoch, { acting, startRecovery });
-      if (this.#epochOf(session) !== callEpoch) {
+      if (!alive()) {
         throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
       view.touch();
@@ -828,7 +853,7 @@ export class Computer {
           throw new Refused(`Released stuck input on ${id} from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.`);
         }
         const { size } = await view.frame();
-        if (this.#epochOf(session) !== callEpoch) {
+        if (!alive()) {
           throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
         }
         if (this.#recoveryOf(id) !== startRecovery) {
@@ -851,7 +876,7 @@ export class Computer {
         // Validate coordinates/args BEFORE draining any pending releases so invalid/out-of-bounds calls never emit releases.
         const events = plan.events(size);
         const beforeEvent = () => {
-          if (this.#epochOf(session) !== callEpoch || view.ended || this.#views.get(key) !== view) {
+          if (!alive() || view.ended || this.#views.get(key) !== view) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
           }
           if (this.#recoveryOf(id) !== startRecovery) {
@@ -872,13 +897,14 @@ export class Computer {
         };
         const drained = await this.#drainPending(id, source, view, callGlobalEpoch, beforeEvent);
         if (drained || this.#recoveryOf(id) !== startRecovery) {
-          if (this.#epochOf(session) === callEpoch) {
+          if (alive()) {
             this.#pixelObs.set(key, {
               width: obs?.width ?? 0,
               height: obs?.height ?? 0,
               pageKey: obs?.pageKey ?? "",
               humanGen: obs?.humanGen ?? 0,
               uncertain: true,
+              source,
             });
           }
           throw new Refused(
@@ -896,13 +922,14 @@ export class Computer {
               const merged = existing && existing.source === source ? [...existing.events, ...error.unconfirmedReleases] : [...error.unconfirmedReleases];
               this.#pendingReleases.set(id, { source, events: merged });
             }
-            if (this.#epochOf(session) === callEpoch) {
+            if (alive()) {
               this.#pixelObs.set(key, {
                 width: obs?.width ?? 0,
                 height: obs?.height ?? 0,
                 pageKey: obs?.pageKey ?? "",
                 humanGen: obs?.humanGen ?? 0,
                 uncertain: true,
+                source,
               });
             }
           }
@@ -919,7 +946,7 @@ export class Computer {
         if (this.#persons(id).length === 0) {
           // Drain unconfirmed releases BEFORE taking a recovery screenshot (strictly skipped while a human controls the screen).
           drained = await this.#drainPending(id, source, view, callGlobalEpoch, () => {
-            if (this.#epochOf(session) !== callEpoch || view.ended || this.#views.get(key) !== view) {
+            if (!alive() || view.ended || this.#views.get(key) !== view) {
               throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
             }
             if (this.#persons(id).length > 0) {
@@ -931,7 +958,7 @@ export class Computer {
         }
         if (drained || waitedDrain || view.recoveryEpoch !== this.#recoveryOf(id)) {
           view = await this.#view(session, source, callEpoch);
-          if (this.#epochOf(session) !== callEpoch) {
+          if (!alive()) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
           }
         }
@@ -949,15 +976,19 @@ export class Computer {
         const wasUncertain = this.#pixelObs.get(key)?.uncertain === true;
         obsHumanGen = hub.humanControlState(id).gen;
         const got = await view.frame({ matchLivePage: true, fresh: acting || wasUncertain, freshIfDirty: true });
+        if (!alive()) {
+          throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
         frame = got.frame;
         size = got.size;
         codec = got.codec;
         framePageKey = got.pageKey;
         view.touch();
         if (codec !== "jpeg") throw new Refused(`The screen ${id} sent ${codec || "no"} pictures, not JPEG: an agent cannot take them on this station yet (update the station).`);
+        if (frame.data.byteLength === 0) throw new Refused(`The screen ${id} returned an empty screenshot; try again.`);
       } catch (error) {
         if (acting) {
-          if (this.#epochOf(session) === callEpoch) {
+          if (alive()) {
             const prev = this.#pixelObs.get(key);
             this.#pixelObs.set(key, {
               width: prev?.width ?? 0,
@@ -965,6 +996,7 @@ export class Computer {
               pageKey: prev?.pageKey ?? "",
               humanGen: prev?.humanGen ?? 0,
               uncertain: true,
+              source,
             });
           }
           const reason = error instanceof Error ? error.message : String(error);
@@ -974,13 +1006,14 @@ export class Computer {
         }
         throw error;
       }
-      if (!view.ended && this.#views.get(key) === view && this.#epochOf(session) === callEpoch && view.recoveryEpoch === this.#recoveryOf(id) && !this.#drainLock.has(id)) {
+      if (!view.ended && this.#views.get(key) === view && alive() && view.recoveryEpoch === this.#recoveryOf(id) && !this.#drainLock.has(id)) {
         this.#pixelObs.set(key, {
           width: size.width,
           height: size.height,
           pageKey: framePageKey,
           humanGen: obsHumanGen,
           uncertain: false,
+          source,
         });
       }
       const content: Content[] = [{ type: "text", text: [did, this.#described(source, size, view)].filter(Boolean).join("\n") }];

@@ -61,11 +61,12 @@ export class FrameLink {
   readonly #lineParts: Buffer[] = [];
   #lineBytes = 0;
   /// The picture whose bytes come next, and who waits for it.
-  #pending: { header: any; bytes: number; left: number; parts: Buffer[]; resolve: (f: { header: any; data: Buffer } | null) => void } | null = null;
-  readonly #asked: ((f: { header: any; data: Buffer } | null) => void)[] = [];
+  #pending: { header: any; bytes: number; left: number; parts: Buffer[]; resolve: (f: { header: any; data: Buffer; url: string } | null) => void } | null = null;
+  readonly #asked: ((f: { header: any; data: Buffer; url: string } | null) => void)[] = [];
   #closed = false;
   heard: (message: any) => void = () => {};
   ended: () => void = () => {};
+  pageUrl: () => string = () => "";
 
   constructor(port: number, socket: Socket = connect({ host: "127.0.0.1", port, noDelay: true })) {
     this.#socket = socket;
@@ -107,7 +108,7 @@ export class FrameLink {
   }
 
   /// A picture of the tab now; null when the connection ended first.
-  picture(format: "jpeg" = "jpeg", quality: number = JPEG_QUALITY): Promise<{ header: any; data: Buffer } | null> {
+  picture(format: "jpeg" = "jpeg", quality: number = JPEG_QUALITY): Promise<{ header: any; data: Buffer; url: string } | null> {
     if (this.#closed) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.#asked.push(resolve);
@@ -135,8 +136,9 @@ export class FrameLink {
         } else {
           data = part.length === chunk.length ? part : Buffer.from(part);
         }
+        const url = this.pageUrl();
         this.#pending = null;
-        pending.resolve({ header: pending.header, data });
+        pending.resolve({ header: pending.header, data, url });
         continue;
       }
       const nl = chunk.indexOf(10, at);
@@ -185,7 +187,7 @@ export class FrameLink {
         }
         const finish = resolve ?? (() => {});
         if (bytes === 0) {
-          finish({ header, data: Buffer.alloc(0) });
+          finish({ header, data: Buffer.alloc(0), url: this.pageUrl() });
           continue;
         }
         this.#pending = { header, bytes, left: bytes, parts: [], resolve: finish };
@@ -422,6 +424,7 @@ class FarviewView implements ScreenView {
       this.#poke();
     };
     link.ended = () => this.close();
+    link.pageUrl = () => screen.address();
     // A preview looks at the tab as it is laid out; a view lays it out for its viewer.
     if (!this.peek) link.send({ size: this.#size });
     if (this.#encoder !== null) void this.#pumpH264();
@@ -497,15 +500,16 @@ class FarviewView implements ScreenView {
     const asked = this.#seq;
     const got = await this.#link.picture();
     if (got === null || this.#closed) return null;
-    this.#sent = Math.max(asked, Number(got.header.seq) || asked);
+    const delivered = Number(got.header.seq) || asked;
+    if (delivered > this.#sent) this.#sent = delivered;
     const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
     let config: FrameConfig | undefined;
-    if (this.#config === null || this.#config.width !== width || this.#config.height !== height) {
+    if (got.data.byteLength > 0 && (this.#config === null || this.#config.width !== width || this.#config.height !== height)) {
       config = this.#config = { codec: "jpeg", width, height };
     }
     // ts in microseconds, rising: the order pictures were taken in is all a JPEG view goes by.
     this.#ts += 1;
-    return { ...(config ? { config } : {}), key: true, ts: this.#ts, data: got.data };
+    return { ...(config ? { config } : {}), key: true, ts: this.#ts, data: got.data, ...(got.url !== "" ? { pageUrl: got.url } : {}) };
   }
 
   rate(bps: number) {
@@ -528,14 +532,17 @@ class FarviewView implements ScreenView {
 
   async freshFrame(): Promise<Frame | null> {
     if (this.#closed || this.#link.closed) return null;
+    const asked = this.#seq;
     const got = await this.#link.picture();
     if (got === null || this.#closed) return null;
-    this.#sent = Math.max(this.#sent, this.#seq, Number(got.header.seq) || 0);
+    const delivered = Number(got.header.seq) || asked;
+    if (delivered > this.#sent) this.#sent = delivered;
+    if (this.#seq > this.#sent) this.#poke();
     const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
     const config: FrameConfig = { codec: "jpeg", width, height };
-    this.#config = config;
+    if (got.data.byteLength > 0) this.#config = config;
     this.#ts += 1;
-    return { config, key: true, ts: this.#ts, data: got.data };
+    return { config, key: true, ts: this.#ts, data: got.data, ...(got.url !== "" ? { pageUrl: got.url } : {}) };
   }
 
   async input(event: ScreenInput): Promise<void> {

@@ -26,7 +26,7 @@ export const OPUS_MAX = 1275;
 export type Region = { x: number; y: number; w: number; h: number };
 
 /// One encoded frame: H.264 or H.265 as length-prefixed NAL units (AVCC, HVCC), or a whole JPEG. `ts`: microseconds, rising.
-export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array };
+export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array; pageUrl?: string };
 
 /// A person's input; coordinates are 0..1 of the screen (the whole of it, whatever part the frames show). `mods`: bit 0 alt, 1 ctrl, 2 meta, 3 shift (CDP's order).
 /// A move may carry how far the person's pointer moved (`dx`, `dy`: the screen's pixels, -10000..10000), and with

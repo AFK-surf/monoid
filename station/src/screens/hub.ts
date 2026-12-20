@@ -84,6 +84,7 @@ export class ScreenHub implements Screens {
   readonly #o: HubOptions;
   readonly #views = new Map<string, Map<string, Watcher & { at: number }>>();
   readonly #humanControl = new Map<string, { gen: number; by: string }>();
+  #nextHumanGen = 1;
   #viewCount = 0;
   /// Until when a device's views of a screen are held to only looking (`watchOnly`), by device and screen.
   readonly #held = new Map<string, number>();
@@ -176,8 +177,7 @@ export class ScreenHub implements Screens {
     const taken = watcher.taken === true || fromDrive;
     on.set(view, Object.assign(watcher, { taken, at: wall.now() }));
     if (watcher.control && !watcher.agent) {
-      const prev = this.#humanControl.get(id);
-      this.#humanControl.set(id, { gen: (prev?.gen ?? 0) + 1, by: watcher.name });
+      this.#humanControl.set(id, { gen: this.#nextHumanGen++, by: watcher.name });
     }
     this.#tellPeople(id);
     let left = false;
