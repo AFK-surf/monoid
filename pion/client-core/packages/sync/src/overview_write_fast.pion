@@ -834,6 +834,9 @@ fn StationEvents::profiles_patch_held(
   let rest : Map[String, Option[base_codec::Json]] = Map::new()
   for k in edits.keys() {
     match edits.get(k) {
+      Some(Some(jv)) if overview_tag.is_none() &&
+      ((k == "connects" && connects_sessions_only(base_codec::json_obj_get(kept, k), jv)) ||
+        (k == "updates" && updates_progress_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
       Some(v) => if k == "profiles" || (fields && store::is_overview_overlay_field(k)) { only.set(k, v) } else { rest.set(k, v) }
       None => ()
     }
