@@ -129,9 +129,9 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
   Err("agent stopped")
 }
 
-fn request_self_turn(input : RunnerInput) -> Option[WarmTurn] {
+fn request_self_turn(input : RunnerInput, stamp : String) -> Option[WarmTurn] {
   let reply : Channel[Option[WarmTurn]] = Channel::new(1)
-  if !input.report(Request::SelfStarted(input.key,input.turn,reply)) { return None }
+  if !input.report(Request::SelfStarted(input.key,stamp,reply)) { return None }
   while !host_runtime::cancelled(input.stop) {
     match reply.recv_timeout(100L) {
       Ok(Some(turn)) => return turn

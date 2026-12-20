@@ -41,6 +41,7 @@ fn vslb_owner() -> TurnOwner {
   let rq_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let req_box = match rq_r { Ok(b) => b; Err(e) => panic(e) }
   TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(),
     memory: None,
     mcp: None,

@@ -10,6 +10,11 @@ pub fn CancelToken::new() -> CancelToken {
   CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), parents: [] }
 }
 
+/// Cancelling the parent also cancels this token. The parent retains only active wakes.
+pub fn CancelToken::child(parent : CancelToken) -> CancelToken {
+  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), parents: [parent] }
+}
+
 /// Returns a token that is cancelled as soon as either `a` or `b` is cancelled, without storing
 /// references on `a` or `b` (no retention on long-lived station tokens).
 pub fn CancelToken::any(a : CancelToken, b : CancelToken) -> CancelToken {
