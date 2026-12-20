@@ -621,17 +621,26 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       match asked {
         Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
           let r = given_there(w,o,db,sent_of(meta))
-          db.close()
           match r {
             Ok(_) => {
-              let meta_usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
-              forget_arrived(o.data,o.keys)
-              for k in o.keys { (hooks.release_stopped)(k) }
-              if !meta_usage { usage_again_for(w, o.data, o.to) }
-              let _ = note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))])
-              settled()
+              let routed = match routes { Some(route) => route(o,db); None => Ok(()) }
+              db.close()
+              match routed {
+                Ok(_) => {
+                  let meta_usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
+                  forget_arrived(o.data,o.keys)
+                  for k in o.keys { (hooks.release_stopped)(k) }
+                  if !meta_usage { usage_again_for(w, o.data, o.to) }
+                  let _ = note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))])
+                  settled()
+                }
+                Err(e) => { io_eprintln(w,"handover: " + id + " route update failed on settle: " + e) }
+              }
             }
-            Err(e) => { io_eprintln(w,"handover: " + id + " not marked given: " + e) }
+            Err(e) => {
+              db.close()
+              io_eprintln(w,"handover: " + id + " not marked given: " + e)
+            }
           }
           return
         }
