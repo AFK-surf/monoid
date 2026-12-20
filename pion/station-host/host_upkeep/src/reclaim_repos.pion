@@ -4,6 +4,7 @@ import "crypto"
 import "host_runtime"
 import "sql_db"
 import "station_common"
+import "station_sys"
 import "station_jobs"
 
 pub struct RepoBranchSummary {
@@ -283,7 +284,7 @@ pub fn prune_expired_repo_bundles(w : World, data : String, now : Int64) -> Arra
       }
     }
     if left <= 0 && fs_list_dir(w, clone_dir).length() == 0 {
-      let _ = rmdir(clone_dir.as_cstr())
+      let _ = station_sys::rmdir(clone_dir)
     }
   }
   gone
@@ -762,7 +763,7 @@ pub fn relieve_repos_now(
       Ok(_) => {
         let mut cur = dirname_posix(cand.clone.path)
         while cur != real_repos && within(cur, real_repos) {
-          if rmdir(cur.as_cstr()) != 0 { break }
+          if !station_sys::rmdir(cur) { break }
           cur = dirname_posix(cur)
         }
         removed.push(cand.clone.name)
