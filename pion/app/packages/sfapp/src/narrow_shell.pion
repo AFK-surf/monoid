@@ -722,6 +722,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("appearance", fn(p, core, _here, frame, _stint, _acts) { sfpages::appearance_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Experimental) =>
     made("experimental", fn(p, core, here, frame, _stint, _acts) { sfpages::experimental_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.Classic) =>
+    made("classic", fn(p, core, _here, frame, _stint, _acts) { sfpages::classic_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Tags) =>
     made("tags", fn(p, core, here, frame, _stint, _acts) { sfpages::tags_page_node(p, src, core, here(), on_back=core.pop, frame=frame) })
     .Setting(.LocalStation) =>

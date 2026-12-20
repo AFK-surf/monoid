@@ -353,7 +353,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   let extras_alive = signals::signal(signals::untracked(fn() { w.files.get().length() > 0 || w.quotes.get().length() > 0 }), same=fn(a, b) { a == b })
   let multiline = fn() {
     composer_wants_open(w, roomy=roomy(), focused=w.field.focused(), lingers=composing_node.held.get(draft).unwrap_or(false)) ||
-    extras_alive.get()
+    extras_alive.get() ||
+    sfbase::classic_composer_open.get()
   }
   let morph = motion::NodeWay::new(if signals::untracked(multiline) || composing_node.focus_waits == draft { 1.0 } else { 0.0 })
   let sent_over = motion::NodeWay::new(0.0)
@@ -904,7 +905,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       multiline_was.v
     } else {
       let on = composer_wants_open(w, roomy=spec.roomy || roomy(), focused=focused(), lingers=held()) ||
-      extras_alive.get()
+      extras_alive.get() ||
+      (spec.chat && sfbase::classic_composer_open.get())
       multiline_was.v = on
       on
     }
@@ -1887,7 +1889,58 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         if spec.chat && spec.send is Option::None {
           sfnoel::noel_star_node(tail, w.key, tips)
         }
-        let btn = sf::send_button_node(tail, spec.sends, ready, starting, submit, tips=tips, icon_now=spec.send_icon, loc="src/sfpages/composer_node.pion@stillfail")
+        let stoppable_agents = fn() -> Array[sfbase::Agent] {
+          if own is Some(_) || !spec.chat || spec.send is Some(_) || src.read_only || !sfbase::classic_stop_on_empty.get() || locked() || w.starting.get() || recall_on(w.key) {
+            return []
+          }
+          if words::js_space_trim(w.text.get()) != "" || w.field.composing() || words::js_space_trim(w.field.composed_said()) != "" || !w.files.get().is_empty() || !w.quotes.get().is_empty() {
+            return []
+          }
+          match head() {
+            Some(h) => {
+              let out : Array[sfbase::Agent] = []
+              for a in h.agents {
+                if a.key != "" && (a.status == "running" || a.status == "queued" || a.status_lead == "watch") {
+                  out.push(a)
+                }
+              }
+              out
+            }
+            Option::None => []
+          }
+        }
+        let stop_mode = fn() { !stoppable_agents().is_empty() }
+        let btn_label = fn() {
+          let agents = stoppable_agents()
+          if agents.is_empty() {
+            (spec.sends)()
+          } else if collections::arr_iter(agents).all(fn(a) { a.status != "running" && a.status != "queued" && a.status_lead == "watch" }) {
+            sf::t("web-pages.chat.stopWatching")
+          } else {
+            sf::t("web-pages.chat.stopTurn")
+          }
+        }
+        let btn_icon = fn() { if stop_mode() { "stop" } else { (spec.send_icon)() } }
+        let btn_starting = fn() {
+          let agents = stoppable_agents()
+          if agents.is_empty() {
+            starting()
+          } else {
+            collections::arr_iter(agents).all(fn(a) { sfbase::doing(agent_stop_key(r, a.key)) })
+          }
+        }
+        let btn_ready = fn() { (stop_mode() && !btn_starting()) || ready() }
+        let btn_press = fn() {
+          let agents = signals::untracked(stoppable_agents)
+          if agents.is_empty() {
+            submit()
+          } else {
+            for a in agents {
+              agent_stop(src, r, a.key)
+            }
+          }
+        }
+        let btn = sf::send_button_node(tail, btn_label, btn_ready, btn_starting, btn_press, tips=tips, icon_now=btn_icon, loc="src/sfpages/composer_node.pion@stillfail")
         send_btn_ref.v = Some(btn)
       }, loc="src/sfpages/composer_node.pion@stillfail")
       |> ignore
@@ -3509,7 +3562,7 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   remember_sent_pictures_now(src, w, r.station)
   let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w, box_key=box_key)
-  let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(box_key) }
+  let composer_box = if ui::reduced_motion() || signals::untracked(fn() { sfbase::classic_instant_reply.get() }) { Option::None } else { composer_node_box(box_key) }
   signals::start_batch()
   let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, up, going=going, quotes=quotes, runs=runs, from=from, now=(src.now)())
   match composer_box {
@@ -3531,7 +3584,7 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
 /// its own), its draft's where none is said.
 pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_key? : String) -> Option[sfbase::SentFrom] {
   let box_key = box_key.unwrap_or(w.key)
-  if ui::reduced_motion() {
+  if ui::reduced_motion() || signals::untracked(fn() { sfbase::classic_instant_reply.get() }) {
     Option::None
   } else {
     let comma = sf::comma_look_now()

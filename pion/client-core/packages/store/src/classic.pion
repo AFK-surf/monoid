@@ -1,0 +1,38 @@
+// Classic mode per-device switches (`prefs.classic`, 设置 › 经典模式): only known ids kept when `true`.
+
+import "base_codec"
+
+/// Known classic mode switch ids, sorted in ASCII order.
+let CLASSIC_KEYS : Array[String] = [
+  "autoScroll",
+  "composerOpen",
+  "escStop",
+  "instantReply",
+  "stopOnEmpty",
+  "workingStop",
+]
+
+/// Whether `id` is a known classic mode switch.
+pub fn is_classic_key(id : String) -> Bool {
+  CLASSIC_KEYS.contains(id)
+}
+
+/// Normalize `prefs.classic` to only known ids set to `true`; `None` when absent or empty.
+pub fn classic_of(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let obj = match raw {
+    Some(j) =>
+    match j {
+      base_codec::Json::Obj(_) => j
+      _ => return None
+    }
+    None => return None
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for id in CLASSIC_KEYS {
+    match base_codec::json_get(obj, id) {
+      Some(base_codec::Json::Bool(true)) => out.push((id, base_codec::json_bool(true)))
+      _ => ()
+    }
+  }
+  if out.length() == 0 { None } else { Some(base_codec::json_obj(out)) }
+}

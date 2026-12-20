@@ -144,7 +144,9 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   }
   // Esc: what the frame opened first, then in the open chat (chat_layers.mbt), or the chat beside the board (board.mbt)
   act("frame.escape", fn(_) {
-    frame_escape(blur) || (framed() && (chat_escape(src, blur) || board_escape(src, v.window_w())))
+    frame_escape(blur) ||
+    (framed() && (chat_escape(src, blur) || board_escape(src, v.window_w()))) ||
+    (!framed() && sfbase::app.nav.top() is .Chat(r) && sfpages::find_chat() == "" && sfbase::pk.ts == "" && sfpages::chat_esc_stop(src, r))
   })
   // The Mac's ⌘W is offered here before the system closes the window. Only a visible side panel takes it.
   act("window.close_panel", fn(w) {

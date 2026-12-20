@@ -1,0 +1,96 @@
+import "codec"
+import "collections"
+
+// Classic mode (设置 › 经典模式): per-device switches that make monoid behave like a traditional AI harness.
+// Stored under `prefs.classic` as `{ <id>: true }` (absent keys are off; empty map is omitted by the core).
+
+///|
+pub fn classic_ids_all() -> Array[String] {
+  classic_ids
+}
+
+///|
+/// Whether classic mode switch `id` is on, reading `prefs.classic` plus any optimistic choice not yet echoed back.
+pub fn classic_from(prefs : Option[codec::Json], id : String) -> Bool {
+  let said = field(field(prefs, "classic"), id) is Some(codec::Json::True)
+  match classic_chosen.get(id) {
+    Option::Some(v) => {
+      if v == said && prefs is Some(_) {
+        classic_chosen.remove(id, loc="src/sfapp/settings/classic.pion@stillfail")
+      }
+      v
+    }
+    Option::None => said
+  }
+}
+
+///|
+pub fn classic_on(core : Core, id : String) -> Bool {
+  classic_from((core.topic)("prefs", collections::ordered_map_new()).get().value, id)
+}
+
+///|
+pub fn classic_count_from(prefs : Option[codec::Json]) -> Int {
+  let mut n = 0
+  for id in classic_ids {
+    if classic_from(prefs, id) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+pub fn classic_all_on(core : Core) -> Bool {
+  let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
+  classic_count_from(prefs) == classic_ids.length()
+}
+
+///|
+/// Toggle a single classic mode switch on this device (`prefs.set {classic: {<id>: on}}`), shown optimistically.
+pub fn set_classic(core : Core, id : String, on : Bool) -> Unit {
+  classic_chosen.put(id, on)
+  (core.call)(
+    "prefs.set",
+    obj([("classic", obj([(id, if on { codec::Json::True } else { codec::Json::False })]))]),
+    fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(e) => {
+          classic_chosen.remove(id, loc="src/sfapp/settings/classic.pion@stillfail")
+          (core.say)(
+            fill("android-misc.act.failed", [("what", tr("web-pages.classic.title")), ("error", error_text(e))]),
+          )
+        }
+      }
+    },
+  )
+}
+
+///|
+/// Toggle all classic mode switches at once in a single `prefs.set` call, shown optimistically.
+pub fn set_classic_all(core : Core, on : Bool) -> Unit {
+  let v = if on { codec::Json::True } else { codec::Json::False }
+  let pairs : Array[(String, codec::Json)] = []
+  for id in classic_ids {
+    classic_chosen.put(id, on)
+    pairs.push((id, v))
+  }
+  (core.call)(
+    "prefs.set",
+    obj([("classic", obj(pairs))]),
+    fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(e) => {
+          for id in classic_ids {
+            classic_chosen.remove(id, loc="src/sfapp/settings/classic.pion@stillfail")
+          }
+          (core.say)(
+            fill("android-misc.act.failed", [("what", tr("web-pages.classic.title")), ("error", error_text(e))]),
+          )
+        }
+      }
+    },
+  )
+}

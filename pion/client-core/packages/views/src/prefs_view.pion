@@ -456,6 +456,10 @@ fn project_prefs_of(
     Some(bk) => fields.push(("badgeKinds", bk))
     None => ()
   }
+  match store::classic_of(prefs_m.get("classic")) {
+    Some(c) => fields.push(("classic", c))
+    None => ()
+  }
   if traced { fields.push(("traced", base_codec::json_bool(true))) }
   let merged : Map[String, base_codec::Json] = Map::new()
   let order : Array[String] = []
@@ -513,7 +517,7 @@ fn project_prefs_of(
 fn prefs_view_made(k : String) -> Bool {
   [
     "workspace", "reader", "bars", "barsBy", "badgeKinds", "lang", "device", "typography", "fonts", "faces", "productName", "product",
-    "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView", "staleBuild",
+    "testChannel", "experimental", "features", "experimentalItems", "classic", "keymap", "railView", "staleBuild",
     // (the list grouped by project or not, retired for the Arc sidebar: what an older app kept is let go of here)
     "listGroups",
   ].contains(k)

@@ -938,6 +938,8 @@ export interface PrefsView {
 	features?: Record<string, boolean>;
 	/** Experimental features visible in 设置 › 实验性功能 on this channel, in registry order. */
 	experimentalItems?: ExperimentalItem[];
+	/** Classic mode switches turned on on this device (Settings > Classic Mode), by switch id; omitted when all are off. */
+	classic?: Record<string, boolean>;
 }
 
 /** A moment in words, fresh each minute: 3 分钟前 (`ago`), 9/20 14:05:09 (`full`), 3 小时后 (`until`), whether it has come. */

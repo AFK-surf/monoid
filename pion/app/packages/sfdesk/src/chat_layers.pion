@@ -16,6 +16,8 @@ fn chat_escape(src : sfbase::Source, blur : () -> Unit) -> Bool {
     blur()
   } else if sfbase::pk.ts != "" {
     sfbase::pick_clear()
+  } else if sfpages::chat_esc_stop(src, r) {
+    ()
   } else if side_now(src, r).0.length() > 0 {
     side_change(src, r, "clear", Option::None)
   } else {

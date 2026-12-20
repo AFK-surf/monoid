@@ -1,0 +1,228 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sfapp"
+import "sfapptest"
+import "sfbase"
+import "sfpages"
+import "sffixture"
+import "signals"
+import "ui"
+
+// 设置 › 经典模式 (sfpages' classic.pion, settings' classic.pion, store's classic.pion):
+// row placement & badge, page switches & master toggle, settings search, and the 6 behaviors.
+
+fn cl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("classic test failed: " + msg)
+  }
+}
+
+fn cl_at(mode : String, w : Double, h : Double, platform? : Int) -> (ui::Tester, sfbase::Source, Array[(String, codec::Json)]) {
+  let platform = match platform { Some(v) => v, None => 0 }
+  sfapp::new_run()
+  let base = sffixture::fixture(mode)
+  let calls : Array[(String, codec::Json)] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, reply) {
+    calls.push((name, params))
+    (base.call)(name, params, reply)
+  } }
+  sfapp::open_fixture_over(mode, src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, src, calls)
+}
+
+fn cl_search_tester(w : Double, platform : Int) -> ui::Tester {
+  let src = sfapp::fixture_app("settings-home")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=1000.0, platform=platform, loc="src/sfapp_pages_test/classic_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn cl_set(t : ui::Tester, src : sfbase::Source, ids : Array[String], on : Bool) -> Unit {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for id in ids {
+    m.set(id, if on { codec::Json::True } else { codec::Json::Null })
+  }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("classic", codec::Json::Object(m))])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+}
+
+fn cl_kept(src : sfbase::Source, id : String) -> Bool {
+  settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic"), id) is Some(codec::Json::True)
+}
+
+fn cl_stops(calls : Array[(String, codec::Json)]) -> Int {
+  let mut n = 0
+  for c in calls {
+    if c.0 == "session.stop" {
+      n += 1
+    }
+  }
+  n
+}
+
+fn cl_top(t : ui::Tester, w : String) -> Double {
+  match t.rect_of(w) {
+    Some((_, y, _, _)) => y
+    _ => panic("no " + w + " drawn: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+  }
+}
+
+fn cl_composer_h(t : ui::Tester, label : String) -> Double {
+  match sfpages::composer_node_shown(t.time()) {
+    Some((_, _, _, h)) => h
+    Option::None => panic("classic test failed: no composer shown (" + label + ")")
+  }
+}
+
+test "settings: 经典模式 sits after 快捷键 and before 本机缓存, shows 已开 N 项 count" {
+  for large in [false, true] {
+    let (t, src) = if large {
+      let held : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let t = sfapptest::wide_tester([], mode="settings", h=1200.0, before=fn(s) { held.v = Some(s) })
+      t.key(ui::key_of_char(','), mods=ui::mod_cmd)
+      t.run_for(ui::move_most_ms)
+      (t, collections::opt_unwrap(held.v))
+    } else {
+      let (t, src, _) = cl_at("settings-home", 390.0, 2400.0, platform=2)
+      (t, src)
+    }
+    let at = if large { "large" } else { "small" }
+    if large {
+      cl_must(cl_top(t, "快捷键") < cl_top(t, "经典模式"), at + ": after 快捷键")
+    }
+    cl_must(cl_top(t, "经典模式") < cl_top(t, "本机缓存"), at + ": before 本机缓存")
+    cl_must(cl_top(t, "本机缓存") < cl_top(t, "实验性功能"), at + ": 实验性功能 invariant kept")
+    cl_must(t.find("已开 2 项") is Option::None && t.find("已开 6 项") is Option::None, at + ": no count when off")
+    cl_set(t, src, ["stopOnEmpty", "escStop"], true)
+    cl_must(t.find("已开 2 项") is Some(_), at + ": two on")
+    cl_set(t, src, ["stopOnEmpty"], false)
+    cl_must(t.find("已开 1 项") is Some(_), at + ": one on")
+    cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Some(_), at + ": non-empty kept")
+    cl_set(t, src, ["escStop"], false)
+    cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Option::None, at + ": empty classic omitted")
+  }
+}
+
+test "settings-classic: renders cleanly at 320/390/1280 and toggles individual and all switches" {
+  for win in [(320.0, 568.0, 2), (390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let (t, src, calls) = cl_at("settings-classic", w, h, platform=platform)
+    let at = dmath::format_double_shortest(w)
+    cl_must(t.query(.Switch, label="全部开启") is Some(_), at + ": master switch")
+    cl_must(t.query(.Switch, label="空输入时发送键变为停止") is Some(_), at + ": stopOnEmpty switch")
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults.is_empty(), at + ": audit faults:\n" + faults.join("\n"))
+    cl_must(!signals::untracked(fn() { sfbase::classic_stop_on_empty.get() }), at + ": off by default")
+    let before_all = calls.length()
+    t.click(.Switch, label="全部开启")
+    t.run_for(ui::move_most_ms)
+    cl_must(calls.length() == before_all + 1, at + ": master toggle sends one prefs.set")
+    for id in ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply"] {
+      cl_must(cl_kept(src, id), at + ": all on kept " + id)
+    }
+    cl_must(signals::untracked(fn() { sfbase::classic_stop_on_empty.get() }), at + ": stopOnEmpty signal on")
+    cl_must(signals::untracked(fn() { sfbase::classic_esc_stop.get() }), at + ": escStop signal on")
+    cl_must(signals::untracked(fn() { sfbase::classic_composer_open.get() }), at + ": composerOpen signal on")
+    cl_must(signals::untracked(fn() { sfbase::classic_auto_scroll.get() }), at + ": autoScroll signal on")
+    cl_must(signals::untracked(fn() { sfbase::classic_working_stop.get() }), at + ": workingStop signal on")
+    cl_must(signals::untracked(fn() { sfbase::classic_instant_reply.get() }), at + ": instantReply signal on")
+    t.click(.Switch, label="空输入时发送键变为停止")
+    t.run_for(ui::move_most_ms)
+    cl_must(!cl_kept(src, "stopOnEmpty") && cl_kept(src, "escStop"), at + ": single off leaves others on")
+    cl_must(settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 5, at + ": partial count is 5")
+    t.click(.Switch, label="全部开启")
+    t.run_for(ui::move_most_ms)
+    cl_must(cl_kept(src, "stopOnEmpty") && settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 6, at + ": all re-enabled")
+    t.click(.Switch, label="全部开启")
+    t.run_for(ui::move_most_ms)
+    cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Option::None, at + ": all off omits classic")
+  }
+}
+
+test "settings search finds 经典模式 switches and navigates to Route::Classic" {
+  for words in ["空输入时发送键变为停止", "按 Esc 停止当前任务", "运行状态行常显停止按钮"] {
+    let t = cl_search_tester(390.0, 2)
+    t.tap_text("搜索设置")
+    t.type_text(words)
+    t.run_for(ui::move_most_ms)
+    cl_must(t.find(words) is Some(_), "found " + words)
+    t.tap_text(words)
+    t.run_for(ui::move_most_ms)
+    cl_must(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Classic), "navigated to Classic for " + words)
+  }
+}
+
+test "classic stopOnEmpty, composerOpen, text revert and Enter guard on chat-working" {
+  // composerOpen expands an empty unfocused composer (on phone, opening a chat leaves it unfocused/collapsed)
+  let (tp, sp, _) = cl_at("chat-working", 390.0, 844.0, platform=2)
+  let h_off = cl_composer_h(tp, "phone off")
+  cl_set(tp, sp, ["composerOpen"], true)
+  let h_on = cl_composer_h(tp, "phone on")
+  cl_must(h_on > h_off, "composerOpen expands empty unfocused composer: " + dmath::format_double_shortest(h_on) + " <= " + dmath::format_double_shortest(h_off))
+
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "default off: send is not stop")
+  cl_set(t, src, ["stopOnEmpty", "composerOpen", "autoScroll", "instantReply"], true)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "stopOnEmpty: empty composer shows stop button while working")
+  cl_must(signals::untracked(fn() { sfbase::classic_auto_scroll.get() }), "autoScroll signal on")
+  cl_must(signals::untracked(fn() { sfbase::classic_instant_reply.get() }), "instantReply signal on")
+  // Enter on empty composer must NOT trigger stop (unfocused or focused)
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "Enter on empty never calls session.stop")
+  // Whitespace-only text keeps stop button; non-whitespace text reverts back to send button
+  t.tap_text("发消息")
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "Enter on focused empty never calls session.stop")
+  t.type_text("   ")
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "whitespace-only keeps stop button")
+  t.type_text("hi")
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Option::None, "non-whitespace text reverts to send button")
+  for _ in 0..<5 {
+    t.backspace()
+  }
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="停止当前任务") is Some(_), "clearing text restores stop button")
+  // Clicking stop button stops the running agent
+  t.click(.Button, label="停止当前任务")
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "clicking stopOnEmpty button calls session.stop")
+  // Layout audit at 320px and 390px with workingStop on (ensures reserved width prevents overlap)
+  for win in [(320.0, 568.0, 2), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let (tw, sw, _) = cl_at("chat-working", w, h, platform=platform)
+    cl_set(tw, sw, ["stopOnEmpty", "composerOpen", "workingStop"], true)
+    let faults = collections::arr_filter(tw.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults.is_empty(), dmath::format_double_shortest(w) + " chat-working classic audit:\n" + faults.join("\n"))
+  }
+}
+
+test "classic workingStop: single-agent working row shows stop button without hover and stops it" {
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_must(t.query(.Button, label="停止 Claude") is Option::None, "default off: single-agent working row hides stop button without hover")
+  cl_set(t, src, ["workingStop"], true)
+  cl_must(t.query(.Button, label="停止 Claude") is Some(_), "workingStop on: single-agent working row shows stop button without hover")
+  t.click(.Button, label="停止 Claude")
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "clicking workingStop button calls session.stop")
+}
+
+test "classic escStop: find bar consumes first Esc, next Esc stops running agent" {
+  let (t, src, calls) = cl_at("chat-working", 1280.0, 800.0, platform=0)
+  cl_set(t, src, ["escStop"], true)
+  t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 0, "Esc closes find bar before stopping")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  cl_must(cl_stops(calls) == 1, "Esc stops running agent when no overlay/find open")
+}

@@ -1133,12 +1133,19 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    let cm =
+    (if settings::classic_from(p, "stopOnEmpty") { 1 } else { 0 }) +
+    (if settings::classic_from(p, "escStop") { 2 } else { 0 }) +
+    (if settings::classic_from(p, "composerOpen") { 4 } else { 0 }) +
+    (if settings::classic_from(p, "autoScroll") { 8 } else { 0 }) +
+    (if settings::classic_from(p, "workingStop") { 16 } else { 0 }) +
+    (if settings::classic_from(p, "instantReply") { 32 } else { 0 })
     (
       settings::feature_from(p, "board"),
       settings::feature_from(p, "cmdQuote"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
-      settings::feature_from(p, "agentClickModel"),
+      (settings::feature_from(p, "agentClickModel"), cm),
     )
   }, fn(_) {
     root_prefs_features_runs.v = root_prefs_features_runs.v + 1
@@ -1753,7 +1760,7 @@ fn lone_closed(q : view::View) -> Unit {
 ///|
 /// Only a chat beside the first window closes on an unclaimed Escape. Leave the field's marked text and the
 /// window's selection to their owners. A search can still be open after its field lost focus.
-fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
+fn lone_chat_escape(root : view::View, src : sfbase::Source, wid : Int) -> Bool {
   guard wid > 0 && ui::current_window_id() == wid && sfbase::window_here_page(wid) is Some(.Chat(r)) else { return false }
   guard ui::window_tree_of(wid) is Some(tree) && tree.modal_top() is None else { return false }
   if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || sfnoel::recap_open() || ui::picked_now() is Some(_) { return false }
@@ -1763,6 +1770,8 @@ fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
   if sfpages::find_chat() == sfpages::chat_key(r) {
     if sfpages::find_composing() { return false }
     sfpages::find_forget()
+  } else if sfpages::chat_esc_stop(src, r) {
+    ()
   } else if !sfdesk::window_side_close(wid) {
     // (its own panel open: that closed first, the window kept; none: the window)
     lone_closed(root)
@@ -1827,7 +1836,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       guard wid > 0 && k.code == ui::key_of_char('w') && k.mods == primary else { return false }
       close()
     })
-    .on_action("frame.escape", fn(_) { lone_chat_escape(root, wid) })
+    .on_action("frame.escape", fn(_) { lone_chat_escape(root, src, wid) })
     |> ignore
     // (its own attention told the core by its id as the host says of it alone (sfbase's attend_window): shown or not,
     // in front or not, and the workspace its page is of (a chat's, a screen's), else the first window's)

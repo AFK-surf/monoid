@@ -196,7 +196,7 @@ static const char *const CORE_PREFS_UI_KEYS[] = {
     "terminalZoom", "cpuDial", "shareLook", "workspaceWindows", "workspacePinned", "workspaceOrder", "loneWindows",
     "dropFiles", "monoidHintDismissed", "monoidMixedDismissed", "christmasRecapSeen", "appearance", "fonts", "typography", "badge",
     "badgeKinds", "screenQuality", "screenFps", "screenBitrate", "screenTouch", "screenKeepCtrl", "screenKeyMap",
-    "screenHoldMenu", "screenChroma444", "screenGamepadMouse",
+    "screenHoldMenu", "screenChroma444", "screenGamepadMouse", "classic",
 };
 #define CORE_PREFS_UI_KEY_COUNT (sizeof(CORE_PREFS_UI_KEYS) / sizeof(CORE_PREFS_UI_KEYS[0]))
 // (each key's bit in a `uint64_t` says it was seen: a key said twice keeps its place)

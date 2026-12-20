@@ -1,0 +1,65 @@
+// Tests for `classic.pion` and `apply_prefs_patch`'s `classic` handling.
+
+import "base_codec"
+
+fn cl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn cl_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+fn cl_text(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+test "classic_of: omitted when absent or empty, keeps only known true switches sorted" {
+  cl_must(classic_of(None) is None, "none")
+  cl_must(classic_of(Some(cl_parse("[]"))) is None, "array")
+  cl_must(classic_of(Some(cl_parse("{}"))) is None, "empty")
+  cl_must(classic_of(Some(cl_parse("{\"stopOnEmpty\":false,\"nope\":true,\"escStop\":1}"))) is None, "only false/unknown/bad")
+  match classic_of(Some(cl_parse("{\"workingStop\":true,\"nope\":true,\"stopOnEmpty\":true,\"escStop\":false}"))) {
+    Some(j) => cl_must(cl_text(j) == "{\"stopOnEmpty\":true,\"workingStop\":true}", "got: " + cl_text(j))
+    None => panic("expected Some")
+  }
+}
+
+test "prefs.set: classic validates ids and bools, merges true, drops false/null, omits empty" {
+  let ok = fn(cur : String, patch : String) -> String {
+    match apply_prefs_patch(cl_parse(cur), cl_parse(patch), false, 1L) {
+      Ok(j) => {
+        let fs : Array[(String, base_codec::Json)] = []
+        for k in ["classic", "appearance"] {
+          match base_codec::json_get(j, k) {
+            Some(v) => fs.push((k, v))
+            None => ()
+          }
+        }
+        cl_text(base_codec::json_obj(fs))
+      }
+      Err(e) => panic("refused: " + e)
+    }
+  }
+  let refused = fn(cur : String, patch : String) -> String {
+    match apply_prefs_patch(cl_parse(cur), cl_parse(patch), false, 1L) {
+      Ok(j) => panic("taken: " + cl_text(j))
+      Err(e) => e
+    }
+  }
+  cl_must(ok("{}", "{\"classic\":{\"stopOnEmpty\":true}}") == "{\"classic\":{\"stopOnEmpty\":true}}", "enable one")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true}}", "{\"classic\":{\"escStop\":true}}") == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true}}", "merge sorted")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true,\"escStop\":true}}", "{\"classic\":{\"stopOnEmpty\":false}}") == "{\"classic\":{\"escStop\":true}}", "false drops key")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true}}", "{\"classic\":{\"stopOnEmpty\":false}}") == "{}", "last false removes classic")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true}}", "{\"classic\":{\"stopOnEmpty\":null}}") == "{}", "null removes classic")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":false,\"nope\":true}}", "{\"appearance\":\"dark\"}") == "{\"appearance\":\"dark\"}", "load cleans invalid/false")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true,\"nope\":true}}", "{\"appearance\":\"dark\"}") == "{\"classic\":{\"stopOnEmpty\":true},\"appearance\":\"dark\"}", "load keeps valid true")
+  cl_must(refused("{}", "{\"classic\":{\"nope\":true}}") == "invalid:classic.nope", "unknown id refused")
+  cl_must(refused("{}", "{\"classic\":{\"stopOnEmpty\":1}}") == "invalid:classic.stopOnEmpty", "non-bool refused")
+  cl_must(refused("{}", "{\"classic\":{\"stopOnEmpty\":\"yes\"}}") == "invalid:classic.stopOnEmpty", "string refused")
+}

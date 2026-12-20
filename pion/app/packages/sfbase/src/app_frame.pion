@@ -90,6 +90,21 @@ pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(fals
 pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 ///|
+/// 经典模式 switches (`prefs.classic`), one per behavior, as the prefs were last told (features_from_prefs). Followed.
+// monoid-process-global: per-device classic mode preference, shared across windows like prefs
+pub let classic_stop_on_empty : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: per-device classic mode preference, shared across windows like prefs
+pub let classic_esc_stop : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: per-device classic mode preference, shared across windows like prefs
+pub let classic_composer_open : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: per-device classic mode preference, shared across windows like prefs
+pub let classic_auto_scroll : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: per-device classic mode preference, shared across windows like prefs
+pub let classic_working_stop : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: per-device classic mode preference, shared across windows like prefs
+pub let classic_instant_reply : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
 // monoid-process-global: what sfpages puts away of the new 远程's transient parts as its switch goes off (its panel, the plan, a carry), set once as it is linked
 pub let remote_workspace_off_hook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
@@ -119,6 +134,12 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   }
   agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
   christmas_recap_feature.set(settings::feature_from(prefs, "christmasRecap"))
+  classic_stop_on_empty.set(settings::classic_from(prefs, "stopOnEmpty"))
+  classic_esc_stop.set(settings::classic_from(prefs, "escStop"))
+  classic_composer_open.set(settings::classic_from(prefs, "composerOpen"))
+  classic_auto_scroll.set(settings::classic_from(prefs, "autoScroll"))
+  classic_working_stop.set(settings::classic_from(prefs, "workingStop"))
+  classic_instant_reply.set(settings::classic_from(prefs, "instantReply"))
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
     cmd_quote_told.v = cq

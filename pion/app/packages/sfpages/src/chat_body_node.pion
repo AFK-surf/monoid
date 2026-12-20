@@ -1417,15 +1417,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             let follows = can_stage &&
             (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) &&
             !ui::reduced_motion()
+            let instant = signals::untracked(fn() { sfbase::classic_instant_reply.get() })
             let starts_barrier_until = match entry {
               // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
               // in before it lands (an answer, an agent's line) must not move it on its way)
-              sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && sfbase::sent_from_waits(k) =>
+              sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && !instant && sfbase::sent_from_waits(k) =>
               Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
               _ => Option::None
             }
             let custom_hold : Option[motion::StageHoldPlan] = { let subject = entry; match subject {
-              sfbase::Entry::Said(m) if follows && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
+              sfbase::Entry::Said(m) if follows && !instant && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
                 let face = if m.author_kind == "agent" {
                   collections::ordered_map_get_mapkey(keeps.faces, signals::untracked(fn() { message_agent_of(here, m.by.agent) }))
                 } else {
@@ -2285,10 +2286,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           c
         }
       }
-      match collections::opt_map((list.row)(k), fn(r) { chat_entry_policy(r.entry).follow_role }) {
-        Some(Ignore) | Option::None => ()
-        Some(ToFoot) => return Some((k, true, came))
-        Some(CapAtTop) => return Some((k, false, came))
+      match collections::opt_map((list.row)(k), fn(r) { (r.entry, chat_entry_policy(r.entry).follow_role) }) {
+        Some((_, Ignore)) | Option::None => ()
+        Some((_, ToFoot)) => return Some((k, true, came))
+        Some((sfbase::Entry::Said(_), CapAtTop)) | Some((sfbase::Entry::NoticeGroup(_), CapAtTop)) => return Some((k, sfbase::classic_auto_scroll.get(), came))
+        Some((_, CapAtTop)) => return Some((k, false, came))
       }
       i = i - 1
     }

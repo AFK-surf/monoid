@@ -1,0 +1,105 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "view"
+
+// 经典模式 (ClassicPage): per-device switches to give monoid traditional AI harness interactions.
+
+///|
+/// Handle Esc in an open chat when `classic.escStop` is on: stop running or queued agents (not idle watches).
+/// Returns true when Esc was consumed.
+pub fn chat_esc_stop(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
+  guard sfbase::classic_esc_stop.untracked() && !src.read_only && !sfbase::chat_moving(src, r) else { return false }
+  if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && ((w.field.focused() && w.field.composing()) || recall_on(w.key)) {
+    return false
+  }
+  let agents = match settings::field(sfbase::chat_head_json(src, r), "agents") {
+    Some(codec::Json::Array(xs)) => xs
+    _ => []
+  }
+  let keys : Array[String] = []
+  for a in agents {
+    let ag = sfbase::agent_of(a)
+    if ag.key != "" && (ag.status == "running" || ag.status == "queued") {
+      keys.push(ag.key)
+    }
+  }
+  guard !keys.is_empty() else { return false }
+  for key in keys {
+    agent_stop(src, r, key)
+  }
+  true
+}
+
+///|
+fn classic_title_key(id : String) -> String {
+  match id {
+    "stopOnEmpty" => "web-pages.classic.stopOnEmpty.title"
+    "escStop" => "web-pages.classic.escStop.title"
+    "composerOpen" => "web-pages.classic.composerOpen.title"
+    "autoScroll" => "web-pages.classic.autoScroll.title"
+    "workingStop" => "web-pages.classic.workingStop.title"
+    "instantReply" => "web-pages.classic.instantReply.title"
+    _ => "web-pages.classic.all.title"
+  }
+}
+
+///|
+fn classic_desc_key(id : String) -> String {
+  match id {
+    "stopOnEmpty" => "web-pages.classic.stopOnEmpty.description"
+    "escStop" => "web-pages.classic.escStop.description"
+    "composerOpen" => "web-pages.classic.composerOpen.description"
+    "autoScroll" => "web-pages.classic.autoScroll.description"
+    "workingStop" => "web-pages.classic.workingStop.description"
+    "instantReply" => "web-pages.classic.instantReply.description"
+    _ => "web-pages.classic.all.description"
+  }
+}
+
+///|
+pub fn classic_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+  let keys = fn() {
+    let out : Array[String] = ["all"]
+    for id in settings::classic_ids_all() {
+      out.push(id)
+    }
+    out
+  }
+  sf::page_node(
+    v,
+    fn() { sf::t("web-pages.classic.title") },
+    on_back=on_back,
+    frame=frame,
+    said?=said,
+    width?=width,
+    lead=fn() { sf::t("web-pages.classic.lead") },
+    fn() { sf::settings_keys(width, keys()) },
+    fn(b, key) { sf::settings_block(b, key, keys, fn(r, k) { classic_item(r, core, k) }, loc="src/sfpages/classic.pion@stillfail") },
+  )
+}
+
+///|
+fn classic_item(v : view::View, core : settings::Core, id : String) -> Unit {
+  if id == "all" {
+    sf::setting_switch_node(
+      v,
+      fn() { sf::t("web-pages.classic.all.title") },
+      fn() { settings::classic_all_on(core) },
+      fn(on) { settings::set_classic_all(core, on) },
+      note=fn() { sf::t("web-pages.classic.all.description") },
+      loc="src/sfpages/classic.pion@stillfail",
+    )
+  } else {
+    sf::setting_switch_node(
+      v,
+      fn() { sf::t(classic_title_key(id)) },
+      fn() { settings::classic_on(core, id) },
+      fn(on) { settings::set_classic(core, id, on) },
+      note=fn() { sf::t(classic_desc_key(id)) },
+      loc="src/sfpages/classic.pion@stillfail",
+    )
+  }
+}
