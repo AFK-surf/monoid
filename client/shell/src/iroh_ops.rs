@@ -1013,6 +1013,7 @@ impl Inner {
                     ack_dgram: Mutex::default(),
                     ack_in: Default::default(),
                     ack_ready: tokio::sync::watch::channel(false).0,
+                    send_order: Arc::default(),
                 };
                 // (kept only while its connection is: one closed meanwhile let its streams go, `release_conn`)
                 match self.keep_stream_of(on, Arc::new(halves)) {

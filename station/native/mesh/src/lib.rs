@@ -1136,7 +1136,8 @@ impl Stream {
     }
 
     /// `read` of a view's stream that sends media datagrams: reads client frames from the stream and injects
-    /// unreliable datagram ACKs (`KIND_ACK`) at frame boundaries without splitting any stream frame.
+    /// unreliable datagram ACKs (`KIND_ACK`) and hover pointers (`KIND_POINTER`) at frame boundaries without splitting
+    /// any stream frame.
     async fn read_with_acks(&self, acks: &mut screen_dgram::AckRx, mut reset: tokio::sync::watch::Receiver<bool>) -> napi::Result<Option<Buffer>> {
         let mut buf = vec![0u8; 64 * 1024];
         let mut out = std::mem::take(&mut *self.pending.lock().unwrap());
@@ -1161,7 +1162,10 @@ impl Stream {
                             None => out.extend_from_slice(chunk),
                         }
                     }
-                    None => return Ok(None),
+                    None => {
+                        acks.on_stream_close();
+                        return Ok(None);
+                    }
                 },
                 d = acks.next() => acks.take_waiting(d),
                 _ = reset.changed() => {

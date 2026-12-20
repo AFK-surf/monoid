@@ -60,6 +60,8 @@ const FRAME_CONFIG: u8 = 1;
 const FRAME_VIDEO: u8 = 2;
 const FRAME_AUDIO_CONFIG: u8 = 5;
 const FRAME_AUDIO: u8 = 6;
+/// Client -> station frame kind for screen input JSON (screen-frames.ts INPUT).
+pub(crate) const FRAME_INPUT: u8 = 16;
 /// Client -> station frame kind for acknowledging a decoded/displayed video frame (screen-frames.ts ACK).
 pub(crate) const FRAME_ACK: u8 = 17;
 /// What the client asks of the station when a frame could not be had (client/core-ts screen-frames.ts KEYFRAME).
@@ -130,6 +132,20 @@ pub(crate) const REPORT_LEN: usize = 16;
 const KIND_NACK: u8 = 8;
 const NACK_HEAD_LEN: usize = 12;
 const NACK_MAX_INDICES: usize = 16;
+/// Compact station -> client capability advertisement datagram:
+/// `[MAGIC, KIND_CAPS, token(4 BE), caps(4 BE)]`.
+/// `KIND_CAPS & 7 == 0`, so older `Head::of` / `report_of` / `ack_of` / `nack_of` ignore it cleanly.
+const KIND_CAPS: u8 = 16;
+pub(crate) const CAPS_LEN: usize = 10;
+/// Capability bit 0: station accepts unreliable 18-byte `KIND_POINTER` hover datagrams.
+pub(crate) const CAP_POINTER: u32 = 1 << 0;
+/// Compact client -> station absolute hover pointer datagram:
+/// `[MAGIC, KIND_POINTER, token(4 BE), epoch(4 BE), seq(4 BE), x_u16(2 BE), y_u16(2 BE)]`.
+/// `KIND_POINTER & 7 == 0`, so older `Head::of` / `report_of` / `ack_of` / `nack_of` ignore it cleanly.
+const KIND_POINTER: u8 = 24;
+pub(crate) const POINTER_LEN: usize = 18;
+/// Maximum causal epochs ahead of `station_epoch` that `PointerSlot` buffers before dropping as absurd.
+const MAX_POINTER_EPOCH_AHEAD: i32 = 1024;
 /// Short reorder grace before requesting retransmission of a missing shard (far earlier than `GAP_WAIT_MAX`).
 const NACK_GRACE: Duration = Duration::from_millis(5);
 /// Adaptive tail-shard grace bounds: starts at 20 ms (above 1 Mbps / 800 kbps shard spacing) and expands up to 45 ms
@@ -664,6 +680,86 @@ pub(crate) fn ack_frame_bytes(ts: u64, wait_us: u32) -> [u8; 17] {
     f[1..5].copy_from_slice(&12u32.to_be_bytes());
     f[5..13].copy_from_slice(&ts.to_be_bytes());
     f[13..17].copy_from_slice(&wait_us.to_be_bytes());
+    f
+}
+
+/// Builds a 10-byte `KIND_CAPS` datagram advertising station capabilities (`caps` bitmask) for `token`.
+pub(crate) fn caps_bytes(token: u32, caps: u32) -> [u8; CAPS_LEN] {
+    let mut d = [0u8; CAPS_LEN];
+    d[0] = MAGIC;
+    d[1] = KIND_CAPS;
+    d[2..6].copy_from_slice(&token.to_be_bytes());
+    d[6..10].copy_from_slice(&caps.to_be_bytes());
+    d
+}
+
+/// Parses a `KIND_CAPS` datagram into `(token, caps)`.
+pub(crate) fn caps_of(d: &[u8]) -> Option<(u32, u32)> {
+    if d.len() != CAPS_LEN || d[0] != MAGIC || d[1] != KIND_CAPS {
+        return None;
+    }
+    let token = u32::from_be_bytes([d[2], d[3], d[4], d[5]]);
+    if token == 0 {
+        return None;
+    }
+    let caps = u32::from_be_bytes([d[6], d[7], d[8], d[9]]);
+    Some((token, caps))
+}
+
+/// Builds an 18-byte `KIND_POINTER` datagram carrying causal `(epoch, seq)` and quantized `(x_u16, y_u16)`.
+#[allow(dead_code)] // Used by stillfail-shell (client side); station's stillfail-mesh only reads KIND_POINTER.
+pub(crate) fn pointer_bytes(token: u32, epoch: u32, seq: u32, x_u16: u16, y_u16: u16) -> [u8; POINTER_LEN] {
+    let mut d = [0u8; POINTER_LEN];
+    d[0] = MAGIC;
+    d[1] = KIND_POINTER;
+    d[2..6].copy_from_slice(&token.to_be_bytes());
+    d[6..10].copy_from_slice(&epoch.to_be_bytes());
+    d[10..14].copy_from_slice(&seq.to_be_bytes());
+    d[14..16].copy_from_slice(&x_u16.to_be_bytes());
+    d[16..18].copy_from_slice(&y_u16.to_be_bytes());
+    d
+}
+
+/// Parses an 18-byte `KIND_POINTER` datagram into `(token, epoch, seq, x_u16, y_u16)`.
+pub(crate) fn pointer_of(d: &[u8]) -> Option<(u32, u32, u32, u16, u16)> {
+    if d.len() != POINTER_LEN || d[0] != MAGIC || d[1] != KIND_POINTER {
+        return None;
+    }
+    let token = u32::from_be_bytes([d[2], d[3], d[4], d[5]]);
+    if token == 0 {
+        return None;
+    }
+    let epoch = u32::from_be_bytes([d[6], d[7], d[8], d[9]]);
+    let seq = u32::from_be_bytes([d[10], d[11], d[12], d[13]]);
+    let x_u16 = u16::from_be_bytes([d[14], d[15]]);
+    let y_u16 = u16::from_be_bytes([d[16], d[17]]);
+    Some((token, epoch, seq, x_u16, y_u16))
+}
+
+fn format_unit_u16(v: u16, out: &mut String) {
+    use std::fmt::Write as _;
+    if v == 0 {
+        out.push('0');
+    } else if v == u16::MAX {
+        out.push('1');
+    } else {
+        let _ = write!(out, "{:.6}", f64::from(v) / 65535.0);
+    }
+}
+
+/// Standard stream wire format for `FRAME_INPUT` carrying an absolute hover move reconstructed from `(x_u16, y_u16)`.
+pub(crate) fn pointer_frame_bytes(x_u16: u16, y_u16: u16) -> Vec<u8> {
+    let mut json = String::with_capacity(64);
+    json.push_str("{\"t\":\"pointer\",\"kind\":\"move\",\"x\":");
+    format_unit_u16(x_u16, &mut json);
+    json.push_str(",\"y\":");
+    format_unit_u16(y_u16, &mut json);
+    json.push_str(",\"buttons\":0}");
+    let bytes = json.as_bytes();
+    let mut f = Vec::with_capacity(5 + bytes.len());
+    f.push(FRAME_INPUT);
+    f.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    f.extend_from_slice(bytes);
     f
 }
 
@@ -1480,6 +1576,7 @@ impl MediaOut {
         Some(DatagramBatch {
             conn: self.conn.clone(),
             datagrams,
+            caps: (video && (seq <= 3 || key)).then(|| caps_bytes(self.token, CAP_POINTER)),
             key,
             video,
             fallback,
@@ -1596,6 +1693,8 @@ impl Drop for MediaTicket {
 pub(crate) struct DatagramBatch {
     pub(crate) conn: Connection,
     pub(crate) datagrams: Vec<Vec<u8>>,
+    /// Optional 10-byte `KIND_CAPS` advertisement emitted alongside the first three video frames and every keyframe.
+    pub(crate) caps: Option<[u8; CAPS_LEN]>,
     pub(crate) key: bool,
     pub(crate) video: bool,
     pub(crate) fallback: std::ops::Range<usize>,
@@ -1673,6 +1772,13 @@ pub(crate) async fn send_datagrams(batch: DatagramBatch) -> Result<bool, String>
             }
             Err(SendDatagramError::ConnectionLost(e)) => return Err(e.to_string()),
             Err(_) => return Ok(false),
+        }
+    }
+    if let Some(caps) = batch.caps {
+        match batch.conn.send_datagram_wait(Bytes::copy_from_slice(&caps)).await {
+            Ok(()) => {}
+            Err(SendDatagramError::ConnectionLost(e)) => return Err(e.to_string()),
+            Err(_) => {}
         }
     }
     crate::tally(if batch.video { "dgram.video" } else { "dgram.audio" });
@@ -1985,6 +2091,8 @@ pub(crate) struct MediaIn {
     inter_shard_us: f64,
     /// Shared flag flipped true once any datagram from the sender carries `FLAG_ACK`.
     peer_ack_cap: Option<Arc<AtomicBool>>,
+    /// Shared flag flipped true once any `KIND_CAPS` datagram from the sender advertises `CAP_POINTER`.
+    peer_pointer_cap: Option<Arc<AtomicBool>>,
     /// True once any datagram from the sender carries `FLAG_NACK` (older senders leave it false).
     peer_nack_cap: bool,
     /// Timestamps of recently emitted `KIND_NACK` datagrams for per-view rate limiting.
@@ -2028,6 +2136,7 @@ impl MediaIn {
             jitter_us: 0.0,
             inter_shard_us: 0.0,
             peer_ack_cap: None,
+            peer_pointer_cap: None,
             peer_nack_cap: false,
             nack_times: VecDeque::new(),
         }
@@ -2037,6 +2146,12 @@ impl MediaIn {
     #[allow(dead_code)] // Used by stillfail-shell (client side); station's stillfail-mesh only reads KIND_ACK.
     pub(crate) fn set_peer_ack_cap(&mut self, cap: Arc<AtomicBool>) {
         self.peer_ack_cap = Some(cap);
+    }
+
+    /// Registers a shared atomic flag that will be set to `true` once a `KIND_CAPS` datagram advertises `CAP_POINTER`.
+    #[allow(dead_code)] // Used by stillfail-shell (client side); station's stillfail-mesh only sends KIND_CAPS.
+    pub(crate) fn set_peer_pointer_cap(&mut self, cap: Arc<AtomicBool>) {
+        self.peer_pointer_cap = Some(cap);
     }
 
     /// Adaptive reorder/gap wait: `GAP_WAIT_MIN` (12 ms) on a clean link, expanding up to `GAP_WAIT_MAX` (45 ms)
@@ -2173,6 +2288,14 @@ impl MediaIn {
 
     /// A datagram that came on the connection for this view.
     pub(crate) fn datagram(&mut self, d: &[u8], now: Instant) {
+        if let Some((token, caps)) = caps_of(d) {
+            if token == self.token && (caps & CAP_POINTER) != 0 {
+                if let Some(cap) = &self.peer_pointer_cap {
+                    cap.store(true, Ordering::Release);
+                }
+            }
+            return;
+        }
         let Some(h) = Head::of(d) else { return };
         if h.token != self.token {
             return;
@@ -2604,17 +2727,97 @@ const ROUTE_QUEUE: usize = 4096;
 /// Maximum buffered datagram ACKs per view before newest are dropped.
 const ACK_QUEUE: usize = 256;
 
+/// Latest-only causal `(epoch, seq)` coalescing slot for unreliable `KIND_POINTER` datagrams arriving for a view.
+#[derive(Default)]
+struct PointerSlot {
+    station_epoch: u32,
+    last_accepted: Option<(u32, u32)>,
+    pending: Option<(u32, u32, u16, u16)>,
+    closed: bool,
+    #[cfg(test)]
+    offer_notify: Arc<tokio::sync::Notify>,
+}
+
+impl PointerSlot {
+    /// Records `(epoch, seq, x_u16, y_u16)` when causally valid and lexicographically newer than `last_accepted`.
+    /// Returns `true` ONLY when `epoch == station_epoch` (caller should wake `pointer_notify`); future epochs stay
+    /// buffered silently until `set_epoch` advances `station_epoch`.
+    fn offer(&mut self, epoch: u32, seq: u32, x_u16: u16, y_u16: u16) -> bool {
+        if self.closed {
+            return false;
+        }
+        let epoch_ahead = epoch.wrapping_sub(self.station_epoch) as i32;
+        if !(0..=MAX_POINTER_EPOCH_AHEAD).contains(&epoch_ahead) {
+            return false;
+        }
+        let newer = match self.last_accepted {
+            None => true,
+            Some((le, ls)) => {
+                let ec = epoch.wrapping_sub(le) as i32;
+                ec > 0 || (ec == 0 && (seq.wrapping_sub(ls) as i32) > 0)
+            }
+        };
+        if !newer {
+            return false;
+        }
+        self.last_accepted = Some((epoch, seq));
+        self.pending = Some((epoch, seq, x_u16, y_u16));
+        #[cfg(test)]
+        self.offer_notify.notify_waiters();
+        epoch_ahead == 0
+    }
+
+    fn set_epoch(&mut self, epoch: u32) {
+        self.station_epoch = epoch;
+        if let Some((pe, _, _, _)) = self.pending {
+            if (pe.wrapping_sub(epoch) as i32) < 0 {
+                self.pending = None;
+            }
+        }
+    }
+
+    fn take_ready(&mut self) -> Option<(u16, u16)> {
+        if self.closed {
+            self.pending = None;
+            return None;
+        }
+        let (pe, _, x, y) = self.pending?;
+        let cmp = pe.wrapping_sub(self.station_epoch) as i32;
+        if cmp == 0 {
+            self.pending = None;
+            Some((x, y))
+        } else if cmp < 0 {
+            self.pending = None;
+            None
+        } else {
+            None
+        }
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.pending = None;
+    }
+}
+
+struct AckSink {
+    tx: mpsc::Sender<(u64, u32)>,
+    has_acked: Arc<AtomicBool>,
+    pointer: Arc<StdMutex<PointerSlot>>,
+    pointer_notify: Arc<tokio::sync::Notify>,
+}
+
 /// A connection's datagrams read once views ask for them (`route`, `hear`, `hear_acks`), each frame's given to the view
-/// its token names, each report to the view sending under it, and each datagram ACK to its view's read half; others
-/// (`conn.answers`' one byte, a view's gone) passed over. Read until the last view lets go. One a connection, whoever
-/// asks (the shell's or the addon's slot, or a view sent).
+/// its token names, each report to the view sending under it, and each datagram ACK or hover pointer to its view's read
+/// half; others (`conn.answers`' one byte, a view's gone) passed over. Read until the last view lets go. One a
+/// connection, whoever asks (the shell's or the addon's slot, or a view sent).
 pub(crate) struct Demux {
     /// The connection's `stable_id` (its entry in `demuxes`).
     id: usize,
     conn: Connection,
     routes: StdMutex<HashMap<u32, mpsc::Sender<Bytes>>>,
     reports: StdMutex<HashMap<u32, Arc<PeerLoss>>>,
-    acks: StdMutex<HashMap<u32, (mpsc::Sender<(u64, u32)>, Arc<AtomicBool>)>>,
+    acks: StdMutex<HashMap<u32, AckSink>>,
     nacks: StdMutex<HashMap<u32, Arc<RtxCache>>>,
     task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -2681,11 +2884,21 @@ fn demux_of(slot: Option<&StdMutex<Weak<Demux>>>, conn: &Connection) -> Arc<Demu
                         continue;
                     }
                     if let Some((token, ts, wait_us)) = ack_of(&datagram) {
-                        let to = demux.acks.lock().unwrap().get(&token).cloned();
+                        let to = demux.acks.lock().unwrap().get(&token).map(|s| (s.tx.clone(), Arc::clone(&s.has_acked)));
                         if let Some((tx, has_acked)) = to {
                             has_acked.store(true, Ordering::Release);
                             let _ = tx.try_send((ts, wait_us));
                             crate::tally("dgram.ack.heard");
+                        }
+                        continue;
+                    }
+                    if let Some((token, epoch, seq, x_u16, y_u16)) = pointer_of(&datagram) {
+                        let to = demux.acks.lock().unwrap().get(&token).map(|s| (Arc::clone(&s.pointer), Arc::clone(&s.pointer_notify)));
+                        if let Some((slot, notify)) = to {
+                            if slot.lock().unwrap().offer(epoch, seq, x_u16, y_u16) {
+                                notify.notify_one();
+                                crate::tally("dgram.pointer.heard");
+                            }
                         }
                         continue;
                     }
@@ -2699,6 +2912,13 @@ fn demux_of(slot: Option<&StdMutex<Weak<Demux>>>, conn: &Connection) -> Arc<Demu
                                 }
                             }
                             crate::tally("dgram.nack.heard");
+                        }
+                        continue;
+                    }
+                    if let Some((token, _caps)) = caps_of(&datagram) {
+                        let to = demux.routes.lock().unwrap().get(&token).cloned();
+                        if let Some(to) = to {
+                            let _ = to.try_send(datagram);
                         }
                         continue;
                     }
@@ -2811,18 +3031,36 @@ impl MediaRx {
     }
 }
 
-/// Tracks client -> station binary frame boundaries so datagram ACKs are only injected between frames, never inside one.
+/// Tracks client -> station binary frame boundaries so datagram ACKs and hover pointers are only injected between
+/// frames, never inside one, and counts completed reliable `FRAME_INPUT` frames (`reliable_epoch`) as an exact causal
+/// barrier for unreliable `KIND_POINTER` datagrams.
 #[derive(Default)]
 pub(crate) struct AckFraming {
     head: [u8; 5],
     head_have: usize,
+    kind: u8,
     rem: usize,
     out_of_step: bool,
+    reliable_epoch: u32,
 }
 
 impl AckFraming {
     pub(crate) fn at_boundary(&self) -> bool {
         !self.out_of_step && self.rem == 0 && self.head_have == 0
+    }
+
+    pub(crate) fn reliable_epoch(&self) -> u32 {
+        self.reliable_epoch
+    }
+
+    pub(crate) fn is_out_of_step(&self) -> bool {
+        self.out_of_step
+    }
+
+    fn finish_frame(&mut self) {
+        if self.kind == FRAME_INPUT {
+            self.reliable_epoch = self.reliable_epoch.wrapping_add(1);
+        }
     }
 
     /// Advances over `chunk` and returns the last offset in `chunk` that lies between two frames (if any).
@@ -2838,6 +3076,7 @@ impl AckFraming {
                 at += take;
                 self.rem -= take;
                 if self.rem == 0 {
+                    self.finish_frame();
                     boundary = Some(at);
                 }
                 continue;
@@ -2847,6 +3086,7 @@ impl AckFraming {
             at += 1;
             if self.head_have == 5 {
                 self.head_have = 0;
+                self.kind = self.head[0];
                 let len = u32::from_be_bytes([self.head[1], self.head[2], self.head[3], self.head[4]]) as usize;
                 if len > FRAME_MAX {
                     self.out_of_step = true;
@@ -2854,6 +3094,7 @@ impl AckFraming {
                 }
                 self.rem = len;
                 if len == 0 {
+                    self.finish_frame();
                     boundary = Some(at);
                 }
             }
@@ -2871,19 +3112,28 @@ struct AckRoute {
 impl Drop for AckRoute {
     fn drop(&mut self) {
         let mut acks = self.demux.acks.lock().unwrap();
-        if acks.get(&self.token).is_some_and(|(tx, _)| tx.same_channel(&self.tx)) {
+        if acks.get(&self.token).is_some_and(|s| s.tx.same_channel(&self.tx)) {
             acks.remove(&self.token);
         }
     }
 }
 
-/// Station-side receiver for unreliable `KIND_ACK` datagrams of a view, injecting standard 17-byte `KIND.ack` frames
-/// into the stream's read half at frame boundaries.
+/// Wakeup event returned by `AckRx::next()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AckEvent {
+    Ack(u64, u32),
+    Pointer,
+}
+
+/// Station-side receiver for unreliable `KIND_ACK` and `KIND_POINTER` datagrams of a view, injecting standard 17-byte
+/// `KIND.ack` frames and `FRAME_INPUT` hover pointer frames into the stream's read half at frame boundaries.
 pub(crate) struct AckRx {
     framing: AckFraming,
     rx: mpsc::Receiver<(u64, u32)>,
     rx_done: bool,
     ready: VecDeque<(u64, u32)>,
+    pointer_slot: Arc<StdMutex<PointerSlot>>,
+    pointer_notify: Arc<tokio::sync::Notify>,
     _route: AckRoute,
 }
 
@@ -2892,14 +3142,30 @@ impl AckRx {
         self.framing.at_boundary()
     }
 
-    pub(crate) fn stream(&mut self, chunk: &[u8]) -> Option<usize> {
-        self.framing.stream(chunk)
+    pub(crate) fn on_stream_close(&mut self) {
+        self.pointer_slot.lock().unwrap().close();
     }
 
-    pub(crate) fn take_waiting(&mut self, first: Option<(u64, u32)>) {
+    pub(crate) fn stream(&mut self, chunk: &[u8]) -> Option<usize> {
+        let b = self.framing.stream(chunk);
+        let mut slot = self.pointer_slot.lock().unwrap();
+        if self.framing.is_out_of_step() {
+            slot.close();
+        } else {
+            slot.set_epoch(self.framing.reliable_epoch());
+        }
+        b
+    }
+
+    pub(crate) fn take_waiting(&mut self, first: Option<AckEvent>) {
         match first {
-            Some(a) => self.ready.push_back(a),
-            None => self.rx_done = true,
+            Some(AckEvent::Ack(ts, wait_us)) => self.ready.push_back((ts, wait_us)),
+            Some(AckEvent::Pointer) => {}
+            None => {
+                self.rx_done = true;
+                self.pointer_slot.lock().unwrap().close();
+                return;
+            }
         }
         while let Ok(a) = self.rx.try_recv() {
             self.ready.push_back(a);
@@ -2910,18 +3176,26 @@ impl AckRx {
         while let Some((ts, wait_us)) = self.ready.pop_front() {
             out.extend_from_slice(&ack_frame_bytes(ts, wait_us));
         }
+        if !self.framing.is_out_of_step() && !self.rx_done {
+            if let Some((x_u16, y_u16)) = self.pointer_slot.lock().unwrap().take_ready() {
+                out.extend_from_slice(&pointer_frame_bytes(x_u16, y_u16));
+            }
+        }
     }
 
-    pub(crate) async fn next(&mut self) -> Option<(u64, u32)> {
+    pub(crate) async fn next(&mut self) -> Option<AckEvent> {
         if self.rx_done {
             return std::future::pending().await;
         }
-        self.rx.recv().await
+        tokio::select! {
+            a = self.rx.recv() => a.map(|(ts, wait_us)| AckEvent::Ack(ts, wait_us)),
+            _ = self.pointer_notify.notified() => Some(AckEvent::Pointer),
+        }
     }
 }
 
-/// Registers datagram ACK reception for `token` on `conn` (sharing the connection's `Demux`), flipping `has_acked`
-/// once the first ACK arrives. None outside a tokio runtime.
+/// Registers datagram ACK and hover pointer reception for `token` on `conn` (sharing the connection's `Demux`),
+/// flipping `has_acked` once the first ACK arrives. None outside a tokio runtime.
 pub(crate) fn hear_acks(conn: &Connection, token: u32, has_acked: Arc<AtomicBool>) -> Option<AckRx> {
     if token == 0 {
         return None;
@@ -2929,8 +3203,26 @@ pub(crate) fn hear_acks(conn: &Connection, token: u32, has_acked: Arc<AtomicBool
     tokio::runtime::Handle::try_current().ok()?;
     let demux = demux_of(None, conn);
     let (tx, rx) = mpsc::channel(ACK_QUEUE);
-    demux.acks.lock().unwrap().insert(token, (tx.clone(), has_acked));
-    Some(AckRx { framing: AckFraming::default(), rx, rx_done: false, ready: VecDeque::new(), _route: AckRoute { demux, token, tx } })
+    let pointer = Arc::new(StdMutex::new(PointerSlot::default()));
+    let pointer_notify = Arc::new(tokio::sync::Notify::new());
+    demux.acks.lock().unwrap().insert(
+        token,
+        AckSink {
+            tx: tx.clone(),
+            has_acked,
+            pointer: Arc::clone(&pointer),
+            pointer_notify: Arc::clone(&pointer_notify),
+        },
+    );
+    Some(AckRx {
+        framing: AckFraming::default(),
+        rx,
+        rx_done: false,
+        ready: VecDeque::new(),
+        pointer_slot: pointer,
+        pointer_notify,
+        _route: AckRoute { demux, token, tx },
+    })
 }
 
 /// Until `at` (forever where it is none: `MediaIn::deadline`).
@@ -4693,5 +4985,265 @@ mod tests {
         assert_eq!(media.counts.given_up, 1);
         assert_eq!(media.loss.shards, k as u64);
         assert_eq!(media.loss.missing, 2, "let_go must count both shard 1 (RTX-recovered) and shard 2 (unrecovered)");
+    }
+
+    #[test]
+    fn kind_caps_and_kind_pointer_wire_roundtrip_and_compat() {
+        assert_eq!(KIND_CAPS & 7, 0);
+        assert_eq!(KIND_POINTER & 7, 0);
+
+        let caps = caps_bytes(0x1234_5678, CAP_POINTER);
+        assert_eq!(caps.len(), CAPS_LEN);
+        assert_eq!(caps_of(&caps), Some((0x1234_5678, CAP_POINTER)));
+        assert_eq!(caps_of(&caps_bytes(0, CAP_POINTER)), None);
+        assert!(Head::of(&caps).is_none());
+        assert!(report_of(&caps).is_none());
+        assert!(ack_of(&caps).is_none());
+        assert!(nack_of(&caps).is_none());
+        assert!(pointer_of(&caps).is_none());
+
+        let ptr = pointer_bytes(0xdead_beef, 0x0102_0304, 0x0506_0708, 0x8000, 0x4000);
+        assert_eq!(ptr.len(), POINTER_LEN);
+        assert_eq!(pointer_of(&ptr), Some((0xdead_beef, 0x0102_0304, 0x0506_0708, 0x8000, 0x4000)));
+        assert_eq!(pointer_of(&pointer_bytes(0, 1, 2, 3, 4)), None);
+        assert!(Head::of(&ptr).is_none());
+        assert!(report_of(&ptr).is_none());
+        assert!(ack_of(&ptr).is_none());
+        assert!(nack_of(&ptr).is_none());
+        assert!(caps_of(&ptr).is_none());
+
+        // Old client (without peer_pointer_cap registered) and MediaIn without CAP_POINTER ignore KIND_CAPS cleanly.
+        let t = Instant::now();
+        let mut old_client = MediaIn::new(0x1234_5678, false);
+        old_client.datagram(&caps, t);
+        assert!(old_client.ready.is_empty());
+
+        let cap_flag = Arc::new(AtomicBool::new(false));
+        let mut new_client = MediaIn::new(0x1234_5678, false);
+        new_client.set_peer_pointer_cap(Arc::clone(&cap_flag));
+        // Wrong token or zero caps does not flip peer_pointer_cap.
+        new_client.datagram(&caps_bytes(0x9999_9999, CAP_POINTER), t);
+        new_client.datagram(&caps_bytes(0x1234_5678, 0), t);
+        assert!(!cap_flag.load(Ordering::Acquire));
+        // Matching token + CAP_POINTER flips peer_pointer_cap.
+        new_client.datagram(&caps, t);
+        assert!(cap_flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn pointer_u16_roundtrip_accuracy_and_json_format() {
+        let max_err = 1.0 / 65535.0;
+        let samples: [f64; 10] = [0.0, 1.0 / 65535.0, 0.0001, 0.123456, 0.25, 0.3333333, 0.5, 0.75, 0.9999, 1.0];
+        for x in samples {
+            for y in samples {
+                let x_u16 = (x.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                let y_u16 = (y.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                let frame = pointer_frame_bytes(x_u16, y_u16);
+                assert_eq!(frame[0], FRAME_INPUT);
+                let len = u32::from_be_bytes(frame[1..5].try_into().unwrap()) as usize;
+                assert_eq!(len, frame.len() - 5);
+                let v: serde_json::Value = serde_json::from_slice(&frame[5..]).unwrap();
+                assert_eq!(v["t"], "pointer");
+                assert_eq!(v["kind"], "move");
+                assert_eq!(v["buttons"], 0);
+                let rx = v["x"].as_f64().unwrap();
+                let ry = v["y"].as_f64().unwrap();
+                assert!((0.0..=1.0).contains(&rx) && rx.is_finite());
+                assert!((0.0..=1.0).contains(&ry) && ry.is_finite());
+                assert!((rx - x).abs() <= max_err, "x={x} -> rx={rx}");
+                assert!((ry - y).abs() <= max_err, "y={y} -> ry={ry}");
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_slot_causal_epoch_seq_wraparound_long_gap_and_burst_coalescing() {
+        let mut slot = PointerSlot::default();
+        // First packet at epoch 0 accepted regardless of seq.
+        assert!(slot.offer(0, u32::MAX - 1, 100, 200));
+        assert_eq!(slot.pending, Some((0, u32::MAX - 1, 100, 200)));
+        // Duplicate or stale dropped.
+        assert!(!slot.offer(0, u32::MAX - 1, 1, 1));
+        assert!(!slot.offer(0, u32::MAX - 2, 1, 1));
+        assert_eq!(slot.pending, Some((0, u32::MAX - 1, 100, 200)));
+        // u32 wraparound MAX-1 -> MAX -> 0 -> 1 accepted and coalesced to latest.
+        assert!(slot.offer(0, u32::MAX, 300, 400));
+        assert!(slot.offer(0, 0, 500, 600));
+        assert!(slot.offer(0, 1, 700, 800));
+        assert_eq!(slot.pending, Some((0, 1, 700, 800)));
+        // Delayed pre-wrap packet dropped after wraparound to 1.
+        assert!(!slot.offer(0, u32::MAX, 9, 9));
+        // Long loss gap (1 -> 32769 -> 100_000) accepted immediately with u32 seq.
+        assert!(slot.offer(0, 32_769, 800, 900));
+        assert!(slot.offer(0, 100_000, 900, 1000));
+        assert_eq!(slot.pending, Some((0, 100_000, 900, 1000)));
+        // Absurd future epoch (> MAX_POINTER_EPOCH_AHEAD) rejected without poisoning last_accepted.
+        assert!(!slot.offer(MAX_POINTER_EPOCH_AHEAD as u32 + 1, 1, 1, 1));
+        assert_eq!(slot.pending, Some((0, 100_000, 900, 1000)));
+        // Burst of 500 moves coalesces to latest-only.
+        for i in 100_001u32..=100_500 {
+            assert!(slot.offer(0, i, (i & 0xffff) as u16, ((i * 2) & 0xffff) as u16));
+        }
+        assert_eq!(slot.take_ready(), Some(((100_500 & 0xffff) as u16, ((100_500 * 2) & 0xffff) as u16)));
+
+        // Advancing epoch resyncs seq cleanly (even if new epoch's seq is smaller than old epoch's).
+        assert!(!slot.offer(1, 1, 1111, 2222), "future epoch buffers silently without waking");
+        assert_eq!(slot.take_ready(), None, "future epoch must not deliver before station_epoch advances");
+        slot.set_epoch(1);
+        assert_eq!(slot.take_ready(), Some((1111, 2222)));
+        // Stale epoch 0 rejected after station_epoch advanced to 1.
+        assert!(!slot.offer(0, 999_999, 5, 5));
+        assert_eq!(slot.take_ready(), None);
+    }
+
+    #[test]
+    fn ack_framing_counts_reliable_input_epochs_without_json_inspection() {
+        let mut f = AckFraming::default();
+        assert_eq!(f.reliable_epoch(), 0);
+
+        // Normal tap: down(1), up(1) (button bit 1 present on up!) advances reliable_epoch 0 -> 1 -> 2.
+        let down = frame_bytes(FRAME_INPUT, br#"{"t":"pointer","kind":"down","x":0.5,"y":0.5,"buttons":1}"#);
+        let up = frame_bytes(FRAME_INPUT, br#"{"t":"pointer","kind":"up","x":0.5,"y":0.5,"buttons":1}"#);
+        // Split header/body across chunks.
+        assert_eq!(f.stream(&down[..11]), Some(0));
+        assert!(!f.at_boundary());
+        assert_eq!(f.reliable_epoch(), 0);
+        let mut rest = down[11..].to_vec();
+        rest.extend_from_slice(&up);
+        assert_eq!(f.stream(&rest), Some(rest.len()));
+        assert!(f.at_boundary());
+        assert_eq!(f.reliable_epoch(), 2);
+
+        // Non-input frames (KEYFRAME_FRAME, FRAME_ACK) do NOT increment reliable_epoch.
+        assert_eq!(f.stream(&KEYFRAME_FRAME), Some(KEYFRAME_FRAME.len()));
+        assert_eq!(f.stream(&ack_frame_bytes(100, 10)), Some(17));
+        assert_eq!(f.reliable_epoch(), 2);
+
+        // Oversized FRAME_INPUT still increments reliable_epoch.
+        let big = frame_bytes(FRAME_INPUT, vec![b'a'; 2048].as_slice());
+        assert_eq!(f.stream(&big), Some(big.len()));
+        assert_eq!(f.reliable_epoch(), 3);
+
+        // Out-of-step stream (> FRAME_MAX) marks out_of_step.
+        let bad = [FRAME_INPUT, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(f.stream(&bad), None);
+        assert!(f.is_out_of_step());
+    }
+
+    #[tokio::test]
+    async fn ack_rx_wakeup_boundary_bijection_and_causal_ordering_no_busy_spin() {
+        use iroh::endpoint::presets::Minimal;
+        use iroh::{Endpoint, EndpointAddr, RelayMode};
+
+        let alpn = b"stillfail/ptr-test".to_vec();
+        let a = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let b = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(vec![alpn.clone()]).bind().await.unwrap();
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = EndpointAddr::new(b.id()).with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+        let take = tokio::spawn({
+            let b = b.clone();
+            async move { b.accept().await.unwrap().await.unwrap() }
+        });
+        let client = a.connect(addr, &alpn).await.unwrap();
+        let station = take.await.unwrap();
+
+        let token = 77u32;
+        let mut ack_rx = hear_acks(&station, token, Arc::new(AtomicBool::new(false))).unwrap();
+
+        // 1. Half-received non-input stream frame (KEYFRAME_FRAME split at byte 2) + KIND_POINTER arrival at epoch 0:
+        //    AckRx::next() wakes once, and subsequent next() MUST NOT busy-spin while !at_boundary().
+        assert_eq!(ack_rx.stream(&KEYFRAME_FRAME[..2]), Some(0));
+        assert!(!ack_rx.at_boundary());
+        client.send_datagram(Bytes::copy_from_slice(&pointer_bytes(token, 0, 1, 16384, 32768))).unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), ack_rx.next()).await.unwrap();
+        assert_eq!(ev, Some(AckEvent::Pointer));
+        ack_rx.take_waiting(ev);
+        {
+            let mut fut = std::pin::pin!(ack_rx.next());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(fut.as_mut(), &mut cx).is_pending(), "AckRx::next() must not busy-spin mid-frame");
+        }
+        // Finish the stream frame -> pending pointer delivers cleanly at the boundary.
+        let mut out = Vec::new();
+        let b_end = ack_rx.stream(&KEYFRAME_FRAME[2..]).unwrap();
+        assert_eq!(b_end, KEYFRAME_FRAME.len() - 2);
+        out.extend_from_slice(&KEYFRAME_FRAME[2..]);
+        ack_rx.drain_into(&mut out);
+        assert_eq!(&out[..3], &KEYFRAME_FRAME[2..]);
+        let injected = &out[3..];
+        assert_eq!(injected[0], FRAME_INPUT);
+        let v: serde_json::Value = serde_json::from_slice(&injected[5..]).unwrap();
+        assert_eq!(v["t"], "pointer");
+        assert_eq!(v["kind"], "move");
+        assert_eq!(v["buttons"], 0);
+
+        // 2. Codex P1 #1 & #2: Normal tap `down(1), up(1)` coalesced with split header advances station_epoch 0 -> 2.
+        //    A delayed pre-click hover (epoch=0, (0.25, 0.25)) arriving AFTER down/up is dropped (zero warp!),
+        //    and a post-tap hover (epoch=2) delivers cleanly (never permanently disabled by up(1)!).
+        let down = frame_bytes(FRAME_INPUT, br#"{"t":"pointer","kind":"down","x":0.5,"y":0.5,"buttons":1}"#);
+        let up = frame_bytes(FRAME_INPUT, br#"{"t":"pointer","kind":"up","x":0.5,"y":0.5,"buttons":1}"#);
+        let mut combined = down.clone();
+        combined.extend_from_slice(&up);
+        assert_eq!(ack_rx.stream(&combined[..3]), Some(0)); // split inside 5-byte header
+        assert_eq!(ack_rx.stream(&combined[3..]), Some(combined.len() - 3));
+        // Delayed pre-click hover (epoch=0) arrives after down(1)+up(1): dropped silently.
+        client.send_datagram(Bytes::copy_from_slice(&pointer_bytes(token, 0, 2, 16384, 16384))).unwrap();
+        // Post-tap hover (epoch=2) arrives -> wakes and delivers!
+        client.send_datagram(Bytes::copy_from_slice(&pointer_bytes(token, 2, 3, 65535, 0))).unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), ack_rx.next()).await.unwrap();
+        assert_eq!(ev, Some(AckEvent::Pointer));
+        ack_rx.take_waiting(ev);
+        // Also verify ACKs are drained BEFORE pointer at the same boundary.
+        ack_rx.take_waiting(Some(AckEvent::Ack(999, 123)));
+        let mut both = Vec::new();
+        ack_rx.drain_into(&mut both);
+        assert_eq!(both[0], FRAME_ACK);
+        assert_eq!(both[17], FRAME_INPUT);
+        let pv: serde_json::Value = serde_json::from_slice(&both[22..]).unwrap();
+        assert_eq!(pv["x"], 1);
+        assert_eq!(pv["y"], 0);
+
+        // 3. Codex P1 #2 future-epoch deferral: post-wheel hover (epoch=3) overtakes in-flight reliable wheel
+        //    (station_epoch=2) -> deferred silently without waking/busy-spinning, then injected IMMEDIATELY after
+        //    reliable wheel completes (station_epoch=3).
+        let offer_notify = Arc::clone(&ack_rx.pointer_slot.lock().unwrap().offer_notify);
+        let mut offered = std::pin::pin!(offer_notify.notified());
+        offered.as_mut().enable();
+        client.send_datagram(Bytes::copy_from_slice(&pointer_bytes(token, 3, 4, 32768, 32768))).unwrap();
+        // Wait deterministically (zero sleep) until Demux has processed the datagram into PointerSlot.
+        tokio::time::timeout(Duration::from_secs(2), offered).await.unwrap();
+        assert!(ack_rx.pointer_slot.lock().unwrap().pending.is_some());
+        // Future-epoch arrival must NOT wake AckRx::next() or drain prematurely!
+        {
+            let mut fut = std::pin::pin!(ack_rx.next());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(fut.as_mut(), &mut cx).is_pending(), "future-epoch pointer must not wake AckRx::next()");
+        }
+        let mut before_wheel = Vec::new();
+        ack_rx.drain_into(&mut before_wheel);
+        assert!(before_wheel.is_empty(), "future-epoch hover must wait for reliable wheel");
+        // Now reliable wheel completes -> station_epoch becomes 3 -> deferred hover injects immediately after wheel!
+        let wheel = frame_bytes(FRAME_INPUT, br#"{"t":"wheel","x":0.5,"y":0.5,"dx":0,"dy":-120}"#);
+        let b_wheel = ack_rx.stream(&wheel).unwrap();
+        assert_eq!(b_wheel, wheel.len());
+        let mut after_wheel = Vec::new();
+        ack_rx.drain_into(&mut after_wheel);
+        assert_eq!(after_wheel[0], FRAME_INPUT);
+        let wv: serde_json::Value = serde_json::from_slice(&after_wheel[5..]).unwrap();
+        assert_eq!(wv["t"], "pointer");
+        assert_eq!(wv["kind"], "move");
+        assert!((wv["x"].as_f64().unwrap() - 0.5).abs() <= 1.0 / 65535.0);
+
+        // 4. Stream close discards buffered pending pointer and rejects subsequent offers.
+        client.send_datagram(Bytes::copy_from_slice(&pointer_bytes(token, 3, 5, 12345, 54321))).unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), ack_rx.next()).await.unwrap();
+        ack_rx.take_waiting(ev);
+        ack_rx.on_stream_close();
+        let mut after_close = Vec::new();
+        ack_rx.drain_into(&mut after_close);
+        assert!(after_close.is_empty(), "stream close must discard buffered pointer");
+
+        a.close().await;
+        b.close().await;
     }
 }
