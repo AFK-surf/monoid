@@ -1275,61 +1275,36 @@ pub fn apply_prefs_patch(
   Ok(map_to_sorted_obj(prefs))
 }
 
-/// Read persisted device preferences from `account_doc("prefs")`, parsed once as long as nothing writes the row
-/// (`row_cache_get_account_doc_json`): the value is shared by every caller, so none changes it in place.
+/// Read the merged preferences once per cache generation. Callers share the result and must not mutate it.
 pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
-  match row_cache_get_account_doc_json(db, PREFS_DOC_NAME) {
-    Some(j) => return sql::SqlResult::Ok(j)
-    None => ()
-  }
+  if row_cache_get_account_doc_json(db, PREFS_DOC_NAME) is Some(j) { return sql::SqlResult::Ok(j) }
   let read_gen = db.table_generation("account_doc")
   let parsed = match get_account_doc(db, PREFS_DOC_NAME) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(None) => base_codec::json_obj([])
     sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+    match prefs_read_overlay(db, read_gen, raw) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
-  let parsed = match parsed {
-    base_codec::Json::Obj(_) =>
-    if base_codec::json_get(parsed, "glassFrost") is Some(_) {
-      let (m, _) = obj_to_map(parsed)
-      glass_frost_forward(m)
-      map_to_sorted_obj(m)
-    } else {
-      parsed
-    }
-    _ => parsed
-  }
+  let parsed = if base_codec::json_get(parsed, "glassFrost").is_some() {
+    let (fields, _) = obj_to_map(parsed)
+    glass_frost_forward(fields)
+    map_to_sorted_obj(fields)
+  } else { parsed }
   row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
   sql::SqlResult::Ok(parsed)
 }
 
-/// `doc` written as the device's prefs (`put_account_doc`, at once) and kept as `get_device_prefs` would parse it again
-/// (`row_cache_get_account_doc_json`), as `set_device_prefs` keeps what it wrote: the next read of it, a `prefs` topic
-/// said or the next change, sends no statement and parses nothing.
+/// Persist the effective prefs and keep the parsed value for the next read.
 pub fn put_device_prefs_doc(db : sql::Sql, doc : base_codec::Json) -> sql::SqlResult[Unit] {
-  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(doc)) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
-      sql::SqlResult::Ok(())
-    }
-  }
+  prefs_write_doc(db, doc, db.table_generation("account_doc"), fn(n, v) { put_account_doc(db, n, v) }, fn(n) { delete_account_doc(db, n) })
 }
 
-/// `put_device_prefs_doc` in a burst's transaction (`put_account_doc_in_burst`): what it keeps goes as a rollback of it
-/// moves the table's generation.
+/// Write in the burst's transaction; rollback invalidates the cached document.
 pub fn put_device_prefs_doc_in_burst(b : sql::Burst, doc : base_codec::Json) -> sql::SqlResult[Unit] {
-  match put_account_doc_in_burst(b, PREFS_DOC_NAME, base_codec::json_stringify(doc)) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_put_account_doc_json(b.db, b.db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
-      sql::SqlResult::Ok(())
-    }
-  }
+  prefs_write_doc(b.db, doc, b.db.table_generation("account_doc"), fn(n, v) { put_account_doc_in_burst(b, n, v) }, fn(n) { delete_account_doc_in_burst(b, n) })
 }
 
 /// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior (`reviewed`, the archive review's, gone
@@ -1349,27 +1324,18 @@ pub fn device_archive_hint(db : sql::Sql) -> String {
 }
 
 /// Apply `patch` (with `fill` and `now`) and persist to `account_doc("prefs")`.
-pub fn set_device_prefs(
-  db : sql::Sql,
-  patch : base_codec::Json,
-  fill : Bool,
-  now : Int64,
-) -> Result[base_codec::Json, String] {
+pub fn set_device_prefs(db : sql::Sql, patch : base_codec::Json, fill : Bool, now : Int64) -> Result[base_codec::Json, String] {
+  update_device_prefs(db, fn(cur) { apply_prefs_patch(cur, patch, fill, now) })
+}
+
+fn update_device_prefs(db : sql::Sql, change : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
   let cur = match get_device_prefs(db) {
     sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
     sql::SqlResult::Ok(j) => j
   }
-  let next = match apply_prefs_patch(cur, patch, fill, now) {
-    Err(e) => return Err(e)
-    Ok(j) => j
-  }
-  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
-    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => {
-      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, next)
-      Ok(next)
-    }
-  }
+  let next = change(cur)?
+  if put_device_prefs_doc(db, next) is sql::SqlResult::Err(e) { return Err("sql_error:" + e.to_string()) }
+  Ok(next)
 }
 
 /// `prefs.ts` `dismissStationUpdate`: a station's update `version` let be on this device (its notice not shown again
@@ -1426,18 +1392,7 @@ pub fn dismiss_station_update_in(cur : base_codec::Json, station : String, versi
 }
 
 pub fn dismiss_station_update(db : sql::Sql, station : String, version : String) -> Result[base_codec::Json, String] {
-  let cur = match get_device_prefs(db) {
-    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(j) => j
-  }
-  let next = dismiss_station_update_in(cur, station, version)
-  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
-    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => {
-      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, next)
-      Ok(next)
-    }
-  }
+  update_device_prefs(db, fn(cur) { Ok(dismiss_station_update_in(cur, station, version)) })
 }
 
 /// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`, 1:1 with `prefs.ts` `dhtOn`).
@@ -1475,4 +1430,47 @@ pub fn prefs_mesh_dscp(db : sql::Sql) -> Option[Int] {
     sql::SqlResult::Ok(p) => prefs_mesh_dscp_in(p)
     sql::SqlResult::Err(_) => None
   }
+}
+
+fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put : (String, String) -> sql::SqlResult[Unit], del : (String) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit] {
+  let enabled = has_overview_fields(db)
+  let mut target = PREFS_DOC_NAME
+  let mut delta = ""
+  if enabled && doc is base_codec::Json::Obj(_) {
+    let raw = match get_account_doc(db, PREFS_DOC_NAME) { sql::SqlResult::Ok(v) => v.unwrap_or(""); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    let length = raw.to_bytes().length()
+    if length >= PREFS_OVERLAY_MIN_BASE {
+      let base = if row_cache_get_account_doc_json(db, PREFS_BASE_CACHE_NAME) is Some(j) { j } else {
+        let parsed = station_part_parsed(raw)
+        row_cache_put_account_doc_json(db, read_gen, PREFS_BASE_CACHE_NAME, parsed)
+        parsed
+      }
+      if prefs_edits(base, doc, Some(prefs_base_sig(raw)), [], "") is Some(ov) {
+        target = PREFS_OVERLAY_DOC_NAME
+        if ov is base_codec::Json::Obj(fields) && fields.length() > 0 {
+          delta = base_codec::json_stringify(ov)
+          let size = delta.to_bytes().length()
+          if size > PREFS_OVERLAY_MAX_BYTES || size * 4 > length { target = PREFS_DOC_NAME }
+        }
+      }
+    }
+  }
+  if target == PREFS_DOC_NAME {
+    let raw = base_codec::json_stringify(doc)
+    if put(PREFS_DOC_NAME, raw) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if enabled && raw.to_bytes().length() >= PREFS_OVERLAY_MIN_BASE {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_BASE_CACHE_NAME, doc)
+    }
+  } else if delta != "" {
+    if put(target, delta) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if enabled && (target == PREFS_DOC_NAME || delta == "") {
+    match get_account_doc(db, PREFS_OVERLAY_DOC_NAME) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(_)) => if del(PREFS_OVERLAY_DOC_NAME) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      _ => ()
+    }
+  }
+  row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
+  sql::SqlResult::Ok(())
 }

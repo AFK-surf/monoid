@@ -612,7 +612,7 @@ fn sync_device_prefs_into_account_db_result(
     if !json_value_equal(existing, target) {
       let put_res = match (defer_commit, core_opt) {
         (true, Some(c)) => c.put_prefs_doc_soon(target)
-        _ => store::put_account_doc(db, "prefs", base_codec::json_stringify(target))
+        _ => store::put_device_prefs_doc(db, target)
       }
       match put_res {
         sql::SqlResult::Ok(_) => ()
