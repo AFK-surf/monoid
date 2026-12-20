@@ -641,8 +641,8 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       }
     }
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
-    let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(req.workspace)]
-    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND h.ws=?4 LIMIT 1",args) {
+    let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(home),base_codec::json_str(req.workspace)]
+    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 LIMIT 1",args) {
       Ok(Some(row)) => text_column(row,"station")
       Ok(None) => ""
       Err(e) => {

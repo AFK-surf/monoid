@@ -603,7 +603,14 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       // (the store not read now: asked again later, nothing decided on a guess)
       let handed = match count_handed(db,o.keys,o.to) { Ok(n) => n; Err(e) => { db.close(); io_eprintln(w,"handover: " + id + " not settled: " + e); return } }
       let went = (step == "gone" || step == "deciding") && o.keys.length() > 0 && o.keys.length() == handed
-      if step == "gone" && !went { db.close(); let _ = note_out(w,o,"done",[("ended",base_codec::json_bool(true))]); settled(); return }
+      if step == "gone" && !went {
+        db.close()
+        match note_out(w,o,"done",[("ended",base_codec::json_bool(true))]) {
+          Ok(_) => settled()
+          Err(e) => io_eprintln(w,"handover: " + id + " not marked done: " + e)
+        }
+        return
+      }
       if owed || !went {
         db.close()
         // (stopped before it went: what the other put in is taken out there, and it goes on here)
@@ -621,17 +628,28 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       match asked {
         Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
           let r = given_there(w,o,db,sent_of(meta))
-          db.close()
           match r {
             Ok(_) => {
-              let meta_usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
-              forget_arrived(o.data,o.keys)
-              for k in o.keys { (hooks.release_stopped)(k) }
-              if !meta_usage { usage_again_for(w, o.data, o.to) }
-              let _ = note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))])
-              settled()
+              let routed = match routes { Some(route) => route(o,db); None => Ok(()) }
+              db.close()
+              match routed {
+                Ok(_) => {
+                  let meta_usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
+                  forget_arrived(o.data,o.keys)
+                  for k in o.keys { (hooks.release_stopped)(k) }
+                  if !meta_usage { usage_again_for(w, o.data, o.to) }
+                  match note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))]) {
+                    Ok(_) => settled()
+                    Err(e) => io_eprintln(w,"handover: " + id + " not marked done: " + e)
+                  }
+                }
+                Err(e) => { io_eprintln(w,"handover: " + id + " route update failed on settle: " + e) }
+              }
             }
-            Err(e) => { io_eprintln(w,"handover: " + id + " not marked given: " + e) }
+            Err(e) => {
+              db.close()
+              io_eprintln(w,"handover: " + id + " not marked given: " + e)
+            }
           }
           return
         }

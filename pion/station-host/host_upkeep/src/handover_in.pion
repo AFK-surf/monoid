@@ -156,9 +156,6 @@ fn parse_in_meta(raw : base_codec::Json) -> Result[InMeta,String] {
   Ok(InMeta::{origin:origin,ws:ws,keys:keys,step:step,raw:raw})
 }
 
-// Whether `m` was begun by the station and in the workspace asking now.
-fn same_asker(m : base_codec::Json, req : HandoverAsk) -> Bool { jstr(m,"origin") == req.peer && jstr(m,"ws") == req.workspace }
-
 fn read_meta(w : World, data : String, id : String) -> Option[base_codec::Json] {
   match meta_of(w,data,id) { Ok(m) => m; Err(_) => None }
 }
@@ -209,46 +206,6 @@ fn counted(c : base_codec::Json, table : String, rows : Array[Map[String,base_co
 }
 
 fn strs_of_nums(j : base_codec::Json) -> Array[String] { strs(j) }
-
-// Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
-// of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
-fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : Array[String], threads : Map[String,Bool]) -> Option[String] {
-  let by_session = match table {
-    "letter_deliveries" | "sessions" | "turns" | "cut_off_let_be" | "runtime_sessions" | "pins" | "deliveries" | "usage" | "usage_files" | "session_usage" => true
-    _ => false
-  }
-  let key_set : Map[String,Bool] = Map::new()
-  for k in keys { key_set.set(k,true) }
-  for r in rows {
-    if table == "threads" {
-      // (a thread of its own chats: their home thread, never another's or a platform's this station has no connect of)
-      let surface = match sql_db::row_val(r,"surface") { Str(x) => x; _ => "" }
-      match sql_db::row_val(r,"home") {
-        Str(h) if key_set.contains(h) => ()
-        _ => return Some("a thread that is not this hand-over's (" + surface + ")")
-      }
-      if surface != station_store::STILLFAIL_SURFACE && surface != "stillfail" && surface != "ember" { return Some("a platform thread, whose connect does not move with it") }
-      continue
-    }
-    if table == "thread_sessions" {
-      match sql_db::row_val(r,"session") { Str(k) if key_set.contains(k) => threads.set(base_codec::json_stringify(sql_db::row_val(r,"thread")),true); _ => return Some("a session that is not this hand-over's") }
-      continue
-    }
-    if table == "opened_chats" {
-      let child = sql_db::row_val(r,"child_station") is Str("") && (sql_db::row_val(r,"child") is Str(k) && key_set.contains(k))
-      let parent = sql_db::row_val(r,"parent_station") is Str("") && (sql_db::row_val(r,"parent") is Str(k) && key_set.contains(k))
-      if !child && !parent { return Some("a chat that is not this hand-over's") }
-      continue
-    }
-    if by_session {
-      let col = if table == "sessions" { "key" } else if table == "turns" || table == "runtime_sessions" { "session_key" } else { "session" }
-      match sql_db::row_val(r,col) { Str(k) if key_set.contains(k) => (); _ => return Some("a session that is not this hand-over's") }
-      continue
-    }
-    if !threads.contains(base_codec::json_stringify(sql_db::row_val(r,"thread"))) { return Some("a thread that is not this hand-over's") }
-  }
-  None
-}
 
 // Letters for the chat's sessions not taken where it was, to be taken here: by its threads and letters as they are
 // numbered here (this host keeps them apart from `deliveries`).
@@ -378,13 +335,42 @@ struct HandoverAsk {
   spool : Option[host_mesh::Spooled]
 }
 
-fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
-  match read_meta(w,self.data,id) {
-    Some(m) if jstr(m,"step") != "coming" => return Err(why_in(self.lang,"wasAlready",[("step",jstr(m,"step"))]))
-    // (begun again only by the same station, in the same workspace, for the same chats: a repeat of the same)
-    Some(m) if !same_asker(m,req) || base_codec::json_stringify(jget(m,"keys")) != base_codec::json_stringify(jget(request,"keys")) => return Err(why_in(self.lang,"badRequest",[("detail","another hand-over of that id")]))
-    _ => ()
+fn normalize_stopped_for(request : base_codec::Json) -> base_codec::Json {
+  match jget(request,"stoppedFor") {
+    Obj(_) if jstr(jget(request,"stoppedFor"),"module") != "" && jstr(jget(request,"stoppedFor"),"id") != "" => {
+      let sf = jget(request,"stoppedFor")
+      let fs : Array[(String,base_codec::Json)] = [("module",base_codec::json_str(jstr(sf,"module"))),("id",base_codec::json_str(jstr(sf,"id")))]
+      match jget(sf,"label") { Str(l) => fs.push(("label",base_codec::json_str(l))); _ => () }
+      base_codec::json_obj(fs)
+    }
+    _ => base_codec::json_null()
   }
+}
+
+pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, workspace : String, request : base_codec::Json) -> Result[Unit,String] {
+  let id = jstr(request,"id")
+  if !valid_handover_id(id) { return Ok(()) }
+  let platform_kinds = platform_kinds_of_described(jget(request,"described"))
+  let described_identities = described_identities_of(jget(request,"described"))
+  let stopped_for = normalize_stopped_for(request)
+  match read_meta(w,self.data,id) {
+    Some(m) if jstr(m,"step") != "coming" => Err(why_in(self.lang,"wasAlready",[("step",jstr(m,"step"))]))
+    // (begun again only by the same station, in the same workspace, for the same chats and admission parameters: a repeat of the same)
+    Some(m) if jstr(m,"origin") != peer || jstr(m,"ws") != workspace
+    || base_codec::json_stringify(jget(m,"keys")) != base_codec::json_stringify(jget(request,"keys"))
+    || !json_obj_map_eq(jget(m,"connects"),jget(request,"connects"))
+    || !str_set_eq(strs(jget(m,"platformKinds")),platform_kinds)
+    || !str_set_eq(strs(jget(m,"describedIdentities")),described_identities)
+    || base_codec::json_stringify(jget(m,"stoppedFor")) != base_codec::json_stringify(stopped_for) => Err(why_in(self.lang,"badRequest",[("detail","another hand-over of that id")]))
+    _ => Ok(())
+  }
+}
+
+fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
+  self.check_begin_repeat(w,req.peer,req.workspace,request)?
+  let platform_kinds = platform_kinds_of_described(jget(request,"described"))
+  let described_identities = described_identities_of(jget(request,"described"))
+  let stopped_for = normalize_stopped_for(request)
   let keys = strs(jget(request,"keys"))
   if keys.length() == 0 { return Err(why_in(self.lang,"badRequest",[("detail","no chat named")])) }
   for k in keys { if k == "" || k.to_bytes().length() > 400 { return Err(why_in(self.lang,"badRequest",[("detail","not a chat's key")])) } }
@@ -420,15 +406,6 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let console_rebound = resolved.console_rebound
   let console_rt_fields = resolved.console_rt_fields
   // (one arriving stopped, waiting for what it needs, comes without it: handover.ts `stoppedFor`)
-  let stopped_for = match jget(request,"stoppedFor") {
-    Obj(_) if jstr(jget(request,"stoppedFor"),"module") != "" && jstr(jget(request,"stoppedFor"),"id") != "" => {
-      let sf = jget(request,"stoppedFor")
-      let fs : Array[(String,base_codec::Json)] = [("module",base_codec::json_str(jstr(sf,"module"))),("id",base_codec::json_str(jstr(sf,"id")))]
-      match jget(sf,"label") { Str(l) => fs.push(("label",base_codec::json_str(l))); _ => () }
-      base_codec::json_obj(fs)
-    }
-    _ => base_codec::json_null()
-  }
   if missing.length() > 0 && stopped_for is Null { return Err(why_in(self.lang,"accountsMissing",[("names",missing.join(", "))])) }
   let runtime_sessions : Array[base_codec::Json] = []
   match jget(request,"runtimeSessions") {
@@ -439,7 +416,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let meta = base_codec::json_obj([
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
-    ("connects",jget(request,"connects")),("profiles",base_codec::json_obj(mapped)),
+    ("connects",jget(request,"connects")),("platformKinds",station_common::json_str_arr(platform_kinds)),("describedIdentities",station_common::json_str_arr(described_identities)),("profiles",base_codec::json_obj(mapped)),
     ("consoleRebound",station_common::json_str_arr(console_rebound)),("consoleRuntimeProfiles",base_codec::json_obj(console_rt_fields)),
     ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),
   ])
@@ -545,7 +522,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     let mut state = match base_codec::json_get(note,"state") {
       Some(s) => import_state_of(s)
       None => {
-        let s = station_store::HandoverImportState::new(jstr(meta,"origin"),jstr(meta,"fromData"),self.data,"coming:" + ws,here_station=Some(self.here))
+        let s = station_store::HandoverImportState::new(jstr(meta,"origin"),jstr(meta,"fromData"),self.data,"coming:" + ws,here_station=Some(self.here),home_ws=self.home)
         match jget(meta,"connects") { Obj(f) => { for kv in f { let (k,v) = kv; match v { Str(x) => s.connects.set(k,x); _ => () } } }; _ => () }
         match jget(meta,"profiles") { Obj(f) => { for kv in f { let (k,v) = kv; match v { Str(x) => s.profiles.set(k,x); _ => () } } }; _ => () }
         for pid in strs(jget(meta,"consoleRebound")) { if pid != "" { s.console_rebound.push(pid) } }
@@ -555,11 +532,15 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     }
     let mut counts = base_codec::json_get(note,"counts").unwrap_or(counts_zero())
     // (only this hand-over's chats: its sessions' rows, and the threads they take part in as it sends them)
+    let platform_kinds = strs(jget(meta,"platformKinds"))
+    let stopped_for_connects = jstr(jget(meta,"stoppedFor"),"module") == "connects"
+    let has_connects = match jget(meta,"connects") { Obj(fs) => fs.length() > 0; _ => false }
+    let allow_platform_connects = stopped_for_connects || (platform_kinds.length() == 0 && has_connects)
     let threads : Map[String,Bool] = Map::new()
     for t in strs_of_nums(jget(note,"threads")) { threads.set(t,true) }
     for p in pages {
       let (table,rs) = p
-      match rows_ours(table,rs,keys,threads) { Some(why) => return Err(why_in(self.lang,"badRequest",[("detail",why)])); None => () }
+      match rows_ours(table,rs,keys,threads,platform_kinds=platform_kinds,allow_platform_connects=allow_platform_connects) { Some(why) => return Err(why_in(self.lang,"badRequest",[("detail",why)])); None => () }
       if table == "letter_deliveries" { match letters_for(t,state,rs) { Ok(made) => { for kvs in made { state.added_rows.push(("letter_deliveries",kvs)) } }; Err(e) => return Err(e.message) } }
       else { state = match station_store::import_rows_in_tx(t,state,table,rs) { Ok(pair) => { let (_,next) = pair; next }; Err(e) => return Err(e.message) } }
       counts = counted(counts,table,rs)

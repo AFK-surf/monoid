@@ -157,10 +157,11 @@ fn hub_handover_in(
   home : String,
   plane : host_mesh::PlaneInbox,
   req : host_mesh::PeerRequest,
+  validate : Option[(base_codec::Json) -> Result[Unit, String]] = None,
 ) -> Result[Option[(host_mesh::PeerRequest, Bool, Bool)], String] {
   hub_handover_in_with(data, here, home, req, fn(ws : String) -> Result[base_codec::Json, String] {
     plane.connector_ask(host_runtime::CancelToken::new(), ws, "connect.list", base_codec::json_obj([]))
-  })
+  }, validate=validate)
 }
 
 fn hub_handover_in_with(
@@ -169,6 +170,7 @@ fn hub_handover_in_with(
   home : String,
   req : host_mesh::PeerRequest,
   check_hub : (String) -> Result[base_codec::Json, String],
+  validate : Option[(base_codec::Json) -> Result[Unit, String]] = None,
 ) -> Result[Option[(host_mesh::PeerRequest, Bool, Bool)], String] {
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(why) => return Err(why) }
   let entries = match prop(request, "described") { Arr(rows) => rows; _ => return Ok(None) }
@@ -184,6 +186,7 @@ fn hub_handover_in_with(
     return Err(who + " connector chat is outside this workspace")
   }
   let mut connects = prop(request, "connects")
+  let to_learn : Array[(String, String, base_codec::Json, String)] = []
   if hub_rows.length() > 0 {
     let available = check_hub(req.workspace)?
     if available is Null { return Err("This workspace's Hub is unavailable for the incoming connector chat") }
@@ -199,7 +202,7 @@ fn hub_handover_in_with(
       }
       let target = remote_hub_alias(data, req.workspace, connect).unwrap_or(connect_local_of(id, origin, here))
       if local_connect_entry(data, target).is_some() { return Err("A local connector already uses the incoming connector's ID") }
-      remote_connect_learn(data, target, station_mesh::HUB_PEER, desc, wire_id=connect)?
+      to_learn.push((target, station_mesh::HUB_PEER, desc, connect))
       connects = with_key(connects, connect_local_of(id, origin, req.peer), base_codec::json_str(target))
     }
   }
@@ -225,12 +228,25 @@ fn hub_handover_in_with(
         connects = with_key(connects, src_local, base_codec::json_str(target))
       } else {
         if local_connect_entry(data, target).is_some() { return Err("A local connector already uses the incoming connector's ID") }
-        remote_connect_learn(data, target, station, desc)?
+        to_learn.push((target, station, desc, ""))
         connects = with_key(connects, src_local, base_codec::json_str(target))
       }
     }
   }
-  let body = base_codec::json_stringify(with_key(request, "connects", connects))
+  let prepared = with_key(request, "connects", connects)
+  match validate {
+    Some(check) => check(prepared)?
+    None => ()
+  }
+  for item in to_learn {
+    let (target, station, desc, wire_id) = item
+    if wire_id != "" {
+      remote_connect_learn(data, target, station, desc, wire_id=wire_id)?
+    } else {
+      remote_connect_learn(data, target, station, desc)?
+    }
+  }
+  let body = base_codec::json_stringify(prepared)
   Ok(Some((req.with_request(body), hub_rows.length() > 0, station_rows.length() > 0)))
 }
 
