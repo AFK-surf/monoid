@@ -172,10 +172,14 @@ fn speed_of(v : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
 }
 
 fn context_of(v : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  match v { Num(n,_) if n == 0.0 => return Ok(base_codec::json_null()); _ => () }
+  context_asked(v)
+}
+
+fn context_asked(v : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   match v {
     Null => Ok(v)
-    Num(n,_) if n == 0.0 => Ok(base_codec::json_null())
-    Num(n,_) if sql_db::double_is_i64_integer(n) && n.to_int64() >= CONTEXT_LEAST && n.to_int64() <= CONTEXT_MOST => Ok(v)
+    _ if context_default_of(v).is_some() => Ok(v)
     _ => Err(reject("the most context is a whole number of tokens, " + CONTEXT_LEAST.to_string() + " or more, or null for the model's whole window"))
   }
 }
@@ -221,7 +225,8 @@ fn parse_change(args : base_codec::Json, presets : () -> Array[base_codec::Json]
     let pm = match prop(p,"model") { Obj(_) => prop(p,"model"); _ => return Err(reject("the preset " + field(p,"name") + " does not configure a model")) }
     if field(pm,"runtime") != "" { out.push(("runtime",base_codec::json_str(field(pm,"runtime")))) }
     out.push(("model",prop(pm,"model")))
-    for k in ["effort","fast","speed","context"] { out.push((k,prop(pm,k))) }
+    for k in ["effort","fast","speed"] { out.push((k,prop(pm,k))) }
+    out.push(("context",preset_context(pm)))
     match base_codec::json_get(pm,"profiles") {
       Some(v) => out.push(("profiles",v))
       None => out.push(("profile",prop(pm,"profile")))

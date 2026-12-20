@@ -39,5 +39,5 @@ export function contextDefaultOf(v: unknown): number | null {
 /// (`fallback`), on a runtime that takes one; undefined, the model's whole window.
 export function contextOfRun(runtime: string, own: number | null | undefined, fallback: number | null): number | undefined {
   if (!CONTEXT_RUNTIMES.includes(runtime)) return undefined;
-  return typeof own === "number" ? own : (fallback ?? undefined);
+  return contextDefaultOf(own) ?? contextDefaultOf(fallback) ?? undefined;
 }

@@ -437,7 +437,8 @@ export const CHAT_CREATE = {
       },
       "context": {
         "type": "integer",
-        "description": "The most context it runs with, in tokens."
+        "minimum": 100000,
+        "description": "Max context tokens."
       },
       "preset": {
         "type": "string",

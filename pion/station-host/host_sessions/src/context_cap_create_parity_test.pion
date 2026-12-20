@@ -1,0 +1,157 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+test "context cap: stale sessions use a valid profile default or the whole window" {
+  for n in [12000, 10000001] {
+    ds_must(context_of_run("codex", Some(n), Some(120000)) == Some(120000), "fallback")
+    ds_must(context_of_run("codex", Some(n), None) is None, "whole window")
+    ds_must(context_of_run("codex", None, Some(n)) is None, "bad default")
+  }
+  for v in [base_codec::json_int(12000), base_codec::json_num(100000.5)] {
+    let row = lo_row([("key", base_codec::json_str("chat:k")), ("context", v)])
+    let p = lo_profile("cx", "codex", [])
+    ds_must(session_open_fields(row, "codex", p, base_codec::json_int(120000), "/w", 1000).context == Some(120000), "launch")
+  }
+}
+
+test "context cap: preset read and configure discard stale values" {
+  for n in [12000, 10000001, 100000, 120000, 10000000] {
+    let model = base_codec::json_obj([("model", base_codec::json_str("example")), ("context", base_codec::json_int(n))])
+    let preset = base_codec::json_obj([("id", base_codec::json_str("p")), ("model", model)])
+    let parsed = preset_model_of(model).unwrap_or(base_codec::json_null())
+    let change = match parse_change(base_codec::json_obj([("preset", base_codec::json_str("p"))]), fn() { [preset] }) {
+      Ok(Some(c)) => c
+      _ => panic("preset change missing")
+    }
+    let created = match created_context(base_codec::json_null(), model, Some("codex")) {
+      Ok(v) => base_codec::json_obj([("context", v)])
+      Err(e) => panic(e.message)
+    }
+    for m in [parsed, change, created] {
+      let expected = if n < 100000 || n > 10000000 { "null" } else { n.to_string() }
+      ds_must(base_codec::json_stringify(prop(m, "context")) == expected, "preset " + n.to_string())
+    }
+  }
+}
+
+test "context cap: reject before local creation, peer creation and RPC" (w : World) {
+  station_sys::set_world(w)
+  let harness = DsHarness::open("context-create")
+  let dir = harness.a.data
+  let db = harness.a.db
+  let now = 1790000000000L
+  // Seed opener session owned by lin@example.com.
+  ds_must(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,created_by,workspace,token,ws,created_at,last_active_at) VALUES('s-opener','chat','thread','claude','cc','opus','lin@example.com',?1,'tok-op','ws1',?2,?2)",
+    [base_codec::json_str(dir + "/sessions/op/workspace"), sql_db::int64_to_json(now - 5000L)],
+  ).is_ok(), "insert opener")
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws1")), ("station", base_codec::json_str("st1"))])
+  let pick_prof = fn(_ws : String, _home : String, rt : String, _m : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    let id = if rt == "codex" { "cx" } else { "cc" }
+    let kind = if rt == "codex" { station_drivers::RuntimeKind::Codex } else { station_drivers::RuntimeKind::Claude }
+    Ok(station_drivers::Profile::default(id, Some(kind), dir + "/homes/" + id))
+  }
+  let mk = fn(p : String) -> Bool { station_sys::mkdir_p(p) }
+  let done_ch : Channel[host_http::Headed] = Channel::new(1)
+  let call = StationTool::{
+    stop: host_runtime::CancelToken::new(),
+    data: dir,
+    assets: "",
+    name: "chat_create",
+    session: "s-opener",
+    workspace: Some("ws1"),
+    args: "{}",
+    id: "2",
+    done: host_http::Pending::headed(done_ch),
+    box: None,
+    plane: None,
+    upkeep: None,
+    xshare: None,
+  }
+  ds_write(harness.b.data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"homes/cc\",\"runtime\":\"claude\",\"models\":[\"opus\"]},{\"id\":\"cx\",\"home\":\"homes/cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}]}")
+  let no_preset = fn(_n : String, _ws : Option[String]) -> Option[base_codec::Json] { None }
+  let invalid = [base_codec::json_int(12000), base_codec::json_int(0), base_codec::json_int(-1), base_codec::json_num(100000.5), base_codec::json_str("120000"), base_codec::json_bool(true), base_codec::json_int(10000001), base_codec::json_int(200000)]
+  let mut i = 0
+  for v in invalid {
+    let rt = if i == invalid.length() - 1 { "pi" } else { "claude" }
+    let want = if rt == "pi" { "Only Claude Code" } else { "100000" }
+    let args = cap_create_args(i.to_string(), rt, Some(v))
+    let local = create_chat_in_db(db, dir, "s-opener", args, now, parity_words(), cloud, no_preset, pick_prof, mk)
+    match local {
+      Err(e) => ds_must(e.message.contains(want), e.message)
+      Ok(_) => panic("local accepted " + base_codec::json_stringify(v))
+    }
+    match peer_create(w, harness.b.remoting, cloud, "ws1", "station-A", args) {
+      Err(e) => ds_must(e.message.contains(want), e.message)
+      Ok(_) => panic("peer accepted invalid context")
+    }
+    let sent = create_peer_chat_with(
+      call, cloud, "ws1", args,
+      fn(_n : String) -> Result[String, String] { Ok("station-B") },
+      fn(_n : String) -> Option[base_codec::Json] { None },
+      fn(_s : String, _body : base_codec::Json) -> Result[base_codec::Json, String] { panic("invalid request sent") },
+      fn(_t : PeerChatTarget, _from : base_codec::Json, _wd : String) -> Result[Unit, String] { Ok(()) },
+      now,
+    )
+    match sent { Err(e) => ds_must(e.contains(want), e); Ok(_) => panic("invalid request sent") }
+    i = i + 1
+  }
+  for store in [db, harness.b.db] {
+    ds_must(store.first("SELECT child FROM opened_chats LIMIT 1", []) is Ok(None), "no chat created")
+  }
+  for rt in ["codex", "claude"] {
+    for cap in [Some(base_codec::json_int(120000)), Some(base_codec::json_null()), None] {
+      let key = i.to_string()
+      let args = cap_create_args(key, rt, cap)
+      match create_chat_in_db(db, dir, "s-opener", args, now, parity_words(), cloud, no_preset, pick_prof, mk) {
+        Err(e) => panic(e.message)
+        Ok(_) => ()
+      }
+      match peer_create(w, harness.b.remoting, cloud, "ws1", "station-A", args) {
+        Err(e) => panic(e.message)
+        Ok(_) => ()
+      }
+      for store in [db, harness.b.db] {
+        let row = htsc_first(store, "SELECT s.context FROM sessions s JOIN opened_chats o ON o.child=s.key WHERE o.key=?1", [base_codec::json_str(key)])
+        ds_must(base_codec::json_stringify(sql_db::row_val(row, "context")) == base_codec::json_stringify(cap.unwrap_or(base_codec::json_null())), "stored context")
+      }
+      i = i + 1
+    }
+  }
+  // The opener's runtime is only a hint when the peer will choose.
+  ds_must(db.exec("UPDATE sessions SET runtime='pi' WHERE key='s-opener'").is_ok(), "opener runtime")
+  let auto = base_codec::json_obj([
+    ("station", base_codec::json_str("station-B")), ("for", base_codec::json_str("me")),
+    ("text", base_codec::json_str("hello")), ("key", base_codec::json_str("auto")),
+    ("context", base_codec::json_int(120000)),
+  ])
+  let sent = create_peer_chat_with(
+    call, cloud, "ws1", auto,
+    fn(_n : String) -> Result[String, String] { Ok("station-B") },
+    fn(_n : String) -> Option[base_codec::Json] { None },
+    fn(_s : String, body : base_codec::Json) -> Result[base_codec::Json, String] {
+      ds_must(prop(body, "choose") is Bool(true) && prop(body, "runtimeGiven") is Bool(false), "target chooses")
+      ds_must(context_default_of(prop(body, "context")) == Some(120000), "forward cap")
+      Err("reached peer")
+    },
+    fn(_t : PeerChatTarget, _from : base_codec::Json, _wd : String) -> Result[Unit, String] { Ok(()) },
+    now,
+  )
+  match sent { Err(e) => ds_must(e == "reached peer", e); Ok(_) => panic("missing peer response") }
+  harness.close()
+}
+
+fn cap_create_args(key : String, rt : String, cap : Option[base_codec::Json]) -> base_codec::Json {
+  let fields = [
+    ("session", base_codec::json_str("s-opener")), ("method", base_codec::json_str("session.create")),
+    ("station", base_codec::json_str("station-B")), ("for", base_codec::json_str("me")),
+    ("text", base_codec::json_str("hello")), ("key", base_codec::json_str(key)),
+    ("runtime", base_codec::json_str(rt)), ("model", base_codec::json_str(if rt == "codex" { "gpt-6-astra" } else { "opus" })),
+  ]
+  match cap { Some(v) => fields.push(("context", v)); None => () }
+  base_codec::json_obj(fields)
+}
