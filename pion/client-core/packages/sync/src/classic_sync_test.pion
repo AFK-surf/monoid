@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 
@@ -418,4 +419,80 @@ test "classic sync: mismatched account on prefs.set returns unauthenticated" {
     _ => panic("classic_sync_test: expected unauthenticated error")
   }
   cls_must(reqs.length() == 0 && cls_classic_of_view(core) == "", "no state mutated or PATCH sent")
+}
+
+test "classic sync: op_id uses per-operation random bytes without device_id and reuses across retry/restart" {
+  let rt = effect::Runtime::new()
+  let dev_pub = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+  let db = SimAccountDb::new(rt)
+  let seq = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult { db.answer(op, args) },
+    fn(n : Int) -> Bytes {
+      seq[0] += 1
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = (((seq[0] * 31 + i * 17) & 0xFE) + 1) as Byte
+      }
+      b
+    },
+  )
+  let make_core = fn(reqs : Array[ClassicReq]) -> ClientCore {
+    let sql_db = match sql::Sql::open(sh, "acct-ops") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(_) => panic("classic_sync_test: sql open failed")
+    }
+    let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, sql_db, HeldStation::new().transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub("u-alice")
+    core.set_viewer("u-alice@example.com", sub="u-alice")
+    let _ = core.set_device_identity(dev_pub, None)
+    core.set_cloud_op_executor(fn(
+      rsub : String,
+      method : String,
+      path : String,
+      body : Option[base_codec::Json],
+      after_write : Bool,
+      may_send : () -> Bool,
+      k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+    ) -> Unit {
+      reqs.push(ClassicReq::{ sub: rsub, method, path, body, after_write, may_send, k })
+    })
+    core
+  }
+  let reqs1 : Array[ClassicReq] = []
+  let core1 = make_core(reqs1)
+  let _ = cls_prefs_set(core1, 1L, "{\"classic\":{\"stopOnEmpty\":true}}")
+  cls_must(reqs1.length() == 1, "first random-op PATCH sent")
+  let op1 = cls_op_id(reqs1[0].body, "stopOnEmpty")
+  let body1 = match reqs1[0].body { Some(j) => base_codec::json_stringify(j); None => "" }
+  cls_must(op1.length() == 32, "random op_id is 16 bytes hex: " + op1)
+  cls_must(!op1.contains("deadbeef") && !body1.contains(dev_pub) && !body1.contains("deadbeef"), "body omits device_id: " + body1)
+  cls_reply_err(reqs1[0], "network_error")
+  let _ = rt.advance(1000)
+  let _ = rt.run_ready()
+  cls_must(reqs1.length() == 2 && cls_op_id(reqs1[1].body, "stopOnEmpty") == op1, "retry reuses random op_id")
+  // Simulate restart over the same SimAccountDb + random shell.
+  let reqs2 : Array[ClassicReq] = []
+  let core2 = make_core(reqs2)
+  core2.classic_cloud_opened()
+  cls_must(reqs2.length() == 1 && cls_op_id(reqs2[0].body, "stopOnEmpty") == op1, "restart preserves random op_id")
+  let _ = cls_prefs_set(core2, 2L, "{\"classic\":{\"escStop\":true}}")
+  cls_reply_ok(reqs2[0], 1, "{\"stopOnEmpty\":true}")
+  cls_must(reqs2.length() == 2, "follow-up PATCH sent for escStop")
+  let op2 = cls_op_id(reqs2[1].body, "escStop")
+  cls_must(op2.length() == 32 && op2 != op1 && !op2.contains("deadbeef"), "new key mints distinct random op_id")
+
+  // Fallback path when shell.random returns all zeros must still omit device_id.
+  let fb_reqs : Array[ClassicReq] = []
+  let (fb_core, _) = cls_core(rt, "u-bob", fb_reqs)
+  let _ = fb_core.set_device_identity(dev_pub, None)
+  let _ = cls_prefs_set(fb_core, 1L, "{\"classic\":{\"stopOnEmpty\":true}}")
+  let _ = cls_prefs_set(fb_core, 2L, "{\"classic\":{\"escStop\":true}}")
+  cls_reply_ok(fb_reqs[0], 1, "{\"stopOnEmpty\":true}")
+  let op_fb1 = cls_op_id(fb_reqs[0].body, "stopOnEmpty")
+  let op_fb2 = cls_op_id(fb_reqs[1].body, "escStop")
+  cls_must(op_fb1.length() > 0 && op_fb2.length() > 0 && op_fb1 != op_fb2, "zero-entropy fallback op_ids distinct")
+  cls_must(!op_fb1.contains(dev_pub) && !op_fb1.contains("deadbeef") && !op_fb2.contains(dev_pub) && !op_fb2.contains("deadbeef"), "zero-entropy fallback omits device_id")
 }

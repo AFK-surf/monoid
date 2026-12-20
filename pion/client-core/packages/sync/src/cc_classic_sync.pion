@@ -89,9 +89,19 @@ fn classic_ops_json(pending : Map[String, Bool], ops : Map[String, String]) -> b
 fn ClientCore::classic_next_op_id(self : ClientCore, doc : store::ClassicSyncDoc, key : String) -> String {
   let _ = key
   doc.next_op_seq += 1
-  let dev = if self.device_id.length() > 0 { self.device_id } else { "dev" }
-  let raw = dev + ":" + doc.next_op_seq.to_string() + ":" + self.rt.now().to_string()
-  if raw.length() > 128 { raw.slice(0, 128) } else { raw }
+  let bytes = self.db.shell.random(16)
+  let mut has_entropy = false
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() != 0 {
+      has_entropy = true
+      break
+    }
+  }
+  if has_entropy {
+    base_codec::hex_encode(bytes)
+  } else {
+    "op:" + doc.next_op_seq.to_string() + ":" + self.rt.now().to_string()
+  }
 }
 
 fn classic_pending_is_empty(doc : store::ClassicSyncDoc) -> Bool {

@@ -224,3 +224,40 @@ test("classic mode PATCH ops are idempotent per key and never undo newer device 
     await h.close();
   }
 });
+
+test("classic mode recent_ops keeps 64 recent opIds and evicts the oldest beyond the cap", async () => {
+  const h = await harness();
+  try {
+    const alice1 = h.as(await h.login("alice"));
+    const alice2 = h.as(await h.login("alice"));
+
+    const r1 = await alice1("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true }, ops: { stopOnEmpty: "op-old" } });
+    assert.equal(r1.status, 200);
+    assert.deepEqual(await r1.json(), { classic: { stopOnEmpty: true }, rev: 1 });
+
+    const r2 = await alice2("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: false }, ops: { stopOnEmpty: "op-flip" } });
+    assert.equal(r2.status, 200);
+    assert.deepEqual(await r2.json(), { classic: {}, rev: 2 });
+
+    // 62 more ops + op-flip = 63 newer ops + op-old = 64 total retained in recent_ops.
+    for (let i = 0; i < 62; i++) {
+      const res = await alice2("PATCH", "/v1/me/classic", { classic: { autoScroll: false }, ops: { autoScroll: `op-pad-${i}` } });
+      assert.equal(res.status, 200);
+    }
+
+    const stillDeduped = await alice1("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true }, ops: { stopOnEmpty: "op-old" } });
+    assert.equal(stillDeduped.status, 200);
+    assert.deepEqual(await stillDeduped.json(), { classic: {}, rev: 2 });
+
+    // One more distinct op evicts op-old from the 64-entry ring buffer.
+    const evict = await alice2("PATCH", "/v1/me/classic", { classic: { autoScroll: false }, ops: { autoScroll: "op-pad-62" } });
+    assert.equal(evict.status, 200);
+    assert.deepEqual(await evict.json(), { classic: {}, rev: 2 });
+
+    const replayedAfterEviction = await alice1("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true }, ops: { stopOnEmpty: "op-old" } });
+    assert.equal(replayedAfterEviction.status, 200);
+    assert.deepEqual(await replayedAfterEviction.json(), { classic: { stopOnEmpty: true }, rev: 3 });
+  } finally {
+    await h.close();
+  }
+});

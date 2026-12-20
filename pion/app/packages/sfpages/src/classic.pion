@@ -9,7 +9,7 @@ import "signals"
 import "ui"
 import "view"
 
-// 经典模式 (ClassicPage): per-device switches to give monoid traditional AI harness interactions.
+// 经典模式 (ClassicPage): account-synced switches to give monoid traditional AI harness interactions.
 
 ///|
 /// Whether chat `r`'s composer currently holds focus with an active IME composition.
@@ -78,8 +78,20 @@ fn classic_desc_key(id : String) -> String {
 }
 
 ///|
+fn classic_account_sub(here : settings::Here) -> String {
+  sfbase::workspace_owners_version.get() |> ignore
+  if here.workspace != "" {
+    let owner = sfbase::workspace_owner_of(here.workspace)
+    if owner != "" {
+      return owner
+    }
+  }
+  here.sub
+}
+
+///|
 pub fn classic_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let sub = fn() { here().sub }
+  let sub = fn() { classic_account_sub(here()) }
   let wide = fn() { sf::width_is_wide(width) }
   let blocks = fn() {
     if wide() {
@@ -149,6 +161,7 @@ fn classic_all_card_node(parent : view::View, core : settings::Core, sub : () ->
   let all_title = fn() { sf::t("web-pages.classic.all.title") }
   let all_note = fn() { sf::t("web-pages.classic.all.description") }
   let all_on = fn() { settings::classic_all_on(core, sub=sub()) }
+  let locked = fn() { sub().starts_with("\u{3}") }
   let set_all = fn(on : Bool) {
     let target_sub = signals::untracked(sub)
     settings::set_classic_all(core, on, sub=target_sub)
@@ -171,7 +184,7 @@ fn classic_all_card_node(parent : view::View, core : settings::Core, sub : () ->
             row.box(fn(end) {
               end.row(.Is(true), loc="src/sfpages/classic.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/classic.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
               classic_count_pill_node(end, count)
-              sf::switch_node(end, all_on, set_all, all_title, loc="src/sfpages/classic.pion@stillfail")
+              sf::switch_node(end, all_on, set_all, all_title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
             }, loc="src/sfpages/classic.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/classic.pion@stillfail")
@@ -189,7 +202,7 @@ fn classic_all_card_node(parent : view::View, core : settings::Core, sub : () ->
               classic_count_pill_node(top, count)
               top.box(fn(sw) {
                 sw.shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
-                sf::switch_node(sw, all_on, set_all, all_title, loc="src/sfpages/classic.pion@stillfail")
+                sf::switch_node(sw, all_on, set_all, all_title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
               }, loc="src/sfpages/classic.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/classic.pion@stillfail")
@@ -233,6 +246,7 @@ fn classic_pair_row_node(parent : view::View, core : settings::Core, sub : () ->
 ///|
 fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : () -> String, id : String) -> Unit {
   let on = fn() { settings::classic_on(core, id, sub=sub()) }
+  let locked = fn() { sub().starts_with("\u{3}") }
   let title = fn() { sf::t(classic_title_key(id)) }
   let note = fn() { sf::t(classic_desc_key(id)) }
   parent.box(fn(card) {
@@ -253,7 +267,7 @@ fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : (
           sf::switch_node(s, on, fn(next) {
             let target_sub = signals::untracked(sub)
             settings::set_classic(core, id, next, sub=target_sub)
-          }, title, loc="src/sfpages/classic.pion@stillfail")
+          }, title, disabled=locked, loc="src/sfpages/classic.pion@stillfail")
         }, loc="src/sfpages/classic.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/classic.pion@stillfail")

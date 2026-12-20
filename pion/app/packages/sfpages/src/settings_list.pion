@@ -248,7 +248,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   if platform == 0 || platform == 3 || platform == 5 || sf::keys_at_hand() {
     device.push(settings_row(.Shortcuts, "shortcuts", "keyboard", sf::t("web-pages.settings.nav.shortcuts"), words=settings_words_shortcuts))
   }
-  let classic_on = settings::classic_count_from(prefs, sub=here.sub)
+  let classic_on = settings::classic_count_from(prefs, sub=classic_account_sub(here))
   device.push(settings_row(.Classic, "classic", "terminal", sf::t("web-pages.classic.title"), value=if classic_on > 0 {
     sf::t("web-pages.classic.enabledCount", args=[("n", classic_on.to_string())])
   } else {

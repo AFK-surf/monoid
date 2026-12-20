@@ -70,6 +70,9 @@ fn cai_fetches_as(h : Harness, url : String, bearer : String) -> Int {
 test "classic mode isolation: routed A->B->A writes, classicByAccount live refresh, remote push, and atomic validation" {
   let h = Harness::new()
   let (dev, cs, p, c) = ag_signed_in(h)
+  let dev_pub = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+  let _ = dev.core.set_device_identity(dev_pub, None)
+  let _ = cs.core.set_device_identity(dev_pub, None)
   let classic_url = IT_ORIGIN + "/v1/me/classic"
   let writes_before = cai_device_prefs_writes(h).length()
 
@@ -95,7 +98,11 @@ test "classic mode isolation: routed A->B->A writes, classicByAccount live refre
   cai_must(cai_fetches_as(h, classic_url, p.access) == 1, "PATCH issued under personal token")
   cai_must(cai_fetches_as(h, classic_url, c.access) == 0, "no PATCH under company token")
   match rls_take_as(h, classic_url, p.access) {
-    Some(req) => h.reply(req, 200, "{\"rev\":1,\"classic\":{\"stopOnEmpty\":true}}")
+    Some(req) => {
+      let body = match req.bytes { Some(b) => bytes_to_str(b); None => "" }
+      cai_must(body.contains("\"ops\"") && !body.contains(dev_pub) && !body.contains("deadbeef"), "personal PATCH ops omit device_id: " + body)
+      h.reply(req, 200, "{\"rev\":1,\"classic\":{\"stopOnEmpty\":true}}")
+    }
     None => panic("classic_account_isolation_test: missing personal PATCH")
   }
   let _ = drain_and_emit(dev)
@@ -117,7 +124,11 @@ test "classic mode isolation: routed A->B->A writes, classicByAccount live refre
   cai_must(cai_cba_of(sub_val, p.sub) == "{\"stopOnEmpty\":true}", "personal untouched in classicByAccount")
   cai_must(cai_classic_of(dev, 813L) == "{\"stopOnEmpty\":true}", "primary classic untouched")
   match rls_take_as(h, classic_url, c.access) {
-    Some(req) => h.reply(req, 200, "{\"rev\":1,\"classic\":{\"autoScroll\":true}}")
+    Some(req) => {
+      let body = match req.bytes { Some(b) => bytes_to_str(b); None => "" }
+      cai_must(body.contains("\"ops\"") && !body.contains(dev_pub) && !body.contains("deadbeef"), "company PATCH ops omit device_id: " + body)
+      h.reply(req, 200, "{\"rev\":1,\"classic\":{\"autoScroll\":true}}")
+    }
     None => panic("classic_account_isolation_test: missing company PATCH")
   }
 

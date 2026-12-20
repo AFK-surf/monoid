@@ -794,6 +794,19 @@ test "classic multi-account: Settings Classic page and station queries isolate A
   cl_must(sfbase::classic_on_station_now("ws-a/st-a", "escStop"), "A escStop on")
   cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "escStop"), "B escStop still off")
   cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "B workingStop preserved")
+
+  // Transient pending owner disables writes on the Settings Classic page without leaking to another account.
+  sfbase::workspace_owner_set("ws-b", "\u{3}pending")
+  on_b.set(true)
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "pending owner hides B workingStop")
+  t.click(.Switch, label="运行状态行常显停止按钮")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 2, "pending owner disables Classic switch writes")
+  sfbase::workspace_owner_set("ws-b", "acct-b")
+  t.run_for(ui::move_most_ms)
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "restored owner shows B workingStop again")
+
   cl_must(!sfbase::classic_on_account("\u{3}revoked", "workingStop"), "revoked sentinel returns false")
   cl_must(!sfbase::classic_on_account("\u{3}pending", "workingStop"), "pending sentinel returns false")
 }
