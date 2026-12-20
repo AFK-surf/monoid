@@ -208,18 +208,31 @@ fn bpw_read_http(w : World, fd : Int, is_req : Bool, skip_body : Bool = false) -
   if skip_body || cl == 0 || is_head {
     body = Bytes::new(0)
   } else if cl > 0 {
-    while body.length() < cl {
-      let chunk = tcp_read(w, fd, 65536)
+    let parts : Array[Bytes] = []
+    let mut got = body.length()
+    if got > 0 { parts.push(body) }
+    while got < cl {
+      let want = if cl - got < 262144 { cl - got } else { 262144 }
+      let chunk = tcp_read(w, fd, want)
       if chunk.length() == 0 { return Err("truncated HTTP body") }
-      body = bpw_concat(body, chunk.to_bytes())
+      let cb = chunk.to_bytes()
+      parts.push(cb)
+      got += cb.length()
     }
-    body = body.slice(0, cl)
+    let joined = bytes_concat(parts, got)
+    body = if got > cl { joined.slice(0, cl) } else { joined }
   } else if !is_req {
+    let parts : Array[Bytes] = []
+    let mut got = body.length()
+    if got > 0 { parts.push(body) }
     while true {
-      let chunk = tcp_read(w, fd, 65536)
+      let chunk = tcp_read(w, fd, 262144)
       if chunk.length() == 0 { break }
-      body = bpw_concat(body, chunk.to_bytes())
+      let cb = chunk.to_bytes()
+      parts.push(cb)
+      got += cb.length()
     }
+    body = bytes_concat(parts, got)
   }
   Ok((start_line, headers, body))
 }
@@ -402,11 +415,14 @@ struct BpwStats {
   presigned_auth_seen : Int
   key_leaked : Int
   direct_s3_seen : Int
+  range_gets : Int
+  if_match_range_gets : Int
 }
 
 enum BpwBrokerCmd {
   Http(BpwReq, Channel[BpwRes])
   Seed(String, String, String, Channel[Bool])
+  MutateAfterFirstRange(String, String, String, Channel[Bool])
   DumpAll(Channel[String])
   GetStats(Channel[BpwStats])
   Stop
@@ -427,6 +443,12 @@ fn BpwBrokerServer::seed(self : BpwBrokerServer, key : String, body : Bytes, eta
   let r : Channel[Bool] = Channel::new(1)
   self.cmd_ch.send(BpwBrokerCmd::Seed(key, bpw_pack(body), etag, r))
   let _ = bpw_recv(r, "broker seed")
+}
+
+fn BpwBrokerServer::mutate_after_first_range(self : BpwBrokerServer, key : String, new_body : Bytes, new_etag : String) -> Unit {
+  let r : Channel[Bool] = Channel::new(1)
+  self.cmd_ch.send(BpwBrokerCmd::MutateAfterFirstRange(key, bpw_pack(new_body), new_etag, r))
+  let _ = bpw_recv(r, "broker mutate_after_first_range")
 }
 
 fn BpwBrokerServer::dump_all(self : BpwBrokerServer) -> Array[(String, Bytes)] {
@@ -479,6 +501,7 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
     let etags : Map[String, String] = Map::new()
     let fences : Map[String, BpwFenceMeta] = Map::new()
     let grants : Map[String, BpwGrantMeta] = Map::new()
+    let mutate_hooks : Map[String, (String, String)] = Map::new()
     let mut seq = 0
     let mut total = 0
     let mut broker_api = 0
@@ -488,6 +511,8 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
     let mut presigned_auth_seen = 0
     let mut key_leaked = 0
     let mut direct_s3_seen = 0
+    let mut range_gets = 0
+    let mut if_match_range_gets = 0
     let next_tag = fn() -> String {
       seq += 1
       "\"bv" + seq.to_string() + "\""
@@ -499,6 +524,10 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
         Some(BpwBrokerCmd::Seed(k, hex, tag, reply)) => {
           objects.set(k, bpw_unpack(hex))
           etags.set(k, tag)
+          reply.send(true)
+        }
+        Some(BpwBrokerCmd::MutateAfterFirstRange(k, hex, tag, reply)) => {
+          mutate_hooks.set(k, (hex, tag))
           reply.send(true)
         }
         Some(BpwBrokerCmd::DumpAll(reply)) => {
@@ -518,6 +547,8 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
             presigned_auth_seen: presigned_auth_seen,
             key_leaked: key_leaked,
             direct_s3_seen: direct_s3_seen,
+            range_gets: range_gets,
+            if_match_range_gets: if_match_range_gets,
           })
         }
         Some(BpwBrokerCmd::Http(req, reply)) => {
@@ -746,12 +777,28 @@ fn bpw_spawn_broker(w : World, s : Scope, domain : String, token : String, enc_k
                 } else {
                   match bpw_kv_get(req.headers_raw, "range") {
                     Some(r) => match bpw_range_slice(b, r) {
-                      Some((st, en, tot, part)) => reply.send(bpw_res(
-                        206,
-                        part,
-                        etag=tag,
-                        extra=[("content-range", "bytes " + st.to_string() + "-" + en.to_string() + "/" + tot.to_string())],
-                      ))
+                      Some((st, en, tot, part)) => {
+                        range_gets += 1
+                        if bpw_kv_get(req.headers_raw, "if-match").is_some() {
+                          if_match_range_gets += 1
+                        }
+                        if st == 0 {
+                          match mutate_hooks.get(key) {
+                            Some((new_hex, new_tag)) => {
+                              objects.set(key, bpw_unpack(new_hex))
+                              etags.set(key, new_tag)
+                              let _ = mutate_hooks.remove(key)
+                            }
+                            None => ()
+                          }
+                        }
+                        reply.send(bpw_res(
+                          206,
+                          part,
+                          etag=tag,
+                          extra=[("content-range", "bytes " + st.to_string() + "-" + en.to_string() + "/" + tot.to_string())],
+                        ))
+                      }
                       None => reply.send(bpw_res(416, "bad range".to_bytes()))
                     }
                     None => reply.send(bpw_res(200, b, etag=tag))
@@ -1962,4 +2009,219 @@ fn fixture_tr_path(fixture : base_codec::Json) -> String {
     Some(t) => station_common::json_str_field(t, "path").unwrap_or("sessions/thread/s1/legacy.jsonl")
     None => "sessions/thread/s1/legacy.jsonl"
   }
+}
+
+fn bpw_incompressible_bytes(len : Int, seed : Int64) -> Bytes {
+  let out = Bytes::new(len)
+  let mut x = seed
+  for i in 0..<len {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    out[i] = ((x >> 8) & 255L).to_int().to_byte()
+  }
+  out
+}
+
+test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-boundary attachments, rejects cross-chunk ETag swap, and preserves 404/cancel" (w : World) {
+  station_sys::set_world(w)
+  let start_wall = clock_now_ms(w)
+  let now_ms = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let broker = bpw_spawn_broker(w, s, bpw_domain, bpw_token, bpw_enc_key, now_ms, use_wall_clock=true)
+    let broker_ep = broker.endpoint()
+    let rig = CaRig::new()
+    let target = station_replica::NormalizedS3Target::{
+      id: "brk-large",
+      name: "Cloud Broker Large",
+      kind: "broker",
+      endpoint: broker_ep,
+      region: "auto",
+      bucket: "",
+      broker_domain: bpw_domain,
+      broker_token: bpw_token,
+      prefix: "stillfail-large",
+      force_path_style: true,
+      access_key_id: "",
+      secret_access_key: "",
+      encryption_key: bpw_enc_key,
+      include_transcripts: false,
+    }
+    bpw_write_config(rig.root, [target])
+    let backup_fn = fn() -> station_replica::NormalizedBackupConfig {
+      station_replica::read_backup_config(read_json(w, rig.root + "/config.json").unwrap_or(base_codec::json_null()))
+    }
+    let ws = "ws"
+    let origin = CA_ORIGIN
+    let gen = GEN
+    let batch = "0000000001-0000000001-8da28525.ndjson.zst"
+    let batch_bytes = "large-att-batch".to_bytes()
+    let log_dir = rig.root + "/replica/own/" + ws + "/" + gen + "/log"
+    bpw_assert(station_sys::mkdir_p(log_dir), "mkdir log_dir")
+    bpw_assert(station_sys::write_file_atomic(log_dir + "/" + batch, batch_bytes), "write batch")
+
+    let size20 = 20 * 1024 * 1024
+    let size16 = 16 * 1024 * 1024
+    let bytes20 = bpw_incompressible_bytes(size20, 0x123456789abcdefL)
+    let bytes16 = bpw_incompressible_bytes(size16, 0x0fedcba987654321L)
+    let hash20 = crypto::sha256_hex(bytes20)
+    let hash16 = crypto::sha256_hex(bytes16)
+    let path20 = rig.root + "/att-20m.bin"
+    let path16 = rig.root + "/att-16m.bin"
+    bpw_assert(station_sys::write_file_atomic(path20, bytes20), "write 20 MiB attachment")
+    bpw_assert(station_sys::write_file_atomic(path16, bytes16), "write 16 MiB attachment")
+
+    let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(8)
+    let stop_exp = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      while stop_exp.load() == 0 {
+        match exports.recv() {
+          None => break
+          Some(ask) => {
+            let out_fields : Array[(String, base_codec::Json)] = []
+            match base_codec::json_parse(ask.line) {
+              Ok(j) => match base_codec::json_get(j, "hashes") {
+                Some(base_codec::Json::Arr(items)) => {
+                  for item in items {
+                    if let base_codec::Json::Str(h) = item {
+                      if h == hash20 {
+                        out_fields.push((h, base_codec::json_str(path20)))
+                      } else if h == hash16 {
+                        out_fields.push((h, base_codec::json_str(path16)))
+                      }
+                    }
+                  }
+                }
+                _ => ()
+              }
+              Err(_) => ()
+            }
+            let _ = ask.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out_fields))))
+          }
+        }
+      }
+    })
+
+    let files_map : Map[String, Int64] = Map::new()
+    files_map.set(hash20, size20.to_int64())
+    files_map.set(hash16, size16.to_int64())
+    let head = station_replica::Head::{
+      v: 1,
+      origin: origin,
+      workspace: ws,
+      gen: gen,
+      name: "broker-large",
+      data_dir: rig.root,
+      made: start_wall,
+      to: 1L,
+      batches: [batch],
+      files: files_map,
+      transcript_files: None,
+      transcript_manifest: None,
+      partial: false,
+      chats: 1,
+      messages: 1,
+      bytes: batch_bytes.length().to_int64(),
+      runs: [],
+    }
+    let stop = host_runtime::CancelToken::new()
+    let s3_bk = S3Backup::{
+      drained: Channel::new(1),
+      pending: Mutex::new([]),
+      running: Mutex::new([stop]),
+      status: Mutex::new(Map::new()),
+      rtts: Mutex::new(Map::new()),
+      plane: None,
+      wake: Channel::new(1),
+      woken: AtomicInt::new(0),
+      closed: AtomicInt::new(0),
+      history: CopyHistory::load(rig.root),
+      retry_gate: RetryGate::load(rig.root, start_wall),
+    }
+    let slot = ws + "\n" + target.id
+    let state = s3_keeping_new(s3_bk.retry_gate, ws, target, "large-1", start_wall, clock_monotonic_us() / 1000L)
+    let stamp0 = bpw_ok(live_stamp(rig.db, ws, target, origin, backup_fn), "live_stamp 0")
+    let mut refreshed = false
+    s3_bk.sync(Some(w), rig.root, exports, stop, head, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp0,
+      refresh=fn(after : Int64) { if after == -1L { refreshed = true } })
+    bpw_assert(refreshed, "initial empty fence triggers refresh(-1L)")
+    let stamp1 = bpw_ok(live_stamp(rig.db, ws, target, origin, backup_fn), "live_stamp 1")
+    s3_bk.sync(Some(w), rig.root, exports, stop, head, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp1)
+    let sync_err = s3_bk.status.with_lock(fn(m) { match m.get(slot) { Some(st) => st.error; None => None } })
+    bpw_assert(sync_err.is_none(), "large attachment sync error must be None, got: " + sync_err.unwrap_or(""))
+    bpw_assert(state.done == head_said(head), "large attachment sync completed")
+
+    // Reopen through s3_source + live_restore and verify 20 MiB raw attachment via ranged reads.
+    let (src_c, src_s, src_key, _) = match bpw_ok(s3_source(w, rig.root, target.id, stop), "s3_source large") {
+      Some(v) => v
+      None => panic("missing s3_source large")
+    }
+    let (view, held) = bpw_ok(live_restore(src_c, ws, origin, gen, sink=Some(src_s)), "live_restore large")
+    bpw_assert(held.meta[hash20].codec == "raw", "20 MiB attachment stored as raw")
+    bpw_assert(held.meta[hash16].codec == "raw", "16 MiB attachment stored as raw")
+
+    let st_b20 = broker.stats()
+    let read20 = match bpw_ok(view.read(held, "", hash20), "read 20 MiB") {
+      Some(b) => b
+      None => panic("20 MiB attachment missing on restore")
+    }
+    bpw_assert(read20.length() == size20, "20 MiB length mismatch")
+    bpw_assert(crypto::sha256_hex(read20) == hash20, "20 MiB SHA-256 mismatch")
+    let st_a20 = broker.stats()
+    bpw_assert(st_a20.range_gets - st_b20.range_gets >= 2, "20 MiB read used >= 2 range GETs")
+    bpw_assert(st_a20.if_match_range_gets - st_b20.if_match_range_gets >= 1, "20 MiB range GET 2+ sent If-Match")
+
+    // Verify 16 MiB SFB1-boundary raw attachment (SFB1 ciphertext strictly > s3_range_max).
+    let read16 = match bpw_ok(view.read(held, "", hash16), "read 16 MiB") {
+      Some(b) => b
+      None => panic("16 MiB attachment missing on restore")
+    }
+    bpw_assert(read16.length() == size16, "16 MiB length mismatch")
+    bpw_assert(crypto::sha256_hex(read16) == hash16, "16 MiB SHA-256 mismatch")
+    let st_a16 = broker.stats()
+    bpw_assert(st_a16.range_gets - st_a20.range_gets >= 2, "16 MiB SFB1-boundary read used >= 2 range GETs")
+
+    // Cross-chunk ETag swap: mutate the 20 MiB CAS object after first range (start=0).
+    let cas20_id = match bpw_ok(view.cat.get("c:" + hash20), "get c:hash20") {
+      Some(v) => v
+      None => panic("missing catalog entry c:hash20")
+    }
+    let cas20_key = bpw_ok(live_key(view.cat, "cas", cas20_id), "live_key cas20")
+    broker.mutate_after_first_range(cas20_key, bpw_incompressible_bytes(size20, 0x2468ace013579bdfL), "\"mutated-v2\"")
+    match view.read(held, "", hash20) {
+      Err(msg) => bpw_assert(msg.contains("changed while it was read"), "expected changed while it was read, got: " + msg)
+      Ok(_) => panic("cross-chunk ETag swap must fail closed")
+    }
+
+    // Exceeds max_object_bytes bound: HEAD check rejects before any GET.
+    let small_sink = station_replica::ReplicaSink::{ ..src_s, max_object_bytes: 1024L }
+    let st_before_bound = broker.stats()
+    match live_sink_get_bounded(small_sink, cas20_key) {
+      Err(station_replica::S3ErrorKind::ProtocolError(msg)) => bpw_assert(msg.contains("exceeds broker size bound"), "expected bound error, got: " + msg)
+      other => panic("expected size bound ProtocolError, got " + match other { Ok(_) => "Ok"; Err(e) => s3_error_text(e) })
+    }
+    bpw_assert(broker.stats().range_gets == st_before_bound.range_gets, "oversize object rejected without range GET")
+
+    // Preserves 404 (Ok(None)) and Cancelled ("S3 request cancelled").
+    let missing_key = target.prefix + "/cas/does-not-exist.enc"
+    bpw_assert(bpw_ok(view.get(missing_key, "cas/missing"), "404 read").is_none(), "404 returns Ok(None)")
+
+    let cancelled_stop = host_runtime::CancelToken::new()
+    host_runtime::cancel(cancelled_stop)
+    let (cc, cs, _, _) = match bpw_ok(s3_source(w, rig.root, target.id, cancelled_stop), "s3_source cancelled") {
+      Some(v) => v
+      None => panic("missing s3_source cancelled")
+    }
+    match live_restore(cc, ws, origin, gen, sink=Some(cs)) {
+      Err(msg) => bpw_assert(msg == "S3 request cancelled", "expected S3 request cancelled, got: " + msg)
+      Ok(_) => panic("cancelled s3_source must fail with S3 request cancelled")
+    }
+    bpw_assert_broker_clean(broker.stats(), "20 MiB + 16 MiB large broker test")
+
+    stop_exp.store(1)
+    exports.close()
+    rig.db.close()
+    ca_cleanup(rig.root)
+    broker.close(w)
+  })
 }
