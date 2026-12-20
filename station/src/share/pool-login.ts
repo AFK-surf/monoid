@@ -177,6 +177,7 @@ export const POOL_LOGIN_WORDS = {
   saveFailed: "could not save profile",
   accountOnHold: "account is on hold",
   accessDenied: "access denied by provider",
+  cliMissing: "runtime CLI is not installed on this station",
   failed: "sign-in failed",
   replaced: "sign-in was replaced on this station",
   gone: "sign-in is no longer on this station",
@@ -327,11 +328,12 @@ export function callbackErrorWord(refused: string | null | undefined): string | 
   return null;
 }
 
-/// What the accounts said of a failed sign-in, as one of POOL_LOGIN_WORDS: a structured OAuth callback refusal, its
-/// deadline, else that it failed (what it said kept in the station's log alone).
-function failedWords(raw: string | null, callbackRefused?: string | null): string {
+/// What the accounts said of a failed sign-in, as one of POOL_LOGIN_WORDS: a structured OAuth callback refusal, a
+/// missing runtime CLI, its deadline, else that it failed (what it said kept in the station's log alone).
+function failedWords(raw: string | null, callbackRefused?: string | null, cliMissing?: boolean): string {
   const cb = callbackErrorWord(callbackRefused);
   if (cb !== null) return cb;
+  if (cliMissing === true) return POOL_LOGIN_WORDS.cliMissing;
   if (raw !== null && LANGS.some((l) => POOL_LOGIN_TIMED_OUT.some((k) => raw === tr(l, k)))) return POOL_LOGIN_WORDS.timedOut;
   return POOL_LOGIN_WORDS.failed;
 }
@@ -1205,7 +1207,7 @@ export class PoolLogins {
       state = job.state;
       if (job.state === "failed") {
         log.warn("share", "a pool sign-in failed", { login: e.id, error: job.error });
-        error = failedWords(job.error, job.callbackError);
+        error = failedWords(job.error, job.callbackError, job.cliMissing);
       } else if (waitingForCode(job.state)) error = e.codeError;
       if (e.fresh && job.state === "done") {
         const made = this.deps.pending(e.key);

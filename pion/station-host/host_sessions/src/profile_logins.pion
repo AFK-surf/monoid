@@ -32,6 +32,7 @@ struct ProfileLogin {
   mut user_code : Option[String]
   mut error : Option[String]
   mut callback_error : Option[String]
+  mut cli_missing : Bool
   started_at : Int64
   mut expires_at : Int64
   mut created : Option[String]
@@ -456,6 +457,12 @@ fn login_path(path : String, shims : String, no_keychain : Option[String]) -> St
   match no_keychain { Some(dir) => dir + ":" + base; None => base }
 }
 
+// Whether a `station_sys::proc_spawn` error indicates the runtime CLI binary is missing (ENOENT / not found).
+fn is_spawn_cli_missing_error(err : String) -> Bool {
+  let lower = station_common::ascii_lower(err)
+  lower.contains("enoent") || lower.contains("no such file or directory") || lower.contains("cannot find the file specified") || lower.contains("cannot find the path specified")
+}
+
 fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None, egress_proxy_url~ : Option[String] = None) -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
@@ -603,7 +610,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
         state: "failed", url: None, user_code: None, error: Some(w_lang.tr("station.login.cannotRun", [("error", e)])),
-        callback_error: None,
+        callback_error: None, cli_missing: is_spawn_cli_missing_error(e),
         started_at: now, expires_at: now, created: None, create_error: None,
         child: None, event_id: ev_id, out_eof: true, err_eof: true, exited: true, exit_code: None,
         raw_output: "", output: "", opened: "", page: host_connects::LoginPageLife::new(), browser: false,
@@ -616,7 +623,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
         state: "starting", url: None, user_code: None, error: None,
-        callback_error: None,
+        callback_error: None, cli_missing: false,
         started_at: now, expires_at: now + PROFILE_LOGIN_TIMEOUT_MS, created: None, create_error: None,
         child: Some(child), event_id: ev_id, out_eof: false, err_eof: false, exited: false, exit_code: None,
         raw_output: "", output: "", opened: opened, page: host_connects::LoginPageLife::new(),
@@ -1129,10 +1136,14 @@ fn ProfileLogins::on_sys_with(
         self.clear_login_egress(id)
         signed_in = if p.fresh { p.created } else { Some(p.id) }
       } else {
+        let was_starting = p.state == "starting"
         profile_login_finalize_pty(p, false)
         self.clear_login_egress(id)
         p.state = "failed"
         p.error = Some(profile_login_exit_error(p))
+        if p.exit_code == Some(127) && was_starting && p.url.is_none() && p.user_code.is_none() && p.callback_error.is_none() {
+          p.cli_missing = true
+        }
         self.close_page(p,if p.fresh { "" } else { p.home })
         if p.fresh && p.created.is_none() { self.drop_login_home(p) }
       }

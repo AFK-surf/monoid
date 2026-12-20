@@ -74,6 +74,7 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
     user_code: None,
     error: None,
     callback_error: None,
+    cli_missing: false,
     started_at: now,
     expires_at: now + 60000L,
     created: None,
@@ -255,7 +256,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   ks.aside_set = true
   let kp = ProfileLogin::{
     id: "kiro-1", runtime: "kiro", service: "", home: khome, fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, callback_error: None, started_at: now, expires_at: now + 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: now, expires_at: now + 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 10L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -412,7 +413,7 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&state=s1"
   let pp = ProfileLogin::{
     id: "pi-1", runtime: "pi", service: "", home: phome, fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, callback_error: None, started_at: now, expires_at: now + 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: now, expires_at: now + 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 30L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
