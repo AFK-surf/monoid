@@ -131,17 +131,15 @@ test "ScreenViews::forget_screen clears human_control, preserves active-view gat
     expected_view_id=av.id,
   )
 
-  // While an active view still exists, forget_screen clears human_control_state and preserves the active view's gate.
+  // Single forget_screen call while an active view exists clears human_control_state and marks the gate forgotten;
+  // once the last view leaves, drop_input_gate_locked evicts the gate with NO second forget_screen call.
   views.forget_screen(screen)
   debug_assert(views.human_control_state(screen) == (0, ""), "forget_screen clears human_control_state")
   debug_assert(views.has_held_inputs(screen), "forget_screen preserves gate while an active view remains")
 
-  // Once all views leave, permanent close via forget_screen evicts the input_gate as well.
   views.leave(av.id)
-  debug_assert(views.has_input_gate(screen), "leave alone keeps gate while held inputs remain")
-  views.forget_screen(screen)
-  debug_assert(!views.has_input_gate(screen), "forget_screen evicts input_gate when no active views remain")
-  debug_assert(!views.has_held_inputs(screen), "held inputs cleared on permanent screen close")
+  debug_assert(!views.has_input_gate(screen), "leave evicts forgotten input_gate without a second forget_screen call")
+  debug_assert(!views.has_held_inputs(screen), "held inputs cleared once last view leaves a forgotten screen")
 
   // Re-adding human control on the same screen ID must allocate a strictly higher monotonic generation (no ABA).
   let pv2 = views.join(screen, pat, true, false, 300L)

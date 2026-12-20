@@ -479,41 +479,51 @@ test "screenshot read-only when human driving; OOB skips release_holds; write ac
   views.leave(av.id)
 }
 
-test "ComputerPixelsJob::act rejects uncertain blind retry after sweep_idle before opening any browser or view slot" (w : World) {
+test "ComputerPixelsJob::run rejects uncertain blind retry after sweep_idle for desktop and browser before acquiring view slots or joining viewers" (w : World) {
   let stop = host_runtime::CancelToken::new()
   let views = host_connects::ScreenViews::new()
   let cv = ComputerViews::new(Some(views))
-  let screen = "browser:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  cv.mark_uncertain("s-blind", screen)
-  cv.sweep_idle(100000L)
-  debug_assert(cv.open_keys(100000L).length() == 0, "no open view slots after sweep_idle")
-
   let click_args = base_codec::json_obj([
     ("x", base_codec::json_num(10.0)),
     ("y", base_codec::json_num(10.0)),
     ("screenshot", base_codec::json_bool(false)),
   ])
-  let job = ComputerPixelsJob::{
-    helper: None,
-    connects: None,
-    data: "/tmp/nonexistent-stillfail-db",
-    assets: "",
-    session: "s-blind",
-    screen,
-    action: "click",
-    args: base_codec::json_stringify(click_args),
-    stop,
-    operating: Mutex::new([]),
-    views: Some(views),
-    computer_views: cv,
-    name: "agent: s-blind",
-    call_epoch: cv.session_epoch("s-blind"),
-    rid: "1",
-    done: host_http::Pending::waiting(Channel::new(1)),
+
+  for screen in ["desktop", "browser:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+    let sess = "s-blind-" + screen
+    cv.mark_uncertain(sess, screen)
+    cv.sweep_idle(100000L)
+    debug_assert(cv.open_keys(100000L).length() == 0, "no open view slots after sweep_idle for " + screen)
+
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let job = ComputerPixelsJob::{
+      helper: None,
+      connects: None,
+      data: "/tmp/nonexistent-stillfail-db",
+      assets: "",
+      session: sess,
+      screen,
+      action: "click",
+      args: base_codec::json_stringify(click_args),
+      stop,
+      operating: Mutex::new([]),
+      views: Some(views),
+      computer_views: cv,
+      name: "agent: " + sess,
+      call_epoch: cv.session_epoch(sess),
+      rid: "1",
+      done: host_http::Pending::waiting(ch),
+    }
+    job.run(w)
+    match ch.recv_timeout(1000L) {
+      Ok(Some(rep)) => {
+        let body = rep.body.to_string()
+        debug_assert(body.contains("interrupted mid-action"), "must reject with uncertain before acquiring view/DB for " + screen + ": " + body)
+      }
+      _ => debug_assert(false, "expected RPC reply for " + screen)
+    }
+    debug_assert(cv.open_keys(100000L).length() == 0, "0 view slots opened on rejected blind retry for " + screen)
+    let snap = views.screen(screen, if screen == "desktop" { "desktop" } else { "browser" }, "")
+    debug_assert(values(prop(snap, "viewers")).length() == 0, "0 viewers joined on rejected blind retry for " + screen)
   }
-  match job.act(w, click_args) {
-    Err(e) => debug_assert(e.contains("interrupted mid-action"), "must reject with uncertain before opening browser/DB: " + e)
-    Ok(_) => debug_assert(false, "blind retry after sweep_idle must be refused")
-  }
-  debug_assert(cv.open_keys(100000L).length() == 0, "0 browser/view slots opened on rejected blind retry")
 }

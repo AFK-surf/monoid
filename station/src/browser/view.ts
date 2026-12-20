@@ -963,6 +963,7 @@ export class TabView implements ScreenView {
         if (event.kind === "down") {
           if (this.#at === null || this.#at.x !== at.x || this.#at.y !== at.y) {
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: buttonOf(before), buttons: before }, session);
+            if (this.#ended) throw new Error("TabView has ended");
           }
           this.#at = at;
           this.#buttons = event.buttons;

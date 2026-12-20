@@ -207,9 +207,7 @@ fn computer_pixels_run_pipe(
   Ok((said,Some(shot),get_title()))
 }
 
-fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec::Json, initial_view_id : String = "", initial_gen : Int = -1) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
-  let action = self.action
-  let operating = action != "wait" && action != "screenshot"
+fn ComputerPixelsJob::check_uncertain(self : ComputerPixelsJob, operating : Bool) -> Result[Unit, String] {
   if operating {
     if let Some(obs) = self.computer_views.get_observation(self.session, self.screen) {
       if obs.uncertain {
@@ -217,6 +215,13 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
       }
     }
   }
+  Ok(())
+}
+
+fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec::Json, initial_view_id : String = "", initial_gen : Int = -1) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+  let action = self.action
+  let operating = action != "wait" && action != "screenshot"
+  self.check_uncertain(operating)?
   if self.screen == "desktop" && operating && self.helper is Some(helper) {
     let access = helper.status(w,self.stop)?
     if host_connects::desktop_grant_state(access,"control") != "granted" {
@@ -355,15 +360,18 @@ fn ComputerPixelsJob::run(self : ComputerPixelsJob, w : World) -> Unit {
   let args = match base_codec::json_parse(self.args) { Ok(args) => args; Err(_) => base_codec::json_null() }
   let acted = self.operating.with_lock(fn(_) {
     let acting = self.action != "wait" && self.action != "screenshot"
-    let acted = if self.screen.starts_with("browser:") {
-      self.act(w,args)
-    } else {
-      match self.views {
-        Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
-          Err(e) => Err(e)
-          Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+    let acted = match self.check_uncertain(acting) {
+      Err(e) => Err(e)
+      Ok(_) => if self.screen.starts_with("browser:") {
+        self.act(w,args)
+      } else {
+        match self.views {
+          Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
+            Err(e) => Err(e)
+            Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+          }
+          None => self.act(w,args)
         }
-        None => self.act(w,args)
       }
     }
     acted

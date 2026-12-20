@@ -233,6 +233,7 @@ class AgentView {
   readonly id: string;
   readonly source: ScreenSource;
   readonly name: string;
+  readonly recoveryEpoch: number;
   readonly #view: ScreenView;
   #latest: Frame | null = null;
   #latestPageKey = "";
@@ -244,11 +245,12 @@ class AgentView {
   readonly #timers: Timers;
   readonly #gone: (v: AgentView) => void;
 
-  constructor(o: { session: string; id: string; source: ScreenSource; name: string; view: ScreenView; timers: Timers; gone: (v: AgentView) => void }) {
+  constructor(o: { session: string; id: string; source: ScreenSource; name: string; recoveryEpoch: number; view: ScreenView; timers: Timers; gone: (v: AgentView) => void }) {
     this.session = o.session;
     this.id = o.id;
     this.source = o.source;
     this.name = o.name;
+    this.recoveryEpoch = o.recoveryEpoch;
     this.#view = o.view;
     this.#timers = o.timers;
     this.#gone = o.gone;
@@ -343,15 +345,15 @@ class AgentView {
       throw new Error(`The screen ${this.id} has ended`);
     }
     await this.#view.input(event);
-    if (this.#ended || this.#view.isEnded?.()) {
-      throw new Error(`The screen ${this.id} has ended`);
-    }
   }
 
   async sendRaw(event: ScreenInput) {
     await this.#sendChecked(event);
   }
 
+  /// Transport confirmation contract: Chrome CDP confirms each dispatched command per event; Farview's frame-port
+  /// input messages are one-way unacknowledged JSON lines (only `frame` is request-response). Once `this.#view.input(e)`
+  /// resolves, the event is recorded as sent; any subsequent close is caught before the next event or follow-up screenshot.
   async input(events: ScreenInput[], beforeEvent?: () => void) {
     let sent = 0;
     let prevButtons = 0;
@@ -360,47 +362,7 @@ class AgentView {
     for (const e of events) {
       try {
         beforeEvent?.();
-        if (this.#ended || this.#view.isEnded?.()) {
-          throw new Error(`The screen ${this.id} has ended`);
-        }
-        await this.#view.input(e);
-        const endedAfter = this.#ended || this.#view.isEnded?.() === true;
-        if (e.t === "pointer" && e.kind === "down" && e.buttons !== 0) {
-          sent++;
-          const added = e.buttons & ~prevButtons;
-          const mask = added !== 0 ? added : e.buttons;
-          const button: "left" | "right" | "middle" = e.button ?? ((mask & 2) !== 0 ? "right" : (mask & 4) !== 0 ? "middle" : "left");
-          heldPointer = { x: e.x, y: e.y, button };
-          prevButtons = e.buttons;
-          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
-        } else if (e.t === "pointer" && e.kind === "move" && e.buttons !== 0) {
-          sent++;
-          if (heldPointer !== null) heldPointer = { x: e.x, y: e.y, button: heldPointer.button };
-          prevButtons = e.buttons;
-          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
-        } else if (e.t === "key" && e.kind === "down") {
-          sent++;
-          heldKeys.push({ key: e.key, code: e.code });
-          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
-        } else if (e.t === "pointer" && e.kind === "up") {
-          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
-          sent++;
-          if (e.buttons === 0) heldPointer = null;
-          prevButtons = e.buttons;
-        } else if (e.t === "key" && e.kind === "up") {
-          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
-          sent++;
-          for (let i = heldKeys.length - 1; i >= 0; i--) {
-            if (heldKeys[i]!.key === e.key && heldKeys[i]!.code === e.code) {
-              heldKeys.splice(i, 1);
-              break;
-            }
-          }
-        } else {
-          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
-          sent++;
-          if (e.t === "pointer") prevButtons = e.buttons;
-        }
+        await this.#sendChecked(e);
       } catch (error) {
         if (sent === 0) throw error;
         const reason = error instanceof Error ? error.message : String(error);
@@ -425,6 +387,31 @@ class AgentView {
           `Input on ${this.id} was interrupted after sending ${sent} of ${events.length} events (${reason}): take a screenshot to check the screen before retrying.`,
           unconfirmed,
         );
+      }
+      sent++;
+      if (e.t === "pointer") {
+        if (e.kind === "down" && e.buttons !== 0) {
+          const added = e.buttons & ~prevButtons;
+          const mask = added !== 0 ? added : e.buttons;
+          const button: "left" | "right" | "middle" = e.button ?? ((mask & 2) !== 0 ? "right" : (mask & 4) !== 0 ? "middle" : "left");
+          heldPointer = { x: e.x, y: e.y, button };
+        } else if (e.kind === "move" && e.buttons !== 0 && heldPointer !== null) {
+          heldPointer = { x: e.x, y: e.y, button: heldPointer.button };
+        } else if (e.kind === "up" && e.buttons === 0) {
+          heldPointer = null;
+        }
+        prevButtons = e.buttons;
+      } else if (e.t === "key") {
+        if (e.kind === "down") {
+          heldKeys.push({ key: e.key, code: e.code });
+        } else if (e.kind === "up") {
+          for (let i = heldKeys.length - 1; i >= 0; i--) {
+            if (heldKeys[i]!.key === e.key && heldKeys[i]!.code === e.code) {
+              heldKeys.splice(i, 1);
+              break;
+            }
+          }
+        }
       }
     }
   }
@@ -467,8 +454,8 @@ export class Computer {
   readonly #p: ComputerParts;
   readonly #timers: Timers;
   readonly #views = new Map<string, AgentView>();
-  /// Views being opened, so two calls at once open one (scoped by session epoch).
-  readonly #opening = new Map<string, { epoch: string; promise: Promise<AgentView> }>();
+  /// Views being opened, so two calls at once open one (scoped by session epoch and screen recovery epoch).
+  readonly #opening = new Map<string, { epoch: string; recovery: number; promise: Promise<AgentView | null> }>();
   /// Each session's latest tree on a screen, by `session\nscreen`.
   readonly #trees = new Map<string, Tree>();
   /// Each session's latest screenshot observation on a screen, by `session\nscreen`.
@@ -477,6 +464,9 @@ export class Computer {
   readonly #pendingReleases = new Map<string, { source: ScreenSource; events: ScreenInput[] }>();
   /// Per-screen serialization lock for draining `#pendingReleases` so concurrent calls never double-emit releases.
   readonly #drainLock = new Map<string, Promise<boolean>>();
+  /// Monotonic per-screen recovery epoch bumped whenever stuck releases are drained, invalidating in-flight opens.
+  readonly #recoveryEpoch = new Map<string, number>();
+  #nextRecoveryEpoch = 1;
   /// Per-session and global lifetime epochs guarding late writes against `closeSession`/`closeAll` races (kept only for active calls).
   readonly #sessionEpoch = new Map<string, number>();
   readonly #activeCalls = new Map<string, number>();
@@ -493,7 +483,20 @@ export class Computer {
       for (const [id, entry] of [...this.#pendingReleases.entries()]) {
         if (parts.hub.get(id) !== entry.source) this.#pendingReleases.delete(id);
       }
+      for (const id of [...this.#recoveryEpoch.keys()]) {
+        if (parts.hub.get(id) === undefined) this.#recoveryEpoch.delete(id);
+      }
     });
+  }
+
+  #recoveryOf(id: string): number {
+    return this.#recoveryEpoch.get(id) ?? 0;
+  }
+
+  #bumpRecovery(id: string): number {
+    const next = this.#nextRecoveryEpoch++;
+    this.#recoveryEpoch.set(id, next);
+    return next;
   }
 
   #enterCall(session: string): { callEpoch: string; callGlobalEpoch: number } {
@@ -545,6 +548,7 @@ export class Computer {
     for (const v of [...this.#views.values()]) v.close();
     this.#pixelObs.clear();
     this.#pendingReleases.clear();
+    this.#recoveryEpoch.clear();
     for (const ops of [...this.#treeOps.values()]) for (const leave of [...ops]) leave();
     this.#treeOps.clear();
   }
@@ -568,31 +572,46 @@ export class Computer {
     return `Ask them in the chat to leave it to you, naming that device: they close ${id} there, or from any device disconnect that view or make it watch-only, under Screens on ${page}. If a person has asked you to take over, the \`screen\` tool's action take_control makes it so.`;
   }
 
-  async #view(session: string, source: ScreenSource, callEpoch: string): Promise<AgentView> {
+  async #view(session: string, source: ScreenSource, callEpoch: string, opts?: { acting?: boolean; startRecovery?: number }): Promise<AgentView> {
     const key = `${session}\n${source.id}`;
     for (;;) {
       if (this.#epochOf(session) !== callEpoch) {
         throw new Refused(`The screen ${source.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
+      if (opts?.acting && opts.startRecovery !== undefined && this.#recoveryOf(source.id) !== opts.startRecovery) {
+        throw new Refused(`Released stuck input on ${source.id} from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.`);
+      }
+      if (this.#drainLock.has(source.id)) {
+        await this.#drainLock.get(source.id);
+        continue;
+      }
+      const curRecovery = this.#recoveryOf(source.id);
       const have = this.#views.get(key);
-      if (have && !have.ended && have.source === source) return have;
+      if (have && !have.ended && have.source === source && have.recoveryEpoch === curRecovery) return have;
       have?.close();
       const opening = this.#opening.get(key);
       if (opening) {
-        if (opening.epoch === callEpoch) return opening.promise;
+        if (opening.epoch === callEpoch && opening.recovery === curRecovery) {
+          const got = await opening.promise;
+          if (got !== null && !got.ended && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
+          continue;
+        }
         await opening.promise.catch(() => {});
         continue;
       }
-      const entry: { epoch: string; promise: Promise<AgentView> } = { epoch: callEpoch, promise: null! };
+      const entry: { epoch: string; recovery: number; promise: Promise<AgentView | null> } = { epoch: callEpoch, recovery: curRecovery, promise: null! };
       entry.promise = this.#openView(session, source, key, callEpoch).finally(() => {
         if (this.#opening.get(key) === entry) this.#opening.delete(key);
       });
       this.#opening.set(key, entry);
-      return entry.promise;
+      const got = await entry.promise;
+      if (got !== null && !got.ended && got.recoveryEpoch === this.#recoveryOf(source.id)) return got;
+      if (this.#drainLock.has(source.id)) await this.#drainLock.get(source.id);
     }
   }
 
-  async #openView(session: string, source: ScreenSource, key: string, callEpoch: string): Promise<AgentView> {
+  async #openView(session: string, source: ScreenSource, key: string, callEpoch: string): Promise<AgentView | null> {
+    const openRecovery = this.#recoveryOf(source.id);
     let view: ScreenView;
     try {
       // Among the screen's people while it is open (closing it leaves).
@@ -610,8 +629,13 @@ export class Computer {
       view.close();
       throw new Refused(`The screen ${source.id} went away: call \`screen\` for those there are now.`);
     }
+    // Recovery drain occurred or is in flight while opening: never publish a pre-release view.
+    if (this.#recoveryOf(source.id) !== openRecovery || this.#drainLock.has(source.id)) {
+      view.close();
+      return null;
+    }
     const v = new AgentView({
-      session, id: source.id, source, view, name: this.#p.name(session), timers: this.#timers,
+      session, id: source.id, source, view, name: this.#p.name(session), recoveryEpoch: openRecovery, timers: this.#timers,
       gone: (gone) => {
         if (this.#views.get(key) === gone) {
           this.#views.delete(key);
@@ -672,6 +696,7 @@ export class Computer {
       return emitted > 0 || waitedDrained;
     } finally {
       if (emitted > 0) {
+        this.#bumpRecovery(id);
         const suffix = `\n${id}`;
         for (const [k, existing] of this.#pixelObs.entries()) {
           if (k.endsWith(suffix)) {
@@ -703,8 +728,9 @@ export class Computer {
       if (action === "tree" || action === "set" || str(args.ref) !== "" || (action === "key" && str(args.app) !== "")) return await this.#byTree(session, source, action, args);
       const acting = action !== "screenshot" && action !== "wait";
 
-      // Capture human control generation BEFORE any await (so takeovers during open/first-frame are caught even on fail-open first calls).
+      // Capture human control generation & recovery epoch BEFORE any await.
       const startHumanGen = hub.humanControlState(id).gen;
+      const startRecovery = this.#recoveryOf(id);
 
       // What the input will be, checked before anything is opened or sent.
       const plan = acting ? this.#plan(action, args) : null;
@@ -751,16 +777,22 @@ export class Computer {
         checkPreflight(this.#pixelObs.get(key));
       }
 
-      let view = await this.#view(session, source, callEpoch);
+      let view = await this.#view(session, source, callEpoch, { acting, startRecovery });
       if (this.#epochOf(session) !== callEpoch) {
         throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
       view.touch();
       let did = "";
       if (plan !== null) {
+        if (this.#recoveryOf(id) !== startRecovery) {
+          throw new Refused(`Released stuck input on ${id} from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.`);
+        }
         const { size } = await view.frame();
         if (this.#epochOf(session) !== callEpoch) {
           throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
+        if (this.#recoveryOf(id) !== startRecovery) {
+          throw new Refused(`Released stuck input on ${id} from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.`);
         }
         const obs = this.#pixelObs.get(key);
         checkPreflight(obs, size);
@@ -782,6 +814,9 @@ export class Computer {
           if (this.#epochOf(session) !== callEpoch || view.ended || this.#views.get(key) !== view) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
           }
+          if (this.#recoveryOf(id) !== startRecovery) {
+            throw new Refused(`Released stuck input on ${id} from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.`);
+          }
           const livePersons = this.#persons(id);
           if (livePersons.length > 0) {
             throw new Refused(
@@ -796,7 +831,7 @@ export class Computer {
           }
         };
         const drained = await this.#drainPending(id, source, view, callGlobalEpoch, beforeEvent);
-        if (drained) {
+        if (drained || this.#recoveryOf(id) !== startRecovery) {
           if (this.#epochOf(session) === callEpoch) {
             this.#pixelObs.set(key, {
               width: obs?.width ?? 0,
@@ -838,17 +873,22 @@ export class Computer {
         const ms = num(args.ms) ? Math.min(WAIT_MAX, Math.max(0, args.ms)) : 1000;
         await this.#sleep(ms);
         did = `Waited ${Math.round(ms)} ms.`;
-      } else if (action === "screenshot" && this.#persons(id).length === 0) {
-        // Drain unconfirmed releases BEFORE taking a recovery screenshot (strictly skipped while a human controls the screen).
-        const drained = await this.#drainPending(id, source, view, callGlobalEpoch, () => {
-          if (this.#epochOf(session) !== callEpoch || view.ended || this.#views.get(key) !== view) {
-            throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
-          }
-          if (this.#persons(id).length > 0) {
-            throw new Refused(`A person is controlling ${id} right now, so stuck input could not be released.`);
-          }
-        });
-        if (drained) {
+      } else if (action === "screenshot") {
+        let drained = false;
+        if (this.#persons(id).length === 0) {
+          // Drain unconfirmed releases BEFORE taking a recovery screenshot (strictly skipped while a human controls the screen).
+          drained = await this.#drainPending(id, source, view, callGlobalEpoch, () => {
+            if (this.#epochOf(session) !== callEpoch || view.ended || this.#views.get(key) !== view) {
+              throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+            }
+            if (this.#persons(id).length > 0) {
+              throw new Refused(`A person is controlling ${id} right now, so stuck input could not be released.`);
+            }
+          });
+        } else if (this.#drainLock.has(id)) {
+          await this.#drainLock.get(id);
+        }
+        if (drained || view.ended || view.recoveryEpoch !== this.#recoveryOf(id)) {
           view = await this.#view(session, source, callEpoch);
           if (this.#epochOf(session) !== callEpoch) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
@@ -892,7 +932,7 @@ export class Computer {
         }
         throw error;
       }
-      if (!view.ended && this.#views.get(key) === view && this.#epochOf(session) === callEpoch) {
+      if (!view.ended && this.#views.get(key) === view && this.#epochOf(session) === callEpoch && view.recoveryEpoch === this.#recoveryOf(id) && !this.#drainLock.has(id)) {
         this.#pixelObs.set(key, {
           width: size.width,
           height: size.height,

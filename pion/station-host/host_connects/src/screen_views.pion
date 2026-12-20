@@ -75,6 +75,7 @@ struct ScreenInputGate {
   held : Mutex[Array[(String,String,String,String,ScreenReleaseTarget)]]
   handoff_gen : AtomicInt
   handoff_by : Mutex[String]
+  mut forgotten : Bool
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
@@ -119,7 +120,7 @@ fn ScreenViews::input_gate_locked(self : ScreenViews, screen : String, create : 
     found = match gates.get(screen) {
       Some(g) => Some(g)
       None if create => {
-        let g = ScreenInputGate::{ lock: Mutex::new(()), held: Mutex::new([]), handoff_gen: AtomicInt::new(self.next_epoch_locked()), handoff_by: Mutex::new("") }
+        let g = ScreenInputGate::{ lock: Mutex::new(()), held: Mutex::new([]), handoff_gen: AtomicInt::new(self.next_epoch_locked()), handoff_by: Mutex::new(""), forgotten: false }
         gates.set(screen, g)
         Some(g)
       }
@@ -221,26 +222,21 @@ fn ScreenViews::bump_human_control_locked(
   })
 }
 
-/// Clears human-control tracking and (when no active views remain) evicts the input gate for a permanently closed screen.
-/// Safe on permanent screen/tab close because the same target will never reconnect; preserves the gate if active views remain.
+/// Clears human-control tracking and evicts (or marks forgotten) the input gate for a permanently closed screen.
 pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
   self.views.with_lock(fn(views) {
     self.human_control.with_lock(fn(hc) { let _ = hc.remove(screen) })
     let mut live = false
     for vid in views.keys() {
-      if views[vid].screen == screen && views[vid].view.ended.load() == 0 {
-        live = true
-        break
+      if views[vid].screen == screen && views[vid].view.ended.load() == 0 { live = true; break }
+    }
+    self.input_gates.with_lock(fn(gates) {
+      if !live {
+        if gates.contains(screen) { let _ = gates.remove(screen); let _ = self.next_epoch_locked() }
+      } else if let Some(g) = gates.get(screen) {
+        g.forgotten = true
       }
-    }
-    if !live {
-      self.input_gates.with_lock(fn(gates) {
-        if gates.contains(screen) {
-          let _ = gates.remove(screen)
-          let _ = self.next_epoch_locked()
-        }
-      })
-    }
+    })
   })
 }
 
@@ -463,11 +459,7 @@ fn ScreenViews::drop_input_gate_locked(self : ScreenViews, screen : String, stil
   self.input_gates.with_lock(fn(gates) {
     match gates.get(screen) {
       Some(g) => {
-        if g.held.with_lock(fn(h) { h.length() > 0 }) {
-          kept = true
-        } else {
-          let _ = gates.remove(screen)
-        }
+        if !g.forgotten && g.held.with_lock(fn(h) { h.length() > 0 }) { kept = true } else { let _ = gates.remove(screen) }
       }
       None => ()
     }

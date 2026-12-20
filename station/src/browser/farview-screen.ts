@@ -82,13 +82,27 @@ export class FrameLink {
     if (!this.#closed) this.#socket.write(`${JSON.stringify(message)}\n`);
   }
 
+  /// Farview frame-port input messages (`pointer`/`wheel`/`key`/`text`) are one-way unacknowledged JSON lines
+  /// (only `frame` is request-response). `sendAsync` rejects writes on already-closed links or OS socket errors;
+  /// peer disconnects after kernel-buffered writes are detected on the next `frame` request (marking `uncertain`),
+  /// and mid-burst peer drops under `screenshot: false` cannot be confirmed without a Farview protocol ACK (same in TS and Pion).
   sendAsync(message: object): Promise<void> {
     if (this.closed) return Promise.reject(new Error("Farview frame link is closed"));
     return new Promise((resolve, reject) => {
-      this.#socket.write(`${JSON.stringify(message)}\n`, (err) => {
+      let settled = false;
+      const done = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        this.#socket.off("close", onClose);
+        this.#socket.off("error", onError);
         if (err) reject(err);
         else resolve();
-      });
+      };
+      const onClose = () => done(new Error("Farview frame link closed"));
+      const onError = (err: Error) => done(err);
+      this.#socket.once("close", onClose);
+      this.#socket.once("error", onError);
+      this.#socket.write(`${JSON.stringify(message)}\n`, (err) => done(err));
     });
   }
 
