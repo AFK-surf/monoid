@@ -28,21 +28,46 @@ fn hydrate_job_asks(db : sql_db::Db, asks : Map[String, station_jobs::JobResourc
 }
 
 // A new job's asks, kept with it (`node.newJob`'s `queue`); none kept where it asks nothing.
-fn keep_job_asks(db : sql_db::Db, asks : Map[String, station_jobs::JobResourceLimits], id : String, queue : base_codec::Json) -> Result[Unit, String] {
-  let a = match station_jobs::job_asks(queue) { Some(a) => a; None => return Ok(()) }
+fn keep_job_asks_row(db : sql_db::Db, id : String, queue : base_codec::Json) -> Result[Option[station_jobs::JobResourceLimits], String] {
+  let a = match station_jobs::job_asks(queue) { Some(a) => a; None => return Ok(None) }
   match db.run("INSERT OR REPLACE INTO job_asks (job, queue) VALUES (?1, ?2)", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(queue))]) {
-    Ok(_) => { asks.set(id, a); Ok(()) }
+    Ok(_) => Ok(Some(a))
     Err(e) => Err(e.message)
   }
 }
+
+fn keep_job_asks(db : sql_db::Db, asks : Map[String, station_jobs::JobResourceLimits], id : String, queue : base_codec::Json) -> Result[Unit, String] {
+  match keep_job_asks_row(db, id, queue)? { Some(a) => asks.set(id, a); None => () }
+  Ok(())
+}
+
+let JOB_ASKS_DELETE_BATCH : Int = 256
+let JOB_ASKS_DELETE : String = "DELETE FROM job_asks WHERE job IN (SELECT value FROM json_each(?1))"
 
 // The asks of jobs no longer in the queue's line (`line`: its jobs' ids), let go.
 fn forget_job_asks(db : sql_db::Db, asks : Map[String, station_jobs::JobResourceLimits], line : Map[String, Bool]) -> Unit {
   let gone : Array[String] = []
   for id in asks.keys() { if !line.contains(id) { gone.push(id) } }
-  for id in gone {
-    match db.run("DELETE FROM job_asks WHERE job = ?1", [base_codec::json_str(id)]) { Ok(_) => asks.remove(id); Err(_) => () }
+  if gone.length() == 0 { return }
+  if gone.length() == 1 {
+    if db.run("DELETE FROM job_asks WHERE job = ?1", [base_codec::json_str(gone[0])]) is Ok(_) { asks.remove(gone[0]) }
+    return
   }
+  let prune = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let mut i = 0
+    while i < gone.length() {
+      let ids : Array[base_codec::Json] = []
+      while i < gone.length() && ids.length() < JOB_ASKS_DELETE_BATCH {
+        ids.push(base_codec::json_str(gone[i]))
+        i += 1
+      }
+      let _ = t.run(JOB_ASKS_DELETE, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))])?
+    }
+    Ok(())
+  }
+  // A single statement commits on its own. Keep every id for the next queue read if any chunk fails.
+  let result = if gone.length() > JOB_ASKS_DELETE_BATCH && db.autocommit() { db.tx(prune) } else { prune(db) }
+  if result is Ok(_) { for id in gone { asks.remove(id) } }
 }
 
 // The task CPU slots a job of the queue's line takes: none where it runs elsewhere (a sandbox's), else what its task

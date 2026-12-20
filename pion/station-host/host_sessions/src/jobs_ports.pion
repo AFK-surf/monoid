@@ -563,21 +563,30 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
     ran_at:None,notices:[],next_restart_at:None,stop_deadline_at:None,
   }
   let sandbox_arg : Option[base_codec::Json] = match arg(args,8) { Obj(fs) => Some(base_codec::json_obj(fs)); _ => None }
-  // (a chat's 20, its schedules paused or not among them, counted in the step that keeps it: never one past)
-  match chat_jobs_full(self.db, j.session) {
-    Ok(false) => ()
-    Ok(true) => { reply(Err(rpc_err("this chat has 20 jobs already"))); return }
-    Err(e) => { reply(Err(rpc_err(e.message))); return }
-  }
-  // (its asks kept first: asks kept for a job that was never made are let go with the next line read, never a job
-  // kept without them)
-  match keep_job_asks(self.db,self.jobs.asks,id,queue) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
-  match insert_job_with_sandbox(self.db, j, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
+  match persist_new_job(self.db, self.jobs.asks, j, queue, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match sandbox_arg { Some(obj) => self.job_sandboxes.set(id, obj); None => () }
   // (as each task comes, those that ended long ago are let go: they are the store's to tell, `known_job`)
   for gone in self.jobs.forget_ended(now) { let _ = self.job_sandboxes.remove(gone) }
   let _ = self.jobs.load_from_store(j)
   reply(Ok(job_row_with(j, sandbox_arg)))
+}
+
+// Count under the same write lock that admits the job. Publish its limits only after both rows succeed.
+fn persist_new_job(db : sql_db::Db, asks : Map[String, station_jobs::JobResourceLimits], j : station_jobs::JobRecord, queue : base_codec::Json, sandbox : Option[base_codec::Json]) -> Result[Unit, String] {
+  let body = fn(t : sql_db::Db) -> Result[Option[station_jobs::JobResourceLimits], String] {
+    match chat_jobs_full(t, j.session) {
+      Ok(false) => ()
+      Ok(true) => return Err("this chat has 20 jobs already")
+      Err(e) => return Err(e.message)
+    }
+    let asked = keep_job_asks_row(t, j.id, queue)?
+    insert_job_with_sandbox(t, j, sandbox)?
+    Ok(asked)
+  }
+  let message = fn(e : sql_db::SqlError) -> String { e.message }
+  let result = if db.autocommit() { db.tx_err(body, message) } else { db.savepoint_err("persist_new_job", body, message) }
+  match result? { Some(a) => asks.set(j.id, a); None => () }
+  Ok(())
 }
 
 // A job's row with where it runs (`size`, the sandbox's place: store/rows.ts `toJob`) in the one write: a job of a
