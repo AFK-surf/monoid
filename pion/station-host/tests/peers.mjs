@@ -131,12 +131,12 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       ws.send(JSON.stringify({ type: "state", ...place(peer) }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
-    const boot = async (p) => {
+    const boot = async (p, env = {}) => {
       p.ips = [];
       presence.delete(p.id);
       let stderrText = "";
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+        env: { ...process.env, ...env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
         stdio: ["ignore", "ignore", "pipe"],
       });
       p.child.stderr.on("data", (chunk) => {
@@ -499,7 +499,8 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     } finally { persisted.close(); }
     beta.child.kill("SIGTERM");
     assert.deepEqual(await beta.ended, [0, null]);
-    await boot(beta);
+    // The host sampler publishes the config change to the Hub below. Sample sooner on this boot.
+    await boot(beta, { STILLFAIL_TEST_LOAD_SAMPLE_MS: "500" });
     await until(async () => {
       assert.equal((await task({ action: "get", key: "second-small" })).job.queued, true);
       assert.ok((await task({ action: "get", key: "canary-small" })).job.pgid > 0);

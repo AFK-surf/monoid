@@ -71,7 +71,30 @@ test("log-export blocks disabled leaks and cancels an 8s slow collector within t
 });
 
 test("handover-wave7: 30 vs 300 bounded A->B->A", async (t) => {
-  await runBinary(["w7-handover-bounded", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+  // Each handover needs the process-wide shell. Give each size its own process and directories.
+  const [few, many] = await Promise.all([30, 300].map(async (n) => {
+    const { stdout } = await runBinary([`w7-handover-bounded-${n}`, await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+    const stats = JSON.parse(stdout);
+    for (const key of ["outs", "ins", "start_dir_scans", "start_in_reads", "trip_dir_scans", "trip_in_reads",
+      "there_rpcs", "back_rpcs", "job_trip_bytes", "idle_trip_bytes", "lone_job_bytes", "plan_job_count"]) {
+      assert.ok(Number.isSafeInteger(stats[key]), `${n} records: invalid ${key}`);
+    }
+    return stats;
+  }));
+
+  // Keep these checks in step with the serial w7_handover_bounded_case.
+  assert.ok(many.outs >= 300 && many.ins >= 300, "300+ kept records seeded");
+  assert.ok(few.start_dir_scans === 1 && many.start_dir_scans === 1, "startup scans /in exactly once");
+  assert.ok(few.start_in_reads === few.ins && many.start_in_reads === many.ins, "startup reads each /in record once");
+  assert.ok(few.trip_dir_scans === 0 && many.trip_dir_scans === 0, "no /in scans during the round trip");
+  assert.ok(few.trip_in_reads === many.trip_in_reads && few.trip_in_reads <= 1, "constant /in reads on return");
+  assert.ok(few.there_rpcs > 0 && few.back_rpcs > 0, "round-trip RPCs counted");
+  assert.equal(many.there_rpcs, few.there_rpcs, "constant outbound handover RPCs across 30 vs 300");
+  assert.equal(many.back_rpcs, few.back_rpcs, "constant return handover RPCs across 30 vs 300");
+  assert.ok(few.job_trip_bytes > 0 && many.job_trip_bytes === few.job_trip_bytes, "constant jobs.log append");
+  assert.ok(few.idle_trip_bytes === 0 && many.idle_trip_bytes === 0, "idle chat writes 0 bytes to jobs.log");
+  assert.ok(few.lone_job_bytes > 0 && many.lone_job_bytes === few.lone_job_bytes, "constant lone job move bytes");
+  assert.ok(few.plan_job_count === 1 && many.plan_job_count === 1, "lone job recorded in move/jobs.log");
 });
 
 test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding", async (t) => {
@@ -576,6 +599,9 @@ for (const [name, what] of [
   });
 }
 
+// Start the two-second dial race while the remaining handovers can still overlap it.
+test("a cloud entry dialed a second after the direct route, or at once when it fails, the request sent once", cloudEntry);
+
 test("handover: history=without skips transcripts on both move and move.back while history=with carries them", async (t) => {
   await Promise.all(["w7b-handover-history-1", "w7b-handover-history-2"].map(async (sub) => {
     const data = await realpath(await sandbox(t));
@@ -850,7 +876,7 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgCxEf30b4LdeJvgxH
 CbE2wrYRHdZu/oArZFi3DZ1MEZChRANCAARYEFNyrIyNVuaUbUgskyAfLb9y5PKd
 yuprg8kKXnUYHtiubfxO0vLe/4NRaeQ5/MT+qh9Q2OcM8g/9akmgFkcn
 -----END PRIVATE KEY-----`;
-test("a cloud entry dialed a second after the direct route, or at once when it fails, the request sent once", async (t) => {
+async function cloudEntry(t) {
   const root = await sandbox(t);
   const ca = join(root, "ca.pem");
   await writeFile(ca, TEST_CA + "\n");
@@ -927,7 +953,8 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   assert.equal(cHangHang.body, null, "neither route answering fails, within its budget");
   assert.match(cHangHang.error, /release download failed/);
   assert.equal(cDirectOnly.body, "direct", "no entry: the direct route alone");
-});
+}
+
 test("legacy HTTP+SSE managed MCP server handshake, tool calls, header refresh, errors, and drop", async (t) => {
   const root = await sandbox(t);
   await run(root, "mcp-sse", root);
