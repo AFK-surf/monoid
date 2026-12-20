@@ -556,10 +556,14 @@ fn claude_probe(
   }
   let dir = station_sys::tmpdir() + "/stillfail-claude-probe-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   match station_sys::mkdir_mode(dir,mode=448) { Ok => (); _ => return ProbeFailed }
-  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:dir,env_set:env,env_unset:unset}
   let argv = ["claude"]
   for a in claude_probe_args() { argv.push(a) }
-  let outcome = match proc::child_spawn(w,argv,options) {
+  let run_argv = match pool_cgroup_prepare_spawn(w, argv, env, unset) {
+    Ok(a) => a
+    Err(_) => return ProbeFailed
+  }
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:dir,env_set:env,env_unset:unset}
+  let outcome = match proc::child_spawn(w,run_argv,options) {
     Err(_) => ProbeFailed
     Ok(child) => {
       proc::child_close_stdin(w,child)
@@ -661,8 +665,9 @@ fn claude_auth_status(
     }
     apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset))?
   }
+  let run_argv = pool_cgroup_prepare_spawn(w, ["claude","auth","status"], env, unset)?
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:unset}
-  let child = match proc::child_spawn(w,["claude","auth","status"],options) { Ok(c) => c; Err(_) => return Ok(None) }
+  let child = match proc::child_spawn(w,run_argv,options) { Ok(c) => c; Err(_) => return Ok(None) }
   proc::child_close_stdin(w,child)
   let text = StringBuilder::new()
   let deadline = clock_monotonic_us() / 1000L + 30000L

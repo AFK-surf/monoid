@@ -3,10 +3,11 @@
 // no CDP Fetch interception, and no JS hooks; all outbound traffic goes through `PoolEgressProxy` over AF_UNIX.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, chmod, constants as fsConstants, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, constants as fsConstants, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { profileFetch, sameIpAddress } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
@@ -16,6 +17,7 @@ import { linuxScreenBinary, type LinuxNativeStart } from "../screens/linux-nativ
 import type { Clip, Frame, ScreenInput } from "../screens/source.ts";
 import { childPipe } from "../screens/win-desktop.ts";
 import { EVDEV } from "../screens/x11-desktop.ts";
+import { isPoolIpLiteral, redactPoolProxyUrl } from "../share/pool-login.ts";
 import { readAccountPasskeys } from "./account-browsers.ts";
 import { ACCOUNT_CHROME_ARGS } from "./chrome.ts";
 import { POOL_BROWSER_CLIPBOARD_MOST, type PoolBrowserEnd, type PoolBrowserFit, type PoolBrowserNav, type PoolBrowserTabs, type PoolBrowserViewOptions } from "./pool-browser-wire.ts";
@@ -44,6 +46,10 @@ const KILL_WAIT_MS = 2_000;
 const POLL_MS = 50;
 const XVFB_READY_MS = 5_000;
 const CLIPBOARD_SAMPLE_MS = 400;
+const EGRESS_PREFLIGHT_TIMEOUT_MS = 10_000;
+const DEFAULT_PREFLIGHT_LOOPBACK_URL = "http://127.0.0.1:80/";
+const DEFAULT_PREFLIGHT_TRACE_URL = "https://cloudflare.com/cdn-cgi/trace";
+const WEBRTC_DISABLE_NON_PROXIED_UDP_ARG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
 const allocatedDisplays = new Set<number>();
 
@@ -196,13 +202,210 @@ export function buildXauthBuffer(host: string, displayNum: number, cookie: Buffe
   return Buffer.concat([entry(256, Buffer.from(host, "utf8")), entry(65535, Buffer.alloc(0))]);
 }
 
+/// Computes the Chromium `intl.accept_languages` / `intl.selected_languages` value for a BCP-47 tag.
+export function poolAcceptLanguages(lang: string): string {
+  const trimmed = lang.trim();
+  const base = trimmed.split("-")[0]!.toLowerCase();
+  if (base === "en") {
+    return trimmed.toLowerCase() === "en" ? "en" : `${trimmed},en`;
+  }
+  return `${trimmed},${base},en-US,en`;
+}
+
+function normalizeLocaleToken(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
+}
+
+/// Resolves POSIX `LANG`/`LC_ALL` and `LANGUAGE` values from a BCP-47 language tag.
+/// When `availableLocales` (from `locale -a`) is supplied and does not include the requested locale,
+/// falls back to `en_US.UTF-8` if present, otherwise `C.UTF-8`.
+export function resolveX11PoolPosixLocale(
+  egressLang: string,
+  availableLocales?: readonly string[],
+): { posix: string; language: string } {
+  const trimmed = egressLang.trim();
+  const base = trimmed.split("-")[0]!;
+  const posixBase = trimmed.replace(/-/g, "_");
+  const candidate = `${posixBase}.UTF-8`;
+  const language = trimmed === base ? base : `${posixBase}:${base}`;
+  if (availableLocales !== undefined) {
+    const has = (loc: string) => {
+      const target = normalizeLocaleToken(loc);
+      return availableLocales.some((entry) => normalizeLocaleToken(entry) === target);
+    };
+    if (has(candidate)) return { posix: candidate, language };
+    if (has("en_US.UTF-8")) return { posix: "en_US.UTF-8", language };
+    return { posix: "C.UTF-8", language };
+  }
+  return { posix: candidate, language };
+}
+
+async function listSystemLocales(env: NodeJS.ProcessEnv): Promise<string[]> {
+  try {
+    const { stdout } = await runExec("locale", ["-a"], { env, timeout: 2_000 });
+    return stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+  } catch {
+    return [];
+  }
+}
+
+/// Pre-writes `<profileDir>/Default/Preferences` (`0700` dir, `0600` file), shallow-merging any existing JSON.
+/// Always enables third-party cookies for OAuth flows and disables non-proxied WebRTC UDP.
+export async function writeX11PoolPreferences(profileDir: string, egressLang?: string): Promise<void> {
+  const defaultDir = join(profileDir, "Default");
+  const prefsPath = join(defaultDir, "Preferences");
+  await mkdir(defaultDir, { recursive: true, mode: 0o700 });
+  await chmod(defaultDir, 0o700);
+  let root: Record<string, unknown> = {};
+  try {
+    const raw = await readFile(prefsPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      root = { ...(parsed as Record<string, unknown>) };
+    }
+  } catch {}
+  const sub = (key: string): Record<string, unknown> => {
+    const cur = root[key];
+    return cur !== null && typeof cur === "object" && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {};
+  };
+  root.profile = { ...sub("profile"), cookie_controls_mode: 0 };
+  root.webrtc = {
+    ...sub("webrtc"),
+    ip_handling_policy: "disable_non_proxied_udp",
+    multiple_routes_enabled: false,
+    nonproxied_udp_enabled: false,
+  };
+  const lang = typeof egressLang === "string" ? egressLang.trim() : "";
+  if (lang !== "") {
+    const accept = poolAcceptLanguages(lang);
+    root.intl = {
+      ...sub("intl"),
+      accept_languages: accept,
+      selected_languages: accept,
+    };
+  }
+  await writeFile(prefsPath, `${JSON.stringify(root)}\n`, { mode: 0o600 });
+  await chmod(prefsPath, 0o600);
+}
+
+/// Parses the `ip=` line from a Cloudflare `/cdn-cgi/trace` response body.
+export function parseCloudflareTraceIp(body: string): string | null {
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("ip=")) continue;
+    const value = line.slice(3).trim();
+    return isPoolIpLiteral(value) ? value : null;
+  }
+  return null;
+}
+
+export type PoolEgressPreflightFetch = (
+  url: string,
+  opts: { proxyUrl: string; signal: AbortSignal; connectTimeoutMs: number },
+) => Promise<Response>;
+
+/// Fail-closed egress proxy preflight before launching Chromium:
+/// 1. Loopback target (`http://127.0.0.1:80/`) through the proxy must NOT return 2xx.
+/// 2. Upstream trace (`https://cloudflare.com/cdn-cgi/trace`) through the proxy must succeed with a valid `ip=`
+///    and match `expectedIp` when provided.
+export async function runPoolEgressPreflight(o: {
+  proxyUrl: string;
+  expectedIp?: string;
+  env?: NodeJS.ProcessEnv;
+  fetch?: PoolEgressPreflightFetch;
+}): Promise<{ ip: string }> {
+  const env = o.env ?? process.env;
+  if (env.STILLFAIL_POOL_EGRESS_PREFLIGHT_SKIP === "1") {
+    return { ip: o.expectedIp?.trim() || "0.0.0.0" };
+  }
+  const doFetch: PoolEgressPreflightFetch =
+    o.fetch ??
+    ((url, opts) =>
+      profileFetch(url, {
+        method: "GET",
+        proxyUrl: opts.proxyUrl,
+        signal: opts.signal,
+        connectTimeoutMs: opts.connectTimeoutMs,
+      }));
+  const loopbackUrl = env.STILLFAIL_POOL_EGRESS_PREFLIGHT_LOOPBACK_URL?.trim() || DEFAULT_PREFLIGHT_LOOPBACK_URL;
+  const traceUrl = env.STILLFAIL_POOL_EGRESS_PREFLIGHT_TRACE_URL?.trim() || DEFAULT_PREFLIGHT_TRACE_URL;
+  const safeProxy = redactPoolProxyUrl(o.proxyUrl);
+
+  // Check 1: loopback interception through proxy must fail or return non-2xx.
+  const loopAc = new AbortController();
+  const stopLoop = wall.after(EGRESS_PREFLIGHT_TIMEOUT_MS, () => loopAc.abort()); // timer: cap loopback egress preflight probe
+  let loopbackReachable = false;
+  try {
+    const res = await doFetch(loopbackUrl, {
+      proxyUrl: o.proxyUrl,
+      signal: loopAc.signal,
+      connectTimeoutMs: EGRESS_PREFLIGHT_TIMEOUT_MS,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      loopbackReachable = true;
+    }
+    try { await res.body?.cancel(); } catch {}
+  } catch {
+    // Expected: proxy rejected loopback target.
+  } finally {
+    stopLoop();
+  }
+  if (loopbackReachable) {
+    log.warn("browser", "egress proxy preflight rejected: loopback target was reachable", { proxy: safeProxy });
+    throw new Error("egress proxy preflight failed: loopback target was reachable");
+  }
+
+  // Check 2: upstream trace liveness and IP check.
+  const traceAc = new AbortController();
+  const stopTrace = wall.after(EGRESS_PREFLIGHT_TIMEOUT_MS, () => traceAc.abort()); // timer: cap upstream trace egress preflight probe
+  let traceBody = "";
+  try {
+    const res = await doFetch(traceUrl, {
+      proxyUrl: o.proxyUrl,
+      signal: traceAc.signal,
+      connectTimeoutMs: EGRESS_PREFLIGHT_TIMEOUT_MS,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    traceBody = await res.text();
+  } catch {
+    log.warn("browser", "egress proxy preflight rejected: upstream trace unreachable", { proxy: safeProxy });
+    throw new Error(`egress proxy preflight failed: upstream trace unreachable via ${safeProxy}`);
+  } finally {
+    stopTrace();
+  }
+
+  const ip = parseCloudflareTraceIp(traceBody);
+  if (ip === null) {
+    log.warn("browser", "egress proxy preflight rejected: empty egress ip", { proxy: safeProxy });
+    throw new Error(`egress proxy preflight failed: empty egress ip via ${safeProxy}`);
+  }
+  const expected = o.expectedIp?.trim() ?? "";
+  if (expected !== "" && !sameIpAddress(ip, expected)) {
+    log.warn("browser", "egress proxy preflight rejected: egress ip mismatch", { proxy: safeProxy, ip, expected });
+    throw new Error(`egress proxy preflight failed: egress ip ${ip} did not match expected ${expected} via ${safeProxy}`);
+  }
+  return { ip };
+}
+
 /// Builds the Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
 /// When `transparentEgress` is true (`pool-netns` transparent veth+SNAT mode), omits `--proxy-server` and
 /// `--proxy-bypass-list` so Chromium connects directly inside its isolated netns without proxy flags.
-export function x11PoolChromiumArgs(profile: string, initialUrl: string, width = 1280, height = 900, transparentEgress = false): string[] {
+export function x11PoolChromiumArgs(
+  profile: string,
+  initialUrl: string,
+  width = 1280,
+  height = 900,
+  transparentEgress = false,
+  egressLang?: string,
+): string[] {
+  const lang = typeof egressLang === "string" ? egressLang.trim() : "";
   return [
     `--user-data-dir=${profile}`,
     ...(transparentEgress ? [] : ["--proxy-server=@POOL_PROXY_URL@", "--proxy-bypass-list=<-loopback>"]),
+    WEBRTC_DISABLE_NON_PROXIED_UDP_ARG,
+    ...(lang !== "" ? [`--lang=${lang}`] : []),
     "--window-position=0,0",
     `--window-size=${width},${height}`,
     "--no-first-run",
@@ -228,6 +431,9 @@ export function x11PoolLaunchArgs(o: {
   xauthority: string;
   home?: string;
   lang?: string;
+  egressTimezone?: string;
+  egressLang?: string;
+  availableLocales?: readonly string[];
   width?: number;
   height?: number;
   egressProxyUrl?: string;
@@ -236,6 +442,8 @@ export function x11PoolLaunchArgs(o: {
   callbackPort?: number;
 }): { program: string; args: string[] } {
   const transparentEgress = typeof o.egressSourceIp === "string" && o.egressSourceIp.trim() !== "";
+  const egressLang = typeof o.egressLang === "string" ? o.egressLang.trim() : "";
+  const egressTimezone = typeof o.egressTimezone === "string" ? o.egressTimezone.trim() : "";
   const args = [
     "-n",
     o.helper,
@@ -263,8 +471,16 @@ export function x11PoolLaunchArgs(o: {
     `XAUTHORITY=${o.xauthority}`,
   );
   if (o.home) args.push("--env", `HOME=${o.home}`);
-  args.push("--env", `LANG=${o.lang || "en_US.UTF-8"}`);
-  args.push("--", o.chromium, ...x11PoolChromiumArgs(o.profile, o.initialUrl, o.width ?? 1280, o.height ?? 900, transparentEgress));
+  if (egressLang !== "") {
+    const resolved = resolveX11PoolPosixLocale(egressLang, o.availableLocales);
+    args.push("--env", `LANG=${resolved.posix}`, "--env", `LC_ALL=${resolved.posix}`, "--env", `LANGUAGE=${resolved.language}`);
+  } else {
+    args.push("--env", `LANG=${o.lang || "en_US.UTF-8"}`);
+  }
+  if (egressTimezone !== "") {
+    args.push("--env", `TZ=${egressTimezone}`);
+  }
+  args.push("--", o.chromium, ...x11PoolChromiumArgs(o.profile, o.initialUrl, o.width ?? 1280, o.height ?? 900, transparentEgress, egressLang || undefined));
   return { program: "sudo", args };
 }
 
@@ -281,7 +497,12 @@ export function x11PoolOpenTabArgs(o: {
   xauthority: string;
   home?: string;
   lang?: string;
+  egressTimezone?: string;
+  egressLang?: string;
+  availableLocales?: readonly string[];
 }): { program: string; args: string[] } {
+  const egressLang = typeof o.egressLang === "string" ? o.egressLang.trim() : "";
+  const egressTimezone = typeof o.egressTimezone === "string" ? o.egressTimezone.trim() : "";
   const args = [
     "-n",
     o.helper,
@@ -296,7 +517,15 @@ export function x11PoolOpenTabArgs(o: {
     `XAUTHORITY=${o.xauthority}`,
   ];
   if (o.home) args.push("--env", `HOME=${o.home}`);
-  args.push("--env", `LANG=${o.lang || "en_US.UTF-8"}`);
+  if (egressLang !== "") {
+    const resolved = resolveX11PoolPosixLocale(egressLang, o.availableLocales);
+    args.push("--env", `LANG=${resolved.posix}`, "--env", `LC_ALL=${resolved.posix}`, "--env", `LANGUAGE=${resolved.language}`);
+  } else {
+    args.push("--env", `LANG=${o.lang || "en_US.UTF-8"}`);
+  }
+  if (egressTimezone !== "") {
+    args.push("--env", `TZ=${egressTimezone}`);
+  }
   args.push("--", o.chromium, `--user-data-dir=${o.profile}`, o.url);
   return { program: "sudo", args };
 }
@@ -1005,6 +1234,10 @@ export type X11PoolBrowserOptions = {
   egressProxyUrl?: string;
   egressSourceIp?: string;
   egressDns?: string;
+  egressTimezone?: string;
+  egressLang?: string;
+  egressExpectedIp?: string;
+  preflightFetch?: PoolEgressPreflightFetch;
   noteRequest: (url: string) => void;
   noteNavigation?: (url: string) => void;
   now: () => number;
@@ -1020,6 +1253,8 @@ export class X11PoolBrowser implements PoolBrowserLike {
   #display = "";
   #xauthPath = "";
   #egressSock = "";
+  #profileDir = "";
+  #availableLocales: string[] | undefined = undefined;
   #childEnv: NodeJS.ProcessEnv = {};
   #xvfb: ChildProcess | null = null;
   #openbox: ChildProcess | null = null;
@@ -1049,9 +1284,24 @@ export class X11PoolBrowser implements PoolBrowserLike {
     const uid = typeof process.getuid === "function" ? process.getuid() : 0;
     const gid = typeof process.getgid === "function" ? process.getgid() : 0;
 
+    const useUpstreamProxy = typeof this.#o.egressProxyUrl === "string" && this.#o.egressProxyUrl !== "";
+    if (useUpstreamProxy) {
+      await runPoolEgressPreflight({
+        proxyUrl: this.#o.egressProxyUrl!,
+        ...(this.#o.egressExpectedIp !== undefined ? { expectedIp: this.#o.egressExpectedIp } : {}),
+        env: baseEnv,
+        ...(this.#o.preflightFetch !== undefined ? { fetch: this.#o.preflightFetch } : {}),
+      });
+    }
+
     await mkdir(this.#o.runDir, { recursive: true, mode: 0o700 });
     this.#egressSock = join(this.#o.runDir, "egress.sock");
     this.#xauthPath = join(this.#o.runDir, "xauth");
+    // Ephemeral profile inside runDir so it is always destroyed on browser exit (no residual cookies/history).
+    this.#profileDir = join(this.#o.runDir, "profile");
+    await mkdir(this.#profileDir, { recursive: true, mode: 0o700 });
+    await chmod(this.#profileDir, 0o700);
+    await writeX11PoolPreferences(this.#profileDir, this.#o.egressLang);
 
     try {
       const displayNum = await this.#startXvfb(baseEnv);
@@ -1070,19 +1320,24 @@ export class X11PoolBrowser implements PoolBrowserLike {
       });
       await this.#proxy.listen();
 
-      const useUpstreamProxy = typeof this.#o.egressProxyUrl === "string" && this.#o.egressProxyUrl !== "";
+      if (typeof this.#o.egressLang === "string" && this.#o.egressLang.trim() !== "") {
+        this.#availableLocales = await listSystemLocales(baseEnv);
+      }
       const launch = x11PoolLaunchArgs({
         helper,
         uid,
         gid,
         proxySock: this.#egressSock,
         chromium: this.#o.chromium,
-        profile: this.#o.profile,
+        profile: this.#profileDir,
         initialUrl: url,
         display: this.#display,
         xauthority: this.#xauthPath,
         home: baseEnv.HOME,
         lang: baseEnv.LANG,
+        ...(this.#o.egressTimezone !== undefined ? { egressTimezone: this.#o.egressTimezone } : {}),
+        ...(this.#o.egressLang !== undefined ? { egressLang: this.#o.egressLang } : {}),
+        ...(this.#availableLocales !== undefined ? { availableLocales: this.#availableLocales } : {}),
         width: this.#size.width,
         height: this.#size.height,
         ...(!useUpstreamProxy && this.#o.egressSourceIp !== undefined ? { egressSourceIp: this.#o.egressSourceIp } : {}),
@@ -1179,12 +1434,15 @@ export class X11PoolBrowser implements PoolBrowserLike {
       uid,
       gid,
       chromium: this.#o.chromium,
-      profile: this.#o.profile,
+      profile: this.#profileDir || this.#o.profile,
       url,
       display: this.#display,
       xauthority: this.#xauthPath,
       home: baseEnv.HOME,
       lang: baseEnv.LANG,
+      ...(this.#o.egressTimezone !== undefined ? { egressTimezone: this.#o.egressTimezone } : {}),
+      ...(this.#o.egressLang !== undefined ? { egressLang: this.#o.egressLang } : {}),
+      ...(this.#availableLocales !== undefined ? { availableLocales: this.#availableLocales } : {}),
     });
     await runExec(cmd.program, cmd.args, { env: this.#childEnv, timeout: 10_000 }).catch(() => {});
     this.#changed();

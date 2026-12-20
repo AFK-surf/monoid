@@ -52,7 +52,7 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
 
 // The pool's entry for sign-in `p` (its run: `p`'s start).
 fn plt_entry(id : String, p : ProfileLogin) -> PoolLoginEntry {
-  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: None, egress_dns: None, egress_proxy_url: None }
+  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None }
 }
 
 // A config put as the share actor hands it on: how often the station had left the pool's role, and its `login`.
