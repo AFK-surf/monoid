@@ -120,6 +120,91 @@ fn AccountLeases::release_all(self : AccountLeases, share : Option[host_upkeep::
   self.pending.clear()
 }
 
+/// Exports non-expired external leases for `<data>/run/handover.json` (metadata only, never tokens/secrets).
+fn AccountLeases::export_handover(self : AccountLeases, now_ms : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for id in self.leases.keys() {
+    let l = self.leases[id]
+    if l.lease_expires_at_ms <= now_ms { continue }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(l.id)),
+      ("profileId", base_codec::json_str(l.profile_id)),
+      ("runtime", base_codec::json_str(l.runtime)),
+    ]
+    match l.model {
+      Some(m) if m != "" => fields.push(("model", base_codec::json_str(m)))
+      _ => ()
+    }
+    match l.workspace {
+      Some(ws) if ws != "" => fields.push(("workspace", base_codec::json_str(ws)))
+      _ => ()
+    }
+    fields.push(("borrowed", base_codec::json_bool(l.borrowed)))
+    fields.push(("slotKey", base_codec::json_str(l.slot_key)))
+    fields.push(("tokenExpiresAtMs", base_codec::json_int64(l.token_expires_at_ms)))
+    fields.push(("leaseExpiresAtMs", base_codec::json_int64(l.lease_expires_at_ms)))
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// Restores non-expired external leases from `<data>/run/handover.json`, re-adopting borrowed slots.
+fn AccountLeases::restore_handover(
+  self : AccountLeases,
+  items : Array[base_codec::Json],
+  now_ms : Int64,
+  share : Option[host_upkeep::ShareHandle],
+) -> Bool {
+  let mut restored = false
+  for item in items {
+    let id = field(item, "id")
+    let profile_id = field(item, "profileId")
+    let runtime = field(item, "runtime")
+    let slot_key = field(item, "slotKey")
+    let lease_expires_at_ms = match prop(item, "leaseExpiresAtMs") {
+      Num(n, _) => n.to_int64()
+      _ => 0L
+    }
+    if !valid_lease_id_segment(id) || profile_id == "" || (runtime != "claude" && runtime != "agy") || slot_key == "" || lease_expires_at_ms <= now_ms {
+      continue
+    }
+    let max_lease_exp = now_ms + ACCOUNT_LEASE_TTL_MAX_SEC.to_int64() * 1000L
+    let clamped_lease_exp = if lease_expires_at_ms > max_lease_exp { max_lease_exp } else { lease_expires_at_ms }
+    let token_expires_at_ms = match prop(item, "tokenExpiresAtMs") {
+      Num(n, _) => n.to_int64()
+      _ => 0L
+    }
+    let model = non_empty_lease_str(prop(item, "model"))
+    let workspace = non_empty_lease_str(prop(item, "workspace"))
+    let borrowed = prop(item, "borrowed") is Bool(true)
+    self.leases.set(id, ExternalLease::{
+      id: id,
+      profile_id: profile_id,
+      runtime: runtime,
+      model: model,
+      workspace: workspace,
+      borrowed: borrowed,
+      slot_key: slot_key,
+      token_expires_at_ms: token_expires_at_ms,
+      lease_expires_at_ms: clamped_lease_exp,
+    })
+    if borrowed {
+      match share {
+        Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotAdopt(profile_id, slot_key, workspace.unwrap_or(""))) }
+        None => ()
+      }
+    }
+    restored = true
+  }
+  restored
+}
+
+/// Clears in-memory lease maps during handover without sending `SlotRelease` so the successor can adopt borrowed slots.
+fn AccountLeases::clear_for_handover(self : AccountLeases) -> Unit {
+  self.leases.clear()
+  self.pending.clear()
+}
+
 pub enum AccountLeaseJobKind {
   Acquire(String, String, Option[String], Option[String], Option[String], Int, ImmArray[String], Bool, String)
   Renew(String)

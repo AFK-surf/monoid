@@ -102,8 +102,8 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
 }
 
 // Writes the handover naming `sessions` to `<run>/handover.json`, whole or not at all, 0600, no link followed.
-fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Result[Unit, String] {
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [] })
+fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases })
   station_sessions_host::validate_handover_file_size(text)?
   match station_sys::write_atomic_under_nofollow(run, "handover.json", text.to_bytes(), 384) {
     Ok(_) => Ok(())
@@ -366,13 +366,21 @@ fn handed_afresh_pending(sessions : Array[base_codec::Json]) -> Map[String, Bool
   out
 }
 
-fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String]) -> Unit {
+fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String], handing_over~ : Bool = false) -> Bool {
   let _ = station_sys::mkdir_p(data + "/run")
-  match write_handover_file(data + "/run", handover_sessions(db, data, owner, handed, told, owner.wall_ms(w))) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "handover: " + e)
+  let now_ms = owner.wall_ms(w)
+  let account_leases = if handing_over {
+    let _ = owner.failover.account_leases.sweep(now_ms, owner.borrow.share)
+    owner.failover.account_leases.export_handover(now_ms)
+  } else {
+    []
+  }
+  let write_ok = match write_handover_file(data + "/run", handover_sessions(db, data, owner, handed, told, now_ms), account_leases=account_leases) {
+    Ok(_) => true
+    Err(e) => { io_eprintln(w, "handover: " + e); false }
   }
   owner.model_servers.close()
+  handing_over && write_ok
 }
 
 // The handover the process before left, claimed: the turn each session had under way by it (key to turn id), and what
@@ -420,10 +428,12 @@ struct ClaimedHandover {
   // Sessions handed over whose process no longer runs as the session would (`stale` / `restart`): its turn followed on
   // it, never a later one (`adopt_left_turns`).
   reopen : Map[String, Bool]
+  // Active external `account-lease.sock` leases exported across station handover (metadata only, never tokens).
+  account_leases : Array[base_codec::Json]
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new() }
+  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [] }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -753,6 +763,9 @@ fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, 
     owner.failover.tools.retry_due.set(k, PendingToolsRetry::{ key: k, due_ms: now_mono + left_ms, thread_id: tid, trigger_ts: "" })
   }
   owner.model_servers.settled()
+  if owner.failover.account_leases.restore_handover(handed.account_leases, now, owner.borrow.share) {
+    owner.borrow.sync_local_active(owner)
+  }
 }
 
 fn settle_and_restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
@@ -856,7 +869,7 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
       Ok(file) => {
         let (tu, tr, tm) = handed_tools_state(file.sessions)
         let (switching, pending, runtimes) = handed_switching(file.sessions)
-        (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions) }, None)
+        (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases }, None)
       }
     }
   }
