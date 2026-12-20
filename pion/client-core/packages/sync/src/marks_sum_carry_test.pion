@@ -23,9 +23,10 @@ fn msc_st(i : Int) -> String {
 
 /// A core over real SQLite with `n` stations, each with an alert, a wait, a done unread and a done read chat (thread
 /// `1000 * i + k`), derived and indexed as an open after the first views leaves them.
-fn msc_open(name : String, n : Int, install : Bool = true) -> (ClientCore, sqlite_shell::SqliteShell) {
+fn msc_open(name : String, n : Int, install : Bool = true, fresh_schema : Bool = false) -> (ClientCore, sqlite_shell::SqliteShell) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  if !fresh_schema { s.seed_empty_account(name) }
   let db = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("marks sum carry: open: " + e.message)
@@ -162,7 +163,7 @@ test "marks counts kept in memory: a told write rereads its station alone; untol
 }
 
 test "marks counts: a station read whole keeps its counts where the table is made, never makes it" {
-  let (core, s) = msc_open("msc-whole", 4)
+  let (core, s) = msc_open("msc-whole", 4, fresh_schema=true)
   let db = core.db
   mt_run(db, "DELETE FROM chat_marks_sum")
   let whole = views::MarksMemo::new()
@@ -176,7 +177,7 @@ test "marks counts: a station read whole keeps its counts where the table is mad
   msc_must(pcs_asked(s, at, to, views::MARKS_MANY) == 0 && pcs_asked(s, at, to, views::MARKS_ONE) == 0, "summary of counts alone")
   msc_must(out == msc_cold(db), "same as cold")
   s.dispose()
-  let (old, s2) = msc_open("msc-whole-old", 4, install=false)
+  let (old, s2) = msc_open("msc-whole-old", 4, install=false, fresh_schema=true)
   msc_must(store::marks_sum_ready(old.db) == Some(false), "not made")
   let m = views::MarksMemo::new()
   let _ = mbb_marks(old.db, m, false)

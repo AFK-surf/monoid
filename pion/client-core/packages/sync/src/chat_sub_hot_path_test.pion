@@ -146,7 +146,7 @@ test "S1: SSE session summary update skips JOBS_CARD_CHECK_ONE_arr and matches c
 test "S2: cross-station MdStores flush does not force another station to rerun sql_md_reading_prefixes" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "b5cj-s2", 0, fresh_schema=true)
+  let core = co_open(rt, s, "b5cj-s2", 0)
   let _ = store::ensure_md_kept(core.db)
   let st_a = "ws/st-a"
   let st_b = "ws/st-b"

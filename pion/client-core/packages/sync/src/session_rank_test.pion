@@ -62,7 +62,7 @@ fn rank_splice(xs : Array[String], at : Int, add : Array[String], remove : Int) 
 test "session ranks keep the longest ordered set across list edits and live heads" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cf_core(rt, s, "session-ranks", fresh_schema=true)
+  let core = cf_core(rt, s, "session-ranks")
   let db = core.db
   rank_watch(db)
   let mut keys : Array[String] = []
@@ -94,7 +94,7 @@ test "session ranks keep the longest ordered set across list edits and live head
 test "session ranks normalize the entire list when interpolation runs out of precision" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let db = cf_core(rt, s, "session-gap", fresh_schema=true).db
+  let db = cf_core(rt, s, "session-gap").db
   rank_watch(db)
   let mut keys = ["a", "b", "c"]
   rank_check(s, db, keys, 3, 0)

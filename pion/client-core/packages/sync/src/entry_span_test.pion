@@ -507,6 +507,7 @@ test "entry_span bench: history_entries_batch of entry_span against the count, a
   let rounds = 15
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let name = "es-bench"
+  s.seed_empty_account(name)
   let seeded = es_open(s, name)
   let total = es_bench_seed(seeded, threads)
   es_must(seeded.verified_tables.contains(store::ENTRY_SPAN_READY), "bench ready")
@@ -590,8 +591,10 @@ test "entry_span bench: history_entries_batch of entry_span against the count, a
   }
   // What a write of `entry` costs with entry_span's triggers and without (origin/main's), paired: the same rows into two
   // databases seeded alike, the order switched each round; single-row puts as a station's events write them.
+  s.seed_empty_account("es-bench-w")
   let with_db = es_open(s, "es-bench-w")
   let _ = es_bench_seed(with_db, 60)
+  s.seed_empty_account("es-bench-wo")
   let without_db = es_open(s, "es-bench-wo")
   let _ = es_bench_seed(without_db, 60)
   for t in ["entry_span_was", "entry_span_put", "entry_span_set", "entry_span_drop"] { es_run(without_db, "DROP TRIGGER " + t) }

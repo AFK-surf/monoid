@@ -89,6 +89,7 @@ test "overview one: ordered overrides, hot text reuse and malformed edits" {
 test "overview one: marker type, exact ordinal and slot proof" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("one-marker")
   let db = css_real_db(sh, "one-marker")
   let put = fn(raw : String) -> Unit {
     mt_run(db, "INSERT OR REPLACE INTO station(address,kind,json,made) VALUES('ws/a','overview',?,2)", params=[base_codec::json_str(raw)])

@@ -29,6 +29,7 @@ fn tags_check(db : sql::Sql, n : Int) -> Unit {
 
 test "visible tags follow edits, archive, hide, led, station changes and full and paged remakes" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("tag-counts")
   let db = tags_open(sh, true, false)
   match db.all("EXPLAIN QUERY PLAN " + views::sql_tag_counts_station().replace("?1", "'s'")) {
     sql::SqlResult::Ok(rows) => prb_must(rows.length() == 1 && sql::col_text(rows[0], 3).contains("SEARCH chat_tag_counts USING PRIMARY KEY"), "primary key only")

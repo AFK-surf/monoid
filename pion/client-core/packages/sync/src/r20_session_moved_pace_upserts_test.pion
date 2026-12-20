@@ -83,7 +83,7 @@ fn r20w132_moved_ver(db : sql::Sql) -> Int {
 test "r20 guarded upsert: sql_moved_put skips unchanged replays (including NULLs) and avoids double moved_ver bumps" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20w132-moved", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20w132-moved", 0)
   let db = core.db
   r20w132_install_audit(db, "moved", "r20w132_moved_log")
   let put = fn(there_st : String, thread : base_codec::Json, there : base_codec::Json, at : base_codec::Json, came : Int) -> Int {
@@ -145,7 +145,7 @@ test "r20 guarded upsert: sql_moved_put skips unchanged replays (including NULLs
 test "r20 guarded upsert: profile_pace and profile_pace_part skip unchanged replays and drop parts when split removed" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20w132-pace", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20w132-pace", 0)
   let db = core.db
   let st = "ws/pace-st"
   let split_body = "{\"compact\":1,\"split\":3,\"profiles\":{},\"speedAgg\":{}}"
@@ -300,7 +300,7 @@ test "r20 guarded upsert: session_detail_jobs and session_detail (maint + transc
 test "r20 guarded upsert: insert_thread_digests skips unchanged rows and applies exact diff on mixed batch" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20w132-td", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20w132-td", 0)
   let db = core.db
   let st = base_codec::json_str("ws/td")
   r20w132_install_audit(db, "thread_digest", "r20w132_td_log")
@@ -342,7 +342,7 @@ test "r20 guarded upsert: insert_thread_digests skips unchanged rows and applies
 test "r24 guarded upsert: mark_chats_listed_in_burst skips rev+0 no-op and increments rev on wrote=true" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20w132-list", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20w132-list", 0)
   let db = core.db
   let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
   let tr = StationTransport::{

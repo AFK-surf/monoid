@@ -12,6 +12,7 @@ import "wire"
 test "chat move counts in one cross-station list follow the committed stream" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("move-counts")
   let reads : Array[String] = []
   let sh = shell::Shell::stood_in(rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},

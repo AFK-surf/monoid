@@ -34,6 +34,7 @@ test "call refresh: a yielded page and a different account never cover the call"
 fn refresh_scene_with_ran(online : Bool) -> (RuntimeSession, Array[String]) {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite.seed_empty_account("account-u-a")
   let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
   let db = match open_checked_account_db(h.sh, "account-u-a") {
     Ok((db, false)) => db

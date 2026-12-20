@@ -217,7 +217,7 @@ test "refresh chat reuse: an opened list held over a workspace write moving no p
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "acct-rcr-ws"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = rcr_children(120)
   let first = pack_show(c, raw)
   rcr_must(first.contains("Station A") && first.contains("Station B"), "places shown: " + first.slice(0, 200))
@@ -277,7 +277,7 @@ test "refresh chat reuse: an opened list let go of by a chat write not told of m
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "acct-rcr-pack"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   rcr_subs(c, 20, 120)
   let raw = pack_children(120)
   let _ = pack_show(c, raw)

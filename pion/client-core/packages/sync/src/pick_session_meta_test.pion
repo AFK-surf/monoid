@@ -48,6 +48,7 @@ fn pick_meta_check(core : ClientCore, k : String) -> Unit {
 test "pick session metadata agrees with the full source across summary, detail and list fallbacks" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("pick-meta")
   let db = css_real_db(s, "pick-meta")
   let core = css_real_core(rt, db, ChStation::new())
   let st = ch_st("st1")
@@ -93,6 +94,7 @@ test "pick session metadata agrees with the full source across summary, detail a
 test "pick session metadata skips full detail and thread reads and expires after rollback and removal" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("pick-meta-hot")
   let db = css_real_db(s, "pick-meta-hot")
   let core = css_real_core(rt, db, ChStation::new())
   let st = ch_st("st1")

@@ -759,6 +759,7 @@ test "entry gap composer drops stale progress on deletion or a database switch" 
       ch_must(gap_said_step(core, meter, st, 3000, 3000, 3000, walk) is GapSuffix::More, "suffix in progress")
     }
     if swap {
+      sh.seed_empty_account("gap-new")
       let fresh = match store::open_account_db(sh.sh, "gap-new") {
         sql::SqlResult::Ok(h) => h.db
         sql::SqlResult::Err(_) => panic("new database")

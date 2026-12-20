@@ -98,6 +98,7 @@ fn ep_keys(texts : Array[String]) -> Array[String] {
 test "edited Markdown preload keeps only the text still needed by this batch" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("edited")
   let probe = EpProbe::{ phase: "setup", batches: [], writes: [], scans: [] }
   let batches = probe.batches
   let seed = ep_core(rt, s, probe)
@@ -190,6 +191,7 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
 test "edited Markdown preload reads the words the view merges of every edit, whoever made it" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("edited")
   let probe = EpProbe::{ phase: "setup", batches: [], writes: [], scans: [] }
   let batches = probe.batches
   let seed = ep_core(rt, s, probe)
