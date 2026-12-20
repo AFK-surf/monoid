@@ -2037,16 +2037,18 @@ test("a sparse checkout widened over the network retries its lazy blob fetch", (
   // one (GIT_NO_LAZY_FETCH=1, which never fetches) may call git directly.
   const dir = new URL("../.github/workflows/", import.meta.url);
   const bare = /\bgit\b(?:\s+-c\s+\S+)*\s+sparse-checkout\s+(?:set|add|disable|reapply)\b/;
-  let wrapped = 0;
+  const wrapped: string[] = [];
   for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
     const lines = readFileSync(new URL(name, dir), "utf8").split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
     for (const [i, line] of lines.entries()) {
-      if (/scripts\/git-sparse-expand\.sh (?:set|add|disable)\b/.test(line)) wrapped++;
+      const op = line.match(/scripts\/git-sparse-expand\.sh (set|add|disable)\b/)?.[1];
+      if (op) wrapped.push(`${name} ${op}`);
       if (!bare.test(line) || /\bGIT_NO_LAZY_FETCH=1\s+git\b/.test(line)) continue;
       assert.fail(`${name}:${i + 1}: use bash scripts/git-sparse-expand.sh instead: ${line.trim()}`);
     }
   }
-  assert.ok(wrapped >= 4, `expected the four widened sparse checkouts to use git-sparse-expand.sh, saw ${wrapped}`);
+  assert.ok(wrapped.includes("pion-station-main.yml add"));
+  assert.ok(wrapped.filter((op) => op === "pion-station.yml set").length >= 2);
 });
 
 test("core workflows bound Git HTTP low-speed stalls at workflow level", () => {
@@ -2380,4 +2382,29 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
     }
   }
   assert.ok(hardenedCount >= 90, `expected >= 90 hardened checkout steps across the 5 workflows, got ${hardenedCount}`);
+});
+
+test("beta-station plans and waits for natives from the sparse checkout", () => {
+  assert.doesNotMatch(betaStation, /git-sparse-expand\.sh/);
+  const jobs = docs[".github/workflows/beta-station.yml"]!.jobs!;
+  for (const name of ["plan", "wait-natives"]) {
+    const checkouts = jobs[name]!.steps!.filter((s) => s.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkouts.length, 2, name);
+    for (const step of checkouts) {
+      assert.equal(step.with?.["sparse-checkout-cone-mode"], false);
+      assert.deepEqual(String(step.with?.["sparse-checkout"]).trim().split("\n"),
+        ["/.github/actions/node/", "/scripts/", "/.node-version", "/package.json", "/pion/station/TOOLCHAIN"]);
+    }
+  }
+});
+
+test("each station shard downloads only delta inputs and shares one worker pool and upload", () => {
+  const block = jobBlock(betaStation, "deltas-station");
+  assert.ok(block.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
+  assert.ok(block.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
+  assert.doesNotMatch(block, /tar\.xz/);
+  assert.ok(block.includes('platform_args+=(--platform "${platforms[i]}")'));
+  assert.equal(block.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
+  assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
+  assert.equal(block.match(/release-put\.sh --files/g)?.length, 1);
 });

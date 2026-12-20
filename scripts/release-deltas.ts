@@ -33,10 +33,8 @@
 // station verifies to go back to one of them (station/src/updates/release.ts planBack), its archive downloaded under
 // its own name; release-prune.ts keeps the archives these name.
 // Run twice on the same directory, the second run changes nothing (a delta already made and in the feed is kept).
-// --platform P (one of STATION_PLATFORMS): the station's feeds alone, and of them P's deltas alone, so that each
-//   platform's are made on a runner of its own (pipeline.yml's deltas-station, 10 bases × 4 platforms did not fit one
-//   runner's --deadline). The feed is not amended: what this run would have put in it (its `earlier`, P's deltas) is
-//   written beside it as <feed>.deltas.<P>.json, which --merge puts in the feed.
+// --platform P (repeatable or comma-separated): make only these station deltas in one worker pool.
+//   Write <feed>.deltas.<P>.json for each selected platform. The put job runs --merge to amend the feed.
 //   node scripts/release-deltas.ts --merge DIR   each <feed>.deltas.<P>.json in DIR put in its feed there (`earlier`,
 //                                                P's deltas), the feed as one run of every platform would have amended
 //                                                it, and deleted; a platform with none keeps what the feed said
@@ -567,9 +565,10 @@ export function compileDeltaJava(work: string): string {
   return out;
 }
 
-export type Options = { releases: string; bases: number; jobs: number; deadline: number | null; into: string; platform?: string | null; javaClasses?: string };
+export type Options = { releases: string; bases: number; jobs: number; deadline: number | null; into: string; platform?: string | null; platforms?: string[]; javaClasses?: string };
 
 class Run {
+  readonly platforms: string[];
   readonly warnings: string[] = [];
   readonly lines: string[] = [];
   /** The station's feeds' `earlier`, by feed (stationTargets). */
@@ -588,6 +587,7 @@ class Run {
   constructor(dir: string, o: Options) {
     this.dir = dir;
     this.o = o;
+    this.platforms = [...new Set([...(o.platform ? [o.platform] : []), ...(o.platforms ?? [])])];
     this.src = source(o.releases);
     // (from the start: what is fetched counts as well)
     this.timer = o.deadline === null ? null : setTimeout(() => {
@@ -723,7 +723,7 @@ class Run {
     const inPlace = (p: string) => `${channel === "beta" ? "beta/" : ""}stillfail-station-${p}${p.startsWith("win32") ? ".zip" : ".tar.gz"}`;
     const archive = (b: number, sha: string, p: string) => `station/archive/${channel}/${b}-${sha}-${p}${p.startsWith("win32") ? ".zip" : ".tar.gz"}`;
     const out: Target[] = [];
-    for (const platform of this.o.platform ? [this.o.platform] : STATION_PLATFORMS) {
+    for (const platform of this.platforms.length ? this.platforms : STATION_PLATFORMS) {
       const it = words.builds[platform];
       if (!it) continue;
       const label = `${feedName.replace(/\.json$/, "")} ${platform}`;
@@ -1013,14 +1013,15 @@ class Run {
       for (const t of targets) if (t.made_.length) deltas[t.platform!] = [...t.made_].sort((a, b) => b.from - a.from);
       const { earlier: _e, ...words } = rest;
       const earlier = this.earlier.get(feedName) ?? [];
-      if (this.o.platform) {
-        // (one platform's: beside the feed, for --merge; release-put.sh --files leaves it, a feed by its name, out)
-        const platform = this.o.platform, mine = deltas[platform] ?? [];
-        if (earlier.length === 0 && mine.length === 0) return;
-        const to = join(this.o.into, fragmentName(feedName, platform));
-        mkdirSync(dirname(to), { recursive: true });
-        writeFileSync(`${to}.new`, `${JSON.stringify({ earlier, platform, deltas: mine } satisfies Fragment)}\n`);
-        renameSync(`${to}.new`, to);
+      if (this.platforms.length) {
+        for (const platform of this.platforms) {
+          const mine = deltas[platform] ?? [];
+          if (earlier.length === 0 && mine.length === 0) continue;
+          const to = join(this.o.into, fragmentName(feedName, platform));
+          mkdirSync(dirname(to), { recursive: true });
+          writeFileSync(`${to}.new`, `${JSON.stringify({ earlier, platform, deltas: mine } satisfies Fragment)}\n`);
+          renameSync(`${to}.new`, to);
+        }
         return;
       }
       amended = { ...words, ...(earlier.length ? { earlier } : {}), ...(Object.keys(deltas).length ? { deltas } : {}) };
@@ -1124,7 +1125,7 @@ export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: s
   const run = new Run(dir, o);
   try {
     const feeds: { name: string; feed: any; targets: Target[] }[] = [];
-    for (const name of feedsIn(dir).filter((n) => !o.platform || n.startsWith("station"))) {
+    for (const name of feedsIn(dir).filter((n) => !run.platforms.length || n.startsWith("station"))) {
       try {
         const feed = JSON.parse(readFileSync(join(dir, name), "utf8"));
         const targets = name.startsWith("station") ? await run.stationTargets(name, feed) : [await run.appTarget(name, feed)].filter((t): t is Target => t !== null);
@@ -1148,7 +1149,7 @@ export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: s
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const usage = (): never => {
-    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P] | --merge DIR | --zst RAW OUT");
+    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P[,P] ...] | --merge DIR | --zst RAW OUT");
     process.exit(2);
   };
   if (args[0] === "--pair") {
@@ -1186,6 +1187,8 @@ if (import.meta.main) {
     process.exit(0);
   }
   const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? (args[i + 1] ?? usage()) : undefined; };
+  const platforms = args.flatMap((arg, i) => arg === "--platform" ? (args[i + 1] ?? usage()).split(",") : []);
+  if (platforms.some((p) => !STATION_PLATFORMS.includes(p))) usage();
   const dir = args[0] && !args[0].startsWith("--") ? args[0] : usage();
   const number = (name: string, fallback: number | null) => {
     const v = flag(name);
@@ -1202,9 +1205,8 @@ if (import.meta.main) {
     jobs: number("--jobs", jobs)!,
     deadline: number("--deadline", null),
     into: flag("--into") ?? dir,
-    platform: flag("--platform") ?? null,
+    platforms,
   };
-  if (o.platform && !STATION_PLATFORMS.includes(o.platform)) usage();
   mkdirSync(o.into, { recursive: true });
   let result: { lines: string[]; warnings: string[] } = { lines: [], warnings: [] };
   try {

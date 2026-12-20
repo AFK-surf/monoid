@@ -251,16 +251,27 @@ case "${1:-}" in
   --feeds) passes=feeds; shift ;;
   --unstage)
     shift
+    status=0
     for dir in "$@"; do
+      pids=""
       for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
         file="$dir/${marker%.staged}"
         [ -f "$file" ] && continue
         case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
-        get "$(cat "$dir/$marker")" "$file.part" || { rm -f "$file.part"; echo "could not get ${marker%.staged} back" >&2; exit 1; }
-        mv "$file.part" "$file"; echo "got ${marker%.staged} back"
+        {
+          if get "$(cat "$dir/$marker")" "$file.part" && mv "$file.part" "$file"; then
+            echo "got ${marker%.staged} back"
+          else
+            rm -f "$file.part"
+            echo "could not get ${marker%.staged} back" >&2
+            exit 1
+          fi
+        } &
+        pids="$pids $!"
       done
+      for pid in $pids; do wait "$pid" || status=1; done
     done
-    exit 0 ;;
+    exit "$status" ;;
   --clean-uploaded)
     [ "$#" -eq 3 ] || { echo "usage: release-put.sh --clean-uploaded <name> <local copy>" >&2; exit 1; }
     clean_uploaded "$2" "$3"
