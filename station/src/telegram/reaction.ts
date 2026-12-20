@@ -131,7 +131,7 @@ export class ThreadReactions {
         e.refused = step.message;
         e.want = "";
       }
-      if (outcome === "stopped") {
+      if (outcome === "stopped" && this.signal().aborted) {
         e.running = false;
         return;
       }

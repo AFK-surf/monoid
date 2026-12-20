@@ -2275,16 +2275,22 @@
             "halts for no failure of a reaction but a refused token: not a refusal, a block, a limit, a server error or a lost network",
             "asks nothing more once the connect stops, even with a reaction out",
             "keeps at most 500 threads' reactions, letting the oldest idle one go",
+            "forgets a late refusal once the work ended or moved on, and keeps an old one through a button, a blank id and the same message",
             "reacts as the vectors say (shared with the Pion station)"
           ],
           "pion_refs": [
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: reaction vectors (which message, what to ask, what Telegram carries after)",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a clear before the run starts asks Telegram nothing and leaves nothing",
             "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a clear that comes while the 👀 is going on takes it off after",
             "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a newer message gets the 👀 once the old one has lost it",
-            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: no 👀 for a button, an id that is no number, or a thread that is not Telegram's",
             "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a refused 👀 is not asked for again, and nothing is taken off after it",
             "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a request that may have landed is taken off, a stopped connect asks nothing and mends itself",
-            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: at most 500 threads are kept, the oldest idle one let go"
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a release lets the thread be asked for again, and keeps what is shown",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: no 👀 for a button, an id that is no number, or a thread that is not Telegram's",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: at most 500 threads are kept, the oldest idle one let go",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a late refusal after the end leaves no entry, an old one stays through a button and the same message, a new message ends it",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a refused message stays refused through a button and itself, and goes back on after another message",
+            "pion/station-host/host_connects/src/telegram_react_test.pion::telegram reactions: a full table lets go of an idle thread with no 👀 on before one with it"
           ]
         },
         {
