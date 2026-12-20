@@ -48,7 +48,7 @@ import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
 import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { runtimeKind } from "../../agents/runtime.ts";
-import { contextAsked } from "../../sessions/context-cap.ts";
+import { contextInput } from "../../sessions/context-cap.ts";
 import { regenerateTitle, TitleError } from "../../sessions/regenerate-title.ts";
 import { inferSelectionIntent, IntentError } from "../../sessions/selection-intent.ts";
 
@@ -519,7 +519,7 @@ export const routes = (tools: Tools): Route[] => {
                 fast: typeof i.fast === "boolean" ? i.fast : null,
                 tui: i.tui === true,
                 speed: speedAsked(i.speed),
-                context: contextAsked(i.context, r.lang),
+                context: contextInput(i.context, r.lang),
                 title: typeof i.title === "string" ? chars(i.title, 120) : null,
                 createdBy: r.viewer.email,
                 createdBySub: r.viewer.sub || null,
@@ -858,7 +858,7 @@ export const routes = (tools: Tools): Route[] => {
                 change.fast = i.fast;
               }
               // The most context it runs with: null gives it the model's whole window.
-              if ("context" in i) change.context = await as(400, () => contextAsked(i.context, r.lang));
+              if ("context" in i) change.context = await as(400, () => contextInput(i.context, r.lang));
               await as(400, () => configure(a.hub, key, change, r.lang, true, r.viewer.email));
               // With the profile it runs on now (picked again: the one picked).
               return ok({ ok: true, profile: a.hub.store.getSession(key)?.profile ?? null });

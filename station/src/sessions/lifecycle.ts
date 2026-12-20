@@ -23,7 +23,7 @@ import { clean, inside, samePath, within } from "../ops/paths.ts";
 import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveAgyOrphans, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
 import { IDLE_MEASURED_MAX, emptyUpkeepState, patchUpkeepState } from "../ops/upkeep-state.ts";
 import { REPO_GIT_TIMEOUT_MS, type RepoGitRun, isProcessFile, listSharedClones, pruneRepoBranchesIn, runRepoGit, runUploadGit } from "../ops/repo-branches.ts";
-import { checkContext, contextAsked } from "./context-cap.ts";
+import { checkContext } from "./context-cap.ts";
 import { type MachineSession, type Roots, ROLLOUT_DEPTH, ROLLOUT_ENTRIES, extension, rolloutOf } from "../read/machine.ts";
 import { usageNow } from "../read/usage.ts";
 import { homesFirst, sessionPlaces, sharedTranscripts } from "../read/transcript.ts";
@@ -383,8 +383,8 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   } else profile = pickAccount(profiles);
   const effort = options.effort ? options.effort : null;
   checkSpeed(runtime, options.speed, options.speed === "ultrafast" && hub.accounts.supportsUltrafast(profile, model), lang);
-  const context = contextAsked(options.context, lang) ?? null;
-  checkContext(runtime, context, lang);
+  const context = options.context ?? null;
+  checkContext(runtime, context, lang, model ?? profile.model);
   if (effort !== null) {
     const allowed = hub.accounts.modelEfforts(runtime, model, wantedProfiles, (p) => here.has(p.id));
     if (!allowed.includes(effort)) throw new Error(`effort must be one of ${allowed.join(", ")}`);

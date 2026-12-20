@@ -370,7 +370,7 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("effort", s_str("Reasoning effort. Defaults to the person's most used lately for this station, runtime and model, else the model's default.")),
           ("speed", s_str_enum(["standard", "fast", "ultrafast"], "Overrides fast. Ultrafast needs a supported Codex model and ChatGPT plan.")),
           ("fast", s_bool("Fast mode.")),
-          ("context", s_int_range(Some(100000), None, "Max context tokens.")),
+          ("context", s_int_range(Some(1), None, "Max context tokens (omit for full window).")),
           ("preset", s_str("One of this station's presets, by name or id, taken as it is (skill stillfail-chats). Left out: none.")),
           ("files", s_str_arr("Absolute local paths to attach to the first message (at most 10, 50 MB each): copied to that chat, its agent given their paths there.")),
         ],

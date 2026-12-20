@@ -125,11 +125,14 @@ fn put_count(v : base_codec::Json) -> Bool {
   }
 }
 
-/// Whether `v` is a context its station takes as a profile's default (`sessions/context-cap.ts` `contextAsked`: whole,
-/// from `CONTEXT_LEAST` to `CONTEXT_MOST`).
-fn put_context(v : base_codec::Json) -> Bool {
+/// Match the station's profile default. Only profiles that include Claude require 100K.
+fn put_context(cur : base_codec::Json, v : base_codec::Json) -> Bool {
+  let mut least = 32000.0
+  for rt in present::cj_arr(cur,"runtimes") {
+    if rt is base_codec::Json::Str("claude") { least = 100000.0 }
+  }
   match v {
-    base_codec::Json::Num(n, _) => n >= 100000.0 && n <= 10000000.0 && n == n.floor()
+    base_codec::Json::Num(n, _) => n >= least && n <= 2147483647.0 && n == n.floor()
     _ => false
   }
 }
@@ -175,7 +178,7 @@ fn put_profile_sets(input : base_codec::Json, cur : base_codec::Json) -> Option[
       // (a context said only where its runtimes take one; none asked said as 0, the model's whole window)
       ("contextDefault", v) if present::cj_is_obj(cur) && present::cj_get(cur, "contextDefault") is Some(base_codec::Json::Num(_, _)) =>
       match v {
-        base_codec::Json::Num(_, _) if put_context(v) => out.push(put_set("contextDefault", v))
+        base_codec::Json::Num(_, _) if put_context(cur,v) => out.push(put_set("contextDefault", v))
         base_codec::Json::Null if !copy => out.push(put_set("contextDefault", base_codec::json_int(0)))
         _ => return None
       }

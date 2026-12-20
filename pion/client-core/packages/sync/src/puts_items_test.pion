@@ -545,12 +545,14 @@ test "puts the station's own kinds alone: a context out of its range, an MCP ent
   let st1 = ChStation::new()
   let core = pit_core(rt, st1)
   let _ = pit_call(core, 1, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":99999}")
-  let _ = pit_call(core, 2, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":10000001}")
+  let _ = pit_call(core, 2, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":2147483648}")
   let _ = pit_call(core, 3, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":{\"TOKEN\":\"ghp_••••\"},\"enabled\":\"false\"}}")
   let _ = pit_call(core, 4, "mcpServers.save", "\"servers\":{\"gh\":{\"command\":\"npx\",\"args\":[\"gh-mcp\"],\"env\":[]}}")
   ch_must(!core.puts_shown(), "none shown")
   let _ = pit_call(core, 5, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":100000}")
   ch_must(core.puts_shown(), "its least shown")
+  let _ = pit_call(core, 6, "profile.put", "\"id\":\"p1\",\"input\":{\"contextDefault\":10000001}")
+  ch_must(base_codec::json_stringify(present::cj_at(pit_profile(core, "p1"), "contextDefault")) == "10000001", "a limit above ten million shown immediately")
 }
 
 /// Eight accounts of Maple, each as `make` says, shared as `params` asks: six on their way, all on doing, the rest as
@@ -611,4 +613,15 @@ test "puts on then off, its confirming reads failed for good: let go of, what th
   ch_must(!core.puts_shown(), "let go of")
   pst_event(core, pit_ov(pit_users(), pit_app(), pit_mcp(true, false)))
   ch_must(present::cj_true(gh(), "enabled"), "another device's on shown: " + base_codec::json_stringify(gh()))
+}
+
+test "profile context limits follow all runtimes and the signed integer range" {
+  let codex = base_codec::json_obj([("runtimes",base_codec::json_arr([base_codec::json_str("codex")]))])
+  let mixed = base_codec::json_obj([("runtimes",base_codec::json_arr([base_codec::json_str("codex"),base_codec::json_str("claude")]))])
+  ch_must(put_context(codex,base_codec::json_int(32000)) && !put_context(codex,base_codec::json_int(31999)), "Codex minimum")
+  ch_must(put_context(mixed,base_codec::json_int(100000)) && !put_context(mixed,base_codec::json_int(99999)), "Claude minimum")
+  for cur in [codex,mixed] {
+    ch_must(put_context(cur,base_codec::json_int(20000000)) && put_context(cur,base_codec::json_int(2147483647)), "large caps")
+    ch_must(!put_context(cur,base_codec::json_num(2147483648.0)) && !put_context(cur,base_codec::json_num(200000.5)), "whole Int")
+  }
 }

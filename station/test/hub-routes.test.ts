@@ -682,7 +682,7 @@ test("stopping, evicting, warming and changing a session", async () => {
 
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { fast: "yes" }), [400, { error: en("station.admin.badFast"), errorCode: { key: "station.admin.badFast" } }]);
     // Kept to less context than its model's window, and back to all of it; none too small for its runtime.
-    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { context: 5000 }), [400, { error: en("station.session.badContext", { least: 100_000 }) }]);
+    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { context: 5000 }), [400, { error: en("station.session.badContext", { least: 100_000 }), errorCode: { key: "station.session.badContext", args: { least: 100_000 } } }]);
     // (its process started without it: only a new one takes it)
     await r.ask("POST", `/sessions/${made.key}/warm`);
     await until("it warms again", () => r.claude.count() === 2 && !r.claude.last().disposed);

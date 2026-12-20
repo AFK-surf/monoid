@@ -62,7 +62,8 @@ test "a session's model is spelled as its profile spells it, its context its own
   debug_assert(context_of_run("claude", None, context_default_of(base_codec::json_num(400000.0))) == Some(400000), "the profile's default")
   debug_assert(context_of_run("codex", Some(200000), Some(400000)) == Some(200000), "its own first")
   debug_assert(context_of_run("pi", Some(200000), Some(400000)) is None, "a runtime that takes none")
-  debug_assert(context_default_of(base_codec::json_num(99999.0)) is None && context_default_of(base_codec::json_str("x")) is None, "not a cap")
+  debug_assert(context_default_of(base_codec::json_num(31999.0)) is None && context_default_of(base_codec::json_str("x")) is None, "not a cap")
+  debug_assert(context_default_of(base_codec::json_num(99999.0)) == Some(99999) && context_of_run("claude", Some(99999), None) is None, "Claude alone requires 100K")
   let capped = lo_row([("key", base_codec::json_str("chat:k3")), ("context", base_codec::json_num(300000.0))])
   debug_assert(session_open_fields(capped, "claude", lo_profile("cc", "claude", []), base_codec::json_num(500000.0), "/w/workspace", 1000).context == Some(300000), "row's context")
 }

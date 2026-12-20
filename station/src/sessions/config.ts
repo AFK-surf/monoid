@@ -287,6 +287,8 @@ export function hubConfig(
       isPoolSub && p.share.poolLocal !== null && typeof p.share.poolLocal === "object" && !Array.isArray(p.share.poolLocal)
         ? p.share.poolLocal
         : null;
+    const allRuntimes = profileRuntimes(base);
+    // A shared profile can keep a default usable by only some runtimes. Check it again at launch.
     const upstreamContextDefault = contextDefaultOf(p.contextDefault);
     const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault) : null;
     const contextDefault =
@@ -312,7 +314,6 @@ export function hubConfig(
       typeof p.priority === "number" && Number.isInteger(p.priority) && p.priority >= 0
         ? p.priority
         : undefined;
-    const allRuntimes = profileRuntimes(base);
     const runtimes = allRuntimes.filter((r) => !disabledSet.has(r));
     const service = profileService(base);
     if (allRuntimes[0] === undefined) delete base.runtime;

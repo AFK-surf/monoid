@@ -126,7 +126,7 @@ fn gone_kept(gone : Array[base_codec::Json]) -> Array[base_codec::Json] {
 fn trimmed_text(v : base_codec::Json) -> String { match v { Str(s) => s.trim(); _ => "" } }
 
 fn preset_context(model : base_codec::Json) -> base_codec::Json {
-  match context_default_of(prop(model,"context")) {
+  match context_default_of(prop(model,"context"),least=context_min_for(field(model,"runtime").trim(),None)) {
     Some(n) => base_codec::json_int(n)
     None => base_codec::json_null()
   }
