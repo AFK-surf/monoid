@@ -208,12 +208,12 @@ fn publish(root : String, src : String, dst : String, replace : Bool) -> Result[
 pub fn publish_noreplace_under_nofollow(root : String, src_rel : String, dst_rel : String) -> Result[Unit, Int] { publish(root, src_rel, dst_rel, false) }
 pub fn publish_replace_under_nofollow(root : String, src_rel : String, dst_rel : String) -> Result[Unit, Int] { publish(root, src_rel, dst_rel, true) }
 
-fn atomic_child(w : World, d : fs::Dir, name : String, data : Bytes, mode : Int) -> Result[Unit, Int] {
+fn atomic_child(w : World, d : fs::Dir, name : String, data : Bytes, mode : Int, sync : Bool) -> Result[Unit, Int] {
   check_entry(w, d, name, true)?
   let hex = match random_hex(8) { Ok(s) => s; Err(_) => return Err(-1) }
   let tmp = ".sts-atom-" + hex + ".part"
   let f = checked(fs::dir_open_file(w, d, tmp, exclusive_opts(384)))?
-  let written = fs::write_all(w, f, data).is_ok() && (fs::is_windows() || fs::file_set_permissions(w, f, file_mode(mode)).is_ok()) && fs::sync(w, f).is_ok()
+  let written = fs::write_all(w, f, data).is_ok() && (fs::is_windows() || fs::file_set_permissions(w, f, file_mode(mode)).is_ok()) && (!sync || fs::sync(w, f).is_ok())
   let same = match (regular(w, f), fs::dir_symlink_metadata_at(w, d, tmp)) {
     (Ok(a), Ok(b)) => a.dev == b.dev && a.ino == b.ino && b.kind is fs::FileKind::File
     _ => false
@@ -231,7 +231,7 @@ fn atomic_child(w : World, d : fs::Dir, name : String, data : Bytes, mode : Int)
       return Err(if e.kind == ioerr::ErrorKind::FilesystemLoop || e.kind == ioerr::ErrorKind::IsADirectory { -5 } else { -1 })
     }
   }
-  if fs::is_windows() { Ok(()) } else { checked(fs::dir_sync(w, d)) }
+  if !sync || fs::is_windows() { Ok(()) } else { checked(fs::dir_sync(w, d)) }
 }
 
 pub fn write_atomic_under_nofollow(
@@ -239,9 +239,10 @@ pub fn write_atomic_under_nofollow(
   rel : String,
   data : Bytes,
   mode : Int = 384,
+  sync~ : Bool = true,
 ) -> Result[Unit, Int] {
   let w = require_world()
-  at_parent(w, root, rel, true, fn(d, name) { atomic_child(w, d, name, data, mode) })
+  at_parent(w, root, rel, true, fn(d, name) { atomic_child(w, d, name, data, mode, sync) })
 }
 
 pub fn unlink_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {

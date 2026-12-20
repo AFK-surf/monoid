@@ -164,7 +164,9 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
 fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
   let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases })
   station_sessions_host::validate_handover_file_size(text)?
-  match station_sys::write_atomic_under_nofollow(run, "handover.json", text.to_bytes(), 384) {
+  // Both processes share a kernel, so rename makes the snapshot visible to the next station.
+  // Skip fsync so a journal commit cannot stall shutdown past the watchdog deadline.
+  match station_sys::write_atomic_under_nofollow(run, "handover.json", text.to_bytes(), 384, sync=false) {
     Ok(_) => Ok(())
     Err(rc) => Err("handover.json not written (" + rc.to_string() + ")")
   }
