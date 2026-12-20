@@ -36,14 +36,10 @@ pub fn StationEvents::apply_marks_to_db(
   let same_fence = self.woke.staged_delta_fence == shared_fence
   let ready_delta = if same_fence { staged_delta } else { None }
   let ready_delta_raw = if same_fence { staged_delta_raw } else { None }
-  let delta_count = match ready_delta_raw {
-    Some((_, rs)) => rs.length()
-    None => ready_delta.unwrap_or([]).length()
-  }
   // (a large list or delta left staged is told a slice at a time after this answer, `shared_meta` with its last)
   let sliced_whole = defer_slice.is_some() && ready is Some(snapshot) && shared_listing_rows(base_codec::json_arr(snapshot.rows)).is_some()
   let sliced_delta = defer_slice.is_some() && ready.is_none() && staged.is_none() &&
-  ready_delta.is_some() && delta_count + self.woke.staged_delta_gone.length() > SHARED_DELTA_SLICE_ROWS
+  ready_delta.is_some() && shared_delta_needs_slice(ready_delta_raw, ready_delta.unwrap_or([]).length(), self.woke.staged_delta_gone.length())
   let relist = [false]
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
