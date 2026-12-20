@@ -27,6 +27,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["acpModelNames", opt(map("String")), { doc: "Display names by exact ACP model ID, when the agent lists them." }],
     ["modelEfforts", opt(map(map(vec("String")))), { doc: "Runtime → model → supported reasoning levels; absent on older stations." }],
     ["modelEffortDefaults", opt(map(map("String"))), { doc: "Runtime → model → its own reasoning level, where the runtime says one (Codex); absent on older stations." }],
+    ["modelEffortErrors", opt(map("String")), { doc: "Runtime → last catalog probe error when effort levels could not be read; cleared once a catalog probe succeeds." }],
     ["state", "String", { doc: "ok | login | failed | unknown" }],
     ["detail", "String", { said: true }],
     ["models", opt(vec("String"))],
@@ -701,6 +702,10 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["resetsAt", opt("i64"), { client: opt("I54"), doc: "When it refills (ms since the epoch), as its station said: what the overview counts the hours to it by, whatever language its words are in." }],
     ["kind", opt("String"), { doc: "What its station says it is (QuotaWindowKind: weekly, monthly, rolling…); absent where an older station does not say." }],
   ], { doc: "A window of an account's row (PickQuotaWindow's), with when it refills and what it is, for the overview's\nwasted-week reminder and the account pool's roles (whatever language its label and refill are said in)." }),
+  PickEffortDetail: struct([
+    ["label", "String", { said: true }],
+    ["value", "String", { said: true }],
+  ], { doc: "One key-value diagnostic line explaining why reasoning effort levels are unavailable." }),
   PickView: struct([
     ["fastAvailable", opt("bool")],
     ["defaultTui", opt("bool"), { doc: "New Claude chats opened on this device default to TUI." }],
@@ -740,6 +745,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["accountText", "String", { said: true }],
     ["accountNote", "String", { said: true }],
     ["effortNote", opt("String"), { said: true, skipNone: true, doc: "Why reasoning effort levels are unavailable for the picked model and account(s), when `efforts` is empty." }],
+    ["effortDetails", opt(vec("PickEffortDetail")), { skipNone: true, doc: "Structured diagnostic facts (station, runtime, account, model id, catalog/probe status) shown when opening the compact effort hint." }],
     ["accountWarn", "bool"],
     ["saveText", "String"],
     ["borrow", opt("PickBorrow"), { default: true, doc: "The picked model is another station's: borrowed first (`pick.borrow`), confirmed; saving waits for it." }],

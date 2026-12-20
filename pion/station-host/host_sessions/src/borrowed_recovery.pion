@@ -251,7 +251,7 @@ fn borrowed_offline_check(prev_check : Option[base_codec::Json], detail : String
         Null => ()
         m => {
           base_codec::json_obj_set(fields, "models", m)
-          for k in ["modelEfforts", "modelEffortDefaults", "codexUltrafastModels", "fusion", "modelsPlan"] {
+          for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels", "fusion", "modelsPlan"] {
             match base_codec::json_get(prev, k) {
               Some(v) if !(v is Null) => fields.push((k, v))
               _ => ()

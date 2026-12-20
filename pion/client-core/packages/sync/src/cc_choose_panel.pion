@@ -1419,8 +1419,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("option", present::cj_opt_str(panel_option)))
   out.push(("runtimes", present::ch_str_arr(if offered.length() > 1 { offered } else { [] })))
   out.push(("efforts", present::ch_str_arr(efforts)))
-  let effort_note = present::pick_effort_note(efforts, none_picked, on, option, borrow, overview, accounts, in_allowed, fn(id) { ov_ix.profile(id) }, lang)
-  if effort_note != "" { out.push(("effortNote", base_codec::json_str(effort_note))) }
+  let (effort_note, details) = present::pick_effort_diag(efforts, none_picked, on, option, borrow, overview, accounts, in_allowed, fn(id) { ov_ix.profile(id) }, lang, station, stations)
+  if effort_note != "" { out.push(("effortNote", base_codec::json_str(effort_note))); out.push(("effortDetails", base_codec::json_arr(details))) }
   out.push(("contexts", base_codec::json_arr(ctx_levels)))
   out.push(("contextNow", base_codec::json_str(match context { Some(c) => present::ch_num_text(c); None => "" })))
   if sidekicks.length() > 0 {

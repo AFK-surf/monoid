@@ -586,7 +586,8 @@ fn check_models_or_efforts_moved(prev_check : Option[base_codec::Json], check : 
       let efforts_moved = base_codec::json_stringify(prop(prev, "modelEfforts")) != base_codec::json_stringify(prop(check, "modelEfforts"))
       let defaults_moved = base_codec::json_stringify(prop(prev, "modelEffortDefaults")) != base_codec::json_stringify(prop(check, "modelEffortDefaults"))
       let names_moved = base_codec::json_stringify(prop(prev, "acpModelNames")) != base_codec::json_stringify(prop(check, "acpModelNames"))
-      prev_models != found_models || names_moved || efforts_moved || defaults_moved
+      let errors_moved = base_codec::json_stringify(prop(prev, "modelEffortErrors")) != base_codec::json_stringify(prop(check, "modelEffortErrors"))
+      prev_models != found_models || names_moved || efforts_moved || defaults_moved || errors_moved
     }
     None => false
   }

@@ -661,6 +661,8 @@ test "pick effort note follows the selected accounts and stays out of the accoun
     let _ = ch_ok(core, 1, "pick.set", flow_pick_params("new", ",\"model\":\"gemini-4-neon\",\"runtime\":\"agy\"" + fields))
     let pick = ch_pick(core, 2, ch_st("st1"), "new")
     ch_must(ch_s(pick, "effortNote") == expected, fields + " expected " + expected + " in " + base_codec::json_stringify(pick))
+    ch_must(present::cj_in(pick, "effortDetails") == (expected != "absent"), "details follow note")
+    if expected != "absent" { ch_must(ch_s(present::cj_arr(pick, "effortDetails")[1], "value") == "gemini-4-neon", "raw model id") }
     ch_must(present::conforms_shape("PickView", pick), "pick must conform")
     for a in present::cj_arr(pick, "accounts") {
       ch_must(!present::cj_in(a, "efforts") && present::conforms_shape("PickProfile", a), "internal levels escaped")
@@ -673,10 +675,10 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   let high = account("d", "[\"high\"]")
   let low = account("e", "[\"low\"]")
   let lang = ch_core(effect::Runtime::new(), ChStation::new()).lang
-  let one = i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_one")
-  let all = i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_all")
-  let unsupported = i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported")
-  let disjoint = i18n::tr(lang, "core-logic.choose.effort_why.no_common")
+  let one = i18n::tr(lang, "core-logic.choose.effort_why.unchecked")
+  let all = one
+  let unsupported = i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=[("runtime", "AGY")])
+  let disjoint = i18n::tr(lang, "core-logic.choose.effort_why.no_common", args=[("n", "2")])
   ch_must(check([a], "", one) == "[]", "one unknown")
   ch_must(check([a, b], "", all) == "[]", "all unknown")
   ch_must(check([a, high], ",\"profile\":\"a\"", one) == "[]", "only the pinned account")
@@ -687,7 +689,9 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   ch_must(check([high], "", "absent") == "[\"high\"]", "levels remain available")
   ch_must(check([a, b], ",\"profiles\":[]", "absent") == "[]", "nothing selected")
   ch_must(check([high, empty], "", disjoint) == "[]", "explicit empty and reported levels")
-  let tool = i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported")
+
+  let failed = a.replace("\"state\":\"ok\"", "\"state\":\"ok\",\"modelEffortErrors\":{\"agy\":\"probe_timed_out\"}")
+  ch_must(check([failed], "", i18n::tr(lang, "core-logic.choose.effort_why.probe_failed", args=[("runtime", "AGY")])) == "[]", "probe failure")
   let runtime_check = fn(runtime : String, spec : String, report : String, expected : String) {
     let core = ch_core(effect::Runtime::new(), ChStation::new())
     let row = "{\"id\":\"custom\",\"name\":\"Example\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"example\"],\"access\":{\"kind\":\"env\"}" + spec + ",\"check\":{\"state\":\"ok\"" + report + "}}"
@@ -696,12 +700,11 @@ test "pick effort note follows the selected accounts and stays out of the accoun
     let pick = ch_pick(core, 2, ch_st("st1"), "new")
     ch_must(ch_s(pick, "effortNote") == expected, runtime + ": " + base_codec::json_stringify(pick))
   }
-  for rt in ["cursor", "hermes", "acp"] { runtime_check(rt, "", "", tool) }
-  runtime_check("acp", "", ",\"modelEfforts\":{\"acp\":{\"example\":[]}}", unsupported)
+  for rt in ["cursor", "hermes", "acp"] { runtime_check(rt, "", "", i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported", args=[("runtime", present::runtime_label(rt))])) }
+  runtime_check("acp", "", ",\"modelEfforts\":{\"acp\":{\"example\":[]}}", i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=[("runtime", "ACP")]))
   runtime_check("acp", ",\"acp\":{\"builtin\":\"qoder\"}", "", one)
-  let unreported = i18n::tr(lang, "core-logic.choose.effort_why.unreported")
-  for rt in ["fx", "vibe"] { runtime_check(rt, "", "", unreported) }
-  runtime_check("fx", "", ",\"modelEfforts\":{\"fx\":{\"example\":[]}}", unsupported)
+  for rt in ["fx", "vibe"] { runtime_check(rt, "", ",\"checkedAt\":12", i18n::tr(lang, "core-logic.choose.effort_why.unreported", args=[("runtime", present::runtime_label(rt))])) }
+  runtime_check("fx", "", ",\"modelEfforts\":{\"fx\":{\"example\":[]}}", i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=[("runtime", "fx")]))
   runtime_check("kiro", "", "", one)
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   ch_overview(core, "st1", "{\"profiles\":[" + a + "]}")
@@ -719,7 +722,7 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   let agent = ch_pick(qoder, 2, ch_st("st1"), "new")
   let option = present::option_of(present::cj_arr(agent, "options"), present::cj_string(agent, "option"), lang, runtime=Some("acp"), profile=Some("q")).unwrap_or(base_codec::Json::Null)
   ch_must(present::cj_true(option, "acpDefault"), "Qoder default model option")
-  ch_must(!present::cj_arr(agent, "accounts").is_empty() && ch_s(agent, "effortNote") == "absent", "agent chooses model: " + base_codec::json_stringify(agent))
+  ch_must(!present::cj_arr(agent, "accounts").is_empty() && ch_s(agent, "effortNote") == "absent" && !present::cj_in(agent, "effortDetails"), "agent chooses model: " + base_codec::json_stringify(agent))
   let nil = base_codec::Json::Null
-  ch_must(present::pick_effort_note([], false, Some("agy"), Some(base_codec::json_obj([("model", base_codec::json_str("example"))])), nil, nil, [], fn(_) { true }, fn(_) { nil }, lang) == "", "no accounts")
+  ch_must(present::pick_effort_diag([], false, Some("agy"), Some(base_codec::json_obj([("model", base_codec::json_str("example"))])), nil, nil, [], fn(_) { true }, fn(_) { nil }, lang, "st1", []).0 == "", "no accounts")
 }

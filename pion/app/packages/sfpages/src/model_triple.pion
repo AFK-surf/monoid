@@ -2250,6 +2250,67 @@ fn triple_chip_node(parent : view::View, head : String, words : () -> String, pr
 }
 
 ///|
+// Give long identifiers soft breaks in the panel only. ASCII boundaries never split a UTF-8 character.
+fn triple_diag_words(text : String, limit : Int) -> String {
+  let mut start = 0
+  let mut out = ""
+  let mut i = 0
+  while i < text.length() {
+    let first = i
+    while i < text.length() && text.code_unit_at(i) > 32 && text.code_unit_at(i) < 127 { i += 1 }
+    if i - first > limit {
+      let mut last = first
+      for k in first..<(i - 1) {
+        if k + 1 - last >= limit || "-/_:.@".contains(text.slice(k, k + 1)) {
+          out += text.slice(start, k + 1) + "\u{200B}"
+          start = k + 1
+          last = start
+        }
+      }
+    }
+    i += 1
+  }
+  if start == 0 { text } else { out + text.slice(start, text.length()) }
+}
+
+/// Read the live picker while the panel is open. A check can finish while the user reads it.
+fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Unit {
+  let note = fn() { settings::text(v(), "effortNote") }
+  let details = fn() { settings::items(v(), "effortDetails") }
+  body.show(at_once=true, fn() { note() != "" }, fn(col) {
+    sf::style_node(col, fn() { ui::css("w=Full pt=S0_5 pb=S3 gap=S2").then(sf::panel_words_in_node(col)) }, loc="src/sfpages/model_triple.pion@stillfail")
+    sf::words_node(col, note, fn() { ui::text_style(size=.Ui, color=.Fg, w=.Full, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    col.show(at_once=true, fn() { !details().is_empty() }, fn(lines) {
+      sf::style_node(lines, fn() { ui::css("w=Full gap=S1_5") }, loc="src/sfpages/model_triple.pion@stillfail")
+      lines.box(fn(rule) { sf::style_node(rule, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      let label_w = signals::computed(fn(_) {
+        lines.words_redone() |> ignore
+        let size = sf::node_sp(lines, sf::theme().t.meta)
+        let mut width = 0.0
+        for item in details() {
+          width = sf::dmax(width, sf::node_words_w(settings::text(Some(item), "label"), size, weight=400))
+        }
+        sf::dmin(104.0, width.ceil() + 1.0)
+      })
+      lines.each(fn() { collections::arr_makei(details().length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(row, ix) {
+        let index = ix.untracked()
+        let item = fn() { collections::arr_get(details(), index) }
+        sf::style_node(row, fn() { ui::css("row w=Full gap=S2 align=AStart") }, loc="src/sfpages/model_triple.pion@stillfail")
+        row.box(fn(key) {
+          sf::style_node(key, fn() { ui::css("align=AStart") }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+          key.width(.By(fn() { Some(label_w.get()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+          sf::words_node(key, fn() { triple_diag_words(settings::text(item(), "label"), 7) }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+          .max_width(.By(fn() { Some(label_w.get()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        sf::words_node(row, fn() { triple_diag_words(settings::text(item(), "value"), 14) }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      }, loc="src/sfpages/model_triple.pion@stillfail")
+    }, loc="src/sfpages/model_triple.pion@stillfail")
+  }, loc="src/sfpages/model_triple.pion@stillfail")
+}
+
+///|
 /// Its foot (the presenter's, where every panel's foot stands) in node `f`: what goes with the model, each a capsule
 /// (who runs it: the accounts in a panel of their own, from it, on 中屏/大屏 flush with the model's panel; what on where
 /// its model runs on more than one; which sidekick on Devin Fusion; how fast; how much context: on a second line where
@@ -2301,14 +2362,9 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
     row.show(fn() { settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) {
       let title = sf::t("web-main.model.effort")
       let chip = sf::action_box_node(x, fn() { title }, fn(c) {
-        let note = settings::text(signals::untracked(v), "effortNote")
         sf::panel_nodes(title, fn(body, _) {
-          body.box(fn(col) {
-            sf::style_node(col, fn() { ui::css("w=Full pt=S0_5 pb=S3").then(sf::panel_words_in_node(col)) }, loc="src/sfpages/model_triple.pion@stillfail")
-            sf::words_node(col, fn() { note }, fn() { triple_note.then(ui::text_style(w=.Full, wrap=true)) }, loc="src/sfpages/model_triple.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        }, from=.Node(c), w=296.0, fits=true, hugs=true, focus=false, popover=true)
+          triple_effort_details(body, v)
+        }, from=.Node(c), w=320.0, fits=true, hugs=true, focus=false, popover=true)
       }, fn(b) {
         sf::style_node(b, fn() { triple_who(hot=sf::lit_node(b)) }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
         if sf::comma_look_now() { b.shadow(.By(sf::comma_shadow_xs), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }

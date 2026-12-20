@@ -347,54 +347,6 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
   None
 }
 
-/// Account rows already include fallback levels. Only an empty picker needs the original reports.
-pub fn pick_effort_note(
-  efforts : Array[String], none_picked : Bool, on : Option[String], option : Option[base_codec::Json],
-  borrow : base_codec::Json, overview : base_codec::Json, accounts : Array[base_codec::Json],
-  allowed : (Option[String]) -> Bool, profile_of : (String) -> base_codec::Json, lang : String,
-) -> String {
-  if !efforts.is_empty() || none_picked || !cj_none(borrow) { return "" }
-  let runtime = on.unwrap_or("")
-  if runtime == "" || !runtime_installed(overview, on) { return "" }
-  let model = match option {
-    Some(opt) if !cj_true(opt, "acpDefault") => cj_string(opt, "model")
-    _ => return ""
-  }
-  let mut active = 0
-  let mut any_nonempty = false
-  let mut explicit_empty = false
-  let mut qoder_missing = false
-  for a in accounts {
-    let id = cj_string(a, "id")
-    if !allowed(id) { continue }
-    active += 1
-    if runtime == "cursor" || runtime == "hermes" {
-      return i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported")
-    }
-    let p = profile_of(id.unwrap_or(""))
-    let eff_model = match model { Some(x) if x != "" => Some(x); _ => cj_string(p, "model") }
-    let catalog = cj_at(cj_at(p, "check"), "modelEfforts")
-    match profile_levels(p, runtime, eff_model, catalog) {
-      Some(xs) => if xs.is_empty() { explicit_empty = true } else { any_nonempty = true }
-      None => if runtime == "acp" && qoder_profile_edition(p).is_some() { qoder_missing = true }
-    }
-  }
-  if active == 0 { return "" }
-  if any_nonempty {
-    i18n::tr(lang, "core-logic.choose.effort_why.no_common")
-  } else if explicit_empty || !reasoning_fallback(runtime).is_empty() {
-    i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported")
-  } else if runtime == "acp" && !qoder_missing {
-    i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported")
-  } else if runtime == "fx" || runtime == "vibe" {
-    i18n::tr(lang, "core-logic.choose.effort_why.unreported")
-  } else if active == 1 {
-    i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_one")
-  } else {
-    i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_all")
-  }
-}
-
 /// `subsetEfforts`: the levels a chosen subset of accounts (`PickProfile` rows) share on `runtime`.
 pub fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> Array[String] {
   let lists : Array[Array[String]] = []

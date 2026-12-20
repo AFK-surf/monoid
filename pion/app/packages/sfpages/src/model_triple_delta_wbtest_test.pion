@@ -54,8 +54,30 @@ test "pick effort note opens from the footer only when there are no levels" {
   for phone in [false, true] {
     for scale in [1.0, 1.3] {
       for lang in ["zh", "en"] {
-        let note = if lang == "zh" { "该账号未获取思考深度，请刷新体检" } else { "Effort levels not loaded for available accounts; recheck them" }
-        for mode in ["note", "levels", "coexist"] {
+        let zh = lang == "zh"
+        for mode in ["probe", "conflict", "empty", "coexist", "long", "levels"] {
+          let note = if mode == "conflict" {
+            if zh { "所选 2 个账号没有共同的思考深度" } else { "The 2 selected accounts share no effort level" }
+          } else if mode == "empty" || mode == "coexist" {
+            if zh { "该模型在 AGY 下无可调思考深度" } else { "This model has no adjustable effort levels in AGY" }
+          } else {
+            if zh { "Station 拉取 AGY 模型目录失败" } else { "Station could not load the AGY model catalog" }
+          }
+          let rows = [
+            (if zh { "站点" } else { "Station" }, if mode == "conflict" { "Willow · Codex" } else { "Willow · AGY" }),
+            (if zh { "模型" } else { "Model" }, if mode == "long" { "gemini4neonabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" } else if mode == "conflict" { "gpt-6.1-terra" } else { "gemini-4-neon" }),
+          ]
+          if mode == "conflict" {
+            rows.push(("Account A", "low / medium"))
+            rows.push(("Account B", "high"))
+          } else {
+            rows.push((if zh { "账号" } else { "Account" }, if zh { "Example（借自 Host-A）" } else { "Example (borrowed from Host-A)" }))
+            if mode == "empty" || mode == "coexist" {
+              rows.push((if zh { "目录" } else { "Catalog" }, if zh { "目录已返回 · 该模型 0 档" } else { "Catalog returned · 0 levels for this model" }))
+            } else {
+              rows.push((if zh { "探测" } else { "Probe" }, if mode == "long" { "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" } else { "agy acp did not answer in time" }))
+            }
+          }
           let levels = mode == "levels"
           sf::presenters_reset()
           sfbase::reset()
@@ -64,6 +86,9 @@ test "pick effort note opens from the footer only when there are no levels" {
           let pick = match codec::parse_json(raw) {
             Ok(codec::Json::Object(o)) => {
               o.set("effortNote", codec::Json::String(note))
+              o.set("effortDetails", codec::Json::Array(collections::arr_map(rows, fn(pair) {
+                codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(pair.0)), ("value", codec::Json::String(pair.1))]))
+              })))
               if mode == "coexist" {
                 o.set("fastAvailable", codec::Json::True)
                 o.set("contextNow", codec::Json::String("128000"))
@@ -91,7 +116,7 @@ test "pick effort note opens from the footer only when there are no levels" {
           if t.audit() != [] { panic("closed: " + t.audit().join("; ")) }
           let visible = fn(words : String) {
             let tree = collections::opt_unwrap(ui::view_tree())
-            guard collections::arr_iter(tree.drawn()).find_first(fn(d) { d.words == words && d.alpha > 0.0 }) is Some(d) else { panic("missing " + words) }
+            guard collections::arr_last(collections::arr_filter(tree.drawn(), fn(d) { d.words.replace("\u{200B}", "") == words && d.alpha > 0.0 })) is Some(d) else { panic("missing " + words) }
             let w = if phone { 390.0 } else { 1280.0 }
             let h = if phone { 844.0 } else { 800.0 }
             if d.w <= 0.0 || d.h <= 0.0 || d.x < 0.0 || d.y < 0.0 || d.x + d.w > w || d.y + d.h > h { panic("outside viewport: " + words) }
@@ -126,6 +151,13 @@ test "pick effort note opens from the footer only when there are no levels" {
               if d.words == title && d.alpha > 0.0 && d.y < text.y + text.h && text.y < d.y + d.h && d.x < text.x + text.w && text.x < d.x + d.w {
                 panic("title overlaps effort note")
               }
+            }
+            let mut bottom = text.y + text.h
+            for pair in rows {
+              let label = visible(pair.0)
+              let value = visible(pair.1)
+              if label.y < bottom || value.y < bottom || label.x + label.w > value.x { panic("overlap: " + pair.0) }
+              bottom = sf::dmax(label.y + label.h, value.y + value.h)
             }
             if t.audit() != [] { panic("open: " + t.audit().join("; ")) }
           }
