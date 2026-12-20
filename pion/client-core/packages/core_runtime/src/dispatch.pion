@@ -68,7 +68,8 @@ fn call_policy(call_name : String) -> CallPolicy {
     "chat.draft" | "draft.put" => CallPolicy::new(Some("draft"))
     "account.switch" | "auth.complete" => CallPolicy::new(Some("accounts"))
     "preset.copy" | "preset.add" | "preset.put" | "preset.delete" => CallPolicy::new(Some("presets"))
-    "chat.send" => CallPolicy::new(Some("chat"))
+    "chat.send" => CallPolicy::new(Some("chat"), defer_marks_push=true, drain_mode=CallDrainMode::FrameAlone)
+    "notice.bring" => CallPolicy::new(None, drain_mode=CallDrainMode::FrameAlone)
     "decision.answer" => CallPolicy::new(Some("chat"), defer_marks_push=true, defer_overlay_push=true)
     "decision.reply" | "chat.retry" | "chat.discard" => CallPolicy::new(Some("chat"), defer_marks_push=true)
     "decision.close" | "decision.dismiss" => CallPolicy::new(None, defer_marks_push=true, defer_overlay_push=true)
@@ -387,11 +388,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     Some(("prefs", _)) if call_ok && !reread_tried => Some([])
     _ => None
   }
-  // (`client.focus`: what it set going, a shown station's resources watch, a history's sweep, the Hub's samples, the
-  // stations it dials below and what its frame readies, is no work of the message's own, left to the wake after it as
-  // `client.wake`'s is, `drain_frame_alone`; its answer, frame and own refreshes said now)
+  // Leave focus work, notice reads and outbox delivery to the next wake.
+  // The reply and any optimistic refresh still belong to this frame.
   match policy.drain_mode {
-    CallDrainMode::FrameAlone => drain_frame_alone(sess, whole=whole)
+    CallDrainMode::FrameAlone => drain_frame_alone(sess, whole=whole, call=call)
     CallDrainMode::OwnMarkYield => {
       // The reply and marks belong to the call. The next wake carries the record to stations.
       let steps = sess.telemetry.steps

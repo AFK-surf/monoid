@@ -3,12 +3,12 @@ import "protocol"
 import "sql"
 import "sync"
 
-fn marks_scene(name : String) -> (RuntimeSession, RlhStation, String) {
+fn marks_scene(name : String, kept : Bool = false, requests : Array[(String, String, String)] = []) -> (RuntimeSession, RlhStation, String) {
   let sess = refresh_scene(true)
   let core = sess.core
   let st = IT_WS1 + "/" + IT_ST1
   let station = rlh_station()
-  core.attach_station_transport(st, station.transport(), workspace=IT_WS1)
+  core.attach_station_transport(st, frame_transport(station, requests), workspace=IT_WS1)
   core.note_station_link(st, sync::ConnectionState::Connected)
   core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
   let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
@@ -27,8 +27,9 @@ fn marks_scene(name : String) -> (RuntimeSession, RlhStation, String) {
   let _ = drain_and_emit(sess)
   let key = "chat:" + st + "/c-43"
   pf_send("{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
-  if name.starts_with("inbox.") {
+  if kept || name.starts_with("inbox.") {
     pf_send("{\"id\":61,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"seq\":1}}")
+    if kept { must_hold(fus_lines(61L).length() == 1 && fus_lines(61L)[0].contains("\"ok\":"), "inbox.keep " + emitted_text()) }
   }
   pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
   refresh_open(62, "chat", st, "\"thread\":43")
@@ -46,6 +47,7 @@ fn marks_params(name : String, close : Bool, key : String) -> String {
     "inbox.clearRead" => ws + "\"keys\":[\"" + key + "\"]}"
     "inbox.dismiss" => ws + "\"key\":\"" + key + "\"}"
     "inbox.snooze" => ws + "\"key\":\"" + key + "\",\"until\":1700000900000}"
+    "chat.send" => target + "\"text\":\"frame message\",\"clientKey\":\"m43\"}"
     "chat.retry" | "chat.discard" => target + "\"id\":\"m1\"}"
     "decision.reply" => target + "\"seq\":1,\"text\":\"Yes\"}"
     "decision.dismiss" => target + "\"seq\":1}"
@@ -117,6 +119,10 @@ test "marks drain: decision.close" {
 
 test "marks drain: decision.dismiss" {
   for count in [true, false] { check_marks_call("decision.dismiss", true, count) }
+}
+
+test "marks drain: chat.send" {
+  for count in [true, false] { check_marks_call("chat.send", false, count) }
 }
 
 test "marks drain: chat.retry" {
