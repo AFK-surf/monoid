@@ -980,7 +980,7 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
                 let age = now - self.probe_sent_at
                 let most = self.ping_ms.to_int64()
                 let window = now - self.probe_rx_at
-                if age < most && (window < grace || self.rx_bytes - self.probe_rx >= self.effective_probe_busy_bytes()) {
+                if age < most && (window < grace || self.rx_bytes - self.probe_rx >= self.probe_busy_bytes_now()) {
                   let a = if window < grace { grace - window } else { grace }
                   if window >= grace {
                     self.probe_rx = self.rx_bytes
@@ -1008,6 +1008,8 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
             } else {
               self.suspect = false
             }
+            // (a probe of the keepalive's own: judged by its own grace, never a long wake's)
+            self.wake_fast_fail = false
             self.start_probe(now)
           }
         }
@@ -1028,6 +1030,8 @@ fn SharedHubLink::suspect_on_timeout(self : SharedHubLink) -> Unit {
   if !self.welcomed || self.closed || self.suspect {
     return
   }
+  // (a missed head puts it under suspicion of its own, judged by the keepalive's grace)
+  self.wake_fast_fail = false
   let now = self.sh.rt.now()
   let grace = self.effective_probe_grace_ms().to_int64()
   let in_grace = self.probe_sent_at >= 0L && now - self.probe_sent_at < grace

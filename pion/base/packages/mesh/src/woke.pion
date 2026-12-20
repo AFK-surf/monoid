@@ -28,9 +28,13 @@ struct Woke {
   mut at : Option[Int64]
   // the last wake whose network change the endpoint was told of (a short wake's checks tell it once)
   mut told : Int
-  // the last wake whose relays the endpoint was told to reconnect (a whole wake's, never a single place's): a wake's
-  // probe that finds its link gone asks that once, where the wake itself did not
-  mut reconnected_gen : Int
+  // the wakes of every place (`target` none) and of each single address, counted apart, and the last of each whose
+  // relays the endpoints were told to reconnect: a wake's probe that finds its link gone asks that once a scope, where
+  // the wake itself did not, and a wake of one address never takes the place of a whole wake's (`Mesh::wake_seq`)
+  mut whole_wake_seq : Int
+  mut whole_reconnected_seq : Int
+  target_wake_seq : Map[String, Int]
+  target_reconnected_seq : Map[String, Int]
   // the places whose link is being asked whether it still answers, by `Place::map_key`
   checking : Map[String, Bool]
   // the pinned endpoints still binding that are to be told of a network change once bound, by `Pinned.uid`
@@ -47,7 +51,17 @@ struct PinnedNotify {
 }
 
 fn Woke::new() -> Woke {
-  Woke::{ gen: 0, at: None, told: -1, reconnected_gen: -1, checking: Map::new(), pinned_notify: Map::new() }
+  Woke::{
+    gen: 0,
+    at: None,
+    told: -1,
+    whole_wake_seq: 0,
+    whole_reconnected_seq: 0,
+    target_wake_seq: Map::new(),
+    target_reconnected_seq: Map::new(),
+    checking: Map::new(),
+    pinned_notify: Map::new(),
+  }
 }
 
 /// How many wakes the mesh has seen.
@@ -58,6 +72,49 @@ pub fn Mesh::wake_gen(self : Mesh) -> Int {
 fn Mesh::note_woke(self : Mesh) -> Unit {
   self.woke.gen += 1
   self.woke.at = Some(self.now_ms())
+}
+
+/// The wakes of `target`'s scope so far (every place's where it is none).
+fn Woke::seq(self : Woke, target : String) -> Int {
+  if target.length() == 0 {
+    self.whole_wake_seq
+  } else {
+    self.target_wake_seq.get(target).unwrap_or(0)
+  }
+}
+
+/// A wake of `target`'s scope counted: its number in that scope.
+fn Woke::bump_seq(self : Woke, target : String) -> Int {
+  if target.length() == 0 {
+    self.whole_wake_seq += 1
+    self.whole_wake_seq
+  } else {
+    let n = self.seq(target) + 1
+    self.target_wake_seq.set(target, n)
+    n
+  }
+}
+
+/// Whether `target`'s scope had its relays reconnected for its wake numbered `seq` or one after.
+fn Woke::reconnected_since(self : Woke, target : String, seq : Int) -> Bool {
+  let done = if target.length() == 0 {
+    self.whole_reconnected_seq
+  } else {
+    self.target_reconnected_seq.get(target).unwrap_or(0)
+  }
+  done >= seq
+}
+
+/// `target`'s scope had its relays reconnected for its wake numbered `seq`.
+fn Woke::note_reconnected(self : Woke, target : String, seq : Int) -> Unit {
+  if self.reconnected_since(target, seq) {
+    return
+  }
+  if target.length() == 0 {
+    self.whole_reconnected_seq = seq
+  } else {
+    self.target_reconnected_seq.set(target, seq)
+  }
 }
 
 /// A dial opened now is a wake-triggered one: asked so, or within `wake_hedge_window_ms` of a wake.
@@ -242,16 +299,10 @@ fn Mesh::is_current_link(self : Mesh, place : Place, opening : Opening, link : L
   }
 }
 
-/// The UI is back from a short while away, its keepalives frozen meanwhile (`#checkWoken`): the link is asked now, not
-/// at its next ping, and one that does not answer soon has a new link raced beside it, the endpoint told of the network
-/// once for the wake. One that answers costs a round trip.
-fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link, gen : Int, target : String = "") -> Unit {
-  let key = place.map_key()
-  if self.racing.contains(key) || self.woke.checking.contains(key) {
-    return
-  }
-  self.woke.checking.set(key, true)
-  let wait = match link.answered_ms {
+/// How long a link asked after a wake has to answer before it is taken for gone: twice its last answer's time within
+/// `woken_answer_min_ms` and `woken_answer_max_ms`, three times a slow one's up to 8 s, `woken_answer_max_ms` with none.
+fn woken_answer_wait(link : Link) -> Int {
+  match link.answered_ms {
     None => woken_answer_max_ms
     Some(ms) => if ms > woken_answer_max_ms / 2 {
       let scaled = 3 * ms
@@ -267,6 +318,18 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
       }
     }
   }
+}
+
+/// The UI is back from a short while away, its keepalives frozen meanwhile (`#checkWoken`): the link is asked now, not
+/// at its next ping, and one that does not answer soon has a new link raced beside it, the endpoint told of the network
+/// once for the wake. One that answers costs a round trip.
+fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link, gen : Int, target : String = "") -> Unit {
+  let key = place.map_key()
+  if self.racing.contains(key) || self.woke.checking.contains(key) {
+    return
+  }
+  self.woke.checking.set(key, true)
+  let wait = woken_answer_wait(link)
   let _ = self.fibers.fork_named("mesh woken", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: a deadline on the answer
     effect::timeout_k(
@@ -290,9 +353,7 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
         if self.woke.gen == gen && self.woke.told != gen {
           self.woke.told = gen
           // (the link had its time and did not answer: the relays and the socket are as stale as it, reconnected now)
-          if target.length() == 0 {
-            self.woke.reconnected_gen = gen
-          }
+          self.woke.note_reconnected(target, self.woke.seq(target))
           self.tell_network_change("short wake check timed out", reconnect=true, target=target)
         }
         // (not `missed`: it has had its time to answer, so whichever comes first is taken, with no grace for the old one)

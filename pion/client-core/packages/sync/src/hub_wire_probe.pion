@@ -53,9 +53,10 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
       match self.links.get(url) {
         Some(link) if !link.closed && link.welcomed => {
           let fast = away >= HUB_WAKE_FAST_AWAY_MS && !link.suspect
-          if fast && link.probe_sent_at >= 0L && now - link.probe_sent_at >= link.wake_probe_grace_ms().to_int64() {
-            // (a probe from before the device went away says nothing of now: one begun now is given the short grace
-            // whole, a write of the old one still held let go of so it is sent, as `heartbeat_k` does)
+          if fast && !link.wake_fast_fail {
+            // (back from long away, the probe out or none is begun anew whatever its age by the runtime's clock, which
+            // may not have counted the freeze: the short grace is given whole, and a write of the old one still held is
+            // let go of so this one is sent, as `heartbeat_k` does)
             match link.ping {
               Some(f) => {
                 link.ping = None
@@ -64,6 +65,10 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
               None => ()
             }
             link.start_probe(now)
+            link.wake_fast_fail = true
+          } else if link.wake_fast_fail {
+            // (a long wake's probe out already: its id and its end kept, so the `pong` on its way still counts)
+            ()
           } else if link.probe_sent_at < 0L {
             // (one in flight keeps its sending and its grace's window: a wake never lengthens a probe's grace)
             link.start_probe(now)
@@ -75,12 +80,7 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
           // (back from long away, let go of after the short grace alone). One under suspicion already keeps its
           // keepalive as it is.
           if !link.suspect {
-            let grace = if fast {
-              link.wake_fast_fail = true
-              link.wake_probe_grace_ms()
-            } else {
-              link.effective_probe_grace_ms()
-            }
+            let grace = link.probe_grace_now_ms()
             let rem = grace.to_int64() - (now - link.probe_sent_at)
             link.wake_probed = true
             link.reschedule_heartbeat(if rem > 1L { rem.to_int() } else { 1 })
@@ -128,4 +128,17 @@ fn SharedHubLink::wake_probe_grace_ms(self : SharedHubLink) -> Int {
 /// The grace the probe out now is judged by: a long wake's short one (`wake_fast_fail`), else the keepalive's.
 fn SharedHubLink::probe_grace_now_ms(self : SharedHubLink) -> Int {
   if self.wake_fast_fail { self.wake_probe_grace_ms() } else { self.effective_probe_grace_ms() }
+}
+
+/// What must come down in each window of the grace the probe out is judged by for it to wait one more: the
+/// keepalive's (`effective_probe_busy_bytes`), in proportion to a long wake's shorter grace (`wake_fast_fail`), so a
+/// burst holds a short window at the same rate as a whole one.
+fn SharedHubLink::probe_busy_bytes_now(self : SharedHubLink) -> Int64 {
+  let whole = self.effective_probe_busy_bytes()
+  if !self.wake_fast_fail {
+    return whole
+  }
+  let full = self.effective_probe_grace_ms().to_int64()
+  let scaled = if full > 0L { whole * self.wake_probe_grace_ms().to_int64() / full } else { whole }
+  if scaled < 1L { 1L } else { scaled }
 }

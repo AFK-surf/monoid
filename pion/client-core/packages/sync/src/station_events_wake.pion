@@ -177,6 +177,8 @@ pub let PENDING_OPEN_AWAY_MS : Int64 = 30000L
 /// process (a credential, a dial, a Hub open), and `abort` lets it go to be opened again at once (`note_wake`).
 struct PendingOpen {
   no : Int
+  // the wakes counted as it began (`woke.gen`)
+  wake_gen : Int
   at : Int64
   wall_at : Int64
   abort : () -> Unit
@@ -499,12 +501,13 @@ fn StationEvents::drop_pending_open(self : StationEvents, no : Int) -> Unit {
   }
 }
 
-/// A wake back from `away` (at least `PENDING_OPEN_AWAY_MS`): an open still unanswered that was begun before it (as
-/// long ago as the app was away, by either clock: the runtime's may not count a freeze) is let go of and opened again
-/// at once, never left to its idle wait or deadline; one begun since the app came back is left be.
+/// A wake back from `away` (at least `PENDING_OPEN_AWAY_MS`), counted: an open still unanswered that was begun before
+/// it (before this wake by its count, and as long ago as the app was away by either clock, the runtime's may not count
+/// a freeze; or the wall clock set back since) is let go of and opened again at once, never left to its idle wait or
+/// deadline; one begun since the app came back is left be.
 fn StationEvents::abort_open_from_before(self : StationEvents, rt : effect::Runtime, away : Int64) -> Unit {
   match self.woke.pending_open {
-    Some(p) => if rt.now() - p.at >= away || self.wall(rt) - p.wall_at >= away {
+    Some(p) => if p.wake_gen < self.woke.gen && (rt.now() - p.at >= away || self.wall(rt) - p.wall_at >= away || self.wall(rt) < p.wall_at) {
       self.woke.pending_open = None
       let abort = p.abort
       abort()
@@ -725,14 +728,15 @@ pub fn StationEvents::note_wake(
     self.woke.gen += 1
     self.woke.at = Some(rt.now())
     self.woke.wall_at = Some(self.wall(rt))
+    // (back from `away`: an open from before it still unanswered is opened again now, once a wake however often it
+    // is told, `abort_open_from_before`)
+    if away >= PENDING_OPEN_AWAY_MS {
+      self.abort_open_from_before(rt, away)
+    }
   }
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
   self.woke.auth_rotate_streak = 0
-  // (back from `away`: an open from before it still unanswered is opened again now, `abort_open_from_before`)
-  if counts && away >= PENDING_OPEN_AWAY_MS {
-    self.abort_open_from_before(rt, away)
-  }
   if self.woke.waiting_offline && !wake_offline {
     return
   }

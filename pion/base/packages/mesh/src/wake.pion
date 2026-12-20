@@ -42,11 +42,12 @@ pub fn Mesh::wake(
   }
   self.note_woke()
   let gen = self.woke.gen
+  let seq = self.woke.bump_seq(target)
   let stagger = batch > 0 && target.length() == 0
   if checks {
     let lks = if target.length() > 0 { self.address_keys(target) } else { self.wake_order(self.links.keys(), order) }
     if stagger {
-      let st = WakeStagger::{ keys: lks, batch: batch, step_ms: step_ms, gen: gen, checks: true, head_start: 0, network: false, retry: false, away_ms: away_ms }
+      let st = WakeStagger::{ keys: lks, batch: batch, step_ms: step_ms, gen: gen, checks: true, head_start: 0, network: false, retry: false, away_ms: away_ms, seq: seq }
       let (next, _, _) = self.wake_batch(st, 0)
       if next < lks.length() {
         self.wake_stagger(st, next)
@@ -116,8 +117,8 @@ pub fn Mesh::wake(
   let none_open_away = open == 0 && away_ms >= wake_reconnect_away_ms
   let reconnect = network || retry || away_ms >= 600000L || stuck_kept || none_open_away
   self.tell_network_change(why, reconnect=reconnect, target=target)
-  if reconnect && target.length() == 0 {
-    self.woke.reconnected_gen = gen
+  if reconnect {
+    self.woke.note_reconnected(target, seq)
   }
   if target.length() > 0 {
     for i in 0..<targets.length() {
@@ -155,7 +156,7 @@ pub fn Mesh::wake(
   let mut restarted = 0
   let mut now = targets.length()
   if stagger {
-    let st = WakeStagger::{ keys: targets, batch: batch, step_ms: step_ms, gen: gen, checks: false, head_start: head_start, network: network, retry: retry, away_ms: away_ms }
+    let st = WakeStagger::{ keys: targets, batch: batch, step_ms: step_ms, gen: gen, checks: false, head_start: head_start, network: network, retry: retry, away_ms: away_ms, seq: seq }
     let (next, batch_raced, batch_restarted) = self.wake_batch(st, 0)
     now = next
     raced = batch_raced
@@ -167,7 +168,7 @@ pub fn Mesh::wake(
     for i in 0..<targets.length() {
       match self.links.get(targets[i]) {
         Some(opening) => if matches(opening.place) {
-          let what = self.wake_race(targets[i], head_start, network=network, retry=retry, away_ms=away_ms)
+          let what = self.wake_race(targets[i], head_start, network=network, retry=retry, away_ms=away_ms, target=target, seq=seq)
           if what.raced() { raced += 1 }
           if what.restarted() { restarted += 1 }
         }
@@ -290,6 +291,8 @@ fn Mesh::wake_race(
   network : Bool = false,
   retry : Bool = false,
   away_ms : Int64 = 0L,
+  target : String = "",
+  seq : Int = 0,
 ) -> WakeDid {
   let long_away = away_ms >= wake_reconnect_away_ms
   match self.links.get(key) {
@@ -298,7 +301,7 @@ fn Mesh::wake_race(
       if link.usable() {
         let pk = opening.place.map_key()
         if !self.racing.contains(pk) {
-          self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network)
+          self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network, wake_target=target, upgrade_seq=seq)
           WakeDid::Raced
         } else {
           match self.racing.get(pk) {
@@ -307,10 +310,18 @@ fn Mesh::wake_race(
             (network && (!existing.by_network || self.now_ms() - existing.started_at >= wake_restart_min_ms)) ||
             (long_away && existing.wake_gen < self.woke.gen && self.now_ms() - existing.started_at >= wake_restart_min_ms) => {
               self.end_race(opening.place)
-              self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network)
+              self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network, wake_target=target, upgrade_seq=seq)
               WakeDid::Restarted
             }
-            _ => WakeDid::Nothing
+            Some(existing) => {
+              // (kept for this wake of its scope too: the reconnect it owes is this wake's, where this one did not
+              // reconnect, so a wake close behind another loses none)
+              if existing.wake && existing.wake_target == target && existing.wake_upgrade_seq > 0 && !self.woke.reconnected_since(target, seq) {
+                existing.wake_upgrade_seq = seq
+              }
+              WakeDid::Nothing
+            }
+            None => WakeDid::Nothing
           }
         }
       } else {
@@ -347,6 +358,8 @@ struct WakeStagger {
   network : Bool
   retry : Bool
   away_ms : Int64
+  // the wake's number among wakes of every place (`Woke::seq`)
+  seq : Int
 }
 
 /// One batch of a staggered wake: the links from `from` on until `batch` of them were asked, raced or hedged (one with
@@ -361,7 +374,7 @@ fn Mesh::wake_batch(self : Mesh, st : WakeStagger, from : Int) -> (Int, Int, Int
     let what = if st.checks {
       self.wake_check(st.keys[i], st.gen, "")
     } else {
-      self.wake_race(st.keys[i], st.head_start, network=st.network, retry=st.retry, away_ms=st.away_ms)
+      self.wake_race(st.keys[i], st.head_start, network=st.network, retry=st.retry, away_ms=st.away_ms, seq=st.seq)
     }
     if what.any() {
       did += 1

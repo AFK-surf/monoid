@@ -86,3 +86,32 @@ test "pending open: an open begun since the app came back is left be by another 
   wk_ping(env, 1)
   wk_must(wk_up(env), "and it opens")
 }
+
+test "pending open: the same wake told again, the wall clock on past its absence, never lets go of the open since" {
+  let env = po_env()
+  po_back(env, 1, 60000L)
+  wk_must(env.streams.length() == 2, "the open from before opened again")
+  env.wall[0] = env.wall[0] + 60000L
+  env.ev.note_wake(env.rt, 1, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "the same wake told twice lets go of nothing: " + env.streams.length().to_string())
+}
+
+test "pending open: the runtime's clock stopped and the wall clock set back still let go of the open from before" {
+  let env = po_env()
+  env.wall[0] = env.wall[0] - 5000L
+  env.ev.note_wake(env.rt, 1, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "opened again at once: " + env.streams.length().to_string())
+}
+
+test "pending open: an open begun since the app came back, slow to its first byte, is left be by the next wake" {
+  let env = po_env()
+  po_back(env, 1, 60000L)
+  env.rt.advance(3000)
+  env.ev.note_wake(env.rt, 2, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "the slow open kept")
+  wk_ping(env, 1)
+  wk_must(wk_up(env), "and it opens")
+}

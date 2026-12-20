@@ -112,3 +112,104 @@ test "hub wake fast: a check wake back from 5s keeps the two keepalive graces" {
   hub_must(l.h.closed == 1, "closed two graces after the wake")
   l.h.stop()
 }
+
+/// A second's worth of a slow replay: `n` bytes of event padding.
+fn wf_replay(n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"type\":\"replayed\",\"pad\":\"")
+  for _ in 0..<n { sb.write_string("x") }
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
+test "hub wake fast: a keepalive probe out g-1 ms before a 60s freeze is begun anew; a pong 100ms after the wake keeps it" {
+  let l = LateHub::new()
+  l.connected_answered()
+  let g = wf_link(l).wake_probe_grace_ms()
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1, "the keepalive's probe out")
+  l.pass(g - 1)
+  // (frozen: the runtime's clock did not move while away)
+  l.woken_after(60000L)
+  hub_must(l.pings() == 2, "a new probe at the wake, not the old one sent again")
+  l.pass(100)
+  hub_must(l.h.closed == 0, "not judged by the old probe's age")
+  l.pong_last()
+  hub_must(l.h.station.hub_alive() && !wf_link(l).wake_fast_fail, "the round trip")
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.h.closed == 0 && l.h.opened == 1, "kept")
+  l.h.stop()
+}
+
+test "hub wake fast: a probe write held from before a 60s freeze is let go of and a new probe sent at the wake" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.h.hold_sends = true
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1 && l.h.held_sends.length() == 1, "the keepalive's probe write held by the shell")
+  l.h.hold_sends = false
+  l.woken_after(60000L)
+  hub_must(l.pings() == 2, "a new probe sent past the held one")
+  l.pass(100)
+  l.pong_last()
+  hub_must(l.h.station.hub_alive() && l.h.closed == 0, "its pong keeps the socket")
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.h.closed == 0 && l.h.opened == 1, "kept")
+  l.h.stop()
+}
+
+test "hub wake fast: a second 60s wake keeps the first's probe id and end; its pong keeps the socket" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(10000)
+  l.woken_after(60000L)
+  hub_must(l.pings() == 1, "the wake's probe")
+  let id = j_str(l.last_ping(), "id")
+  l.pass(500)
+  l.woken_after(60000L)
+  hub_must(l.pings() == 1 && j_str(l.last_ping(), "id") == id, "no new probe, the same id")
+  l.pass(100)
+  l.h.control("{\"type\":\"pong\",\"id\":\"" + id + "\"}")
+  hub_must(l.h.station.hub_alive() && !wf_link(l).wake_fast_fail, "the first probe's pong counts")
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.h.closed == 0 && l.h.opened == 1, "kept")
+  l.h.stop()
+}
+
+test "hub wake fast: a second 60s wake never moves the first probe's end" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(10000)
+  let g = wf_link(l).wake_probe_grace_ms()
+  l.woken_after(60000L)
+  l.pass(500)
+  l.woken_after(60000L)
+  // (and a short wake between: judged by the same end)
+  l.woken_after(5000L)
+  l.pass(g - 500 - 1)
+  hub_must(l.h.closed == 0, "within the first probe's short grace")
+  l.pass(1)
+  hub_must(l.h.closed == 1, "closed at the first probe's end")
+  l.h.stop()
+}
+
+test "hub wake fast: a ~20 KiB/s replay holds the short grace in proportion; stopped, or drips alone, it is let go of" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(10000)
+  let g = wf_link(l).wake_probe_grace_ms()
+  hub_must(g == 1500, "a low-RTT socket's short grace: " + g.to_string())
+  let replay = wf_replay(20480)
+  l.woken_after(60000L)
+  hub_must(l.busy(12000, Some(replay)) == -1, "held while 20 KiB/s comes down")
+  let closed = l.busy(HUB_PING_MS, None)
+  hub_must(closed > 0 && closed <= 2 * g + 1000, "let go of " + closed.to_string() + " ms after the replay stopped")
+  l.h.stop()
+  let d = LateHub::new()
+  d.connected_answered()
+  d.pass(10000)
+  d.woken_after(60000L)
+  let dripped = d.busy(HUB_PING_MS, Some(HK_DRIP))
+  hub_must(dripped > 0 && dripped <= g + 1000, "drips alone hold nothing: let go of at " + dripped.to_string())
+  d.h.stop()
+}

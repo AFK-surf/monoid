@@ -1005,6 +1005,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     if !opened_box[0] {
       self.woke.pending_open = Some(PendingOpen::{
         no: pending_no,
+        wake_gen: start_wake_gen,
         at: began,
         wall_at: began_wall,
         abort: fn() -> Unit {
