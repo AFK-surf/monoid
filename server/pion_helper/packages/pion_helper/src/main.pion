@@ -1,0 +1,230 @@
+// Standalone Erlang Port helper exposing real compiled `pion/rules` (via
+// `station_rules_bridge` native crypto) and `pion/sched/packages/sched_core`
+// over `{packet, 4}` length-prefixed JSON frames on stdin/stdout.
+
+import "base64"
+import "form"
+import "lock"
+import "sched_core"
+import "station_rules_bridge"
+
+extern "C" fn ph_allow_test_faults() -> Int
+extern "C" fn ph_read_frame() -> Ptr
+extern "C" fn ph_last_len() -> Int64
+extern "C" fn ph_write_frame_cstr(data : Ptr) -> Int
+extern "C" fn ph_free(ptr : Ptr) -> Unit
+extern "C" fn ph_exit(code : Int) -> Unit
+extern "C" fn ph_hang() -> Unit
+extern "C" fn ph_write_truncated() -> Unit
+
+fn err_resp(id : form::Json, code : String, msg : String) -> form::Json {
+  form::Json::Obj([
+    ("id", id),
+    ("ok", form::Json::Bool(false)),
+    ("error", form::Json::Str(code)),
+    ("message", form::Json::Str(msg)),
+  ])
+}
+
+fn ok_resp(id : form::Json, result : form::Json) -> form::Json {
+  form::Json::Obj([
+    ("id", id),
+    ("ok", form::Json::Bool(true)),
+    ("result", result),
+  ])
+}
+
+fn get_str(entries : Array[(String, form::Json)], key : String) -> Option[String] {
+  match form::json_obj_get(entries, key) {
+    Some(form::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn get_arr(entries : Array[(String, form::Json)], key : String) -> Option[Array[form::Json]] {
+  match form::json_obj_get(entries, key) {
+    Some(form::Json::Arr(xs)) => Some(xs)
+    _ => None
+  }
+}
+
+fn send_json(j : form::Json) -> Bool {
+  let text = form::json_stringify(j)
+  let ok = ph_write_frame_cstr(text.as_cstr()) == 0
+  let _ = text.length()
+  ok
+}
+
+fn handle_request(raw : String) -> Option[form::Json] {
+  let parsed = match form::parse_json(raw) {
+    Ok(v) => v
+    Err(e) => return Some(err_resp(form::Json::Null, "bad_json", e))
+  }
+  let entries = match parsed {
+    form::Json::Obj(es) => es
+    _ => return Some(err_resp(form::Json::Null, "bad_request", "expected object"))
+  }
+  let id = match form::json_obj_get(entries, "id") {
+    Some(v) => v
+    None => form::Json::Null
+  }
+  let op = match get_str(entries, "op") {
+    Some(s) => s
+    None => return Some(err_resp(id, "missing_op", "op is required"))
+  }
+  if op == "ping" {
+    return Some(ok_resp(id, form::Json::Obj([
+      ("pong", form::Json::Bool(true)),
+      ("rules_abi", form::Json::Num(1.0)),
+      ("sched_abi", form::Json::Num(1.0)),
+    ])))
+  }
+  if op == "sha256" {
+    match get_str(entries, "data") {
+      Some(data) => {
+        let hex = station_rules_bridge::sha256_hex_str(data)
+        return Some(ok_resp(id, form::Json::Obj([("hex", form::Json::Str(hex))])))
+      }
+      None => return Some(err_resp(id, "missing_data", "data string is required"))
+    }
+  }
+  if op == "ed25519_verify" {
+    let key_id = match get_str(entries, "key_id") {
+      Some(s) => s
+      None => return Some(err_resp(id, "missing_key_id", "key_id is required"))
+    }
+    let sig_b64 = match get_str(entries, "sig_b64") {
+      Some(s) => s
+      None => return Some(err_resp(id, "missing_sig_b64", "sig_b64 is required"))
+    }
+    let msg = match get_str(entries, "msg") {
+      Some(s) => s
+      None => return Some(err_resp(id, "missing_msg", "msg is required"))
+    }
+    let sig = match station_rules_bridge::decode_base64url_flex(sig_b64) {
+      Ok(b) => b
+      Err(e) => return Some(err_resp(id, "bad_sig_encoding", e))
+    }
+    let valid = station_rules_bridge::signature_ok(key_id, sig, msg.to_bytes())
+    return Some(ok_resp(id, form::Json::Obj([("valid", form::Json::Bool(valid))])))
+  }
+  if op == "lock_canonical" {
+    let value = match form::json_obj_get(entries, "value") {
+      Some(v) => v
+      None => return Some(err_resp(id, "missing_value", "value is required"))
+    }
+    return match station_rules_bridge::canonical(value) {
+      Ok(text) => Some(ok_resp(id, form::Json::Obj([("canonical", form::Json::Str(text))])))
+      Err(e) => Some(err_resp(id, "canonical_error", e))
+    }
+  }
+  if op == "lock_entry_hash" {
+    let entry = match form::json_obj_get(entries, "entry") {
+      Some(v) => v
+      None => return Some(err_resp(id, "missing_entry", "entry is required"))
+    }
+    return match station_rules_bridge::entry_hash(entry) {
+      Ok(hex) => Some(ok_resp(id, form::Json::Obj([("hash", form::Json::Str(hex))])))
+      Err(e) => Some(err_resp(id, "lock_error", lock::error_msg(e)))
+    }
+  }
+  if op == "lock_chain" {
+    let root = match get_str(entries, "root") {
+      Some(s) => s
+      None => return Some(err_resp(id, "missing_root", "root is required"))
+    }
+    let chain_entries = match get_arr(entries, "entries") {
+      Some(xs) => xs
+      None => return Some(err_resp(id, "missing_entries", "entries array is required"))
+    }
+    return match station_rules_bridge::lock_chain(chain_entries, root) {
+      Ok(c) => {
+        let hashes : Array[form::Json] = []
+        let mut i = 0
+        while i < c.hashes.length() {
+          hashes.push(form::Json::Str(c.hashes[i]))
+          i = i + 1
+        }
+        Some(ok_resp(id, form::Json::Obj([
+          ("len", form::Json::Num(c.hashes.length().to_double())),
+          ("hashes", form::Json::Arr(hashes)),
+        ])))
+      }
+      Err(e) => Some(err_resp(id, "lock_chain_error", lock::error_msg(e)))
+    }
+  }
+  if op == "sched_decide" {
+    let input = match form::json_obj_get(entries, "input") {
+      Some(v) => v
+      None => return Some(err_resp(id, "missing_input", "input is required"))
+    }
+    let out = sched_core::decide_json(input)
+    return Some(ok_resp(id, out))
+  }
+  if op == "sched_project_world" {
+    let input = match form::json_obj_get(entries, "input") {
+      Some(v) => v
+      None => return Some(err_resp(id, "missing_input", "input is required"))
+    }
+    let out = sched_core::project_world_json(input)
+    return Some(ok_resp(id, out))
+  }
+  if op == "sched_validate_policy" {
+    let policy = match form::json_obj_get(entries, "policy") {
+      Some(v) => v
+      None => return Some(err_resp(id, "missing_policy", "policy is required"))
+    }
+    let out = sched_core::validate_policy_json(policy)
+    return Some(ok_resp(id, out))
+  }
+  if ph_allow_test_faults() != 0 {
+    if op == "fault_crash" {
+      ph_exit(42)
+      return None
+    }
+    if op == "fault_hang" {
+      ph_hang()
+      return None
+    }
+    if op == "fault_truncated" {
+      ph_write_truncated()
+      return None
+    }
+    if op == "fault_stale" {
+      let stale = form::Json::Obj([
+        ("id", form::Json::Str("stale-wrong-id-999")),
+        ("ok", form::Json::Bool(true)),
+        ("result", form::Json::Obj([("stale", form::Json::Bool(true))])),
+      ])
+      let _ = send_json(stale)
+      return Some(ok_resp(id, form::Json::Obj([("recovered", form::Json::Bool(true))])))
+    }
+  }
+  Some(err_resp(id, "unknown_op", op))
+}
+
+pub fn main() -> Unit {
+  while true {
+    let p = ph_read_frame()
+    let n = ph_last_len()
+    if ptr_is_null(p) || n <= 0.to_int64() {
+      if !ptr_is_null(p) {
+        ph_free(p)
+      }
+      if n == -2.to_int64() {
+        ph_exit(1)
+      }
+      return
+    }
+    let frame = bytes_from_ptr(p, n.to_int())
+    ph_free(p)
+    match handle_request(frame.to_string()) {
+      Some(resp) => {
+        if !send_json(resp) {
+          ph_exit(1)
+        }
+      }
+      None => ()
+    }
+  }
+}
