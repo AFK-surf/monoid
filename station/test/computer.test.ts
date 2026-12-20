@@ -1569,7 +1569,7 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
     // (c2) 100% unwrapped FarviewScreen + Computer (screenshot: true, wait: 0): peer hangs without closing on pointer down.
     computer.closeAll();
     hangAfterDownConn = received.length;
-    await computer.act("s-fv", { screen: screen.id });
+    const preDragShot = await computer.act("s-fv", { screen: screen.id });
     const hungFrameAsked = new Promise<void>((r) => { onHungFrameReq = r; });
     const hangPromise = computer.act("s-fv", { screen: screen.id, action: "drag", from: [10, 10], to: [100, 100], button: "right", screenshot: true, wait: 0 });
     await hungFrameAsked;
@@ -1579,11 +1579,16 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
       hangPromise,
       /Dragged from \(10, 10\) to \(100, 100\)\. However, taking the follow-up screenshot on .* showed nothing within 10 s.*do not blindly retry/,
     );
+    assert.equal(computer.open().length, 0, "hung view must be closed on freshFrame timeout");
     await assert.rejects(
       computer.act("s-fv", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false }),
       /interrupted mid-action/,
     );
     hangAfterDownConn = -1;
+    const connsBeforeRecovery = received.length;
+    const recoveredShot = await computer.act("s-fv", { screen: screen.id });
+    assert.equal(received.length, connsBeforeRecovery + 1, "recovery screenshot after timeout opens a new connection");
+    assert.notDeepEqual(recoveredShot.content[1], preDragShot.content[1], "recovery screenshot must return fresh frame from new connection, not cached pre-drag frame");
 
     // (c3) 100% unwrapped FarviewScreen + Computer (screenshot: true, wait: 0): live peer returns fresh frame 2 after input (distinct from cached frame 1).
     computer.closeAll();
@@ -1593,6 +1598,20 @@ test("unwrapped FarviewScreen + FarviewView: button mapping, closed-link rejecti
     assert.notDeepEqual(shot2.content[1], shot1.content[1], "post-action screenshot must not return cached pre-action frame");
     assert.deepEqual(shot2.content[1], { type: "image", data: Buffer.from(picture(99)).toString("base64"), mimeType: "image/jpeg" });
     freshFrameAfterInputConn = -1;
+
+    // (c4) 100% unwrapped FarviewScreen + Computer: click(screenshot: false) while peer hangs on down, followed by screenshot -> freshIfDirty triggers freshFrame, times out, and closes hung view.
+    computer.closeAll();
+    hangAfterDownConn = received.length;
+    await computer.act("s-fv", { screen: screen.id });
+    await computer.act("s-fv", { screen: screen.id, action: "click", x: 10, y: 10, screenshot: false });
+    const hungAfterNoShot = new Promise<void>((r) => { onHungFrameReq = r; });
+    const shotAfterClick = computer.act("s-fv", { screen: screen.id });
+    await hungAfterNoShot;
+    await flush();
+    timers.advance(10_000);
+    await assert.rejects(shotAfterClick, /showed nothing within 10 s/);
+    assert.equal(computer.open().length, 0, "hung view closed after freshIfDirty screenshot timeout");
+    hangAfterDownConn = -1;
   } finally {
     computer.closeAll();
     screen.close();

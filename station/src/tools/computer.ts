@@ -241,6 +241,7 @@ class AgentView {
   #codec: string | null = null;
   #waiters: { matchLivePage?: boolean; resolve: (ok: boolean) => void }[] = [];
   #ended = false;
+  #needsFresh = false;
   #idle: () => void = () => {};
   readonly #timers: Timers;
   readonly #gone: (v: AgentView) => void;
@@ -304,12 +305,13 @@ class AgentView {
   }
 
   /// The newest frame, waiting up to FIRST_MS for the first (or for a frame matching the live browser page).
-  /// When `fresh` is true and the underlying view supports `freshFrame`, requests a fresh round-trip frame instead of
-  /// returning a cached pre-action frame.
-  async frame(opts?: { matchLivePage?: boolean; fresh?: boolean }): Promise<{ frame: Frame; size: Size; codec: string; pageKey: string }> {
+  /// When `fresh` is true (or `freshIfDirty` is true after input was sent) and the underlying view supports `freshFrame`,
+  /// requests a fresh round-trip frame instead of returning a cached pre-action frame.
+  async frame(opts?: { matchLivePage?: boolean; fresh?: boolean; freshIfDirty?: boolean }): Promise<{ frame: Frame; size: Size; codec: string; pageKey: string }> {
     const matchLivePage = opts?.matchLivePage === true;
     const livePage = () => (matchLivePage ? pageKeyOfBrowserUrl(this.source.address?.() ?? "") : "");
-    if (opts?.fresh && this.#view.freshFrame) {
+    const wantFresh = opts?.fresh === true || (opts?.freshIfDirty === true && this.#needsFresh);
+    if (wantFresh && this.#view.freshFrame) {
       if (this.#ended) throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       let stop = () => {};
       const raced = await Promise.race([
@@ -319,12 +321,14 @@ class AgentView {
         }),
       ]).finally(() => stop());
       if (raced.kind === "timeout") {
+        this.close();
         throw new Refused(`The screen ${this.id} showed nothing within ${FIRST_MS / 1000} s; try again.`);
       }
       if (raced.frame === null || this.#ended) {
         this.close();
         throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
+      this.#needsFresh = false;
       if (raced.frame.config) {
         this.#size = { width: raced.frame.config.width, height: raced.frame.config.height };
         this.#codec = raced.frame.config.codec;
@@ -375,6 +379,7 @@ class AgentView {
     if (this.#ended || this.#view.isEnded?.()) {
       throw new Error(`The screen ${this.id} has ended`);
     }
+    this.#needsFresh = true;
     await this.#view.input(event);
   }
 
@@ -941,8 +946,9 @@ export class Computer {
       let obsHumanGen: number;
       try {
         if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
+        const wasUncertain = this.#pixelObs.get(key)?.uncertain === true;
         obsHumanGen = hub.humanControlState(id).gen;
-        const got = await view.frame({ matchLivePage: true, fresh: acting });
+        const got = await view.frame({ matchLivePage: true, fresh: acting || wasUncertain, freshIfDirty: true });
         frame = got.frame;
         size = got.size;
         codec = got.codec;
