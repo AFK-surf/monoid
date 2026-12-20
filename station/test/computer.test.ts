@@ -1385,16 +1385,22 @@ test("FarviewView + closed FrameLink rejects send and retains recovery release; 
     const idx = ++openCount;
     const v = await origOpen(options);
     if (idx !== 1) return v;
+    let resolveEnded!: () => void;
+    const ended = new Promise<void>((r) => { resolveEnded = r; });
     return {
-      next: () => v.next(),
+      next: async () => {
+        const f = await v.next();
+        if (f === null) resolveEnded();
+        return f;
+      },
       keyframe: () => v.keyframe(),
       isEnded: () => v.isEnded?.() ?? false,
       close: () => v.close(),
       input: async (e) => {
         await v.input(e);
         if (e.t === "pointer" && e.kind === "down") {
-          // Wait for loopback TCP FIN from server socket.destroy() to reach FrameLink before the next event.
-          await new Promise((r) => setTimeout(r, 20));
+          // Wait deterministically on the FrameLink close event triggered by server socket.destroy().
+          await ended;
         }
       },
     };
