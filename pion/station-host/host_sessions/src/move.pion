@@ -320,7 +320,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           let mon = h.move_is_on()
           let console_only = effective_console_only(h.share, data)
           let r = if method == "handover.begin" {
-            match hub_handover_in(data,here,home,plane,req) {
+            match hub_handover_in(data,here,home,plane,req,validate=Some(fn(prepared : base_codec::Json) -> Result[Unit, String] { ins.check_begin_repeat(w,req.peer,req.workspace,prepared) })) {
               Ok(None) => ins.answer(w,req,keep_sends=ks,move_on=mon,console_only=console_only)
               Ok(Some((prepared,has_hub,has_station))) => match ins.answer(w,prepared,keep_sends=ks,move_on=mon,console_only=console_only) {
                 Ok(answer) => {

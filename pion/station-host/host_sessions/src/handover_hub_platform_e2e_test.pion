@@ -304,7 +304,7 @@ test "migrated Feishu thread receives subsequent Hub inbound non-mention (team='
         ("user", base_codec::json_str("ou_user1")),
         ("userName", base_codec::json_str("Lin")),
         ("text", base_codec::json_str("follow-up without mention")),
-        ("mentioned", base_codec::json_bool(false)),
+        ("addressed", base_codec::json_bool(false)),
       ])),
     ])),
   ])
@@ -317,6 +317,11 @@ test "migrated Feishu thread receives subsequent Hub inbound non-mention (team='
   hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 2, "non-mention reply appended to migrated thread")
 
   // 2. Hub inbound mention message with team == "tenant_x" (ev.surface == "feishu:tenant_x").
+  // Mark thread manually hidden first to verify `addressed: true` actually triggers the mention-restore branch.
+  hhp_check(
+    db_b.exec("UPDATE threads SET hidden_at=1500, hidden_by='manual' WHERE id=1").is_ok(),
+    "mark thread manually hidden before mention",
+  )
   let hub_desc_team = base_codec::json_obj([
     ("id", base_codec::json_str("hc-feishu-1")),
     ("kind", base_codec::json_str("feishu")),
@@ -337,7 +342,7 @@ test "migrated Feishu thread receives subsequent Hub inbound non-mention (team='
         ("user", base_codec::json_str("ou_user1")),
         ("userName", base_codec::json_str("Lin")),
         ("text", base_codec::json_str("@bot follow-up with team")),
-        ("mentioned", base_codec::json_bool(true)),
+        ("addressed", base_codec::json_bool(true)),
       ])),
     ])),
   ])
@@ -348,6 +353,10 @@ test "migrated Feishu thread receives subsequent Hub inbound non-mention (team='
   hhp_check(count_of("SELECT COUNT(*) AS n FROM sessions") == 1, "still 1 session after mention reply")
   hhp_check(count_of("SELECT COUNT(*) AS n FROM threads") == 1, "still 1 thread after mention reply")
   hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 3, "mention reply appended to migrated thread")
+  match db_b.first("SELECT hidden_by FROM threads WHERE id=1", []) {
+    Ok(Some(r)) => hhp_check(sql_db::row_val(r, "hidden_by") is Null, "addressed=true mention must clear hidden_by")
+    _ => panic("query hidden_by failed")
+  }
 
   // 3. Negative isolation: different workspace or different connect_id must NOT match the migrated thread.
   match find_workspace_thread_in_tx(db_b, "feishu", "oc_test", "om_mig1", "w2", "w1", "bot@st-a") {

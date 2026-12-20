@@ -577,6 +577,7 @@ pub struct HandoverImportState {
   pub from_data : String
   pub to_data : String
   pub ws : String
+  pub home_ws : String
   pub connects : Map[String, String]
   pub profiles : Map[String, String]
   pub console_rebound : Array[String]
@@ -598,6 +599,7 @@ pub fn HandoverImportState::new(
   to_data : String,
   ws : String,
   here_station : Option[String] = None,
+  home_ws : String = "",
 ) -> HandoverImportState {
   HandoverImportState::{
     from_station: from_station,
@@ -605,6 +607,7 @@ pub fn HandoverImportState::new(
     from_data: from_data,
     to_data: to_data,
     ws: ws,
+    home_ws: home_ws,
     connects: Map::new(),
     profiles: Map::new(),
     console_rebound: [],
@@ -668,6 +671,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     from_data: self.from_data,
     to_data: self.to_data,
     ws: self.ws,
+    home_ws: self.home_ws,
     connects: self.connects,
     profiles: self.profiles,
     console_rebound: console_rebound,
@@ -884,6 +888,28 @@ fn copy_known_columns(
   copy
 }
 
+fn thread_has_other_ws(
+  db : sql_db::Db,
+  thread_id : Int64,
+  home_ws : String,
+  target_ws : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND COALESCE(s.ws, ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5 LIMIT 1",
+    [
+      sql_db::int64_to_json(thread_id),
+      base_codec::json_str(home_ws),
+      base_codec::json_str(target_ws),
+      base_codec::json_str("handed:" + target_ws),
+      base_codec::json_str("coming:" + target_ws),
+    ],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 fn import_thread_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -895,10 +921,16 @@ fn import_thread_row(
     let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
     return Ok(0)
   }
-  let surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
+  let mut surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
   let ch = row_str(r, "channel", "")
   let mut ts = row_str(r, "thread_ts", "")
   let home_opt = row_str_opt(r, "home")
+  let target_ws = if next.ws.starts_with("coming:") {
+    let b = next.ws.to_bytes()
+    station_common::slice_bytes_str(b, 7, b.length())
+  } else {
+    next.ws
+  }
   let existing = db.first(
     "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
     [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
@@ -906,6 +938,7 @@ fn import_thread_row(
   let mut use_existing : Option[Int64] = None
   match existing {
     Some(ex) => {
+      let ex_id = row_i64(ex, "id", 0.to_int64())
       let ex_home = row_str_opt(ex, "home")
       if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
         let mut next_ts = bump_ts(ts)
@@ -920,8 +953,35 @@ fn import_thread_row(
           }
         }
         ts = next_ts
+      } else if surf != STILLFAIL_SURFACE && target_ws != "" && thread_has_other_ws(db, ex_id, next.home_ws, target_ws)? {
+        // Never reuse a platform thread already occupied by another workspace:
+        // isolate under `<surf>@<target_ws>` (or `<surf>@<target_ws>:<n>`).
+        let base_scoped = surf + "@" + target_ws
+        let mut cand = base_scoped
+        let mut n = 2
+        while true {
+          match db.first(
+            "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+            [base_codec::json_str(cand), base_codec::json_str(ch), base_codec::json_str(ts)],
+          )? {
+            Some(ex2) => {
+              let ex2_id = row_i64(ex2, "id", 0.to_int64())
+              if !thread_has_other_ws(db, ex2_id, next.home_ws, target_ws)? {
+                surf = cand
+                use_existing = Some(ex2_id)
+                break
+              }
+              cand = base_scoped + ":" + n.to_string()
+              n = n + 1
+            }
+            None => {
+              surf = cand
+              break
+            }
+          }
+        }
       } else {
-        use_existing = Some(row_i64(ex, "id", 0.to_int64()))
+        use_existing = Some(ex_id)
       }
     }
     None => ()

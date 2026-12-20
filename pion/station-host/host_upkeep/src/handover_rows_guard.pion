@@ -123,3 +123,35 @@ fn rows_ours(
   }
   None
 }
+
+fn json_obj_map_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (Obj(fa), Obj(fb)) => {
+      let ma : Map[String, String] = Map::new()
+      for kv in fa { let (k, v) = kv; ma.set(k, base_codec::json_stringify(v)) }
+      let mb : Map[String, String] = Map::new()
+      for kv in fb { let (k, v) = kv; mb.set(k, base_codec::json_stringify(v)) }
+      if ma.length() != mb.length() { return false }
+      for k in ma.keys() {
+        match mb.get(k) {
+          Some(vb) if vb == ma[k] => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => base_codec::json_stringify(a) == base_codec::json_stringify(b)
+  }
+}
+
+fn str_set_eq(a : Array[String], b : Array[String]) -> Bool {
+  let sa : Map[String, Bool] = Map::new()
+  for x in a { sa.set(x, true) }
+  let sb : Map[String, Bool] = Map::new()
+  for x in b { sb.set(x, true) }
+  if sa.length() != sb.length() { return false }
+  for k in sa.keys() {
+    if !sb.contains(k) { return false }
+  }
+  true
+}

@@ -80,27 +80,32 @@ fn find_workspace_thread_in_tx(
   let scoped_surf = base_surface + "@" + ws_scope
   let legacy_surf = if target_ws_str != "" { base_surface + "@" + target_ws_str } else { scoped_surf }
   let handed_ws = if target_ws_str != "" { "handed:" + target_ws_str } else { "" }
-  let owned = t.first(
-    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?9)) OR (?5='' AND (?7='' OR m.connect=?7)))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND ?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
-    [
-      base_codec::json_str(channel),
-      base_codec::json_str(thread_ts),
-      base_codec::json_str(base_surface),
-      base_codec::json_str(scoped_surf),
-      base_codec::json_str(target_ws_str),
-      base_codec::json_str(home_ws_str),
-      base_codec::json_str(connect_id),
-      base_codec::json_str(legacy_surf),
-      // (a session this workspace handed to another station is still this workspace's: its thread is not another's)
-      base_codec::json_str(handed_ws),
-    ],
-  )?
-  match owned {
+  let owned_self = if connect_id != "" {
+    t.first(
+      "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.connect=?7 AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?9)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+      [
+        base_codec::json_str(channel),
+        base_codec::json_str(thread_ts),
+        base_codec::json_str(base_surface),
+        base_codec::json_str(scoped_surf),
+        base_codec::json_str(target_ws_str),
+        base_codec::json_str(home_ws_str),
+        base_codec::json_str(connect_id),
+        base_codec::json_str(legacy_surf),
+        // (a session this workspace handed to another station is still this workspace's: its thread is not another's)
+        base_codec::json_str(handed_ws),
+      ],
+    )?
+  } else {
+    None
+  }
+  match owned_self {
     Some(r) => return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
     None => ()
   }
   // Fallback for migrated platform threads whose surface was remapped to `<kind>:<connect>@<origin>`
-  // while inbound Hub events address `<kind>` or `<kind>:<team>`.
+  // while inbound Hub events address `<kind>` or `<kind>:<team>`, prioritized ahead of workspace-wide
+  // sharing so another bot's thread on `base_surface` never shadows this connect's migrated thread.
   if connect_id != "" {
     let kind = connect_surface_kind(base_surface)
     if kind != "" && kind != "chat" && kind != "stillfail" && kind != "ember" {
@@ -122,6 +127,25 @@ fn find_workspace_thread_in_tx(
         None => ()
       }
     }
+  }
+  // Preserve same-workspace multi-bot thread sharing when this connect_id has not joined a matching thread yet.
+  let owned = t.first(
+    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?9)) OR (?5='' AND (?7='' OR m.connect=?7)))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND ?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+    [
+      base_codec::json_str(channel),
+      base_codec::json_str(thread_ts),
+      base_codec::json_str(base_surface),
+      base_codec::json_str(scoped_surf),
+      base_codec::json_str(target_ws_str),
+      base_codec::json_str(home_ws_str),
+      base_codec::json_str(connect_id),
+      base_codec::json_str(legacy_surf),
+      base_codec::json_str(handed_ws),
+    ],
+  )?
+  match owned {
+    Some(r) => return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
+    None => ()
   }
   let occupied = t.first(
     "SELECT 1 FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
