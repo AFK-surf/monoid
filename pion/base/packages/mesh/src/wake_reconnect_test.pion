@@ -436,3 +436,70 @@ test "wake reconnect: a wake of one address then a whole wake 50ms after reconne
   net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
   pw_close(net, client, server)
 }
+
+/// A station's two places pinned apart (a by r2, b by r1), both relays blackholed, the tap on the client.
+struct WrcTwo {
+  net : SimNet
+  client : Mesh
+  server : Mesh
+  changes : Array[String]
+  peer : String
+  main_ep : String
+  r1 : String
+  r2 : String
+}
+
+fn wrc_two() -> WrcTwo {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let changes = wrc_tap(net)
+  let r1way = net.relay(sim_r1, 20)
+  let r2way = net.relay(sim_r2, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let a = pw_must_link(net, client, peer, "a", at_scope="a", off=Some([direct_name, sim_r1]))
+  let b = pw_must_link(net, client, peer, "b", at_scope="b", off=Some([direct_name, sim_r2]))
+  wrc_must(a.pin == Some(sim_r2) && b.pin == Some(sim_r1), "pinned apart")
+  let t = WrcTwo::{
+    net: net,
+    client: client,
+    server: server,
+    changes: changes,
+    peer: peer,
+    main_ep: pw_ep(client.endpoint),
+    r1: pw_pinned_ep(client, sim_r1),
+    r2: pw_pinned_ep(client, sim_r2),
+  }
+  net.rt.advance(tick_ms * 2 + 200)
+  r1way.down = true
+  r2way.down = true
+  t
+}
+
+fn wrc_two_once(t : WrcTwo, from : Int) -> Unit {
+  let said = str_join(t.changes, ", ")
+  wrc_must(wrc_count(t.changes, from, t.main_ep, true) == 1, "the main endpoint once: " + said)
+  wrc_must(wrc_count(t.changes, from, t.r2, true) == 1, "a's endpoint once: " + said)
+  wrc_must(wrc_count(t.changes, from, t.r1, true) == 1, "b's endpoint once: " + said)
+  pw_close(t.net, t.client, t.server)
+}
+
+test "wake reconnect: a wake of one address then a batched whole wake reaching it last reconnect each endpoint once" {
+  let t = wrc_two()
+  let from = t.changes.length()
+  t.client.wake(away_ms=60000L, target="a/" + t.peer)
+  t.net.rt.advance(250)
+  t.client.wake(away_ms=60000L, batch=1, step_ms=150, order=["b/" + t.peer, "a/" + t.peer])
+  t.net.rt.advance(woken_answer_max_ms * 2 + 500)
+  wrc_two_once(t, from)
+}
+
+test "wake reconnect: a wake of one address then a whole short wake reconnect each endpoint once" {
+  let t = wrc_two()
+  let from = t.changes.length()
+  t.client.wake(away_ms=60000L, target="a/" + t.peer)
+  t.net.rt.advance(50)
+  t.client.wake(away_ms=5000L, checks=true)
+  t.net.rt.advance(woken_answer_max_ms * 2 + 500)
+  wrc_two_once(t, from)
+}

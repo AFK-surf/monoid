@@ -617,10 +617,16 @@ fn Mesh::race_k(
 /// The relays of the race's wake's scope reconnected, once that scope's wake (`wake_upgrade_seq`), where its wake did
 /// not and none did since: told to the endpoints its links go by alone where the wake was of one address.
 fn Mesh::race_reconnect(self : Mesh, race : Race, why : String) -> Unit {
-  if !race.wake || race.wake_upgrade_seq <= 0 || self.woke.reconnected_since(race.wake_target, race.wake_upgrade_seq) {
+  if !race.wake || race.wake_upgrade_seq <= 0 {
     return
   }
-  self.woke.note_reconnected(race.wake_target, race.wake_upgrade_seq)
+  let seq = race.wake_upgrade_seq
+  // (owed no more, told now or already: no later wake takes it over)
+  race.wake_upgrade_seq = 0
+  if self.woke.reconnected_since(race.wake_target, seq) {
+    return
+  }
+  self.woke.note_reconnected(race.wake_target, seq)
   let own = race.span.own_fn
   own("reconnect_relays", SpanValue::Flag(true))
   self.tell_network_change(why, reconnect=true, target=race.wake_target)

@@ -26,11 +26,10 @@ struct Woke {
   mut gen : Int
   // when the last wake came, on the runtime's clock
   mut at : Option[Int64]
-  // the last wake whose network change the endpoint was told of (a short wake's checks tell it once)
-  mut told : Int
   // the wakes of every place (`target` none) and of each single address, counted apart, and the last of each whose
   // relays the endpoints were told to reconnect: a wake's probe that finds its link gone asks that once a scope, where
-  // the wake itself did not, and a wake of one address never takes the place of a whole wake's (`Mesh::wake_seq`)
+  // the wake itself did not, and a wake of one address never takes the place of a whole wake's
+  // (`Mesh::adopt_pending_wakes`)
   mut whole_wake_seq : Int
   mut whole_reconnected_seq : Int
   target_wake_seq : Map[String, Int]
@@ -44,8 +43,8 @@ struct Woke {
 }
 
 /// The wake a link being asked after a short wake answers for: the scope (`target`, none: every place) and its number
-/// there (`Woke::seq`); a later wake that finds it still asked takes it over (`Mesh::join_check`), so its silence
-/// reconnects the relays for the latest wake, a whole one never narrowed to one address.
+/// there (`Woke::seq`); a later wake that finds it still asked takes it over (`Mesh::adopt_pending_wakes`), so its
+/// silence reconnects the relays for the latest wake, a whole one never narrowed to one address.
 struct CheckWoken {
   mut target : String
   mut seq : Int
@@ -63,7 +62,6 @@ fn Woke::new() -> Woke {
   Woke::{
     gen: 0,
     at: None,
-    told: -1,
     whole_wake_seq: 0,
     whole_reconnected_seq: 0,
     target_wake_seq: Map::new(),
@@ -334,10 +332,7 @@ fn woken_answer_wait(link : Link) -> Int {
 /// once for the wake. One that answers costs a round trip.
 fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link, seq : Int, target : String = "") -> Unit {
   let key = place.map_key()
-  if self.racing.contains(key) {
-    return
-  }
-  if self.join_check(key, target, seq) {
+  if self.racing.contains(key) || self.woke.checking.contains(key) {
     return
   }
   let pending = CheckWoken::{ target: target, seq: seq }
@@ -375,24 +370,6 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
       },
     )
   })
-}
-
-/// A wake of `target`'s scope numbered `seq` finding the link at `key` still asked: the ask taken over for it (a whole
-/// wake's widening one of an address, the same address's moving it on; one of an address leaves a whole wake's be).
-/// Whether one was being asked.
-fn Mesh::join_check(self : Mesh, key : String, target : String, seq : Int) -> Bool {
-  match self.woke.checking.get(key) {
-    Some(pending) => {
-      if target.length() == 0 {
-        pending.target = ""
-        pending.seq = seq
-      } else if pending.target == target {
-        pending.seq = seq
-      }
-      true
-    }
-    None => false
-  }
 }
 
 /// The relay a suspect link went by (`#race`'s `suspectRelay`: its path's relay, else the relay it was pinned to).
