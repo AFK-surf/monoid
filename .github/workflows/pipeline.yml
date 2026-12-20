@@ -2478,6 +2478,12 @@ jobs:
             pion/base/packages/shell/native
             pion/app/packages/stillfail_host/native
             pion/client-core/packages/core_abi/native
+            client/i18n/brand.ts
+            client/i18n/catalog
+            client/i18n/push-notice-vectors.json
+            shared/plain.ts
+            web/src/push-notice.ts
+            web/push-words.ts
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
