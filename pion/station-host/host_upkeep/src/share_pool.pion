@@ -107,7 +107,13 @@ pub fn pool_egress_unpublish(data : String) -> Unit {
 /// falls back to `<data>/share/pool.json` when unregistered, failing closed (`EgressRefused`) if `pool.json` exists
 /// on disk but is unreadable or corrupted. Supports all roles (pool, consumer, none) and falls back from `profile_id`
 /// to `share_id` when provided.
-pub fn pool_egress_for(w : Option[World], data : String, profile_id : String, share_id~ : String = "") -> PoolEgressRoute {
+pub fn pool_egress_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> PoolEgressRoute {
   if data == "" || (profile_id == "" && share_id == "") { return PoolEgressRoute::EgressDefault }
   let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
   let pool = match live {
@@ -121,6 +127,7 @@ pub fn pool_egress_for(w : Option[World], data : String, profile_id : String, sh
       Err(e) => return PoolEgressRoute::EgressRefused("pool.json is unreadable or corrupted: " + e)
     }
   }
+  let role = jstr(pool, "role")
   let strict = jtrue(pool, "egress_strict")
   let egress_map = jget(pool, "account_egress")
   let keys : Array[String] = []
@@ -142,6 +149,25 @@ pub fn pool_egress_for(w : Option[World], data : String, profile_id : String, sh
     }
   }
   if strict {
+    if role == "consumer" {
+      let is_borrowed = match pool_borrowed {
+        Some(b) => b
+        None => {
+          if profile_id == "" {
+            false
+          } else {
+            match profile_by_id_read(w, data, profile_id) {
+              Ok(Some(p)) => is_pool_borrowed_profile(p)
+              Ok(None) => false
+              Err(e) => return PoolEgressRoute::EgressRefused("egress_strict: cannot verify profile " + profile_id + " in config.json: " + e)
+            }
+          }
+        }
+      }
+      if !is_borrowed {
+        return PoolEgressRoute::EgressDefault
+      }
+    }
     let label = if profile_id != "" { profile_id } else { share_id }
     return PoolEgressRoute::EgressRefused("egress_strict: pool profile " + label + " has no source_ip configured")
   }

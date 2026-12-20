@@ -14,6 +14,7 @@ import { profileRuntimes, profileService, type Runtime } from "../agents/profile
 import { baseModelKey } from "../accounts/models.ts";
 import { modelKey } from "../read/usage.ts";
 import type { Lang } from "../ops/i18n.ts";
+import { isPoolBorrowedProfile } from "../ops/agent-env.ts";
 import { type NoticeCode, code, render } from "../ops/notice-code.ts";
 
 export type { Runtime };
@@ -39,12 +40,7 @@ export function sameWorkspaceSet(a: unknown, b: unknown): boolean {
   return sa.size === sb.size && [...sa].every((w) => sb.has(w));
 }
 
-/// Whether `p` is a pool-borrowed profile (`share.borrowed === true && share.origin === "pool"`).
-export function isPoolBorrowedProfile(p: unknown): boolean {
-  if (p === null || typeof p !== "object") return false;
-  const s = (p as { share?: unknown }).share as { borrowed?: unknown; origin?: unknown } | null | undefined;
-  return s !== null && typeof s === "object" && s.borrowed === true && s.origin === "pool";
-}
+export { isPoolBorrowedProfile };
 
 /// Match a receiving station's copy by its share and recipient scope. A previously known email must still match.
 export function samePoolCopy(before: any, after: any): boolean {

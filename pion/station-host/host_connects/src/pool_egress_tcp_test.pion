@@ -149,3 +149,118 @@ test "PoolEgressTcpHub caches proxy URL per (source_ip, hosts)" (w : World) {
     debug_assert(u1.starts_with("http://u:") && u1.contains("@127.0.0.1:"), "unexpected proxy url: " + u1)
   })
 }
+
+test "PoolEgressTcpProxy filters mixed DNS and fails closed on non-public DNS under explicit hosts allowlist" (w : World) {
+  station_sys::set_world(w)
+  // 1. Pure selection helper verifies public-only filtering, fail-closed None, and hosts=[] split-horizon preservation.
+  match pool_egress_tcp_select_targets(["example.test"], ["198.51.100.1", "10.0.0.1"], false) {
+    Some((bind_this, pinned)) => {
+      debug_assert(bind_this, "explicit hosts with mixed DNS must bind source_ip")
+      debug_assert(pinned.length() == 1 && pinned[0] == "198.51.100.1", "only public IP kept")
+    }
+    None => panic("expected Some for mixed DNS with public IP")
+  }
+  debug_assert(pool_egress_tcp_select_targets(["example.test"], ["127.0.0.1"], false) is None, "loopback-only must fail closed")
+  debug_assert(pool_egress_tcp_select_targets(["example.test"], ["10.0.0.1"], false) is None, "RFC1918-only must fail closed")
+  match pool_egress_tcp_select_targets([], ["198.51.100.1", "10.0.0.1"], false) {
+    Some((bind_this, pinned)) => {
+      debug_assert(!bind_this, "empty hosts preserves split-horizon default route")
+      debug_assert(pinned.length() == 2, "all IPs preserved for default route")
+    }
+    None => panic("expected Some for empty hosts split-horizon")
+  }
+
+  // 2. Live proxy regression: explicit hosts with mixed/non-public DNS never falls back to default route.
+  let echo_lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(echo_lfd >= 0, "echo listen failed")
+  let echo_port = tcp_local_port(w, echo_lfd)
+  let stop_echo = AtomicInt::new(0)
+  let echo_hits = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn(w2 : World) -> Unit {
+      while stop_echo.load() == 0 {
+        let cfd = tcp_accept(w2, echo_lfd)
+        if cfd < 0 { break }
+        if stop_echo.load() != 0 {
+          let _ = tcp_close(w2, cfd)
+          break
+        }
+        let _ = echo_hits.fetch_add(1)
+        let msg = tcp_read(w2, cfd, 4096)
+        if msg != "" {
+          let _ = tcp_write(w2, cfd, "ECHO:" + msg)
+        }
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+
+    let mixed_proxy = match PoolEgressTcpProxy::start_with(
+      w,
+      s,
+      "192.0.2.1",
+      ["api.example.test"],
+      test_resolved_ips=Some(["198.51.100.1", "127.0.0.1"].to_imm()),
+    ) {
+      Ok(p) => p
+      Err(e) => panic("mixed_proxy start failed: " + e)
+    }
+    let mixed_auth = "Basic " + base_codec::base64_encode(("u:" + mixed_proxy.token).to_bytes())
+    let (h_mixed, _) = tcp_proxy_send_recv(
+      w,
+      mixed_proxy.port,
+      "CONNECT api.example.test:" + echo_port.to_string() + " HTTP/1.1\r\nProxy-Authorization: " + mixed_auth + "\r\n\r\n",
+    )
+    debug_assert(h_mixed.starts_with("HTTP/1.1 502"), "mixed DNS must bind public IP only -> 502, got: " + h_mixed)
+    debug_assert(echo_hits.load() == 0, "mixed DNS must not fall back to 127.0.0.1")
+    mixed_proxy.close()
+
+    let loop_proxy = match PoolEgressTcpProxy::start_with(
+      w,
+      s,
+      "127.0.0.1",
+      ["api.example.test"],
+      test_resolved_ips=Some(["127.0.0.1"].to_imm()),
+    ) {
+      Ok(p) => p
+      Err(e) => panic("loop_proxy start failed: " + e)
+    }
+    let loop_auth = "Basic " + base_codec::base64_encode(("u:" + loop_proxy.token).to_bytes())
+    let (h_loop, _) = tcp_proxy_send_recv(
+      w,
+      loop_proxy.port,
+      "CONNECT api.example.test:" + echo_port.to_string() + " HTTP/1.1\r\nProxy-Authorization: " + loop_auth + "\r\n\r\n",
+    )
+    debug_assert(h_loop.starts_with("HTTP/1.1 502"), "loopback-only DNS under explicit hosts must return 502, got: " + h_loop)
+    debug_assert(echo_hits.load() == 0, "loopback-only DNS must not dial default route")
+    loop_proxy.close()
+
+    let split_proxy = match PoolEgressTcpProxy::start_with(
+      w,
+      s,
+      "192.0.2.1",
+      [],
+      test_resolved_ips=Some(["127.0.0.1"].to_imm()),
+    ) {
+      Ok(p) => p
+      Err(e) => panic("split_proxy start failed: " + e)
+    }
+    let split_auth = "Basic " + base_codec::base64_encode(("u:" + split_proxy.token).to_bytes())
+    let (h_split, body_split) = tcp_proxy_send_recv(
+      w,
+      split_proxy.port,
+      "CONNECT api.example.test:" + echo_port.to_string() + " HTTP/1.1\r\nProxy-Authorization: " + split_auth + "\r\n\r\n",
+      payload="split-ok",
+    )
+    debug_assert(h_split.starts_with("HTTP/1.1 200"), "hosts=[] split-horizon must pass through, got: " + h_split)
+    debug_assert(body_split == "ECHO:split-ok", "split-horizon tunnel failed: " + body_split)
+    debug_assert(echo_hits.load() == 1, "split-horizon hit echo once")
+    split_proxy.close()
+
+    stop_echo.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", echo_port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+
+  let _ = tcp_close(w, echo_lfd)
+}

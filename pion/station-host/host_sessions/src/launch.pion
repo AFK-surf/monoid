@@ -558,7 +558,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let share_id = field(prop(raw_profile, "share"), "id")
-  let egress_route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id)
+  let pool_borrowed = match raw_profile {
+    Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
+    _ => None
+  }
+  let egress_route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
   match egress_route {
     host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
     _ => ()

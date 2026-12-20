@@ -176,13 +176,26 @@ export function withProfileEgress<T>(profileId: string, fn: () => T): T {
   return profileEgressStore.run(profileId, fn);
 }
 
-function profileShareIdFromConfig(profileId: string): string | undefined {
+/// Whether `p` is a pool-borrowed profile (`share.borrowed === true && share.origin === "pool"`).
+export function isPoolBorrowedProfile(p: unknown): boolean {
+  if (p === null || typeof p !== "object") return false;
+  const s = (p as { share?: unknown }).share as { borrowed?: unknown; origin?: unknown } | null | undefined;
+  return s !== null && typeof s === "object" && s.borrowed === true && s.origin === "pool";
+}
+
+function profileFromConfig(profileId: string): Record<string, unknown> | undefined {
   const raw = source();
   if (!isObject(raw) || !Array.isArray(raw.profiles)) return undefined;
   for (const p of raw.profiles) {
-    if (isObject(p) && p.id === profileId && isObject(p.share) && typeof p.share.id === "string" && p.share.id !== "") {
-      return p.share.id;
-    }
+    if (isObject(p) && p.id === profileId) return p;
+  }
+  return undefined;
+}
+
+function profileShareIdFromConfig(profileId: string): string | undefined {
+  const p = profileFromConfig(profileId);
+  if (p !== undefined && isObject(p.share) && typeof p.share.id === "string" && p.share.id !== "") {
+    return p.share.id;
   }
   return undefined;
 }
@@ -197,7 +210,7 @@ export function poolEgressHostMatches(rawHost: string, hosts: readonly string[])
 
 /// Resolves outbound egress binding for `profileId` (with optional `shareId` fallback, also read from config.json).
 /// Supports all roles (`pool`, `consumer`, `none`).
-export function resolvePoolEgress(profileId: string, shareId?: string): PoolEgressRoute {
+export function resolvePoolEgress(profileId: string, shareId?: string, poolBorrowed?: boolean): PoolEgressRoute {
   const pool = poolEgressSource();
   if (pool === null) return { kind: "default" };
   const effectiveShareId = shareId && shareId !== "" ? shareId : profileShareIdFromConfig(profileId);
@@ -213,6 +226,11 @@ export function resolvePoolEgress(profileId: string, shareId?: string): PoolEgre
     }
   }
   if (pool.egress_strict === true) {
+    if (pool.role === "consumer") {
+      const isBorrowed =
+        poolBorrowed !== undefined ? poolBorrowed : isPoolBorrowedProfile(profileFromConfig(profileId));
+      if (!isBorrowed) return { kind: "default" };
+    }
     return { kind: "refused", reason: `egress_strict: pool profile ${profileId || effectiveShareId || ""} has no source_ip configured` };
   }
   return { kind: "default" };
@@ -237,10 +255,17 @@ function noProxyCoversAnyHost(rawEntry: string, hosts: readonly string[]): boole
     const colon = pat.lastIndexOf(":");
     if (colon > 0 && pat.indexOf(":") === colon) pat = pat.slice(0, colon);
   }
-  if (pat.startsWith(".")) pat = pat.slice(1);
-  if (pat.endsWith(".")) pat = pat.slice(0, -1);
-  if (pat === "") return true;
-  return hosts.some((h) => h === pat || h.endsWith(`.${pat}`));
+  while (pat.startsWith("*.")) pat = pat.slice(2);
+  while (pat.startsWith(".")) pat = pat.slice(1);
+  while (pat.endsWith(".")) pat = pat.slice(0, -1);
+  if (pat === "" || pat === "*") return true;
+  return hosts.some((rawHost) => {
+    let nh = rawHost.trim().toLowerCase();
+    while (nh.startsWith(".")) nh = nh.slice(1);
+    while (nh.endsWith(".")) nh = nh.slice(0, -1);
+    if (nh === "") return false;
+    return nh === pat || nh.endsWith(`.${pat}`) || pat.endsWith(`.${nh}`);
+  });
 }
 
 /// Applies the loopback TCP egress proxy URL to an environment map, injecting only `HTTPS_PROXY`/`https_proxy`,
@@ -281,7 +306,7 @@ export async function withPoolEgressProfile<T extends { id: string; [key: string
 ): Promise<T> {
   const share = isObject(profile.share) ? profile.share : undefined;
   const shareId = typeof share?.id === "string" ? share.id : undefined;
-  const route = resolvePoolEgress(profile.id, shareId);
+  const route = resolvePoolEgress(profile.id, shareId, isPoolBorrowedProfile(profile));
   if (route.kind === "default") return profile;
   if (route.kind === "refused") throw new Error(route.reason);
   if (ensureProxy === null) throw new Error(`pool egress TCP proxy unavailable for source_ip=${route.sourceIp}`);
@@ -530,10 +555,10 @@ function nodeRequestResponse(
 /// `hosts` filter matches the target host, binds the outbound socket to `source_ip` (and optionally resolves DNS via
 /// `dns_server` over `source_ip`), failing closed under `egress_strict` without falling back to the default NIC;
 /// otherwise routes through `agentEnv` proxy when set, else `fetch`.
-export async function profileFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual"; profileId?: string; shareId?: string } = {}): Promise<Response> {
+export async function profileFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual"; profileId?: string; shareId?: string; poolBorrowed?: boolean } = {}): Promise<Response> {
   const pid = init.profileId ?? profileEgressStore.getStore();
   if (pid !== undefined) {
-    const route = resolvePoolEgress(pid, init.shareId);
+    const route = resolvePoolEgress(pid, init.shareId, init.poolBorrowed);
     if (route.kind === "refused") {
       throw new Error(route.reason);
     }

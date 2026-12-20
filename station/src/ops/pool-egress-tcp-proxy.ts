@@ -52,6 +52,23 @@ function isPublicIp(address: string): boolean {
   return !(v6 === "::" || v6 === "::1" || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith("ff"));
 }
 
+/// Selects whether a matched public target should bind `sourceIp` and which resolved IPs to dial.
+/// When an explicit `hosts` allowlist is active (outside test loopback override), filters out non-public IPs
+/// and returns `null` (fail-closed 502) if no public IPs remain.
+export function selectPoolEgressTcpTargets(
+  hosts: readonly string[],
+  resolved: readonly string[],
+  allowTestLoopback: boolean,
+): { bindThis: boolean; pinned: string[] } | null {
+  if (hosts.length > 0 && !allowTestLoopback) {
+    const publicPinned = resolved.filter((ip) => isPublicIp(ip));
+    if (publicPinned.length === 0) return null;
+    return { bindThis: true, pinned: publicPinned };
+  }
+  const pinned = [...resolved];
+  return { bindThis: allowTestLoopback || pinned.every((ip) => isPublicIp(ip)), pinned };
+}
+
 function isPublicProxyHost(rawHost: string): boolean {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (host === "" || host === "localhost") return false;
@@ -300,8 +317,9 @@ export class PoolEgressTcpProxy {
         pinned = addresses.map((a) => a.address);
       }
     } else if (isPublicProxyHost(parsedAny.host)) {
-      // Public target matching `hosts` (or `hosts` empty): bind `sourceIp` when all resolved IPs are public;
-      // if split-horizon DNS resolves to non-public IP(s) (outside test override), pass through via default route.
+      // Public target matching `hosts` (or `hosts` empty): under an explicit `hosts` allowlist (outside test override),
+      // keep only public IPs and fail closed with 502 if none remain; when `hosts` is empty, split-horizon non-public
+      // IPs pass through via default route.
       if (isIP(parsedAny.host) !== 0) {
         bindThis = true;
         pinned = [parsedAny.host];
@@ -311,8 +329,17 @@ export class PoolEgressTcpProxy {
           replyAndClose(client, "502 Bad Gateway");
           return;
         }
-        pinned = addresses.map((a) => a.address);
-        bindThis = this.#allowTestLoopback || pinned.every((ip) => isPublicIp(ip));
+        const selected = selectPoolEgressTcpTargets(
+          this.hosts,
+          addresses.map((a) => a.address),
+          this.#allowTestLoopback,
+        );
+        if (selected === null) {
+          replyAndClose(client, "502 Bad Gateway");
+          return;
+        }
+        bindThis = selected.bindThis;
+        pinned = selected.pinned;
       }
     } else {
       // Non-public target (loopback, RFC1918, Tailscale 100.64/10, localhost, .local, .internal, single-label):
