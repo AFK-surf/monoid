@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -418,6 +419,15 @@ class CheckAndroidJavaTest(unittest.TestCase):
             if os.environ.get("CI") == "true" and sys.platform == "linux":
                 raise
             self.skipTest("Android compileSdk 36 + aapt2 + javac not installed on this host")
+
+        # Each javac exits after a handful of sources. Limit HotSpot compilation
+        # to its first tier for these short-lived JVMs only.
+        release = javac_bin.resolve().parents[1] / "release"
+        if release.is_file() and 'JVM_VARIANT="Hotspot"' in release.read_text(encoding="utf-8"):
+            options = os.environ.get("JAVA_TOOL_OPTIONS", "")
+            env = patch.dict(os.environ, JAVA_TOOL_OPTIONS=f"{options} -XX:TieredStopAtLevel=1")
+            env.start()
+            self.addCleanup(env.stop)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

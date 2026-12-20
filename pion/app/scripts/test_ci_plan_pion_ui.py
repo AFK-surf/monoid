@@ -2293,10 +2293,40 @@ class MainPushTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.shas = list(self._base_shas)
 
+        import ci_plan_pion_ui as m
+        from unittest.mock import patch
+
+        # The API is a fixture. Do not load the system CA store on each fake request.
+        # Cache the read-only checkout table by workflow contents for this test.
+        for replacement in (
+            patch.object(m.http.client, "HTTPSConnection"),
+            patch.object(m, "checkouts", functools.cache(m.checkouts)),
+        ):
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+        # Many scenarios vary only API responses over the same history. Reuse successful
+        # git reads within one test. Only queries on fixed commits survive a new commit.
+        fixed = functools.cache(m._git)
+        self.read_git = functools.cache(m._git)
+
+        def read(*args):
+            if args[0] in ("merge-base", "diff") and all(re.fullmatch("[0-9a-f]{40}", a) for a in args[-2:]):
+                return fixed(*args)
+            return self.read_git(*args)
+
+        self.addCleanup(setattr, m, "_git", m._git)
+        m._git = read
+
     def git(self, *a) -> str:
+        if a == ("rev-parse", "HEAD"):
+            return self._head_sha(self.tmp)
+        if a[0] != "rev-parse":
+            self.read_git.cache_clear()
         return subprocess.check_output([*self._git, *a], cwd=self.tmp).decode().strip()
 
     def commit(self, p: str) -> str:
+        self.read_git.cache_clear()
         return self._commit_in(self.tmp, p)
 
     def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None, now_epoch=None):
