@@ -1636,6 +1636,7 @@ fn Db::note_usage_15m_hist(self : Db, tbl : String) -> Unit {
 
 /// Before SQLite commits sessions made alone: held as committing until they are told (no generation moved yet).
 fn Db::begin_usage_15m_sess_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_usage_15m_sess {
     self.committing_usage_15m_sess = true
     let _ = SHARED_USAGE_15M_COMMITTING.fetch_add(1)
@@ -1803,6 +1804,7 @@ fn Db::note_usage_range_in(self : Db, kinds : Int, lo : Int64, hi : Int64) -> Un
 
 /// Before SQLite commits what may change usage's quarters: held as committing until it is told.
 fn Db::begin_usage_range_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_usage_range {
     self.committing_usage_range = true
     let _ = SHARED_USAGE_RANGE_COMMITTING.fetch_add(1)
@@ -2036,24 +2038,26 @@ fn Db::note_shared_write_result(self : Db, succeeded : Bool) -> Unit {
 }
 
 fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
-  self.note_shared_write_result(succeeded)
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
-    if self.raw.autocommit() { self.publish_shared_writes() }
+  if !self.isolated_shared_writes {
+    self.note_shared_write_result(succeeded)
+    if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+      if self.raw.autocommit() { self.publish_shared_writes() }
+    }
+    self.end_opened_view_commit()
+    self.end_projects_live_commit()
+    self.end_answers_commit()
+    self.end_thread_project_commit()
+    self.end_rig_adds_commit()
+    self.end_session_paths_commit()
+    self.end_sessions_conv_commit()
+    self.end_profile_status_commit()
+    self.end_pending_cards_commit()
+    self.end_jobs_added_commit()
+    self.end_outflow_commit()
+    self.end_usage_15m_commit()
+    self.end_usage_15m_sess_commit()
+    self.end_usage_range_commit()
   }
-  self.end_opened_view_commit()
-  self.end_projects_live_commit()
-  self.end_answers_commit()
-  self.end_thread_project_commit()
-  self.end_rig_adds_commit()
-  self.end_session_paths_commit()
-  self.end_sessions_conv_commit()
-  self.end_profile_status_commit()
-  self.end_pending_cards_commit()
-  self.end_jobs_added_commit()
-  self.end_outflow_commit()
-  self.end_usage_15m_commit()
-  self.end_usage_15m_sess_commit()
-  self.end_usage_range_commit()
   self.end_file_commit(succeeded)
   if !self.closed && self.raw.autocommit() {
     self.tx_untracked_write = false
@@ -2063,6 +2067,7 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
 
 /// Before SQLite commits what may add a job id: held as committing until it is told.
 fn Db::begin_jobs_added_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_jobs_added {
     self.committing_jobs_added = true
     let _ = SHARED_JOBS_ADDED_COMMITTING.fetch_add(1)
@@ -2112,6 +2117,7 @@ fn Db::publish_jobs_added(self : Db) -> Unit {
 
 /// Before SQLite commits what may change `rig_adds`: its generation moved and held as committing.
 fn Db::begin_rig_adds_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_rig_adds {
     self.committing_rig_adds = true
     let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(1)
@@ -2130,6 +2136,7 @@ fn Db::end_rig_adds_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change session paths: its generation moved and held as committing.
 fn Db::begin_session_paths_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_session_paths {
     self.committing_session_paths = true
     let _ = SHARED_SESSION_PATHS_COMMITTING.fetch_add(1)
@@ -2148,6 +2155,7 @@ fn Db::end_session_paths_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change session conversation keys: its generation moved and held as committing.
 fn Db::begin_sessions_conv_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_sessions_conv {
     self.committing_sessions_conv = true
     let _ = SHARED_SESSIONS_CONV_COMMITTING.fetch_add(1)
@@ -2166,6 +2174,7 @@ fn Db::end_sessions_conv_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change `profile_status`: its generation moved and held as committing.
 fn Db::begin_profile_status_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_profile_status {
     self.committing_profile_status = true
     let _ = SHARED_PROFILE_STATUS_COMMITTING.fetch_add(1)
@@ -2184,6 +2193,7 @@ fn Db::end_profile_status_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change pending cards visibility: its generation moved and held as committing.
 fn Db::begin_pending_cards_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_pending_cards {
     self.committing_pending_cards = true
     let _ = SHARED_PENDING_CARDS_COMMITTING.fetch_add(1)
@@ -2202,6 +2212,7 @@ fn Db::end_pending_cards_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change `threads.project`: its generation moved and held as committing.
 fn Db::begin_thread_project_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_thread_project {
     self.committing_thread_project = true
     let _ = SHARED_THREAD_PROJECT_COMMITTING.fetch_add(1)
@@ -2220,6 +2231,7 @@ fn Db::end_thread_project_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change the opened chats view: its generation moved and held as committing.
 fn Db::begin_opened_view_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_opened_view {
     self.committing_opened_view = true
     let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(1)
@@ -2299,6 +2311,7 @@ fn Db::note_opened_view_returning_failed(self : Db) -> Unit {
 
 /// Before SQLite commits what may change the live projects and tags: their generation moved and held as committing.
 fn Db::begin_projects_live_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_projects_live {
     self.committing_projects_live = true
     let _ = SHARED_PROJECTS_LIVE_COMMITTING.fetch_add(1)
@@ -2437,6 +2450,7 @@ fn Db::publish_opened_view(self : Db) -> Unit {
 
 /// Before SQLite commits what may change the cards answered: their generation moved and held as committing.
 fn Db::begin_answers_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_answers {
     self.committing_answers = true
     let _ = SHARED_ANSWERS_COMMITTING.fetch_add(1)
@@ -2517,6 +2531,7 @@ fn Db::publish_answers(self : Db) -> Unit {
 
 /// Before SQLite commits what may change past usage groups: their generation moved and held as committing.
 fn Db::begin_usage_15m_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_usage_15m {
     self.committing_usage_15m = true
     let _ = SHARED_USAGE_15M_COMMITTING.fetch_add(1)
@@ -2535,6 +2550,7 @@ fn Db::end_usage_15m_commit(self : Db) -> Unit {
 
 /// Before SQLite commits what may change an outflowChats answer: held as committing till it is told.
 fn Db::begin_outflow_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   if !self.committing_outflow {
     self.committing_outflow = true
     let _ = SHARED_OUTFLOW_CHATS_COMMITTING.fetch_add(1)
@@ -2619,6 +2635,7 @@ fn Db::publish_outflow_chats(self : Db) -> Unit {
 }
 
 fn Db::publish_shared_writes(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   self.publish_outflow_chats()
   if self.pending_mesh_announcements_write {
     self.pending_mesh_announcements_write = false
@@ -2671,6 +2688,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
 }
 
 fn Db::note_all_shared_writes(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
   self.pending_outflow_chats_write = true
   self.pending_outflow_all = true
   self.pending_outflow_threads.clear()
@@ -2713,9 +2731,9 @@ pub fn Db::table_generation(self : Db, table : String) -> Int64 {
 fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   if reads_only {
     // SQLite classifies a prepared COMMIT or RELEASE as read-only.
-    if self.pending_sessions_conv_write && is_commit_word(sql) { self.begin_sessions_conv_commit() }
+    if !self.isolated_shared_writes && self.pending_sessions_conv_write && is_commit_word(sql) { self.begin_sessions_conv_commit() }
     if is_tx_word(sql) && !is_tx_control_sql(sql) {
-      self.note_all_shared_writes()
+      if !self.isolated_shared_writes { self.note_all_shared_writes() }
       self.any_table_gen = self.any_table_gen + 1L
     }
     return
@@ -2726,6 +2744,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   match sql_write_target_table(sql) {
     Some(tbl) => {
       self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+      if self.isolated_shared_writes { return }
       if thread_ws_write_touches(tbl, sql) { self.pending_thread_ws_write = true }
       if job_ws_write_touches(tbl, sql) { self.pending_job_ws_write = true }
       if jobs_schedule_write_touches(tbl, sql) { self.pending_jobs_schedule_write = true }
@@ -2752,7 +2771,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
     }
     None => {
       self.any_table_gen = self.any_table_gen + 1L
-      self.note_all_shared_writes()
+      if !self.isolated_shared_writes { self.note_all_shared_writes() }
     }
   }
 }

@@ -47,9 +47,21 @@ let CMFT_MIGRATE_SQLS : ImmArray[String] = [
 ]
 
 fn cmft_ensure_tables(db : sql_db::Db) -> Result[Unit, String] {
-  match db.exec(CMFT_SCHEMA_SQL) { Ok(_) => (); Err(e) => return Err("cloud_channel schema: " + e.message) }
-  for sql in CMFT_MIGRATE_SQLS {
-    match db.exec(sql) {
+  match db.has_schemas([("table", "cloud_channel_sessions"), ("table", "cloud_channel_inbound"), ("index", "cloud_channel_inbound_chat")]) {
+    Ok(found) if found.length() == 3 && found[0] && found[1] && found[2] => ()
+    _ => match db.exec(CMFT_SCHEMA_SQL) { Ok(_) => (); Err(e) => return Err("cloud_channel schema: " + e.message) }
+  }
+  // In the order of CMFT_MIGRATE_SQLS. A concurrent installer may add a column after this read.
+  let columns = match db.has_columns([
+    ("cloud_channel_sessions", "thread_key"), ("cloud_channel_sessions", "transport"),
+    ("cloud_channel_sessions", "connect_id"), ("cloud_channel_inbound", "prompt_text"),
+  ]) {
+    Ok(found) => found
+    Err(e) => return Err("cloud_channel columns: " + e.message)
+  }
+  for i in 0..<CMFT_MIGRATE_SQLS.length() {
+    if columns[i] { continue }
+    match db.exec(CMFT_MIGRATE_SQLS[i]) {
       Ok(_) => ()
       Err(e) if e.message.contains("duplicate column") => ()
       Err(e) => return Err("cloud_channel migration: " + e.message)
@@ -184,7 +196,7 @@ fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : S
     if t.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(row.key)])?.is_none() {
       station_store::insert_session_in(t, row)?
       if grant.length() > 0 {
-        t.exec(CMFT_RETENTION)?
+        cmft_retention_ensure(t)?
         let _ = t.run(CMFT_REGISTER,grant)?
       }
     }

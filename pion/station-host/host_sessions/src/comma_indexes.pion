@@ -238,7 +238,10 @@ fn comma_index_path(data : String, ws : String) -> String {
 // write generations, as for a file made again: a keeper's or builder's open of its index would let other stations'
 // answers go).
 fn comma_open_index_db(path : String, wait_ms : Int) -> Result[sql_db::Db, String] {
-  let db = match sql_db::Db::attach(path, wait_ms=wait_ms) { Ok(d) => d; Err(_) => ix(sql_db::Db::create(path, wait_ms=wait_ms))? }
+  let db = ix(match sql_db::Db::attach_isolated(path, wait_ms=wait_ms) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(path, wait_ms=wait_ms)
+    other => other
+  })?
   let _ = db.set_journal_wal()
   let _ = db.set_cache_size_kib(16384)
   Ok(db)

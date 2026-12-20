@@ -1,0 +1,155 @@
+import "base_codec"
+import "readops_chats"
+import "sql_db"
+import "station_store"
+
+fn isolation_state(db : sql_db::Db) -> Array[Int] {
+  let stamp = match db.external_write_token() { Some(v) => v; None => panic("no file stamp") }
+  let flow = match db.outflow_chats_cache_gen() { Some(v) => v; None => panic("outflow commit") }
+  let projects = match sql_db::capture_projects_live_gens() { Some(v) => v; None => panic("project commit") }
+  let thread = match db.thread_project_cache_gens() { Some(v) => v; None => panic("thread commit") }
+  [
+    stamp.1, flow.1, projects.1, thread.1,
+    sql_db::rig_adds_write_gen(),
+    sql_db::outflow_chats_write_gen(),
+    sql_db::mesh_announcements_write_gen(),
+    sql_db::thread_ws_write_gen(),
+    sql_db::job_ws_write_gen(),
+    sql_db::jobs_schedule_write_gen(),
+    sql_db::projects_live_write_gen(),
+    sql_db::thread_project_write_gen(),
+    sql_db::session_paths_write_gen(),
+    sql_db::sessions_conv_write_gen(),
+    sql_db::profile_status_write_gen(),
+    sql_db::profile_status_told_seq(),
+    sql_db::pending_cards_write_gen(),
+    sql_db::jobs_added_gen(),
+    sql_db::opened_view_write_gen(),
+    sql_db::opened_view_told_seq(),
+    sql_db::answers_write_gen(),
+    sql_db::answers_told_seq(),
+    sql_db::usage_15m_hist_gen(),
+    sql_db::usage_15m_sess_gen(),
+    sql_db::usage_range_gen(),
+  ]
+}
+
+test "isolated writes on disk retain local accounting through rollback and backup" (w : World) {
+  let dir = lw_temp_dir(w, "isolated")
+  let main = pli_ok(sql_db::Db::create(dir + "/stillfail.db"), "main")
+  fst_ok(main.exec("CREATE TABLE marker(k)"), "marker")
+  let before = isolation_state(main)
+  let path = dir + "/aux.db"
+  let aux = pli_ok(sql_db::Db::create_isolated(path), "create")
+  ot_check(isolation_state(main) == before && aux.is_isolated_shared_writes(), "isolated create moved main")
+  fst_ok(aux.exec("CREATE TABLE said(k)"), "said")
+  ot_check(pli_ok(aux.has_schema("table", "said"), "schema"), "missing said")
+  let tok = match aux.external_write_token() { Some(v) => v; None => panic("aux token") }
+  let g = aux.table_generation("said")
+  fst_ok(aux.run("INSERT INTO said VALUES(1)", []), "insert")
+  ot_check(aux.table_generation("said") > g && aux.external_unchanged(tok.0, tok.1), "local tracking")
+  ot_check(isolation_state(main) == before && main.outflow_chats_cache_gen().unwrap_or((-1,-1)).1 == before[1], "said advanced outflow ring")
+  let rolled = aux.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO said VALUES(2)", [])?
+    Err(sql_db::SqlError::{ code: 1, message: "rollback" })
+  })
+  ot_check(rolled.is_err() && pli_ok(aux.all("SELECT * FROM said", []), "read").length() == 1 && aux.external_write_token().is_some(), "rollback")
+  aux.close()
+  let reopened = pli_ok(sql_db::Db::attach_isolated(path), "attach")
+  let src = pli_ok(sql_db::Db::create_isolated(":memory:"), "source")
+  fst_ok(src.exec("CREATE TABLE restored(k)"), "template")
+  let template = match src.into_backup_template() { Some(t) => t; None => panic("template") }
+  fst_ok(reopened.backup_from_template(template), "backup")
+  template.close()
+  ot_check(reopened.is_isolated_shared_writes() && pli_ok(reopened.has_schema("table", "restored"), "restored") && !pli_ok(reopened.has_schema("table", "said"), "old"), "backup invalidation")
+  ot_check(!reopened.external_unchanged(tok.0, tok.1) && reopened.external_write_token().is_some(), "backup forgotten stamp")
+  reopened.close()
+  ot_check(isolation_state(main) == before, "auxiliary changed main")
+  main.close()
+  lw_rm(dir)
+}
+
+test "isolated writes T1 said and T2 indexes keep three warm readers" (w : World) {
+  let (path, db) = scc_db(w, "said-hot")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  fst_ok(db.run("INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p','{}',1,'{}',1)", []), "profile")
+  fst_ok(db.run("UPDATE sessions SET workspace=?1 WHERE key='s-1'", [base_codec::json_str(dir)]), "real workspace")
+  let paths = SessionPathsCache::new()
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  let read = fn() {
+    ot_check(pli_ok(profile_status_load_rows(db), "profiles").length() == 1, "one profile")
+    ot_check(exclusive_paths_cached(db, "s-1", cache=Some(paths)), "exclusive")
+    ot_check(readops_chats::search_chat_list_at(db, args, SCC_NOW).is_ok(), "search")
+  }
+  read()
+  let before = isolation_state(db)
+  let fills = readops_chats::search_chats_cache_counts().1
+  comma_said_remember(dir, "", "", "old", 7L, 1L)
+  comma_said_remember(dir, "", "", "old", 8L, 2L)
+  ot_check(comma_said_lookup(dir, "", "", "old") == Ok(Some(7L)), "first wins")
+  comma_said_remember(dir, "", "", "now", 9L, COMMA_SAID_RETENTION_MS + 2L)
+  ot_check(comma_said_lookup(dir, "", "", "old") == Ok(None) && comma_said_lookup(dir, "", "", "now") == Ok(Some(9L)), "expiry")
+  ot_check(before == isolation_state(db), "said invalidated main")
+  comma_indexes_dir(dir)
+  for _ in 0..<2 {
+    let index = match comma_open_index_db(comma_index_path(dir, "w"), 2000) { Ok(d) => d; Err(e) => panic(e) }
+    ot_check(index.is_isolated_shared_writes() && RevIndex::open(index, "task_index").is_ok(), "index")
+    index.close()
+    ot_check(comma_task_title_at(dir, "w", "missing").is_ok() && before == isolation_state(db), "index invalidated main")
+  }
+  let mut scans = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE || sql.contains("FROM profile_status") || sql.contains("FROM threads t") { scans += 1 }
+  }))
+  read()
+  ot_check(scans == 0 && readops_chats::search_chats_cache_counts().1 == fills, "hot reader rebuilt")
+  db.close()
+  lw_rm(dir)
+}
+
+test "isolated writes T3 channel migration T4 retention T5 routing" (w : World) {
+  let dir = lw_temp_dir(w, "guard")
+  let db = pli_ok(sql_db::Db::create(dir + "/stillfail.db"), "main")
+  fst_ok(station_store::init_schema(db), "schema")
+  ot_check(cmft_ensure_tables(db).is_ok(), "cold channel")
+  fst_ok(db.exec("ALTER TABLE cloud_channel_inbound DROP COLUMN prompt_text"), "old channel")
+  ot_check(cmft_ensure_tables(db).is_ok() && db.has_column("cloud_channel_inbound", "prompt_text").unwrap_or(false), "migrate")
+  let key = "channel:c:cc:t1"
+  let row = station_store::NewSession::{ ..cc_cmft_row(key), workspace: lw_mk_room(dir,"chat") }
+  let args = [base_codec::json_str(key),base_codec::json_str("m"),base_codec::json_str("{\"ephemeral\":true}"),base_codec::json_str("cmft:worker:t1")]
+  ot_check(cmft_session_made(db, row, "T", "channel:x", 6L, grant=args).is_ok(), "register")
+  ot_check(pli_ok(db.first("SELECT 1 FROM cmft_short_lived", []), "grant").is_some(), "grant missing")
+  fst_ok(db.exec("DROP TRIGGER cmft_keep_job"), "damage")
+  fst_ok(cmft_retention_ensure(db), "repair")
+  ot_check(db.has_schema("trigger", "cmft_keep_job").unwrap_or(false), "not repaired")
+  ot_check(route_intent_write(db, "c", "ch", "ts", "s", 1, 1L).is_ok(), "cold route")
+  let before = isolation_state(db)
+  let g = db.table_generation("untouched")
+  for _ in 0..<2 {
+    ot_check(cmft_ensure_tables(db).is_ok() && before == isolation_state(db), "hot channel DDL")
+    fst_ok(cmft_retention_ensure(db), "hot retention")
+    ot_check(route_intents_ensure(db).is_ok() && before == isolation_state(db), "hot retention or route DDL")
+    ot_check(route_intent_write(db, "c", "ch", "ts", "s2", 2, 2L).is_ok(), "hot route")
+    ot_check(before == isolation_state(db) && g == db.table_generation("untouched"), "hot routing invalidated main")
+  }
+  db.close()
+  lw_rm(dir)
+}
+
+test "isolated writes T6 prewarm opens existing file even under contention" (w : World) {
+  let dir = lw_temp_dir(w, "prewarm")
+  let path = dir + "/stillfail.db"
+  let db = pli_ok(sql_db::Db::create(path), "main")
+  fst_ok(station_store::init_schema(db, 1), "schema")
+  let before = isolation_state(db)
+  fst_ok(db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ot_check(prewarm_session_counts(path) == Ok(false), "busy")
+    Ok(())
+  }), "locked")
+  ot_check(before == isolation_state(db), "busy prewarm invalidated main")
+  ot_check(prewarm_session_counts(path) == Ok(true), "installed")
+  let hot = isolation_state(db)
+  ot_check(prewarm_session_counts(path) == Ok(true) && hot == isolation_state(db), "hot prewarm invalidated main")
+  db.close()
+  lw_rm(dir)
+}

@@ -2428,3 +2428,84 @@ test "opened touches merge waiting since the cursor and keep inserts separately"
   expect(opened_view_touched_since(cursor).is_none(), "opened domain overflowed")
   expect(opened_view_sessions_touched_since(cursor) == Some(([], false)), "opened changes leave sessions intact")
 }
+
+fn isolation_counters() -> Array[Int] {
+  [
+    outflow_chats_write_gen(),
+    mesh_announcements_write_gen(),
+    thread_ws_write_gen(),
+    job_ws_write_gen(),
+    jobs_schedule_write_gen(),
+    projects_live_write_gen(),
+    thread_project_write_gen(),
+    rig_adds_write_gen(),
+    session_paths_write_gen(),
+    sessions_conv_write_gen(),
+    profile_status_write_gen(),
+    profile_status_told_seq(),
+    pending_cards_write_gen(),
+    jobs_added_gen(),
+    opened_view_write_gen(),
+    opened_view_told_seq(),
+    answers_write_gen(),
+    answers_told_seq(),
+    usage_15m_hist_gen(),
+    usage_15m_sess_gen(),
+    usage_range_gen(),
+    SHARED_OUTFLOW_CHATS_COMMITTING.load(),
+    SHARED_PROJECTS_LIVE_COMMITTING.load(),
+    SHARED_THREAD_PROJECT_COMMITTING.load(),
+    SHARED_RIG_ADDS_COMMITTING.load(),
+    SHARED_SESSION_PATHS_COMMITTING.load(),
+    SHARED_SESSIONS_CONV_COMMITTING.load(),
+    SHARED_PROFILE_STATUS_COMMITTING.load(),
+    SHARED_PENDING_CARDS_COMMITTING.load(),
+    SHARED_JOBS_ADDED_COMMITTING.load(),
+    SHARED_OPENED_VIEW_COMMITTING.load(),
+    SHARED_ANSWERS_COMMITTING.load(),
+    SHARED_USAGE_15M_COMMITTING.load(),
+    SHARED_USAGE_RANGE_COMMITTING.load(),
+  ]
+}
+
+test "isolated writes keep connection generations and skip even pending notifications" {
+  let db = Db::mock_for_test(1L)
+  expect(!db.is_isolated_shared_writes(), "default connection")
+  db.isolated_shared_writes = true
+  let before = isolation_counters()
+  let g = db.table_generation("said")
+  db.note_table_write("INSERT INTO said VALUES(1)", false)
+  expect(!db.pending_outflow_chats_write && !db.pending_outflow_all, "isolated said must not queue All")
+  expect(db.table_generation("said") == g + 1L && db.table_generation("other") == g, "only said")
+  db.note_table_write("SELECT 1", true)
+  db.note_table_write("COMMIT", true)
+  db.note_table_write("ROLLBACK", true)
+  db.note_table_write("CREATE TABLE other(x)", false)
+  expect(db.table_generation("other") > g && db.table_generation("said") == db.table_generation("other") + 1L, "DDL invalidates locally")
+  db.note_all_shared_writes()
+  expect(!db.pending_outflow_chats_write && !db.pending_profile_status_write && !db.pending_sessions_conv_write && !db.has_pending_usage_range() && !db.has_pending_answers(), "no full invalidation")
+  db.begin_usage_15m_sess_commit()
+  db.begin_usage_range_commit()
+  db.begin_jobs_added_commit()
+  db.begin_rig_adds_commit()
+  db.begin_session_paths_commit()
+  db.begin_sessions_conv_commit()
+  db.begin_profile_status_commit()
+  db.begin_pending_cards_commit()
+  db.begin_thread_project_commit()
+  db.begin_opened_view_commit()
+  db.begin_projects_live_commit()
+  db.begin_answers_commit()
+  db.begin_usage_15m_commit()
+  db.begin_outflow_commit()
+  expect(isolation_counters() == before, "isolated barriers")
+  db.pending_outflow_chats_write = true
+  db.pending_outflow_all = true
+  db.publish_shared_writes()
+  expect(isolation_counters() == before, "isolated publication")
+  let main = Db::mock_for_test(2L)
+  main.note_table_write("INSERT INTO said VALUES(1)", false)
+  expect(main.pending_outflow_chats_write && main.pending_outflow_all, "ordinary writer queues All")
+  main.publish_shared_writes()
+  expect(outflow_chats_write_gen() > before[0], "ordinary writer publishes")
+}

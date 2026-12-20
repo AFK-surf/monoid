@@ -62,13 +62,17 @@ fn builds_sql_err(e : sql_db::SqlError) -> String {
 fn open_builds_db_raw(store : station_cloud::CloudStore) -> Result[Option[sql_db::Db], String] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return Ok(None) }
-  match sql_db::Db::create(path, wait_ms=1000) {
+  match sql_db::Db::attach(path, wait_ms=1000) {
     Ok(db) => Ok(Some(db))
     Err(e) => Err(builds_sql_err(e))
   }
 }
 
 fn ensure_builds_tables(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([("table", "device_builds"), ("table", "device_builds_since")]) {
+    Ok(got) if got.length() == 2 && got[0] && got[1] => return Ok(())
+    _ => ()
+  }
   match db.exec(
     "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +
     "CREATE TABLE IF NOT EXISTS device_builds_since (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);",
@@ -172,12 +176,9 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
 fn open_builds_db(store : station_cloud::CloudStore, wait_ms : Int = BUILDS_DB_WAIT_MS) -> Option[sql_db::Db] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return None }
-  match sql_db::Db::create(path, wait_ms=wait_ms) {
+  match sql_db::Db::attach(path, wait_ms=wait_ms) {
     Ok(db) => {
-      match db.exec(
-        "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +
-        "CREATE TABLE IF NOT EXISTS device_builds_since (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);",
-      ) {
+      match ensure_builds_tables(db) {
         Ok(_) => Some(db)
         Err(_) => { db.close(); None }
       }

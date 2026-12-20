@@ -53,7 +53,11 @@ fn ws_records_ensure(db : sql_db::Db) -> Result[Unit, String] {
 /// The file, open (made where it is not yet).
 fn WsRecordsStore::open(self : WsRecordsStore) -> Result[sql_db::Db, String] {
   match self.db { Some(db) => return Ok(db); None => () }
-  let db = match sql_db::Db::create(self.path, wait_ms=1000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let opened = match sql_db::Db::attach_isolated(self.path, wait_ms=1000) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(self.path, wait_ms=1000)
+    other => other
+  }
+  let db = match opened { Ok(d) => d; Err(e) => return Err(e.message) }
   match ws_records_ensure(db) {
     Ok(_) => { self.db = Some(db); Ok(db) }
     Err(e) => { db.close(); Err(e) }

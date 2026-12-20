@@ -108,3 +108,34 @@ fn cmft_due(db : sql_db::Db, now : Int64, cursor : ExpireArchivedCursor) -> Arra
   }
   keys
 }
+
+fn cmft_retention_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let found = db.has_schemas([
+    ("table", "cmft_short_lived"),
+    ("index", "cmft_short_due"),
+    ("trigger", "cmft_short_clock"),
+    ("trigger", "cmft_success"),
+    ("trigger", "cmft_keep_member"),
+    ("trigger", "cmft_keep_group"),
+    ("trigger", "cmft_keep_job"),
+    ("trigger", "cmft_keep_delete"),
+    ("trigger", "cmft_keep_unarchive"),
+    ("trigger", "cmft_keep_inbound"),
+    ("trigger", "cmft_keep_turn"),
+    ("trigger", "cmft_keep_pin"),
+    ("trigger", "cmft_keep_kept_chats"),
+    ("trigger", "cmft_keep_shown_chats"),
+    ("trigger", "cmft_keep_reads"),
+    ("trigger", "cmft_keep_hidden_chats"),
+    ("trigger", "cmft_keep_thread"),
+    ("trigger", "cmft_keep_relation"),
+    ("trigger", "cmft_keep_joined"),
+    ("trigger", "cmft_keep_entry"),
+    ("trigger", "cmft_keep_edited"),
+    ("trigger", "cmft_keep_letter"),
+  ])?
+  for exists in found {
+    if !exists { return db.exec(CMFT_RETENTION) }
+  }
+  Ok(())
+}
